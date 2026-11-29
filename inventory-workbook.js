@@ -222,6 +222,7 @@
     for (const button of target.querySelectorAll('[data-edit-stock-cost]')) button.onclick=()=>{
       if (window.__skosReadOnly) return;
       edited=button.dataset.editStockCost;window.renderStkTab();
+      target.querySelector('#stock-cost-form [name=date]')?.focus();
     };
     for (const button of target.querySelectorAll('[data-delete-stock-cost]')) button.onclick=()=>{
       if (window.__skosReadOnly || !confirm('Удалить эту строку журнала себестоимости?')) return;

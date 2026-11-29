@@ -78,6 +78,7 @@
         <label>Услуга по<input class="input" type="month" name="serviceTo"></label>
         <label>Комментарий<input class="input" name="note"></label>
         <button class="btn btn-primary" type="submit">Записать операцию</button>
+        <button class="btn" type="button" data-cancel-edit hidden>Отмена</button>
       </form>`:''}
       <h3 style="margin:12px 0 8px">Операции за выбранный период</h3>
       ${table(['Дата','Контрагент','Операция','Сумма','Период услуги','Комментарий',...(write?['Действия']:[])],history.map(({op,index})=>
@@ -96,6 +97,8 @@
 
     const form = target.querySelector('form');
     let editing = null;
+    const cancel = form.querySelector('[data-cancel-edit]');
+    cancel.onclick = () => window.renderContractorReconciliation(target);
     for (const button of target.querySelectorAll('[data-edit]')) button.onclick = () => {
       if (window.__skosReadOnly) return;
       editing = store.contractorOps[Number(button.dataset.edit)];
@@ -104,7 +107,8 @@
       const values = {...editing,party:editing.ctr};
       for (const field of ['party','kind','date','amt','serviceFrom','serviceTo','note']) form.elements[field].value=values[field] ?? '';
       select.disabled=true;
-      form.querySelector('button').textContent='Сохранить изменения';
+      form.querySelector('[type=submit]').textContent='Сохранить изменения';
+      cancel.hidden=false;
       form.elements.date.focus();
     };
     for (const button of target.querySelectorAll('[data-remove]')) button.onclick = () => {

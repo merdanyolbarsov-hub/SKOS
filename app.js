@@ -1152,7 +1152,22 @@
     window.save(true);
     window.renderRepTab();
   };
-  window.editReportRow = id => { if (window.__skosReadOnly) return; const r = (window.db.reports || []).find(x => x.id === id); if (!r) return; if (window.db.locked?.[r.per || r.yr + '-' + r.mo]) return alert('Месяц закрыт!'); const rev = prompt('Выручка (₽):', r.rev); if (rev === null) return; const ret = prompt('Возвраты (₽):', r.ret); if (ret === null) return; const ads = prompt('Реклама (₽):', r.ads); if (ads === null) return; const log = prompt('Логистика (₽):', r.log); if (log === null) return; const com = prompt('Комиссия (₽):', r.com); if (com === null) return; const cog = prompt('Себестоимость (₽):', r.cogs); if (cog === null) return; r.rev = window.num(rev); r.ret = window.num(ret); r.ads = window.num(ads); r.log = window.num(log); r.com = window.num(com); r.cogs = window.num(cog); window.save(true); window.renderRepTab(); };
+  window.editReportRow = id => {
+    if (window.__skosReadOnly) return;
+    const report = (window.db.reports || []).find(row => row.id === id);
+    if (!report) return;
+    if (window.db.locked?.[window.reportPeriod(report)]) return alert('Месяц закрыт!');
+    const fields = [['rev','Выручка'],['ret','Возвраты'],['ads','Реклама'],
+      ['log','Логистика'],['com','Комиссия'],['cogs','Себестоимость']];
+    window.editJournalRecord('Редактировать итоги отчёта', fields.map(([name, label]) =>
+      [name, label + ', ₽', report[name] ?? 0, 'number']), values => {
+      if (!window.db.reports.includes(report)) return 'Отчёт обновился. Откройте его снова.';
+      if (window.db.locked?.[window.reportPeriod(report)]) return 'Месяц закрыт.';
+      Object.assign(report, values);
+      window.save(true);
+      window.renderRepTab();
+    });
+  };
   window.saveMan = e => {
     e.preventDefault();
     if (window.__skosReadOnly) return;
@@ -1304,22 +1319,53 @@
       (e.materialDefects || []).some(r => r.material === e.materials[idx].name))) return alert('Материал используется в складских записях.');
     if (!window.__skosReadOnly && e[key]?.[idx] && confirm('Удалить запись?')) { e[key].splice(idx, 1); window.save(true); window.render(); } };
 
-  window.p4EditMat = idx => { const m = window.ensureStore().materials[idx]; if (!m) return; const nm = prompt('Название:', m.name); if (nm?.trim() && nm.trim() !== m.name) {
-      const name = nm.trim();
-      if (window.ensureStore().materials.some(row => row !== m && row.name.toLocaleLowerCase('ru') === name.toLocaleLowerCase('ru'))) return alert('Материал с таким названием уже существует.');
-      const store = window.ensureStore();
-      const rename = row => { if (row.matName === m.name) row.matName = name; };
+  window.p4EditMat = idx => {
+    const store = window.ensureStore(), material = store.materials[idx];
+    if (window.__skosReadOnly || !material) return;
+    const categories = window.directoryRows('dictMatCats').filter(row => !row.arch).map(row => row.name);
+    const units = window.directoryRows('dictUnits').filter(row => !row.arch).map(row => row.name);
+    window.editJournalRecord('Редактировать материал', [
+      ['name', 'Название', material.name],
+      ['cat', 'Категория', material.cat || 'Ткань', categories],
+      ['unit', 'Единица измерения', material.unit || 'шт', units],
+      ['initQty', 'Начальный остаток', material.initQty ?? 0, 'number'],
+      ['initUsd', 'Начальная сумма, USD', material.initUsd ?? 0, 'number']
+    ], values => {
+      if (store.materials[idx] !== material || window.ensureStore() !== store) return 'Запись обновилась. Откройте её снова.';
+      if (store.materials.some(row => row !== material && row.name.toLocaleLowerCase('ru') === values.name.toLocaleLowerCase('ru'))) {
+        return 'Материал с таким названием уже существует.';
+      }
+      const rename = row => { if (row.matName === material.name) row.matName = values.name; };
       store.matIn.forEach(rename);
       store.orders.forEach(order => {
         order.lines?.forEach(rename);
         order.production?.recipe?.forEach(rename);
-        order.production?.issues.forEach(issue=>issue.materials.forEach(rename));
+        order.production?.issues?.forEach(issue => issue.materials.forEach(rename));
       });
       store.bom.forEach(card => card.items?.forEach(rename));
-      (store.materialDefects || []).forEach(row => { if (row.material === m.name) row.material = name; });
-      m.name = name;
-    } const q = prompt('Начальный остаток:', m.initQty); if (q !== null) m.initQty = window.num(q); const u = prompt('Начальная сумма $:', m.initUsd); if (u !== null) m.initUsd = window.num(u); window.save(true); window.renderStkTab(); };
-  window.p4EditMatIn = idx => { const x = window.ensureStore().matIn[idx]; if (!x) return; const q = prompt('Количество:', x.qty); if (q !== null) x.qty = window.num(q); const p = prompt('Цена $:', x.priceUsd); if (p !== null) x.priceUsd = window.num(p); x.totalUsd = x.qty * x.priceUsd; window.save(true); window.renderStkTab(); };
+      for (const row of store.materialDefects || []) {
+        if (row.material === material.name) row.material = values.name;
+      }
+      Object.assign(material, values);
+      window.save(true);
+      window.renderStkTab();
+    });
+  };
+  window.p4EditMatIn = idx => {
+    const store = window.ensureStore(), entry = store.matIn[idx];
+    if (window.__skosReadOnly || !entry) return;
+    window.editJournalRecord('Редактировать приход материала', [
+      ['date', 'Дата', entry.date, 'date'],
+      ['qty', 'Количество', entry.qty, 'number'],
+      ['priceUsd', 'Цена за единицу, USD', entry.priceUsd, 'number'],
+      ['comment', 'Комментарий', entry.comment || '', 'optional']
+    ], values => {
+      if (window.ensureStore() !== store || store.matIn[idx] !== entry) return 'Запись обновилась. Откройте её снова.';
+      Object.assign(entry, values, {totalUsd: values.qty * values.priceUsd});
+      window.save(true);
+      window.renderStkTab();
+    });
+  };
   window.p4EditOrder = index => {
     const order = window.ensureStore().orders[index];
     if (window.__skosReadOnly || !order || order.production?.issues.length) return;
@@ -1456,11 +1502,17 @@
   window.editDdsRow = id => {
     if (window.__skosReadOnly) return;
     const d = (window.db.dds || []).find(x => x.id === id); if (!d) return;
-    const nd = prompt('Дата:', d.date); if (nd === null) return;
-    const nc = prompt('Статья:', d.cat); if (nc === null) return;
-    const na = prompt('Сумма (с минусом если расход):', d.amt); if (na === null) return;
-    d.date = nd.trim() || d.date; d.cat = nc.trim() || d.cat; d.amt = window.num(na);
-    window.save(true); window.renderDdsTab();
+    window.editJournalRecord('Редактировать операцию ДДС', [
+      ['date', 'Дата', d.date, 'date'],
+      ['cat', 'Статья', d.cat],
+      ['amt', 'Сумма (расход со знаком минус)', d.amt, 'number'],
+      ['note', 'Комментарий', d.note || '', 'optional']
+    ], values => {
+      if (!(window.db.dds || []).includes(d)) return 'Запись обновилась. Откройте её снова.';
+      Object.assign(d, values);
+      window.save(true);
+      window.renderDdsTab();
+    });
   };
 
   window.calcTrf = () => {
@@ -1562,7 +1614,21 @@
   window.editTaxRow = id => { const t = (window.db.taxes || []).find(x => x.id === id); if (!t) return; const a = prompt('Сумма налога (₽):', t.amt); if (a !== null) { t.amt = window.num(a); if (t.mSum) t.mSum = t.amt; window.save(true); window.renderExpTab(); } };
 
   window.addExp = e => { e.preventDefault(); if (window.__skosReadOnly) return; window.db.expenses.unshift({ id: 'e_' + Date.now(), org: document.getElementById('ex-org').value, cat: document.getElementById('ex-cat').value, tit: document.getElementById('ex-tit').value, amt: window.num(document.getElementById('ex-amt').value), cur: document.getElementById('ex-cur').value, yr: document.getElementById('ex-yr').value, mo: document.getElementById('ex-mo').value }); e.target.reset(); window.save(true); window.renderExpTab(); };
-  window.editExpRow = id => { const x = (window.db.expenses || []).find(i => i.id === id); if (!x) return; const t = prompt('Комментарий:', x.tit); if (t !== null) x.tit = t.trim(); const a = prompt('Сумма:', x.amt); if (a !== null) x.amt = window.num(a); window.save(true); window.renderExpTab(); };
+  window.editExpRow = id => {
+    const expense = (window.db.expenses || []).find(row => row.id === id);
+    if (window.__skosReadOnly || !expense) return;
+    const categories = window.directoryRows('dictOpiuArticles').filter(row => !row.arch).map(row => row.name);
+    window.editJournalRecord('Редактировать расход', [
+      ['cat','Статья ОПиУ',expense.cat,categories],
+      ['tit','Комментарий',expense.tit || '', 'optional'],
+      ['amt','Сумма',expense.amt,'number']
+    ], values => {
+      if (!window.db.expenses.includes(expense)) return 'Запись обновилась. Откройте её снова.';
+      Object.assign(expense, values);
+      window.save(true);
+      window.renderExpTab();
+    });
+  };
 
   window.p4TdAdd = () => { window.ensureStore().taxDebts.unshift({ org: document.getElementById('td-o').value, tax: document.getElementById('td-t').value, debt: window.num(document.getElementById('td-a').value) }); window.save(true); window.renderExpTab(); };
   window.p4TdEdit = i => { const t = window.ensureStore().taxDebts[i]; if (!t) return; const v = prompt('Новое сальдо 01.01 (₽):', t.debt); if (v !== null) { t.debt = window.num(v); window.save(true); window.renderExpTab(); } };
@@ -2626,6 +2692,7 @@
       return {rows: result, models: [...models].sort()};
     };
 
+    const openUnitFolders = new Map();
     window.renderUnitTab = function () {
       render.apply(this, arguments);
       if (window.unitState.sub === 'CALC') return;
@@ -2657,23 +2724,30 @@
       const years = new Map();
       const folders = document.createElement('div');
       folders.style.marginTop = '12px';
-      const createFolder = (title, open) => {
+      const createFolder = (title, id, open) => {
         const box = document.createElement('details');
         const heading = document.createElement('summary');
         heading.textContent = title;
-        box.open = open;
+        box.open = openUnitFolders.get(id) ?? open;
+        box.addEventListener('toggle', () => {
+          if (box.isConnected) openUnitFolders.set(id, box.open);
+        });
         box.style.margin = '6px 0';
         box.append(heading);
         return box;
       };
       const monthLabel = new Intl.DateTimeFormat('ru-RU', {month: 'long', timeZone: 'UTC'});
-      for (const [per, lines] of [...periods].sort(([a],[b]) => b.localeCompare(a))) {
+      const sortedPeriods = [...periods].sort(([a], [b]) => b.localeCompare(a));
+      for (const [per, lines] of sortedPeriods) {
         const year = per.slice(0,4);
         if (!years.has(year)) {
-          years.set(year,createFolder(year,true));
+          years.set(year,createFolder(year, 'year:' + year, !years.size));
+          years.get(year).className = 'unit-results-year';
           folders.append(years.get(year));
         }
-        const month = createFolder(`${monthLabel.format(new Date(per + '-01T00:00:00Z'))} · ${lines.length}`,true);
+        const month = createFolder(`${monthLabel.format(new Date(per + '-01T00:00:00Z'))} · ${lines.length}`, per, st.mo !== 'ALL' || per === sortedPeriods[0][0]);
+        month.className = 'unit-results-month';
+        month.dataset.period = per;
         const wrapper = document.createElement('div');
         wrapper.style.overflowX = 'auto';
         const monthTable = table.cloneNode(false);

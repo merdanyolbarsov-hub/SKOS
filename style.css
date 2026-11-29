@@ -317,3 +317,20 @@ tbody tr:hover > td { background-color: #e8ede9; }
 .analysis-periods details .row-actions { margin-top: 8px; }
 .report-column-dialog { width: min(950px, 94vw); max-height: 88vh; overflow: auto; }
 .report-column-dialog::backdrop { background: rgb(15 23 42 / 45%); }
+
+table tbody tr.journal-collapsed { display: none !important; }
+.journal-folder td { padding: 0; }
+.journal-folder button {
+  width: 100%;
+  text-align: left;
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 1px solid #cbd5e1;
+  background: #e8edf0;
+  color: #213848;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+.journal-folder button::before { content: '▸'; margin-right: 8px; }
+.journal-folder button[aria-expanded="true"]::before { content: '▾'; }
