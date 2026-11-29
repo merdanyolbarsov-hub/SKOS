@@ -1612,8 +1612,11 @@
   window.editDdsRow = id => {
     if (window.__skosReadOnly) return;
     const d = (window.db.dds || []).find(x => x.id === id); if (!d) return;
+    const savedDate = String(d.date || '');
+    const localized = savedDate.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+    const date = localized ? localized[3] + '-' + localized[2].padStart(2,'0') + '-' + localized[1].padStart(2,'0') : savedDate.slice(0,10);
     window.editJournalRecord('Редактировать операцию ДДС', [
-      ['date', 'Дата', d.date, 'date'],
+      ['date', 'Дата', date, 'date'],
       ['cat', 'Статья', d.cat, window.directoryRows('ddsCats').filter(row=>!row.arch).map(row=>row.name)],
       ['counterparty', 'Контрагент', d.counterparty || '', 'optional'],
       ['amt', 'Сумма (расход со знаком минус)', d.amt, 'number'],
@@ -1621,6 +1624,7 @@
     ], values => {
       if (!(window.db.dds || []).includes(d)) return 'Запись обновилась. Откройте её снова.';
       if (!Number.isFinite(values.amt) || values.amt === 0) return 'Укажите ненулевую сумму.';
+      if (values.date.slice(0,7) !== date.slice(0,7)) delete d.rate;
       Object.assign(d, values);
       window.save(true);
       window.renderDdsTab();
