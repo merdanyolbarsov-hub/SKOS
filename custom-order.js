@@ -6,9 +6,11 @@
   const esc = window.esc;
   const num = window.num;
   const fmtU = window.fmtU;
-  const fmtR = window.fmtR;
 
-  // 1. Синхронизация: превращаем записи из вкладки "Себестоимость" в готовую техкарту для пошива
+  // Проверка, является ли позиция услугой пошива (не складским материалом)
+  const isSewingService = name => String(name || '').trim().toLowerCase().includes('пошив');
+
+  // 1. Превращаем записи из вкладки "Себестоимость" в готовую техкарту для пошива
   function syncCostToBom(productName) {
     if (!productName) return;
     const store = window.ensureStore();
@@ -30,7 +32,7 @@
     }));
   }
 
-  // Автоматический поиск актуальной цены материала из приходов или начальных остатков
+  // Автоподстановка цены материала из приходов
   function getLatestMaterialPrice(matName) {
     const store = window.ensureStore();
     const inc = (store.matIn || []).find(x => x.matName === matName && num(x.priceUsd) > 0);
@@ -40,7 +42,7 @@
     return 0;
   }
 
-  // Переопределяем добавление заказа в пошив, чтобы он всегда брал свежие данные из "Себестоимости"
+  // При добавлении заказа в пошив подтягиваем актуальный состав из "Себестоимости"
   const origOrderAdd = window.p4OrderAdd;
   window.p4OrderAdd = function () {
     const pr = document.getElementById('so-p')?.value;
@@ -48,59 +50,81 @@
     return origOrderAdd.apply(this, arguments);
   };
 
-  // Сохраняем оригинальный рендер из inventory-workbook.js
+  // Скрываем "Пошив одежды" из таблицы материалов на экране
+  function hideSewingRowsInTable(container) {
+    if (!container) return;
+    container.querySelectorAll('tbody tr').forEach(tr => {
+      const firstCell = tr.cells?.[0]?.textContent || '';
+      if (isSewingService(firstCell)) {
+        tr.style.display = 'none';
+      }
+    });
+  }
+
+  // Скрываем "Пошив одежды" из выпадающего списка <select>
+  function hideSewingOptions(selectEl) {
+    if (!selectEl) return;
+    Array.from(selectEl.options).forEach(opt => {
+      if (isSewingService(opt.value) || isSewingService(opt.textContent)) {
+        opt.remove();
+      }
+    });
+  }
+
   const baseRenderStkTab = window.renderStkTab;
 
   window.renderStkTab = function () {
     const store = window.ensureStore();
     const sub = store.stkSub || 'sum';
 
-    // Перед открытием пошива обновляем все техкарты из вкладки "Себестоимость"
     if (sub === 'ord') {
       const products = [...new Set((store.inventoryCosts || []).map(r => r.product).filter(Boolean))];
       products.forEach(syncCostToBom);
     }
 
-    // Вызываем базовую отрисовку
     baseRenderStkTab.apply(this, arguments);
 
     const target = document.getElementById('tab-stk');
     if (!target) return;
+    const firstCard = target.firstElementChild;
 
-    // 2. НАВОДИМ ПОРЯДОК ВО ВКЛАДКАХ (убираем дубли и лишнее)
-    if (sub === 'sum') {
-      // В "Своде" убираем длинный список "Критичные (<15)" и дублирующую таблицу "Остаток сырья и фурнитуры на руках"
-      const firstCard = target.firstElementChild;
-      if (firstCard) {
-        firstCard.querySelectorAll('table, h3, p').forEach(el => el.remove());
+    // 2. УБИРАЕМ "ПОШИВ ОДЕЖДЫ" ИЗ МАТЕРИАЛОВ, ПРИХОДА И БРАКА СЫРЬЯ
+    if (sub === 'mat') {
+      hideSewingRowsInTable(firstCard?.querySelector('table'));
+      // Убираем дублирующую нижнюю таблицу остатков
+      const h3 = firstCard?.querySelector('h3');
+      if (h3 && h3.textContent.includes('Остаток сырья')) {
+        let next = h3.nextElementSibling;
+        while (next) { const del = next; next = next.nextElementSibling; del.remove(); }
+        h3.remove();
       }
     } 
-    else if (sub === 'mat' || sub === 'inc') {
-      // В "Материалах" и "Приходе" убираем нижнюю дублирующую таблицу остатков
-      const firstCard = target.firstElementChild;
-      if (firstCard) {
-        const h3 = firstCard.querySelector('h3');
-        if (h3 && h3.textContent.includes('Остаток сырья')) {
-          let next = h3.nextElementSibling;
-          while (next) {
-            const toDel = next;
-            next = next.nextElementSibling;
-            toDel.remove();
-          }
-          h3.remove();
-        }
+    else if (sub === 'inc') {
+      hideSewingOptions(firstCard?.querySelector('#si-m'));
+      // Убираем дублирующую нижнюю таблицу остатков
+      const h3 = firstCard?.querySelector('h3');
+      if (h3 && h3.textContent.includes('Остаток сырья')) {
+        let next = h3.nextElementSibling;
+        while (next) { const del = next; next = next.nextElementSibling; del.remove(); }
+        h3.remove();
+      }
+    } 
+    else if (sub === 'rawdef') {
+      // В браке материалов убираем "Пошив одежды" из списка выбора и нижней таблицы остатков
+      hideSewingOptions(firstCard?.querySelector('select[name="material"]'));
+      const tables = firstCard?.querySelectorAll('table');
+      if (tables && tables.length > 1) {
+        hideSewingRowsInTable(tables[tables.length - 1]);
       }
     } 
     else if (sub === 'ord') {
-      // В "Пошиве" убираем нижнюю дублирующую форму и таблицу техкарт (теперь они ведутся в "Себестоимости")
-      const firstCard = target.firstElementChild;
+      // В "Пошиве" убираем нижнюю лишнюю форму техкарт — всё берётся из "Себестоимости"
       if (firstCard) {
         const grids = firstCard.querySelectorAll('.form-grid');
         const tables = firstCard.querySelectorAll('table');
         if (grids.length > 1) grids[1].remove();
         if (tables.length > 1) tables[1].remove();
 
-        // Добавляем живой предпросмотр расхода сырья из "Себестоимости" при выборе модели и кол-ва
         const prodSel = firstCard.querySelector('#so-p');
         const qtyInp = firstCard.querySelector('#so-q');
         if (prodSel && qtyInp && !document.getElementById('custom-order-preview')) {
@@ -124,8 +148,8 @@
             }
             const unitCost = card.items.reduce((s, x) => s + num(x.norm) * num(x.priceUsd), 0);
             const mult = qty > 0 ? qty : 1;
-            const linesHtml = card.items.map(x => 
-              `• ${esc(x.matName)}: <b>${(num(x.norm) * mult).toLocaleString('ru-RU', {maximumFractionDigits: 3})}</b> × ${fmtU(x.priceUsd)} = <b>${fmtU(num(x.norm) * mult * num(x.priceUsd))}</b>`
+            const linesHtml = card.items.map(x =>
+              `• ${esc(x.matName)}: <b>${(num(x.norm) * mult).toLocaleString('ru-RU', { maximumFractionDigits: 3 })}</b> × ${fmtU(x.priceUsd)} = <b>${fmtU(num(x.norm) * mult * num(x.priceUsd))}</b>`
             ).join('<br>');
             preview.style.display = 'block';
             preview.style.background = '#f0fdf4';
@@ -139,12 +163,11 @@
       }
     } 
     else if (sub === 'cost') {
-      // 3. УЛУЧШАЕМ ВКЛАДКУ "СЕБЕСТОИМОСТЬ"
+      // Во вкладке "Себестоимость" "Пошив одежды" ОСТАЁТСЯ доступным для расчёта цены модели
       const form = target.querySelector('#stock-cost-form');
       if (form) {
         const matSel = form.querySelector('[name="material"]');
         const priceInp = form.querySelector('[name="price"]');
-        // При выборе материала автоматически подставляем последнюю цену из приходов
         if (matSel && priceInp) {
           matSel.addEventListener('change', () => {
             if (!priceInp.value || num(priceInp.value) === 0) {
@@ -153,9 +176,8 @@
             }
           });
         }
-        // После сохранения строки в себестоимости сразу обновляем техкарту модели
         const origSubmit = form.onsubmit;
-        form.onsubmit = function (ev) {
+        form.onsubmit = function () {
           const prod = form.querySelector('[name="product"]')?.value;
           if (origSubmit) origSubmit.apply(this, arguments);
           if (prod) {
@@ -165,7 +187,6 @@
         };
       }
 
-      // При удалении строки из себестоимости также обновляем техкарту
       target.querySelectorAll('[data-delete-stock-cost]').forEach(btn => {
         const origClick = btn.onclick;
         btn.onclick = function () {
