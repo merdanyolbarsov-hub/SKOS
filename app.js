@@ -1635,6 +1635,7 @@
   window.p4ZpAdd = () => { const e = window.ensureStore(), emp = document.getElementById('zp-e').value, amt = window.num(document.getElementById('zp-a').value); if (!emp || amt <= 0) return alert('Выберите сотрудника и сумму!'); const st = window.directoryRows('staffList').find(x => x.name === emp); e.payrollOps.unshift({ date: document.getElementById('zp-d').value || window.today(), emp, kind: document.getElementById('zp-k').value, amt, cur: st ? st.cur : 'RUB' }); window.save(true); window.renderExpTab(); };
   window.p4ZpEdit = i => { const op = window.ensureStore().payrollOps[i]; if (!op) return; const a = prompt('Сумма (' + op.emp + '):', op.amt); if (a !== null) { op.amt = window.num(a); window.save(true); window.renderExpTab(); } };
 
+  let payrollFilter = {employee: '', month: '', limit: 40};
   window.renderExpTab = function () {
     const sec = document.getElementById('tab-exp'); if (!sec) return;
     const e = window.ensureStore(), rate = window.getRate();
@@ -1655,11 +1656,66 @@
     if (!box) { box = document.createElement('div'); box.id = 'p4-exp-box'; sec.appendChild(box); }
     const stAct = window.directoryRows('staffList').filter(s => !s.arch);
     const tdRows = e.taxDebts.map((t, i) => `<tr><td>${window.esc(t.org)}</td><td>${window.esc(t.tax)}</td><td class="num bold">${window.fmtR(t.debt)}</td><td class="num" style="white-space:nowrap"><button class="btn" onclick="p4TdEdit(${i})">Редактировать</button> <button class="btn btn-danger" onclick="p4DelRow('taxDebts',${i})">Удалить</button></td></tr>`).join('');
-    const zpRows = stAct.map(s => { let bal = window.num(s.initDebt); e.payrollOps.forEach(op => { if (op.emp === s.name) bal += (op.kind === 'Начислено' ? window.num(op.amt) : -window.num(op.amt)); }); return `<tr><td class="bold">${window.esc(s.name)}</td><td>${window.esc(s.role)}</td><td class="num">${window.num(s.initDebt)} ${window.esc(s.cur)}</td><td class="num bold">${bal} ${window.esc(s.cur)}</td></tr>`; }).join('');
-    const zpOpsRows = e.payrollOps.slice(0, 40).map((op, i) => `<tr><td>${window.esc(op.date)}</td><td class="bold">${window.esc(op.emp)}</td><td>${window.esc(op.kind)}</td><td class="num bold">${op.amt} ${window.esc(op.cur)}</td><td class="num" style="white-space:nowrap"><button class="btn" onclick="p4ZpEdit(${i})">Редактировать</button> <button class="btn btn-danger" onclick="p4DelRow('payrollOps',${i})">Удалить</button></td></tr>`).join('');
+    const payrollBalances = new Map();
+    for (const op of e.payrollOps) {
+      const delta = (op.kind === 'Начислено' ? 1 : -1) * window.num(op.amt);
+      payrollBalances.set(op.emp, (payrollBalances.get(op.emp) || 0) + delta);
+    }
+    const zpRows = stAct.map(employee => {
+      const balance = Math.round((window.num(employee.initDebt) + (payrollBalances.get(employee.name) || 0)) * 100) / 100;
+      const status = balance > 0 ? 'Мы должны' : balance < 0 ? 'Аванс / переплата' : 'Расчёты закрыты';
+      return `<tr><td class="bold">${window.esc(employee.name)}</td><td>${window.esc(employee.role)}</td>
+        <td class="num">${window.num(employee.initDebt)} ${window.esc(employee.cur)}</td>
+        <td class="num bold">${balance} ${window.esc(employee.cur)}</td><td>${status}</td></tr>`;
+    }).join('');
+    const payrollNames = [...new Set([...stAct.map(employee => employee.name), ...e.payrollOps.map(op => op.emp)].filter(Boolean))]
+      .sort((a,b) => a.localeCompare(b,'ru'));
+
 
     box.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">🏛️ Входящие налоговые долги / переплаты на 01.01</div></div><div class="form-grid" style="margin-bottom:10px"><div>${window.withPlusBtn('Юрлицо', 'orgs', 'Юрлицо', 'td-o')}<select id="td-o" class="select">${orgOpts}</select></div><div>${window.withPlusBtn('Налог', 'dictTaxTypes', 'Вид налога', 'td-t')}<select id="td-t" class="select">${window.getDictOptions(window.directoryRows('dictTaxTypes'))}</select></div><div><label>Сальдо ₽</label><input id="td-a" type="number" class="input"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4TdAdd()">+ Записать</button></div></div><table><thead><tr><th>Юрлицо</th><th>Налог</th><th class="num">Сальдо 01.01</th><th></th></tr></thead><tbody>${tdRows}</tbody></table></div>
-      <div class="card"><div class="card-header"><div class="card-title">👥 Зарплатная ведомость SKOS (ЗПВ)</div></div><div class="form-grid" style="margin-bottom:10px"><div><label>Дата</label><input id="zp-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Сотрудник', 'staffList', 'Сотрудник', 'zp-e')}<select id="zp-e" class="select"><option value="">— Сотрудник —</option>${stAct.map(x => `<option value="${window.esc(x.name)}">${window.esc(x.name)}</option>`).join('')}</select></div><div><label>Операция</label><select id="zp-k" class="select"><option>Начислено</option><option>Выплачено</option></select></div><div><label>Сумма</label><input id="zp-a" type="number" class="input"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4ZpAdd()">+ Провести</button></div></div><table style="margin-bottom:10px"><thead><tr><th>Сотрудник</th><th>Должность</th><th class="num">Долг 01.01</th><th class="num">Остаток</th></tr></thead><tbody>${zpRows}</tbody></table><table><thead><tr><th>Дата</th><th>Сотрудник</th><th>Операция</th><th class="num">Сумма</th><th></th></tr></thead><tbody>${zpOpsRows}</tbody></table></div>`;
+      <div class="card"><div class="card-header"><div class="card-title">👥 Зарплатная ведомость SKOS (ЗПВ)</div></div>
+      <details style="margin-bottom:12px"><summary>Как провести зарплату</summary>
+        <ol><li>В ведомости выберите «Начислено», чтобы увеличить долг сотруднику.</li>
+        <li>Начисленный ФОТ отразите в операционных расходах за месяц работы.</li>
+        <li>После выдачи денег проведите «Выплачено». В ДДС платёж отражается один раз, из выписки или вручную.</li></ol>
+        <a href="https://drive.google.com/uc?export=download&amp;id=1rO0DGClEuZrxBbqegHxiarT-I42B-nct" target="_blank" rel="noopener">Полная инструкция Word</a>
+      </details><div class="form-grid" style="margin-bottom:10px"><div><label>Дата</label><input id="zp-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Сотрудник', 'staffList', 'Сотрудник', 'zp-e')}<select id="zp-e" class="select"><option value="">— Сотрудник —</option>${stAct.map(x => `<option value="${window.esc(x.name)}">${window.esc(x.name)}</option>`).join('')}</select></div><div><label>Операция</label><select id="zp-k" class="select"><option>Начислено</option><option>Выплачено</option></select></div><div><label>Сумма</label><input id="zp-a" type="number" class="input"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4ZpAdd()">+ Провести</button></div></div><table style="margin-bottom:10px"><thead><tr><th>Сотрудник</th><th>Должность</th><th class="num">Долг 01.01</th><th class="num">Остаток</th><th>Кто должен</th></tr></thead><tbody>${zpRows}</tbody></table>
+      <h3>История зарплаты</h3>
+      <div class="form-grid" style="margin:8px 0"><label>Сотрудник<select class="select" data-payroll-employee>
+        <option value="">Все сотрудники</option>${payrollNames.map(name=>`<option value="${window.esc(name)}">${window.esc(name)}</option>`).join('')}
+      </select></label><label>Месяц<input type="month" class="input" data-payroll-month></label></div>
+      <table><thead><tr><th>Дата</th><th>Сотрудник</th><th>Операция</th><th class="num">Сумма</th><th></th></tr></thead><tbody data-payroll-rows></tbody></table>
+      <div class="row-actions" style="margin-top:8px"><span data-payroll-count></span><button type="button" class="btn" data-payroll-more>Показать ещё 40</button></div></div>`;
+
+    const employeeField = box.querySelector('[data-payroll-employee]');
+    const monthField = box.querySelector('[data-payroll-month]');
+    const more = box.querySelector('[data-payroll-more]');
+    if (payrollFilter.employee && !payrollNames.includes(payrollFilter.employee)) payrollFilter.employee = '';
+    employeeField.value = payrollFilter.employee;
+    monthField.value = payrollFilter.month;
+    function renderPayrollHistory() {
+      const {employee, month, limit} = payrollFilter;
+      const matches = e.payrollOps.map((op, index) => ({op, index})).filter(({op}) =>
+        (!employee || op.emp === employee) && (!month || String(op.date).slice(0, 7) === month));
+      const visible = matches.slice(0, limit);
+      box.querySelector('[data-payroll-rows]').innerHTML = visible.map(({op, index}) => `<tr>
+        <td>${window.esc(op.date)}</td><td class="bold">${window.esc(op.emp)}</td><td>${window.esc(op.kind)}</td>
+        <td class="num bold">${window.esc(op.amt)} ${window.esc(op.cur)}</td><td class="num">
+        ${window.__skosReadOnly ? '' : `<button class="btn" onclick="p4ZpEdit(${index})">Редактировать</button>
+        <button class="btn btn-danger" onclick="p4DelRow('payrollOps',${index})">Удалить</button>`}</td></tr>`).join('')
+        || '<tr><td colspan="5">За выбранный период записей нет.</td></tr>';
+      box.querySelector('[data-payroll-count]').textContent = `Показано ${visible.length} из ${matches.length}`;
+      more.hidden = visible.length >= matches.length;
+    }
+    employeeField.onchange = monthField.onchange = () => {
+      payrollFilter = {employee: employeeField.value, month: monthField.value, limit: 40};
+      renderPayrollHistory();
+    };
+    more.onclick = () => {
+      payrollFilter.limit += 40;
+      renderPayrollHistory();
+    };
+    renderPayrollHistory();
   };
   /* === Часть 10Д-1: Контрагенты и Основные средства (ОС) === */
   window.fixedAssetAmounts = asset => {

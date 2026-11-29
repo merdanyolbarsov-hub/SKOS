@@ -218,7 +218,7 @@
         <div class="kpi-grid" id="dds-kpis"></div>
         <div class="card">
           <div class="card-header">
-            <div><div class="card-title">💳 Загрузка банковских выписок (CSV) и Кассовые операции</div><div style="font-size:11.5px;color:#64748b">Снятие наличных и перевод собственных средств сами идут на «Наличные RUB Главный». Повторные даты пропускаются.</div></div>
+            <div><div class="card-title">💳 Загрузка банковских выписок (CSV) и Кассовые операции</div><div style="font-size:11.5px;color:#64748b">Фактические поступления и платежи по банкам и кассам. Если платёж уже загружен из выписки, повторно вручную его вводить не нужно.</div></div>
             <button class="btn btn-primary" onclick="openTransferModal()">🔄 Перевод / Конвертация валют</button>
           </div>
           <div class="form-grid">
@@ -253,6 +253,7 @@
 
         <div class="card">
           <div class="card-header"><div class="card-title">💸 Операционные расходы (Таможня, 1С, Аренда, Сырьё, ФОТ)</div></div>
+          <p>Выберите месяц, к которому относится расход в ОПиУ. Платёж отражается в ДДС по фактической дате.</p>
           <p style="margin:8px 0">Здесь введите начисленный расход для ОПиУ один раз. Оплату из выписки ищите в ДДС. <button type="button" class="btn" onclick="tab('sup')">Расчёты с контрагентами</button></p>
           <form onsubmit="addExp(event)" class="form-grid">
             <div><label>Юрлицо</label><select id="ex-org" class="select"></select></div>
@@ -439,7 +440,7 @@
     })();
   </script>
   
-   <script src="app.js?v=20261129-4"></script>
+   <script src="app.js?v=20261129-5"></script>
   <script src="unit.js?v=20261128-5"></script>
   <script src="directory-folders.js"></script>
   <script src="production-batches.js?v=20261128-12"></script>
