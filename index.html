@@ -232,9 +232,12 @@
             <div><label>Тип</label><select id="d-type" class="select"><option value="IN">+ Приход</option><option value="OUT">− Расход</option></select></div>
             <div><label>Статья (Оплата за товар / Налоги / Прочее)</label><input type="text" id="d-cat" class="input" required placeholder="Оплата за товар / Наличка"></div>
             <div><label>Сумма (в валюте кассы)</label><input type="number" step="0.01" id="d-amt" class="input" required placeholder="1000"></div>
+            <div><label for="d-party">Контрагент</label><input id="d-party" class="input"></div>
+            <div><label for="d-note">Назначение платежа</label><input id="d-note" class="input"></div>
             <div><button type="submit" class="btn btn-primary" style="width:100%">+ Записать</button></div>
           </form>
-          <div style="overflow-x:auto;margin-top:12px"><table><thead><tr><th>Дата</th><th>Кошелёк / Банк</th><th>Статья / Назначение</th><th class="num">Сумма</th><th class="num">В рублях</th><th></th></tr></thead><tbody id="tb-dds"></tbody></table></div>
+          </div>
+        <div class="card" id="skos-dds-journal">
         </div>
       </section>
       <section id="tab-exp" class="hidden">
@@ -430,7 +433,7 @@
     })();
   </script>
   
-   <script src="app.js?v=20261129-11"></script>
+   <script src="app.js?v=20261129-12"></script>
   <script src="unit.js?v=20261128-5"></script>
   <script src="directory-folders.js?v=20261129-11"></script>
   <script src="production-batches.js?v=20261129-10"></script>
@@ -438,6 +441,9 @@
   <script src="contractor-reconciliation.js?v=20261129-4"></script>
   <script src="financial-reports.js?v=20261129-7"></script>
   <script src="journal-folders.js?v=20261129-10"></script>
+  <script src="dds-journal.js?v=20261129-12"></script>
+  <script src="internal-trade.js?v=20261129-12"></script>
+  <script src="sheets-transfer-2026.js?v=20261129-12"></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261128-7" defer></script>
   <script src="mobile-layout.js?v=20261128-10" defer></script>

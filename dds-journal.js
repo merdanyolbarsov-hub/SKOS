@@ -1,0 +1,133 @@
+(() => {
+  'use strict';
+  const esc = window.esc;
+  const moneyFormats = Object.fromEntries(['RUB','USD'].map(cur =>
+    [cur, new Intl.NumberFormat('ru-RU', {style:'currency', currency:cur})]));
+  const formatMoney = (amount, cur) => (moneyFormats[cur] || moneyFormats.RUB).format(amount);
+  const dateOf = value => {
+    const raw = String(value || '');
+    const localized = raw.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+    if (localized) return localized[3] + '-' + localized[2].padStart(2,'0') + '-' + localized[1].padStart(2,'0');
+    return /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0,10) : '';
+  };
+  const monthNames = new Intl.DateTimeFormat('ru-RU', {month:'long', timeZone:'UTC'});
+  const monthLabel = period => monthNames.format(new Date(period + '-01T00:00:00Z'));
+  const toOption = (value, text) => `<option value="${esc(value)}">${esc(text)}</option>`;
+  const monthlyOpen = new Set();
+
+  window.renderDdsJournal = () => {
+    const root = document.getElementById('skos-dds-journal');
+    if (!root) return;
+    const readOnly = window.__skosReadOnly;
+    const wallets = [...window.getBankWallets(), ...window.getCashWallets()];
+    const walletById = new Map(wallets.map(wallet => [wallet.id, wallet]));
+    const ops = (window.db.dds || []).map((row,index) => ({
+      row, index, date:dateOf(row.date), wallet:walletById.get(row.wal) || {id:row.wal,name:row.wal,cur:'RUB'}
+    }));
+    const years = [...new Set([window.today().slice(0,4), ...ops.map(entry => entry.date.slice(0,4))])].filter(Boolean).sort().reverse();
+    const months = Array.from({length:12}, (_,index) => String(index+1).padStart(2,'0'));
+    const categories = [...new Set(ops.map(entry => entry.row.cat).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru'));
+    root.innerHTML = `<div class="card-header"><div class="card-title">Журнал ДДС</div></div>
+      <div class="form-grid" data-view-filters>
+        <label>Год<select id="dds-f-yr" class="select">${toOption('ALL','Все годы')}${years.map(y=>toOption(y,y)).join('')}</select></label>
+        <label>Месяц<select id="dds-f-mo" class="select">${toOption('ALL','Все месяцы')}${months.map(m=>toOption(m,monthLabel('2026-'+m))).join('')}</select></label>
+        <label>Счёт / касса<select id="dds-f-wal" class="select">${toOption('ALL','Все счета и кассы')}${wallets.map(w=>toOption(w.id,w.name)).join('')}</select></label>
+        <label>Валюта<select id="dds-f-cur" class="select">${[['ALL','Все валюты'],['RUB','RUB'],['USD','USD']].map(([v,t])=>toOption(v,t)).join('')}</select></label>
+        <label>Статья<select id="dds-f-cat" class="select">${toOption('ALL','Все статьи')}${categories.map(c=>toOption(c,c)).join('')}</select></label>
+      </div><div data-dds-summary></div><div id="skos-dds-tree-wrap"></div>`;
+    const filters = [...root.querySelectorAll('select')];
+    for (const select of filters) {
+      const selected = window.loadViewFilter(select.id,'ALL');
+      select.value = [...select.options].some(option => option.value === selected) ? selected : 'ALL';
+      select.onchange = () => { window.saveViewFilter(select.id,select.value); draw(); };
+    }
+    draw();
+
+    function draw() {
+      const [year,month,wallet,currency,category] = filters.map(select => select.value);
+      const walletMatches = w => (wallet === 'ALL' || wallet === w.id) && (currency === 'ALL' || currency === w.cur);
+      const dateMatches = date => (year === 'ALL' || date.slice(0,4) === year) &&
+        (month === 'ALL' || date.slice(5,7) === month);
+      const continuous = year !== 'ALL' || month === 'ALL';
+      const start = year === 'ALL' ? '' : year + '-' + (month === 'ALL' ? '01' : month);
+      const summary = new Map();
+      const balance = cur => {
+        if (!summary.has(cur)) summary.set(cur,{opening:0,income:0,expense:0});
+        return summary.get(cur);
+      };
+      for (const w of wallets.filter(walletMatches)) balance(w.cur).opening += window.num(window.db.initBalances?.[w.id]);
+      const buckets = new Map();
+      for (const entry of ops) {
+        const {row,wallet:w,date} = entry;
+        if (!walletMatches(w)) continue;
+        const amt = window.num(row.amt), amounts = balance(w.cur);
+        const matches = dateMatches(date);
+        if (date && start && date.slice(0,7) < start) amounts.opening += amt;
+        if (!matches) continue;
+        if (amt >= 0) amounts.income += amt;
+        else amounts.expense -= amt;
+        if (category !== 'ALL' && category !== row.cat) continue;
+        const period = date.slice(0,7);
+        if (!buckets.has(period)) buckets.set(period, []);
+        buckets.get(period).push(entry);
+      }
+      root.querySelector('[data-dds-summary]').innerHTML = `<div style="overflow-x:auto;margin:12px 0"><table>
+        <thead><tr><th>Валюта</th><th class="num">На начало</th><th class="num">Поступило</th><th class="num">Выплачено</th><th class="num">На конец</th></tr></thead>
+        <tbody>${[...summary].map(([cur,a]) => `<tr><td>${esc(cur)}</td>
+          <td class="num">${continuous ? formatMoney(a.opening,cur) : '—'}</td>
+          <td class="num">${formatMoney(a.income,cur)}</td><td class="num">${formatMoney(a.expense,cur)}</td>
+          <td class="num bold">${continuous ? formatMoney(a.opening + a.income - a.expense,cur) : '—'}</td></tr>`).join('')}</tbody>
+        </table></div>${category !== 'ALL' ? '<p>Фильтр по статье применяется к журналу. Остатки и обороты выше относятся ко всем статьям выбранных кошельков.</p>' : ''}
+        ${continuous ? '' : '<p>Для расчёта начального и конечного остатка за месяц выберите год.</p>'}`;
+
+      const wrap = root.querySelector('#skos-dds-tree-wrap');
+      wrap.replaceChildren();
+      for (const [period, entries] of [...buckets].sort(([a],[b])=>b.localeCompare(a))) {
+        entries.sort((a,b)=>b.date.localeCompare(a.date) || a.index-b.index);
+        const folder = document.createElement('details');
+        folder.className = 'card';
+        folder.style.marginBottom = '8px';
+        const heading = document.createElement('summary');
+        heading.textContent = (period ? period.slice(0,4) + ' — ' + monthLabel(period) : 'Без даты') + ' · ' + entries.length + ' оп.';
+        folder.append(heading);
+        const renderRows = () => {
+          if (folder.querySelector('table')) return;
+          folder.insertAdjacentHTML('beforeend', `<div style="overflow-x:auto;margin-top:8px"><table><thead><tr>
+            <th>Дата</th><th>Кошелёк</th><th>Статья</th><th>Контрагент</th><th>Назначение</th>
+            <th class="num">Сумма</th><th class="num">В рублях</th>${readOnly ? '' : '<th>Действия</th>'}
+            </tr></thead><tbody>${entries.map(({row,date,wallet:w,index}) => {
+              const amt = window.num(row.amt);
+              const rate = window.num(row.rate) || window.getRate(date.slice(0,7));
+              return `<tr><td>${esc(date || row.date)}</td><td>${esc(w.name)}</td><td>${esc(row.cat)}</td>
+                <td>${esc(row.counterparty || '')}</td><td>${esc(row.note || '')}</td>
+                <td class="num">${formatMoney(amt,w.cur)}</td><td class="num">${formatMoney(w.cur==='USD'?amt*rate:amt,'RUB')}</td>
+                ${readOnly ? '' : `<td><button type="button" class="btn" data-edit-dds="${index}">Редактировать</button>
+                <button type="button" class="btn btn-danger" data-delete-dds="${index}">Удалить</button></td>`}</tr>`;
+            }).join('')}</tbody></table></div>`);
+        };
+        folder.ontoggle = () => {
+          if (folder.open) {monthlyOpen.add(period);renderRows();}
+          else monthlyOpen.delete(period);
+        };
+        if (monthlyOpen.has(period)) {folder.open=true;renderRows();}
+        wrap.append(folder);
+      }
+      if (!buckets.size) wrap.textContent = 'Операций за выбранный период нет.';
+      wrap.onclick = event => {
+        const edit = event.target.closest('[data-edit-dds]');
+        const remove = event.target.closest('[data-delete-dds]');
+        if (window.__skosReadOnly || (!edit && !remove)) return;
+        const index = Number(edit?.dataset.editDds ?? remove.dataset.deleteDds);
+        const row = ops[index]?.row;
+        const current = window.db.dds || [];
+        if (!row || !current.includes(row)) return;
+        if (edit) window.editDdsRow(row.id);
+        else if (confirm('Удалить операцию ДДС?')) {
+          window.db.dds = current.filter(entry=>entry!==row);
+          window.save(true);
+          window.renderDdsTab();
+        }
+      };
+    }
+  };
+})();
