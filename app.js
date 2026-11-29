@@ -1678,7 +1678,7 @@
         <ol><li>В ведомости выберите «Начислено», чтобы увеличить долг сотруднику.</li>
         <li>Начисленный ФОТ отразите в операционных расходах за месяц работы.</li>
         <li>После выдачи денег проведите «Выплачено». В ДДС платёж отражается один раз, из выписки или вручную.</li></ol>
-        <a href="https://drive.google.com/uc?export=download&amp;id=1rO0DGClEuZrxBbqegHxiarT-I42B-nct" target="_blank" rel="noopener">Полная инструкция Word</a>
+        <a href="https://drive.google.com/file/d/1LANYDZswqMSc8buOKKpTIRc841wtmbqq/view" target="_blank" rel="noopener">Полная инструкция Word</a>
       </details><div class="form-grid" style="margin-bottom:10px"><div><label>Дата</label><input id="zp-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Сотрудник', 'staffList', 'Сотрудник', 'zp-e')}<select id="zp-e" class="select"><option value="">— Сотрудник —</option>${stAct.map(x => `<option value="${window.esc(x.name)}">${window.esc(x.name)}</option>`).join('')}</select></div><div><label>Операция</label><select id="zp-k" class="select"><option>Начислено</option><option>Выплачено</option></select></div><div><label>Сумма</label><input id="zp-a" type="number" class="input"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4ZpAdd()">+ Провести</button></div></div><table style="margin-bottom:10px"><thead><tr><th>Сотрудник</th><th>Должность</th><th class="num">Долг 01.01</th><th class="num">Остаток</th><th>Кто должен</th></tr></thead><tbody>${zpRows}</tbody></table>
       <h3>История зарплаты</h3>
       <div class="form-grid" style="margin:8px 0"><label>Сотрудник<select class="select" data-payroll-employee>
