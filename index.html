@@ -10,7 +10,7 @@
     #skos-startup strong{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:10px;background:#172638;color:#f6f4ef;font-size:24px}
     #skos-startup progress{display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
-  <link rel="stylesheet" href="style.css?v=20261128-13" />
+  <link rel="stylesheet" href="style.css?v=20261129-2" />
 </head>
 <body>
   <div id="skos-startup" role="status">
@@ -132,6 +132,7 @@
             <div><label>Месяц</label><select id="up-mo" class="select"><option value="01">Янв</option><option value="02">Фев</option><option value="03">Мар</option><option value="04">Апр</option><option value="05">Май</option><option value="06">Июн</option><option value="07">Июл</option><option value="08">Авг</option><option value="09">Сен</option><option value="10">Окт</option><option value="11" selected>Ноя</option><option value="12">Дек</option></select></div>
             <div><label>Файл CSV</label><input type="file" id="rep-file" accept=".csv,.txt" class="input" onchange="onRepFile(event)"></div>
           </div>
+          <label><input type="checkbox" id="up-review-columns"> Проверить столбцы при загрузке</label>
           <div id="map-box" class="hidden" style="margin-top:12px;padding:12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px">
             <div style="font-weight:700;font-size:12.5px;margin-bottom:8px">🛠️ Проверка столбцов (если площадка поменяла названия — выберите из файла):</div>
             <div class="form-grid" id="map-fields"></div>
@@ -438,7 +439,7 @@
     })();
   </script>
   
-   <script src="app.js?v=20261129-1"></script>
+   <script src="app.js?v=20261129-2"></script>
   <script src="unit.js?v=20261128-5"></script>
   <script src="directory-folders.js"></script>
   <script src="production-batches.js?v=20261128-12"></script>

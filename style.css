@@ -298,3 +298,22 @@ tbody tr:hover > td { background-color: #e8ede9; }
   .ladder-market[data-ladder-market="YM"] { font-size: 14px; }
 }
 .ladder-revenue-share { margin-bottom: 4px; color: #405571; font-size: 11px; font-weight: 650; }
+
+.analysis-periods {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 0;
+}
+
+.analysis-periods > strong { align-self: center; }
+.analysis-periods details {
+  padding: 6px 10px;
+  border: 1px solid #c5d1dc;
+  border-radius: 8px;
+}
+.analysis-periods summary { cursor: pointer; font-weight: 600; }
+.analysis-periods details .row-actions { margin-top: 8px; }
+.report-column-dialog { width: min(950px, 94vw); max-height: 88vh; overflow: auto; }
+.report-column-dialog::backdrop { background: rgb(15 23 42 / 45%); }

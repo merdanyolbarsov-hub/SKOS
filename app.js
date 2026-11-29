@@ -595,6 +595,48 @@
     return /^\d{4}$/.test(year) && /^(0[1-9]|1[0-2])$/.test(month) ? year+'-'+month : '';
   };
 
+  const reportMonthLabel = new Intl.DateTimeFormat('ru-RU', {month: 'long', timeZone: 'UTC'});
+  const monthName = period => reportMonthLabel.format(new Date(period + '-01T00:00:00Z'));
+
+  window.reportPeriodFolders = function (periods, selectedYear, selectedMonth, onSelect) {
+    const sorted = [...new Set(periods.filter(Boolean))].sort().reverse();
+    if (!sorted.length) return null;
+    const section = document.createElement('div');
+    section.className = 'analysis-periods';
+    const label = document.createElement('strong');
+    label.textContent = 'Загруженные периоды';
+    section.append(label);
+    const button = (title, year, month) => {
+      const el = document.createElement('button');
+      el.type = 'button';
+      const selected = year === selectedYear && month === selectedMonth;
+      el.className = selected ? 'btn btn-primary' : 'btn';
+      el.setAttribute('aria-pressed', String(selected));
+      el.textContent = title;
+      el.onclick = () => onSelect(year, month);
+      return el;
+    };
+    section.append(button('Все периоды', 'ALL', 'ALL'));
+    const years = new Map();
+    for (const period of sorted) {
+      const [year, month] = period.split('-');
+      if (!years.has(year)) {
+        const folder = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = year;
+        folder.open = selectedYear === year || (selectedYear === 'ALL' && !years.size);
+        const months = document.createElement('div');
+        months.className = 'row-actions';
+        months.append(button('Весь год', year, 'ALL'));
+        folder.append(summary, months);
+        section.append(folder);
+        years.set(year, months);
+      }
+      years.get(year).append(button(monthName(period), year, month));
+    }
+    return section;
+  };
+
   window.resolveMarketplaceMeta = function (idx, bc, sellerSku, name, reportedSize = '', marketplace = '') {
     const sku = window.normStr(sellerSku);
     const barcode = window.normStr(bc);
@@ -761,29 +803,18 @@
     const sumBox = document.getElementById('skos-abc-summary');
     if (sumBox) sumBox.innerHTML = `<div style="font-size:12px;padding:6px;background:#fff;border:1px solid #e2e8f0;border-radius:7px">Выкуплено: <b>${tS} шт.</b> | Возвраты: <b class="text-red">${tR} шт.</b> | Выручка: <b>${window.fmtR(tRev)}</b> | Себест.: <b>${window.fmtR(tCog)}</b> | Чистая прибыль: <b class="${tPr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(tPr)}</b></div>`;
     if (sumBox) {
-      const periods=[...new Set((window.db.itemSales || []).filter(row=>
-        (fOrg==='ALL' || row.org===fOrg) && (fMp==='ALL' || row.mp===fMp))
-        .map(window.reportPeriod).filter(Boolean))].sort();
-      const bar=document.createElement('div');
-      bar.className='row-actions';
-      bar.style.marginTop='7px';
-      for (const period of ['',...periods]) {
-        const button=document.createElement('button');
-        button.type='button';
-        button.className='btn';
-        button.textContent=period || 'Все периоды';
-        if (period ? fYr+'-'+fMo===period : fYr==='ALL' && fMo==='ALL') button.classList.add('btn-primary');
-        button.onclick=()=>{
-          const [year,month]=period ? period.split('-') : ['ALL','ALL'];
-          for (const [id,value] of [['abc-f-yr',year],['abc-f-mo',month]]) {
-            document.getElementById(id).value=value;
-            window.saveViewFilter(id,value);
-          }
-          window.renderAbcTab();
-        };
-        bar.append(button);
-      }
-      if (periods.length) sumBox.append(bar);
+      const periods = (window.db.itemSales || []).filter(row =>
+        (fOrg === 'ALL' || row.org === fOrg) && (fMp === 'ALL' || row.mp === fMp) &&
+        (!(row.repId || row.rId || row.reportId) || reportIds.has(String(row.repId || row.rId || row.reportId))))
+        .map(window.reportPeriod);
+      const folders = window.reportPeriodFolders(periods, fYr, fMo, (year, month) => {
+        for (const [id, value] of [['abc-f-yr', year], ['abc-f-mo', month]]) {
+          document.getElementById(id).value = value;
+          window.saveViewFilter(id, value);
+        }
+        window.renderAbcTab();
+      });
+      if (folders) sumBox.append(folders);
     }
 
     const tbl = sec.querySelector('table');
@@ -973,7 +1004,7 @@
     const review = new Map();
     for (const group of Object.values(grp)) {
       for (const item of group.items) {
-        if (!(item.sQty || item.rQty) || !(item.bc || item.art || item.name)) continue;
+        if (!(item.bc || item.art || item.name)) continue;
         const key=marketProductKey(group.mp,item.bc,item.art,item.name);
         const meta=window.resolveMarketplaceMeta(catalog,item.bc,item.art,item.name,item.size,group.mp);
         const previous=review.get(key);
@@ -1016,9 +1047,28 @@
       (unknownCosts.length ? `<p role="status">Себестоимость не определена для товаров (${unknownCosts.length}): ${window.esc(unknownCosts.slice(0, 8).join(', '))}. Проверьте справочник перед сохранением.</p>` : '') +
       (missingMarketFile ? `<p role="status">Для Яндекс Маркета добавьте второй CSV за тот же период: ${marketTypes.has("items") ? "«Услуги и маржа по заказам»" : "«Транзакции по заказам и товарам»"}.</p>` : '') +
       `<div style="display:flex;gap:8px;margin-top:8px"><button type="button" class="btn btn-primary" id="btn-ok-mp"${missingMarketFile ? " disabled" : ""}>✅ Сохранить в учёт</button><button type="button" class="btn btn-danger" onclick="mpBatch=null;renderMpDraft()">🗑️ Очистить</button></div>`;
+    const selections = mpBatch.productSelections ||= new Map();
     const selectors=[...box.querySelectorAll('[data-product-review]')];
     const newFolderFields=[...box.querySelectorAll('[data-new-product]')];
-    selectors.forEach((select,index)=>select.onchange=()=>{newFolderFields[index].hidden=select.value!=='new';});
+    selectors.forEach((select, index) => {
+      const key = unresolved[index].key;
+      const field = newFolderFields[index];
+      const input = field.querySelector('input');
+      const saved = selections.get(key);
+      if (saved) {
+        const value = saved.folder ? 'folder:' + folderOptions.indexOf(saved.folder) : saved.choice;
+        if ([...select.options].some(option => option.value === value)) select.value = value;
+        input.value = saved.article;
+      }
+      const remember = () => {
+        field.hidden = select.value !== 'new';
+        const folder = select.value.startsWith('folder:') ? folderOptions[Number(select.value.slice(7))] : '';
+        selections.set(key, {choice: select.value, folder, article: input.value});
+      };
+      select.onchange = remember;
+      input.oninput = remember;
+      field.hidden = select.value !== 'new';
+    });
     document.getElementById('btn-ok-mp').onclick = () => {
       if (readingMpFiles || !mpBatch || missingMarketFile) return;
       if (window.db.locked?.[mpBatch.yr + '-' + mpBatch.mo]) return alert('Месяц закрыт!');
@@ -2100,36 +2150,168 @@
   };
   /* === Блок 3/3: Оба отчёта Яндекс Маркета + Тихое Облако без всплывающих окон === */
 
-  async function parseUnitReport(file, rate, skuIdx, previouslySaved = new Set()) {
-    const buffer = await file.arrayBuffer();
+  const reportColumns = {
+    WB: {
+      required: {
+        'обоснование для оплаты': ['вид операции', 'основание для оплаты'],
+        'кол-во': ['количество', 'количество товара'],
+        'вайлдберриз реализовал': ['выручка от продажи', 'сумма реализации'],
+        'к перечислению продавцу': ['сумма к перечислению продавцу', 'к выплате продавцу']
+      },
+      optional: {
+        'артикул поставщика': ['артикул продавца', 'ваш артикул'],
+        'баркод': ['штрихкод', 'штрих-код', 'штрих код'],
+        'название': ['наименование товара'],
+        'размер': ['размер товара'],
+        'услуги по доставке товара': ['логистика', 'стоимость логистики'],
+        'возмещение издержек по перемещению': [],
+        'общая сумма штрафов': ['сумма штрафов'],
+        'удержания': [], 'хранение': ['стоимость хранения'],
+        'услуга по обработке товара': [], 'srid': ['s rid']
+      }
+    },
+    OZON: {
+      required: {
+        'группа услуг': ['категория услуг'],
+        'тип начисления': ['вид начисления'],
+        'сумма итого': ['итоговая сумма', 'итого к начислению'],
+        'количество': ['кол-во', 'количество товара']
+      },
+      optional: {
+        'артикул': ['артикул продавца', 'ваш артикул'],
+        'sku': ['ozon sku', 'sku ozon'],
+        'название товара': ['наименование товара'], 'id начисления': ['идентификатор начисления']
+      }
+    },
+    YM_ITEMS: {
+      required: {
+        'ваш sku': ['sku продавца', 'артикул продавца'],
+        'статус товара': ['статус позиции'],
+        'доставлено или возвращено': ['количество доставлено или возвращено'],
+        'цена продажи (за шт.)': ['цена продажи за штуку', 'цена за единицу'],
+        'номер заказа': ['id заказа']
+      },
+      optional: {
+        'название товара': ['наименование товара'],
+        'id магазинов': ['id магазина'], 'сумма баллов': ['баллы за скидки']
+      }
+    },
+    YM_SERVICES: {
+      required: {
+        'статус заказа': [],
+        'все услуги маркета за заказы': ['итого за услуги маркета'],
+        'номер заказа': ['id заказа']
+      },
+      optional: {
+        'цена продажи (за шт.)': [],
+        'id магазинов': ['id магазина'], 'доставка покупателю': [],
+        'доставка (средняя миля)': [], 'экспресс-доставка': [],
+        'доставка из-за рубежа': [], 'буст продаж': []
+      }
+    }
+  };
+
+  const normalizeReportHeading = value => value.toLowerCase().replace(/ё/g, 'е')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+  function detectReportColumns(lines, selectedMP) {
+    let best;
+    const options = Object.entries(reportColumns);
+    for (const [lineIndex, line] of lines.slice(0, 40).entries()) {
+      const candidates = [';', '\t', ','].map(sep => ({sep, raw: splitCsvLine(line, sep)}));
+      const {sep, raw} = candidates.sort((a, b) => b.raw.length - a.raw.length)[0];
+      if (raw.length < 3) continue;
+      const headers = raw.map(normalizeReportHeading);
+      for (const [type, schema] of options) {
+        const fields = {...schema.required, ...schema.optional};
+        const columns = new Map();
+        for (const [field, aliases] of Object.entries(fields)) {
+          const labels = [field, ...aliases].map(normalizeReportHeading);
+          const exact = headers.flatMap((header, i) => labels.includes(header) ? [i] : []);
+          const matches = exact.length ? exact : headers.flatMap((header, i) =>
+            labels.some(label => label.length >= 8 && header.startsWith(label + ' ')) ? [i] : []);
+          if (matches.length === 1) columns.set(field, matches[0]);
+        }
+        const missing = Object.keys(schema.required).filter(field => !columns.has(field));
+        const found = Object.keys(schema.required).length - missing.length;
+        const score = found * 10 + columns.size + (type.startsWith(selectedMP) ? 2 : 0);
+        if (!best || score > best.score) best = {lineIndex, sep, raw, type, schema, columns, missing, score, found};
+      }
+    }
+    return best;
+  }
+
+  function confirmReportColumns(file, layout) {
+    return new Promise(resolve => {
+      const dialog = document.createElement('dialog');
+      dialog.className = 'card report-column-dialog';
+      const {schema, columns, raw, type} = layout;
+      const fields = Object.keys({...schema.required, ...schema.optional});
+      dialog.innerHTML = `<form method="dialog"><h2>Уточните столбцы отчёта</h2>
+        <p>${window.esc(file.name)} · ${type.replace('_ITEMS', ' / Товары').replace('_SERVICES', ' / Услуги')}</p>
+        <div class="form-grid">${fields.map((field, i) => `<label>${window.esc(field)}
+          <select class="select" data-field="${i}" ${field in schema.required ? 'required' : ''}>
+          <option value="">${field in schema.required ? 'Выберите столбец' : 'Нет в отчёте'}</option>
+          ${raw.map((heading, index) => `<option value="${index}" ${columns.get(field) === index ? 'selected' : ''}>${index + 1}. ${window.esc(heading)}</option>`).join('')}
+          </select></label>`).join('')}</div>
+        <p role="status"></p><div class="row-actions">
+        <button class="btn btn-primary" value="apply">Применить</button>
+        <button class="btn" value="cancel" formnovalidate>Отмена</button></div></form>`;
+      let mapping;
+      dialog.querySelector('form').onsubmit = event => {
+        if (event.submitter?.value !== 'apply') return;
+        mapping = new Map([...dialog.querySelectorAll('select')].filter(select => select.value !== '')
+          .map(select => [fields[Number(select.dataset.field)], Number(select.value)]));
+        if (new Set(mapping.values()).size !== mapping.size) {
+          event.preventDefault();
+          dialog.querySelector('[role=status]').textContent = 'Выберите отдельный столбец для каждого поля.';
+        }
+      };
+      dialog.onclose = () => {
+        dialog.remove();
+        resolve(dialog.returnValue === 'apply' ? mapping : null);
+      };
+      document.body.append(dialog);
+      dialog.showModal();
+    });
+  }
+
+  async function parseUnitReport(file, rate, skuIdx, previouslySaved = new Set(), buffer) {
+    buffer ||= await file.arrayBuffer();
     let text = new TextDecoder('utf-8').decode(buffer);
     if (text.includes('\uFFFD')) text = new TextDecoder('windows-1251').decode(buffer);
     const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
-    const headerIndex = lines.findIndex(line => /обоснование для оплаты|^"?id начисления|^"?id бизнес-аккаунта|ваш sku.*статус товара|статус заказа.*все услуги маркета за заказы/i.test(line.trim()));
-    if (headerIndex < 0) return null;
-    const headerLine = lines[headerIndex];
-    const sep = headerLine.includes(';') ? ';' : '\t';
-    const headers = splitCsvLine(headerLine, sep).map(value => value.trim().toLowerCase());
-    const index = (prefix) => headers.findIndex(value => value.startsWith(prefix));
-    const wb = index('обоснование для оплаты') >= 0;
-    const ozon = index('группа услуг') >= 0 && index('сумма итого') >= 0;
-    const ymItems = index('ваш sku') >= 0 && index('статус товара') >= 0 && index('доставлено или возвращено') >= 0;
-    const ym = index('статус заказа') >= 0 && index('все услуги маркета за заказы') >= 0 && index('цена продажи (за шт.)') >= 0;
-    if (!wb && !ozon && !ym && !ymItems) return null;
+    const layout = detectReportColumns(lines, document.getElementById('up-mp')?.value || 'WB');
+    if (!layout) throw new Error('Не найдена строка с заголовками CSV.');
+    const reviewColumns = document.getElementById('up-review-columns')?.checked;
+    if (!layout.found && !reviewColumns) throw new Error('Формат столбцов не распознан. Выберите площадку и включите «Проверить столбцы».');
+    const {lineIndex, sep, raw, type} = layout;
+    const headers = raw.map(value => value.trim().toLowerCase());
+    const wb = type === 'WB', ozon = type === 'OZON';
+    const ymItems = type === 'YM_ITEMS', ym = type === 'YM_SERVICES';
+    const columns = (reviewColumns || layout.missing.length) ? await confirmReportColumns(file, layout) : layout.columns;
+    if (!columns) throw new Error('Столбцы не подтверждены');
     const mp = wb ? 'WB' : ozon ? 'OZON' : 'YM';
     const out = {fileName: file.name, mp, rev: 0, ret: 0, com: 0, log: 0, ads: 0, cogs: 0, sQty: 0, rQty: 0, items: []};
     out.unitType = ymItems ? 'items' : ym ? 'services' : '';
     if (ymItems) out.orderVariants = [];
-    const ymCashColumns = ymItems ? headers.flatMap((label,i)=>label==='сумма платежа'?[i]:[]) : [];
-    const cols = new Map(), rowOccurrences = new Map();
+    const ymCashColumns = ymItems ? headers.flatMap((label, i) => /^сумма платежа(?: руб)?$/.test(normalizeReportHeading(label)) ? [i] : []) : [];
+    const rowOccurrences = new Map();
+    const mappedFields = new Map([...columns].map(([field, index]) => [index, field]));
+    const canonicalColumns = headers.map((header, index) => ({
+      field: mappedFields.get(index) || normalizeReportHeading(header), index
+    })).filter(column => column.field && !/^(номер строки|порядковый номер)$/.test(column.field));
+    const hashSignature = async signature => {
+      const occurrence = (rowOccurrences.get(signature) || 0) + 1;
+      rowOccurrences.set(signature, occurrence);
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(signature));
+      return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') + ':' + occurrence;
+    };
     let duplicates = 0;
-    for (const line of lines.slice(headerIndex + 1)) {
+    for (const line of lines.slice(lineIndex + 1)) {
       if (!line.trim()) continue;
       const row = splitCsvLine(line, sep);
-      const value = prefix => {
-        if (!cols.has(prefix)) cols.set(prefix, index(prefix));
-        return (row[cols.get(prefix)] || '').trim();
-      };
+      const value = field => (row[columns.get(field)] || '').trim();
       const amount = prefix => window.num(value(prefix).replace(/\s/g, ''));
       let ymPoints = 0, ymCash = 0;
       let art = '', bc = '', name = '', size = '', sold = 0, returned = 0, rev = 0, refunds = 0, log = 0, com = 0, ads = 0;
@@ -2197,12 +2379,10 @@
       if (operation && operation !== '/') {
         const normalizedRow = row.map(cell => cell.trim());
         if (wb && headers[0] === '№') normalizedRow.shift();
-        const signature = JSON.stringify([mp, out.unitType, operation, normalizedRow]);
-        const occurrence = (rowOccurrences.get(signature) || 0) + 1;
-        rowOccurrences.set(signature, occurrence);
-        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(signature));
-        importKey = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') + ':' + occurrence;
-        if (previouslySaved.has(importKey)) { duplicates++; continue; }
+        const canonicalRow = canonicalColumns.map(({field, index}) => JSON.stringify([field, row[index] || ''])).sort();
+        const legacyKey = await hashSignature(JSON.stringify([mp, out.unitType, operation, normalizedRow]));
+        importKey = await hashSignature(JSON.stringify(['columns-v2', mp, out.unitType, operation, canonicalRow]));
+        if (previouslySaved.has(importKey) || previouslySaved.has(legacyKey)) { duplicates++; continue; }
       }
       const meta = (art || bc) ? window.resolveMarketplaceMeta(skuIdx, bc, art, name, size, mp) : null;
       const cogs = meta && meta.usd > 0 ? (sold - returned) * meta.usd * rate : 0;
@@ -2216,7 +2396,10 @@
 
   function reportPeriodFromFilename(name) {
     const match = name.match(/(?:^|[ _])(\d{2})([.-])(\d{2})\2(\d{4})[_– -](\d{2})\2(\d{2})\2(\d{4})(?:\.csv)$/i);
-    if (!match) return null;
+    if (!match) {
+      const month = name.match(/(?:^|[ _])(\d{4})[-_.](0[1-9]|1[0-2])\.csv$/i);
+      return month ? month[1] + '-' + month[2] : null;
+    }
     const [, startDay,, startMonth,startYear,endDay,endMonth,endYear] = match;
     const start = new Date(`${startYear}-${startMonth}-${startDay}T00:00:00Z`);
     const end = new Date(`${endYear}-${endMonth}-${endDay}T00:00:00Z`);
@@ -2289,7 +2472,7 @@
           const digest = await crypto.subtle.digest('SHA-256', bytes);
           const hash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,'0')).join('');
           if (seen.has(hash)) { skipped.push(file.name); continue; }
-          const parsed = await parseUnitReport(file, rate, skuIdx, previousOperations) || await streamParseMpFile(file, rate, skuIdx);
+          const parsed = await parseUnitReport(file, rate, skuIdx, previousOperations, bytes) || await streamParseMpFile(file, rate, skuIdx);
           skippedOperations += parsed?.duplicates || 0;
           if (parsed?.duplicates && !parsed.items.length) { skipped.push(file.name); continue; }
           if (!parsed || !(parsed.items.length || parsed.orderVariants?.length || parsed.rev || parsed.ret || parsed.log || parsed.com || parsed.ads)) {
@@ -2300,8 +2483,8 @@
           batch.files.push(parsed);
           for (const item of parsed.items) if (item.importKey) previousOperations.add(item.importKey);
           seen.add(hash);
-        } catch {
-          failed.push(file.name + ' — ошибка чтения');
+        } catch (error) {
+          failed.push(file.name + ' — ' + (error.message || 'ошибка чтения'));
         }
       }
       mpBatch = batch.files.length ? batch : null;
@@ -2452,29 +2635,14 @@
       const st=window.unitState;
       const available=[...new Set((window.db.reports || []).filter(report=>report.mp===st.sub &&
         (st.org==='ALL' || report.org===st.org)).map(window.reportPeriod).filter(Boolean))].sort();
-      if (available.length) {
-        const bar=document.createElement('div');
-        bar.className='row-actions';
-        const caption=document.createElement('strong');
-        caption.textContent='Загруженные периоды';
-        bar.append(caption);
-        for (const value of ['',...available]) {
-          const button=document.createElement('button');
-          button.type='button';
-          button.className='btn';
-          button.textContent=value || 'Все периоды';
-          button.setAttribute('aria-pressed',String(value ? value===st.yr+'-'+st.mo : st.yr==='ALL' && st.mo==='ALL'));
-          if (button.getAttribute('aria-pressed')==='true') button.classList.add('btn-primary');
-          button.onclick=()=>{
-            [st.yr,st.mo]=value ? value.split('-') : ['ALL','ALL'];
-            st.model='ALL';
-            window.saveViewFilter('unit',st);
-            window.renderUnitTab();
-          };
-          bar.append(button);
-        }
-        table.parentElement.before(bar);
-      }
+      const navigation = window.reportPeriodFolders(available, st.yr, st.mo, (year, month) => {
+        st.yr = year;
+        st.mo = month;
+        st.model = 'ALL';
+        window.saveViewFilter('unit', st);
+        window.renderUnitTab();
+      });
+      if (navigation) table.parentElement.before(navigation);
       const periods = new Map();
       for (const row of table.tBodies[0].rows) {
         const per = row.cells[1]?.textContent;
@@ -2494,14 +2662,14 @@
         box.append(heading);
         return box;
       };
-      const monthLabel = new Intl.DateTimeFormat('ru-RU',{month:'long',timeZone:'UTC'});
+      const monthLabel = new Intl.DateTimeFormat('ru-RU', {month: 'long', timeZone: 'UTC'});
       for (const [per, lines] of [...periods].sort(([a],[b]) => b.localeCompare(a))) {
         const year = per.slice(0,4);
         if (!years.has(year)) {
           years.set(year,createFolder(year,true));
           folders.append(years.get(year));
         }
-        const month = createFolder(`${monthLabel.format(new Date(per+'-01T00:00:00Z'))} · ${lines.length}`,true);
+        const month = createFolder(`${monthLabel.format(new Date(per + '-01T00:00:00Z'))} · ${lines.length}`,true);
         const wrapper = document.createElement('div');
         wrapper.style.overflowX = 'auto';
         const monthTable = table.cloneNode(false);
