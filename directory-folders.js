@@ -14,7 +14,7 @@
 
   const destinations = new Map([
     ['', 'Только справочник'],
-    ['banks', 'Юрлица → Банк / Счёт'],
+    ['banks', 'Справочники → Банковские счета ДДС → Банк'],
     ['ddsCats', 'ДДС → Статья'],
     ['dictOpiuArticles', 'Расходы → Статья ОПиУ'],
     ['contractors', 'Поставщики и ОС → Контрагент'],
@@ -48,31 +48,15 @@
     return [...entries.values()];
   };
 
-  const renderSettings = window.renderSetTab;
-  window.renderSetTab = function () {
-    renderSettings.apply(this, arguments);
-    const field = document.getElementById('og-bank');
-    if (!field) return;
-    let options = document.getElementById('skos-bank-options');
-    if (!options) {
-      options = document.createElement('datalist');
-      options.id = 'skos-bank-options';
-      field.after(options);
-      field.setAttribute('list', options.id);
-    }
-    const banks = new Map();
-    for (const name of [...window.directoryRows('banks').filter(row=>!row.arch).map(row=>row.name),
-        ...(window.db.orgs || []).map(org=>org.bank)]) {
-      if (norm(name) && !banks.has(norm(name))) banks.set(norm(name), name);
-    }
-    options.replaceChildren(...Array.from(banks.values(), name => new Option(name, name)));
-  };
-
   let openFolderId = '';
   function sections(store) {
     const settings = store.dictFolderSettings || {};
     return [
       {id:'sku', label:'Товары, ШК и себестоимость',count:(window.db.skus || []).length},
+      {id:'skos-legal-entities', key:'orgs', label:'Юрлица', accountFolder:'legal',
+        count: new Set((window.db.orgs || []).map(row => row.name)).size},
+      {id:'skos-dds-bank-accounts', key:'banks', label:'Банковские счета ДДС', accountFolder:'bank',
+        count: window.getBankWallets().filter(row => !row.arch).length},
       ...groups.map(([id,key,label])=>({id,key,label})),
       ...(store.customDictFolders || []).map(folder=>({
         id:folder.id,key:folder.key,label:String(folder.title || '').replace(/^📁\s*/u,''),custom:folder
@@ -97,6 +81,7 @@
     for (const [value,label] of destinations) usageField.add(new Option(label,value));
     nameField.value = folder?.label || '';
     if (folder && !folder.custom) {
+      if (folder.key === 'orgs') usageField.add(new Option('Учёт → Юрлицо', 'orgs'));
       if (folder.id === 'sku') usageField.add(new Option('Товары → Каталог', 'sku'));
       usageField.value = folder.key || 'sku';
       usageField.disabled = true;
@@ -177,6 +162,121 @@
     };
   }
 
+  function renderAccountFolder(target, folder) {
+    const esc = window.esc;
+    const legal = folder.accountFolder === 'legal';
+    const orgRows = window.db.orgs || [];
+    const legalGroups = new Map();
+    for (const row of orgRows) {
+      if (!legalGroups.has(row.name)) legalGroups.set(row.name, []);
+      legalGroups.get(row.name).push(row);
+    }
+    const names = [...legalGroups.keys()].sort((a,b) => a.localeCompare(b,'ru'));
+    const bankRows = orgRows.filter(row => !row.directoryOnly);
+    const writable = !window.__skosReadOnly;
+    const save = () => {
+      window.save(true);
+      window.fillAllSelects();
+      document.getElementById('skos-init-bal-box')?.remove();
+      window.renderDictTab();
+    };
+    const actions = (index, archived) => writable ? `<td class="row-actions">
+      ${legal ? '' : `<button type="button" class="btn" data-bank-edit="${index}">Редактировать</button>`}
+      <button type="button" class="btn" data-account-toggle="${index}">${archived ? 'Восстановить' : 'В архив'}</button></td>` : '';
+    const rows = legal ? names.map((name,index) => {
+      const accounts = legalGroups.get(name);
+      const archived = accounts.every(row => row.archived);
+      return `<tr><td>${esc(name)}</td><td>${accounts.filter(row => !row.directoryOnly && !row.walletArchived).length}</td>
+        <td>${archived ? 'В архиве' : 'Активно'}</td>${actions(index,archived)}</tr>`;
+    }) : bankRows.map((row,index) =>
+      `<tr><td>${esc(row.name)}</td><td>${esc(row.bank)}</td><td>${row.walletArchived ? 'В архиве' : 'Активно'}</td>
+        ${actions(index,row.walletArchived)}</tr>`);
+    target.innerHTML = `<button type="button" class="btn" data-account-back style="margin-bottom:12px">← Все папки</button>
+      <section class="card"><div class="card-header"><div class="card-title">${esc(folder.label)}</div>
+      ${writable ? `<button type="button" class="btn btn-primary" data-account-add>${legal ? 'Добавить юрлицо' : 'Добавить счёт'}</button>` : ''}
+      </div><div style="overflow-x:auto"><table><thead><tr><th>Юрлицо</th><th>${legal ? 'Счетов' : 'Банк / счёт'}</th><th>Статус</th>
+      ${writable ? '<th>Действия</th>' : ''}</tr></thead><tbody>${rows.join('') || '<tr><td colspan="4">Нет записей.</td></tr>'}</tbody></table></div></section>`;
+    target.querySelector('[data-account-back]').onclick = () => {openFolderId = ''; window.renderDictTab();};
+    if (!writable) return;
+    const editBank = row => {
+      if (!names.length) return alert('Сначала добавьте юрлицо в справочнике.');
+      const dialog = document.createElement('dialog');
+      dialog.className = 'card report-column-dialog';
+      dialog.innerHTML = `<form><h2>${row ? 'Редактировать банковский счёт' : 'Добавить банковский счёт'}</h2>
+        <label>Юрлицо<select name="org" class="select" required>${names.map(name=>`<option>${esc(name)}</option>`).join('')}</select></label>
+        <label>Банк / счёт<input name="bank" class="input" required list="skos-directory-bank-names"></label>
+        <datalist id="skos-directory-bank-names"></datalist><p role="status"></p>
+        <div class="row-actions"><button class="btn btn-primary" type="submit">Сохранить</button>
+        <button class="btn" type="button">Отмена</button></div></form>`;
+      const form = dialog.querySelector('form');
+      const suggestions = [...new Set([
+        ...window.directoryRows('banks').filter(item=>!item.arch).map(item=>item.name),
+        ...bankRows.filter(item=>!item.walletArchived).map(item=>item.bank)
+      ].filter(Boolean))];
+      dialog.querySelector('datalist').append(...suggestions.map(name=>new Option(name,name)));
+      if (row) {
+        form.elements.org.value = row.name;
+        form.elements.org.disabled = true;
+        form.elements.bank.value = row.bank;
+      }
+      form.querySelector('[type=button]').onclick = () => dialog.close();
+      dialog.onclose = () => dialog.remove();
+      form.onsubmit = event => {
+        event.preventDefault();
+        if (window.__skosReadOnly || orgRows !== window.db.orgs || (row && !orgRows.includes(row))) return;
+        const name = form.elements.org.value, bank = form.elements.bank.value.trim();
+        if (!bank || orgRows.some(item=>item !== row && !item.directoryOnly && item.name === name && norm(item.bank) === norm(bank))) {
+          form.querySelector('[role=status]').textContent = 'Введите уникальное название счёта для выбранного юрлица.';
+          return;
+        }
+        if (row) row.bank = bank;
+        else orgRows.push({id:'o_' + crypto.randomUUID(), name, bank});
+        dialog.close();
+        save();
+      };
+      document.body.append(dialog);
+      dialog.showModal();
+    };
+    target.querySelector('[data-account-add]').onclick = () => {
+      if (!legal) return editBank();
+      window.editJournalRecord('Добавить юрлицо', [['name','Название ИП / ООО','']], ({name}) => {
+        if (orgRows !== window.db.orgs) return 'Список обновился. Откройте форму снова.';
+        if (orgRows.some(row => norm(row.name) === norm(name))) return 'Юрлицо с таким названием уже существует.';
+        orgRows.push({id:'o_' + crypto.randomUUID(), name, directoryOnly:true});
+        save();
+      });
+    };
+    for (const button of target.querySelectorAll('[data-bank-edit]')) {
+      button.onclick = () => editBank(bankRows[Number(button.dataset.bankEdit)]);
+    }
+    for (const button of target.querySelectorAll('[data-account-toggle]')) {
+      button.onclick = () => {
+        if (window.__skosReadOnly || orgRows !== window.db.orgs) return;
+        const index = Number(button.dataset.accountToggle);
+        if (!legal) {
+          const row = bankRows[index];
+          row.walletArchived = !row.walletArchived;
+          save();
+          return;
+        }
+        const rows = legalGroups.get(names[index]);
+        if (rows.every(row => row.archived)) {
+          for (const row of rows) { row.archived = false; delete row.closedYear; }
+          save();
+          return;
+        }
+        window.editJournalRecord('В архив · ' + names[index], [
+          ['closedYear','Год закрытия',Number(window.today().slice(0,4)),'number']
+        ], ({closedYear}) => {
+          if (orgRows !== window.db.orgs) return 'Список обновился. Откройте форму снова.';
+          if (!Number.isInteger(closedYear) || closedYear < 1900 || closedYear > 2200) return 'Введите год закрытия.';
+          for (const row of rows) { row.archived = true; row.closedYear = closedYear; }
+          save();
+        });
+      };
+    }
+  }
+
   window.renderDictTab = function () {
     const target = document.getElementById('tab-dict');
     if (!target) return;
@@ -189,6 +289,10 @@
       return;
     }
 
+    if (current.accountFolder) {
+      renderAccountFolder(target, current);
+      return;
+    }
     const previousSection = store.dictSub;
     store.dictSub = current.id;
     try {
@@ -207,6 +311,12 @@
       window.renderDictTab();
     };
     target.firstElementChild.replaceWith(back);
+    if (current.custom) {
+      const usage = window.directoryPurpose(current.custom);
+      const note = document.createElement('p');
+      note.textContent = 'Используется в: ' + (destinations.get(usage) || destinations.get(''));
+      target.querySelector('.card-header')?.after(note);
+    }
     const title = target.querySelector('.card-title');
     if (title) title.textContent = current.label;
     const addRecord = target.querySelector('#skos-dir-add');

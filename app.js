@@ -170,6 +170,8 @@
     {id: 'payroll-rub', name: 'Касса зарплаты RUB', cur: 'RUB'},
     {id: 'payroll-usd', name: 'Касса зарплаты USD', cur: 'USD'}
   ];
+  window.getBankWallets = () => (window.db.orgs || []).filter(org => !org.directoryOnly)
+    .map(org => ({id: org.id, name: org.name + ' (' + org.bank + ')', cur: 'RUB', arch: org.walletArchived}));
   window.getCashWallets = () => {
     const wallets = window.db.cashWallets || [];
     return [...wallets, ...payrollCashWallets.filter(wallet => !wallets.some(existing => existing.id === wallet.id))];
@@ -285,7 +287,7 @@
   const CRUMBS = {
     dash: 'SKOS / Сводка и 5 ИП + 1 ООО', abc: 'SKOS / Двойной ABC-анализ', rep: 'SKOS / Отчёты WB, Ozon и Яндекс Маркет',
     sku: 'SKOS / Справочники / Товары, ШК и себестоимость', stk: 'SKOS / Запасы, Брак и Фурнитура', dds: 'SKOS / ДДС, Выписки и Кассы',
-    exp: 'SKOS / Расходы, Налоги и ЗПВ', sup: 'SKOS / Контрагенты и Основные средства', set: 'SKOS / Юрлица, Банки и Облако', opiu: 'SKOS / ОПиУ', balance: 'SKOS / Управленческий баланс', dict: 'SKOS / Единые справочники'
+    exp: 'SKOS / Расходы, Налоги и ЗПВ', sup: 'SKOS / Контрагенты и Основные средства', set: 'SKOS / Облако и настройки', opiu: 'SKOS / ОПиУ', balance: 'SKOS / Управленческий баланс', dict: 'SKOS / Единые справочники'
   };
 
   window.tab = id => {
@@ -1440,8 +1442,54 @@
     window.save(true);
     window.renderStkTab();
   };
-  window.p4EditFg = idx => { const f = window.ensureStore().fgStocks[idx]; if (!f) return; const ru = prompt('Склад РФ шт:', f.ruQty); if (ru !== null) f.ruQty = window.num(ru); const tm = prompt('Склад ТМ шт:', f.tmQty); if (tm !== null) f.tmQty = window.num(tm); const way = prompt('В пути шт:', f.wayQty); if (way !== null) f.wayQty = window.num(way); const u = prompt('Цена $:', f.unitUsd); if (u !== null) f.unitUsd = window.num(u); f.lockedUsd = (f.ruQty + f.tmQty + f.wayQty) * f.unitUsd; window.save(true); window.renderStkTab(); };
-  window.p4EditDef = idx => { const d = window.ensureStore().defects[idx]; if (!d) return; const q = prompt('Количество брака:', d.qty); if (q !== null) d.qty = window.num(q); const u = prompt('Цена $:', d.unitUsd); if (u !== null) d.unitUsd = window.num(u); const r = prompt('Причина:', d.reason); if (r !== null) d.reason = r.trim(); window.save(true); window.renderStkTab(); };
+  const stockModelNames = product => {
+    const select = document.createElement('select');
+    select.innerHTML = window.getModelsOptions(product);
+    return [...select.options].map(option => option.value).filter(Boolean);
+  };
+  const validStockNumber = value => Number.isFinite(value) && value >= 0;
+  window.p4EditFg = index => {
+    if (window.__skosReadOnly) return;
+    const store = window.ensureStore();
+    const row = store.fgStocks[index];
+    if (!row) return;
+    window.editJournalRecord('Редактировать остаток готовых изделий', [
+      ['month','Месяц',row.month,'month'],
+      ['product','Модель',row.product,stockModelNames(row.product)],
+      ['ruQty','Склад РФ, шт.',row.ruQty ?? 0,'number'],
+      ['tmQty','Склад ТМ, шт.',row.tmQty ?? 0,'number'],
+      ['wayQty','В пути, шт.',row.wayQty ?? 0,'number'],
+      ['unitUsd','Цена за изделие, USD',row.unitUsd ?? 0,'number']
+    ], values => {
+      if (window.ensureStore() !== store || store.fgStocks[index] !== row) return 'Запись обновилась. Откройте её снова.';
+      if (![values.ruQty,values.tmQty,values.wayQty].every(value => Number.isSafeInteger(value) && value >= 0) ||
+          !validStockNumber(values.unitUsd)) return 'Количество должно быть целым и неотрицательным. Цена не может быть отрицательной.';
+      Object.assign(row, values, {lockedUsd:(values.ruQty + values.tmQty + values.wayQty) * values.unitUsd});
+      window.save(true);
+      window.renderStkTab();
+    });
+  };
+  window.p4EditDef = index => {
+    if (window.__skosReadOnly) return;
+    const store = window.ensureStore();
+    const row = store.defects[index];
+    if (!row) return;
+    window.editJournalRecord('Редактировать брак готовых изделий', [
+      ['date','Дата',row.date,'date'],
+      ['product','Модель',row.product,stockModelNames(row.product)],
+      ['qty','Количество, шт.',row.qty,'number'],
+      ['unitUsd','Цена за изделие, USD',row.unitUsd ?? 0,'number'],
+      ['reason','Причина',row.reason || 'Брак']
+    ], values => {
+      if (window.ensureStore() !== store || store.defects[index] !== row) return 'Запись обновилась. Откройте её снова.';
+      if (!Number.isSafeInteger(values.qty) || values.qty <= 0 || !validStockNumber(values.unitUsd)) {
+        return 'Укажите целое положительное количество и неотрицательную цену.';
+      }
+      Object.assign(row, values);
+      window.save(true);
+      window.renderStkTab();
+    });
+  };
 
   window.p4MatAdd = () => { if (window.__skosReadOnly) return; const e = window.ensureStore(), nm = document.getElementById('sm-nm').value.trim(); if (!nm) return alert('Введите название!'); if (e.materials.some(item => window.normStr(item.name).toLocaleLowerCase('ru') === nm.toLocaleLowerCase('ru'))) return alert('Материал с таким названием уже существует. Добавьте приход или измените его карточку.'); e.materials.unshift({ name: nm, cat: document.getElementById('sm-cat').value, unit: document.getElementById('sm-un').value, initQty: window.num(document.getElementById('sm-q').value), initUsd: window.num(document.getElementById('sm-u').value) }); window.save(true); window.renderStkTab(); };
   window.p4MatInAdd = () => { if (window.__skosReadOnly) return; const e = window.ensureStore(), m = document.getElementById('si-m').value, q = window.num(document.getElementById('si-q').value), p = window.num(document.getElementById('si-p').value); if (!m || q <= 0) return alert('Выберите сырьё и кол-во!'); e.matIn.unshift({ date: document.getElementById('si-d').value || window.today(), matName: m, supplier: document.getElementById('si-s').value, qty: q, priceUsd: p, totalUsd: q * p, comment: document.getElementById('si-note')?.value.trim() || '' }); window.save(true); window.renderStkTab(); };
@@ -1641,7 +1689,7 @@
 
   window.renderDdsTab = function () {
     const rate = window.getRate(), initB = window.db.initBalances || {};
-    const allWals = (window.db.orgs || []).map(o => ({ id: o.id, name: o.name + ' (' + o.bank + ')', cur: 'RUB' })).concat(window.getCashWallets());
+    const allWals = window.getBankWallets().concat(window.getCashWallets());
     const kpiEl = document.getElementById('dds-kpis');
     if (kpiEl) kpiEl.innerHTML = allWals.map(w => { const bal = window.num(initB[w.id]) + (window.db.dds || []).filter(d => d.wal === w.id).reduce((s, d) => s + window.num(d.amt), 0); return `<div class="kpi-card"><div style="font-size:11px;color:#64748b;font-weight:700">${window.esc(w.name)}</div><div class="kpi-val ${w.cur === 'USD' ? 'text-green' : ''}" style="font-size:16px">${w.cur === 'USD' ? window.fmtU(bal) : window.fmtR(bal)}</div></div>`; }).join('');
 
@@ -2074,14 +2122,12 @@
     sec.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">📚 Единые справочники SKOS</div><button class="btn btn-success" onclick="p4AddCustomDictFolder()">+ Новая папка</button></div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${baseFolders.map(f => `<button class="btn ${f.id === cur.id ? 'btn-primary' : ''}" onclick="p4DictSub('${f.id}')">${f.title} (${(e[f.key] || []).length})</button>`).join('')}</div><div class="form-grid" style="margin-bottom:10px"><div><label>Название</label><input id="d-nm" class="input"></div>${extra}<div><button class="btn btn-primary" style="width:100%" onclick="p4DictAdd('${cur.key}')">+ Добавить</button></div></div><table><thead><tr><th>Название</th><th>Параметры</th><th class="num">Действия</th></tr></thead><tbody>${rows || '<tr><td colspan="3">Пусто</td></tr>'}</tbody></table></div>`;
   };
 
-  window.addOrg = e => { e.preventDefault(); if (window.__skosReadOnly) return; window.db.orgs.push({ id: 'o_' + Date.now(), name: document.getElementById('og-name').value.trim(), bank: document.getElementById('og-bank').value.trim() }); e.target.reset(); window.save(true); window.renderSetTab(); };
-  window.toggleOrgArch = id => { const o = (window.db.orgs || []).find(x => x.id === id); if (!o) return; if (!o.archived) { const y = prompt('Год закрытия ИП:', '2026'); if (y === null) return; o.archived = true; o.closedYear = parseInt(y, 10) || 2026; } else { o.archived = false; delete o.closedYear; } window.save(true); window.renderSetTab(); };
-  window.renderSetTab = () => { const tb = document.getElementById('tb-orgs-set'); if (tb) tb.innerHTML = (window.db.orgs || []).map(o => `<tr><td class="bold">${window.esc(o.name)} ${o.archived ? `<span class="badge badge-amber">Закрыто (${o.closedYear})</span>` : ''}</td><td>${window.esc(o.bank)}</td><td style="white-space:nowrap"><button class="btn" onclick="toggleOrgArch('${o.id}')">${o.archived ? 'Вернуть' : 'В архив'}</button> <button class="btn btn-danger" onclick="db.orgs=db.orgs.filter(x=>x.id!=='${o.id}');save(true);renderSetTab()">Удалить</button></td></tr>`).join(''); };
+  window.renderSetTab = () => {};
 
   window.fillAllSelects = () => {
     const orgNames = [...new Set((window.db.orgs || []).map(o => o.name))];
     ['f-org', 'up-org', 'tx-org', 'ex-org', 'mn-org'].forEach(id => { const el = document.getElementById(id); if (!el) return; const cur = el.value; el.innerHTML = (id === 'f-org' ? '<option value="ALL">Все юрлица (5 ИП + ООО)</option>' : '') + orgNames.map(n => `<option value="${window.esc(n)}">${window.esc(n)}</option>`).join(''); if (cur) el.value = cur; });
-    const allWals = (window.db.orgs || []).map(o => ({ id: o.id, name: o.name + ' (' + o.bank + ')', cur: 'RUB' })).concat(window.getCashWallets().filter(wallet => !wallet.arch));
+    const allWals = window.getBankWallets().concat(window.getCashWallets()).filter(wallet => !wallet.arch);
     ['dds-wal', 'd-wal', 'tr-from', 'tr-to'].forEach(id => { const el = document.getElementById(id); if (!el) return; const cur = el.value; el.innerHTML = allWals.map(w => `<option value="${w.id}">${window.esc(w.name)} [${w.cur}]</option>`).join(''); if (allWals.some(wallet => wallet.id === cur)) el.value = cur; });
   };
 
@@ -2366,7 +2412,7 @@
     if (!tbl) return;
 
     const rate = window.getRate();
-    const allWals = (window.db.orgs || []).map(o => ({ id: o.id, name: o.name + ' (' + o.bank + ')', cur: 'RUB' })).concat(window.getCashWallets());
+    const allWals = window.getBankWallets().concat(window.getCashWallets());
     const wMap = new Map(allWals.map(w => [w.id, w]));
 
     if (!document.getElementById('skos-dds-tree-wrap')) {

@@ -10,6 +10,7 @@
     ['fg','Готовый товар и брак'], ['rawdef','Брак материалов'], ['cost','Себестоимость']
   ];
   let month = window.loadViewFilter('stockMonth',''), year = window.loadViewFilter('stockYear',''), edited = '';
+  let costModel = window.loadViewFilter('stockCostModel','');
 
   const names = values => [...new Set(values.map(value=>String(value || '').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b, 'ru'));
   const period = date => String(date || '').slice(0,7);
@@ -153,15 +154,20 @@
   function renderCosts(store) {
     const list = costRows(store);
     const selected = list.find(row=>row.id===edited);
-    const rows = list.filter(row=>!month || period(row.date)===month).sort((a,b)=>String(b.date || '').localeCompare(String(a.date || '')));
+    const models = names(list.map(row=>row.product));
+    if (costModel && !models.includes(costModel)) costModel = '';
+    const rows = list.filter(row=>(!costModel || row.product===costModel) && (!month || period(row.date)===month)).sort((a,b)=>String(b.date || '').localeCompare(String(a.date || '')));
     const groups = new Map();
     const cutoff = month ? month + '-31' : window.today();
-    for (const row of effectiveCosts(list, cutoff)) {
+    for (const row of effectiveCosts(list, cutoff, costModel)) {
       groups.set(row.product, (groups.get(row.product) || 0) + num(row.qty) * num(row.price));
     }
     const writable = !window.__skosReadOnly;
     return `<p style="margin:8px 0">Здесь задаётся состав модели на одно изделие. Новый заказ берёт последнюю норму и цену каждого материала или услуги на дату заказа. Для изменения нормы или цены добавьте строку с новой датой либо исправьте существующую.</p>
-      <div style="margin:10px 0">${monthField()}</div>
+      <div class="row-actions" style="margin:10px 0">${monthField()}
+        <label>Модель <select class="select" data-stock-cost-model>
+          <option value="">Все модели</option>${models.map(model=>`<option value="${esc(model)}"${model===costModel?' selected':''}>${esc(model)}</option>`).join('')}
+        </select></label></div>
       ${writable?costForm(store, selected):''}
       ${table(['Месяц','Дата','Норма','Цена USD','Итого USD','Материал / услуга','Товар','Комментарий',
           ...(writable?['Действия']:[])],rows.map(row=>{
@@ -169,6 +175,9 @@
         return writable?output.replace('</tr>',`<td><button type="button" class="btn" data-edit-stock-cost="${esc(row.id)}">Редактировать</button>
           <button type="button" class="btn btn-danger" data-delete-stock-cost="${esc(row.id)}">Удалить</button></td></tr>`):output;
       }))}
+      ${costModel ? `<h3>Действующий состав на ${esc(month || cutoff)}</h3>
+        ${table(['Материал / услуга','Норма','Цена USD','Итого USD'],effectiveCosts(list,cutoff,costModel).map(row=>
+          cells([row.material,row.qty,money(row.price),money(num(row.qty)*num(row.price))]))) }` : ''}
       <h3 style="margin:16px 0 8px">Себестоимость на 1 изделие по моделям</h3>${table(['Товар','Итого USD'],[...groups].map(([name,total])=>cells([name,money(total)]))) }`;
   }
 
@@ -274,6 +283,12 @@
       dateFilter.onchange=()=>{month=dateFilter.value;window.saveViewFilter('stockMonth',month);window.renderStkTab();};
       target.querySelector('[data-all-months]').onclick=()=>{month='';window.saveViewFilter('stockMonth',month);window.renderStkTab();};
     }
+    const modelFilter = target.querySelector('[data-stock-cost-model]');
+    if (modelFilter) modelFilter.onchange = () => {
+      costModel = modelFilter.value;
+      window.saveViewFilter('stockCostModel', costModel);
+      window.renderStkTab();
+    };
     const yearFilter=target.querySelector('[data-stock-year]');
     if (yearFilter) yearFilter.onchange=()=>{if(yearFilter.checkValidity()){year=yearFilter.value;window.saveViewFilter('stockYear',year);window.renderStkTab();}};
 

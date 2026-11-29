@@ -40,7 +40,7 @@
         <button class="nav-btn" id="nav-dds" onclick="tab('dds')">💳 ДДС, Выписки и Кассы</button>
         <button class="nav-btn" id="nav-exp" onclick="tab('exp')">💸 Расходы и Налоги (КВ/3)</button>
         <button class="nav-btn" id="nav-sup" onclick="tab('sup')">🤝 Поставщики и ОС</button>
-        <button class="nav-btn" id="nav-set" onclick="tab('set')">⚙️ Юрлица, Банки и Облако</button>
+        <button class="nav-btn" id="nav-set" onclick="tab('set')">⚙️ Облако и настройки</button>
       </div>
     </div>
     <div class="rate-box">
@@ -306,16 +306,6 @@
       </section>
       <section id="tab-set" class="hidden">
         <div class="card">
-          <div class="card-header"><div class="card-title">🏢 Управление организациями (5 ИП + ООО) и их банками</div></div>
-          <form onsubmit="addOrg(event)" class="form-grid">
-            <div><label>Название ИП / ООО</label><input type="text" id="og-name" class="input" required placeholder="ИП Новый"></div>
-            <div><label>Банк / Счёт</label><input type="text" id="og-bank" class="input" required placeholder="ВТБ / Альфа / Точка"></div>
-            <div><button type="submit" class="btn btn-primary" style="width:100%">+ Добавить юрлицо / банк</button></div>
-          </form>
-          <div style="overflow-x:auto;margin-top:10px"><table><thead><tr><th>Организация</th><th>Банк / Счёт</th><th></th></tr></thead><tbody id="tb-orgs-set"></tbody></table></div>
-        </div>
-
-        <div class="card">
           <div class="card-header"><div class="card-title">☁️ Облако SKOS</div></div>
           <p id="skos-cloud-settings" role="status">Проверяем подключение…</p>
 
@@ -440,11 +430,11 @@
     })();
   </script>
   
-   <script src="app.js?v=20261129-10"></script>
+   <script src="app.js?v=20261129-11"></script>
   <script src="unit.js?v=20261128-5"></script>
-  <script src="directory-folders.js"></script>
+  <script src="directory-folders.js?v=20261129-11"></script>
   <script src="production-batches.js?v=20261129-10"></script>
-  <script src="inventory-workbook.js?v=20261129-10"></script>
+  <script src="inventory-workbook.js?v=20261129-11"></script>
   <script src="contractor-reconciliation.js?v=20261129-4"></script>
   <script src="financial-reports.js?v=20261129-7"></script>
   <script src="journal-folders.js?v=20261129-10"></script>
