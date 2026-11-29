@@ -1669,7 +1669,9 @@
     }
     const cur = payrollCurrency(field('zp-cur').value);
     const kind = field('zp-k').value;
-    window.ensureStore().payrollOps.unshift({date, emp, kind, amt, cur, rate, convertForBalance: true});
+    const wallet = window.getCashWallets().find(cash => cash.id === field('zp-wallet').value && cash.cur === cur);
+    window.ensureStore().payrollOps.unshift({date, emp, kind, amt, cur, rate, convertForBalance: true,
+      ...(kind === 'Выплачено' && wallet ? {walletId: wallet.id, walletName: wallet.name} : {})});
     window.save(true);
     window.renderExpTab();
   };
@@ -1679,13 +1681,21 @@
     if (window.__skosReadOnly || !op) return;
     window.editJournalRecord('Редактировать зарплатную операцию', [
       ['amt', 'Сумма, ' + payrollCurrency(op.cur), op.amt, 'number'],
-      ['rate', 'Курс ₽ за 1 USD', op.rate || payrollRate(op.date), 'number']
+      ['rate', 'Курс ₽ за 1 USD', op.rate || payrollRate(op.date), 'number'],
+      ...(op.kind === 'Выплачено' ? [['wallet', 'Касса выплаты', op.walletName || 'Без кассы / оплата с банка',
+        ['Без кассы / оплата с банка', ...window.getCashWallets().filter(cash => cash.cur === payrollCurrency(op.cur)).map(cash => cash.name)]]] : [])
     ], values => {
       if (window.ensureStore().payrollOps[index] !== op) return 'Запись обновилась. Откройте её снова.';
       if (!Number.isFinite(values.amt) || values.amt <= 0 || !Number.isFinite(values.rate) || values.rate <= 0) {
         return 'Введите положительную сумму и курс.';
       }
-      Object.assign(op, values);
+      const {wallet, ...amounts} = values;
+      const cash = window.getCashWallets().find(item => item.name === wallet && item.cur === payrollCurrency(op.cur));
+      Object.assign(op, amounts);
+      if (op.kind === 'Выплачено') {
+        if (cash) { op.walletId = cash.id; op.walletName = cash.name; }
+        else if (wallet === 'Без кассы / оплата с банка') { delete op.walletId; delete op.walletName; }
+      }
       window.save(true);
       window.renderExpTab();
     });
@@ -1737,11 +1747,12 @@
       <details style="margin-bottom:12px"><summary>Как провести зарплату</summary>
         <ol><li>В ведомости выберите «Начислено», чтобы увеличить долг сотруднику.</li>
         <li>Начисленный ФОТ отразите в операционных расходах за месяц работы.</li>
-        <li>После выдачи денег проведите «Выплачено». Выберите валюту фактической выплаты. Наличную выплату запишите один раз в ДДС по кассе «Касса зарплаты RUB» или «Касса зарплаты USD». Банковскую выплату отражайте по фактическому счёту.</li></ol>
+        <li>После выдачи денег проведите «Выплачено». Выберите валюту фактической выплаты. Наличную выплату запишите один раз в ДДС по кассе «Касса зарплаты RUB» или «Касса зарплаты USD». Банковскую выплату отражайте по фактическому счёту. При выплате из нескольких касс проведите отдельную строку на каждую часть. Выбор кассы в ведомости записывает её в историю. Движение денег внесите в ДДС по той же кассе.</li></ol>
         <a href="https://drive.google.com/file/d/1LANYDZswqMSc8buOKKpTIRc841wtmbqq/view" target="_blank" rel="noopener">Полная инструкция Word</a>
       </details><div class="form-grid" style="margin-bottom:10px"><div><label>Дата</label><input id="zp-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Сотрудник', 'staffList', 'Сотрудник', 'zp-e')}<select id="zp-e" class="select"><option value="">— Сотрудник —</option>${stAct.map(x => `<option value="${window.esc(x.name)}">${window.esc(x.name)}</option>`).join('')}</select></div><div><label>Операция</label><select id="zp-k" class="select"><option>Начислено</option><option>Выплачено</option></select></div><div><label>Сумма</label><input id="zp-a" type="number" step="0.01" min="0.01" class="input"></div>
       <label>Валюта<select id="zp-cur" class="select"><option value="RUB">RUB</option><option value="USD">USD</option></select></label>
-      <label>Курс ₽ за 1 USD<input id="zp-rate" type="number" step="any" min="0.0001" class="input"></label><div><button class="btn btn-primary" style="width:100%" onclick="p4ZpAdd()">+ Провести</button></div></div><p id="zp-preview" aria-live="polite"></p>
+      <label>Курс ₽ за 1 USD<input id="zp-rate" type="number" step="any" min="0.0001" class="input"></label>
+      <label id="zp-wallet-field" hidden>Касса выплаты<select id="zp-wallet" class="select"></select></label><div><button class="btn btn-primary" style="width:100%" onclick="p4ZpAdd()">+ Провести</button></div></div><p id="zp-preview" aria-live="polite"></p>
       <p>Остаток ведётся в валюте сотрудника. Эквивалент показан по курсу сводки: ${window.esc(rate)} ₽ за 1 USD.</p>
       <table style="margin-bottom:10px"><thead><tr><th>Сотрудник</th><th>Должность</th><th class="num">Долг 01.01</th><th class="num">Остаток</th><th>Кто должен</th></tr></thead><tbody>${zpRows}</tbody></table>
       <h3>История зарплаты</h3>
@@ -1757,6 +1768,19 @@
     const payCurrency = box.querySelector('#zp-cur');
     const payRate = box.querySelector('#zp-rate');
     const preview = box.querySelector('#zp-preview');
+    const payKind = box.querySelector('#zp-k');
+    const walletField = box.querySelector('#zp-wallet-field');
+    const walletSelect = box.querySelector('#zp-wallet');
+    const updateWallets = () => {
+      walletField.hidden = payKind.value !== 'Выплачено';
+      const previous = walletSelect.value;
+      const options = window.getCashWallets().filter(wallet => wallet.cur === payCurrency.value);
+      walletSelect.replaceChildren(new Option('Без кассы / оплата с банка', ''),
+        ...options.map(wallet => new Option(wallet.name, wallet.id)));
+      if (options.some(wallet => wallet.id === previous)) walletSelect.value = previous;
+    };
+    payKind.onchange = updateWallets;
+    updateWallets();
     const showPreview = () => {
       const amount = payAmount.valueAsNumber, actualRate = payRate.valueAsNumber;
       preview.textContent = amount > 0 && actualRate > 0 ? payrollPair(amount, payCurrency.value, actualRate) : '';
@@ -1766,9 +1790,11 @@
     payDate.onchange = resetRate;
     payEmployee.onchange = () => {
       payCurrency.value = baseCurrencies.get(payEmployee.value) || 'RUB';
+      updateWallets();
       showPreview();
     };
-    payAmount.oninput = payRate.oninput = payCurrency.onchange = showPreview;
+    payAmount.oninput = payRate.oninput = showPreview;
+    payCurrency.onchange = () => { updateWallets(); showPreview(); };
 
     const employeeField = box.querySelector('[data-payroll-employee]');
     const monthField = box.querySelector('[data-payroll-month]');
@@ -1782,7 +1808,7 @@
         (!employee || op.emp === employee) && (!month || String(op.date).slice(0, 7) === month));
       const visible = matches.slice(0, limit);
       box.querySelector('[data-payroll-rows]').innerHTML = visible.map(({op, index}) => `<tr>
-        <td>${window.esc(op.date)}</td><td class="bold">${window.esc(op.emp)}</td><td>${window.esc(op.kind)}</td>
+        <td>${window.esc(op.date)}</td><td class="bold">${window.esc(op.emp)}</td><td>${window.esc(op.kind)}${op.walletName ? `<div>${window.esc(op.walletName)}</div>` : ''}</td>
         <td class="num bold">${payrollPair(window.num(op.amt), payrollCurrency(op.cur), Number(op.rate) || payrollRate(op.date))}
         <div>${op.rate ? 'Курс ' + window.esc(op.rate) : 'Оценка по месячному курсу'}</div></td><td class="num">
         ${window.__skosReadOnly ? '' : `<button class="btn" onclick="p4ZpEdit(${index})">Редактировать</button>
