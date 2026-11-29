@@ -113,7 +113,7 @@
         <div class="card">
           <div class="card-header">
             <div><div class="card-title">🏆 Двойной ABC-анализ (по Прибыли и по Продажам)</div><div style="font-size:11.5px;color:#64748b">Первая буква — по прибыли, вторая — по чистым продажам в штуках</div></div>
-            <div style="display:flex;gap:8px;align-items:center"><span style="font-size:12px;font-weight:700">Группировка:</span><select id="abc-mode" class="select" style="width:auto" onchange="renderAbc()"><option value="MODEL">По папкам / артикулам</option><option value="COLOR">По цветам</option><option value="SIZE">По размерам</option><option value="SKU">Детально по ШК / SKU</option></select></div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label style="font-size:12px">Порядок <select id="abc-sort" class="select" onchange="renderAbcTab()"><option value="profit">По прибыли</option><option value="quantity">По продажам</option><option value="name">По названию / размеру</option></select></label><span style="font-size:12px;font-weight:700">Группировка:</span><select id="abc-mode" class="select" style="width:auto" onchange="renderAbc()"><option value="MODEL">По папкам / артикулам</option><option value="COLOR">По цветам</option><option value="SIZE">По размерам</option><option value="SKU">Детально по ШК / SKU</option></select></div>
           </div>
           <div style="overflow-x:auto"><table><thead><tr><th>Прибыль / Продажи</th><th>Товар / Группа</th><th>Детали</th><th class="num">Чист. шт</th><th class="num">Возвр. шт</th><th class="num">Выручка</th><th class="num">Себест.</th><th class="num">Прибыль</th><th class="num">Доля приб.</th></tr></thead><tbody id="tb-abc"></tbody></table></div>
         </div>
@@ -438,7 +438,7 @@
     })();
   </script>
   
-   <script src="app.js?v=20261128-12"></script>
+   <script src="app.js?v=20261129-1"></script>
   <script src="unit.js?v=20261128-5"></script>
   <script src="directory-folders.js"></script>
   <script src="production-batches.js?v=20261128-12"></script>
