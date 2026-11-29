@@ -46,9 +46,9 @@
 const SKOS_FOLDER_LINK = '';
 
 function createSkos2026File() {
-  const folderId = String(SKOS_FOLDER_LINK).match(/(?:\/folders\/|^)([\w-]{15,})(?:[/?#]|$)/)?.[1];
-  if (!folderId) throw new Error('Вставьте ссылку на папку «УУ SKOS» в строку SKOS_FOLDER_LINK.');
-  const folder = DriveApp.getFolderById(folderId);
+  const folderMatch = String(SKOS_FOLDER_LINK).match(/(?:\/folders\/|^)([\w-]{15,})(?:[/?#]|$)/);
+  if (!folderMatch) throw new Error('Вставьте ссылку на папку «УУ SKOS» в строку SKOS_FOLDER_LINK.');
+  const folder = DriveApp.getFolderById(folderMatch[1]);
   const yearFolder = folder.getName().trim() === 'УУ 2026 SKOS'
     ? folder : onlyFolder(folder, 'УУ 2026 SKOS');
   const files = new Map();
@@ -115,7 +115,10 @@ function buildSkos2026File(read) {
     ['ИП Триков Курбан','ИП Тыррыков Курбан']
   ]);
   const errors = new Set(['#N/A','#REF!','#VALUE!','#DIV/0!','#NUM!']);
-  const text = value => errors.has(String(value ?? '').trim()) ? '' : String(value ?? '').trim();
+  const text = value => {
+    const cleaned = String(value == null ? '' : value).trim();
+    return errors.has(cleaned) ? '' : cleaned;
+  };
   const norm = value => text(value).toLowerCase().replace(/\s+/g,' ');
   const org = value => orgs.get(text(value)) || text(value);
   const round = (value,precision=8) => Number(value.toFixed(precision));
@@ -216,7 +219,7 @@ function buildSkos2026File(read) {
   for (const row of data.dds) {
     const rule = rules.get(norm(row.cat));
     const wallet = walletsById.get(row.wal);
-    if (rule?.[wallet.cur==='RUB'?4:5] === true) {
+    if (rule && rule[wallet.cur==='RUB'?4:5] === true) {
       expense(id('opiu',row.id),row.date,-row.amt,text(rule[0]),wallet.cur,row.note,wallet.org);
     }
   }
@@ -235,7 +238,8 @@ function buildSkos2026File(read) {
     }
   }
   for (const [i,[,day,amt,,emp,,art,note]] of indexed(payroll,'Начисления для ОПиУ',8)) {
-    if (inYear(day) && rules.get(norm(art))?.[7]===true) expense(id('opiu-pay',i),dateOnly(day),amt,text(art),'RUB',join(emp,note));
+    const rule = rules.get(norm(art));
+    if (inYear(day) && rule && rule[7]===true) expense(id('opiu-pay',i),dateOnly(day),amt,text(art),'RUB',join(emp,note));
   }
 
   for (const [name,art,status,debt,cur] of read(suppliers,'Контрагенты',5)) {
@@ -257,7 +261,8 @@ function buildSkos2026File(read) {
     }
   }
   for (const [i,[,day,amt,,art,party,note]] of indexed(suppliers,'Начисления для ОПиУ',7)) {
-    if (inYear(day) && rules.get(norm(art))?.[8]===true) expense(id('opiu-contractor',i),dateOnly(day),amt,text(art),'RUB',join(party,note));
+    const rule = rules.get(norm(art));
+    if (inYear(day) && rule && rule[8]===true) expense(id('opiu-contractor',i),dateOnly(day),amt,text(art),'RUB',join(party,note));
   }
   erp.dictOpiuArticles = named([...articles]);
 
@@ -320,7 +325,7 @@ function buildSkos2026File(read) {
     }
     const row = orders.get(key);
     row.totalUsd+=number(total)||number(qty)*number(price);
-    if (isService(material)) row.qty ||= Math.trunc(number(qty));
+    if (isService(material)) row.qty = row.qty || Math.trunc(number(qty));
     else row.lines.push({matName:materialName(material),usedQty:number(qty),priceUsd:number(price)});
   }
   erp.orders = [...orders.values()].filter(row=>row.qty>0);
