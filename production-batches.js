@@ -135,7 +135,7 @@
     const isIssue=operation==='issue';
     const production=order.production || {issues:[],releases:[],legacy:true};
     const lines=recipe(order,store);
-    if (!lines.length) return alert('Сначала заполните техкарту модели.');
+    if (!lines.length) return alert('Сначала заполните состав модели во вкладке «Себестоимость».');
     const initial=window.productionTotals(production);
     const max=isIssue ? num(order.qty)-initial.issued : initial.issued-initial.ready;
     if (!Number.isSafeInteger(max) || max<=0) return;
@@ -169,7 +169,7 @@
           const need=item.norm*qty;
           return `<p>${esc(name)} · нужно ${count(need)} ${esc(material?.unit || '')} · на руках ${count(material?.qty || 0)}
             ${need>(material?.qty || 0)+1e-8?` · <strong class="text-red">Не хватает ${count(need-(material?.qty || 0))}</strong>`:''}</p>`;
-        }).join('') || '<p>По техкарте есть только услуги.</p>';
+        }).join('') || '<p>В составе модели есть только услуги.</p>';
       } else {
         const cost=initial.wipUsd*qty/max+serviceUsd*qty;
         preview.textContent='Себестоимость партии: '+fmtU(cost)+' · на изделие: '+fmtU(cost/qty)+'. Склад выпуска: ТМ.';

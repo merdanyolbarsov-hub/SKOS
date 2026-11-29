@@ -184,25 +184,65 @@
   window.openTransferModal = () => { document.getElementById('m-trf')?.classList.remove('hidden'); if (window.calcTrf) window.calcTrf(); };
   window.closeModals = () => { document.getElementById('m-man')?.classList.add('hidden'); document.getElementById('m-trf')?.classList.add('hidden'); };
 
-  window.quickAdd = function (type, title, selectId) {
+  window.refreshQuickSelect = (type, selectId, selected) => {
+    const select = document.getElementById(selectId);
+    if (!select) return;
+    const prev = selected ?? select.value;
+    if (type === 'models') select.innerHTML = window.getModelsOptions(prev);
+    else if (type === 'ddsCats') select.innerHTML = window.buildDdsCatOptions();
+    else if (type === 'orgs') {
+      select.replaceChildren(...window.db.orgs.map(row => new Option(row.name, row.name)));
+    } else {
+      const placeholder = [...select.options].find(option => option.value === '')?.cloneNode(true);
+      select.innerHTML = window.getDictOptions(window.directoryRows(type), prev);
+      if (placeholder) select.prepend(placeholder);
+    }
+    if ([...select.options].some(option => option.value === prev)) select.value = prev;
+    select.dispatchEvent(new Event('change', {bubbles: true}));
+  };
+
+  window.quickAdd = (type, title, selectId) => {
     if (window.__skosReadOnly) return;
-    const val = prompt('Добавить новое в «' + title + '»:');
-    if (!val || !val.trim()) return;
-    const nm = val.trim(), e = window.ensureStore();
-    if (type === 'orgs') { const b = prompt('Банк / счёт:', 'ВТБ') || 'Расчётный счёт'; window.db.orgs.push({ id: 'o_' + Date.now(), name: nm, bank: b.trim() }); }
-    else if (type === 'ddsCats') { const g = prompt('Папка (Поступления / Закуп и логистика / Зарплата (ФОТ) / Налоги и банк / Авто, командировки, офис):', 'Авто, командировки, офис') || 'Прочее'; window.db.ddsCats.push({ id: 'cat_' + Date.now(), grp: g.trim(), name: nm }); }
-    else if (type === 'models') { const art = prompt('Код артикула (например SKOS-NEW):', nm) || nm; window.setFolderName(art.trim(), nm); if (!window.db.skus.some(s => window.normStr(s.art) === art.trim())) window.db.skus.unshift({ id: 's_' + Date.now(), name: nm, art: art.trim(), col: '—', siz: '—', bc: art.trim(), usd: 0, src: 'Вручную', isNew: true }); }
-    else if (type === 'materials') { const u = prompt('Ед. измерения (шт, м, м2, кг):', 'шт') || 'шт'; e.materials.unshift({ name: nm, cat: 'Ткань', unit: u.trim(), initQty: 0, initUsd: 0 }); }
-    else if (type === 'staffList') { const r = prompt('Должность:', 'Менеджер') || ''; e.staffList.unshift({ name: nm, role: r.trim(), art: 'ФОТ менеджеры', cur: 'RUB', initDebt: 0, arch: false }); }
-    else if (type === 'contractors') { e.contractors.unshift({ name: nm, art: 'Аренда склада', cur: 'RUB', initDebt: 0, arch: false }); }
-    else if (Array.isArray(e[type])) { const ex = e[type].find(x => x.name.toLowerCase() === nm.toLowerCase()); if (ex) ex.arch = false; else e[type].unshift({ name: nm, arch: false }); }
-    window.save(true); window.render();
-    if (selectId) setTimeout(() => { const el = document.getElementById(selectId); if (el) el.value = nm; }, 30);
+    if (!['orgs', 'models', 'materials'].includes(type)) {
+      window.openQuickDirectory(type, title, selectId);
+      return;
+    }
+    const fields = [['name', 'Название', '']];
+    if (type === 'orgs') fields.push(['bank', 'Банк / счёт', 'Расчётный счёт']);
+    if (type === 'models') fields.push(['art', 'Артикул папки', '']);
+    if (type === 'materials') {
+      const opts = key => window.directoryRows(key).filter(row => !row.arch).map(row => row.name);
+      fields.push(['cat', 'Категория', opts('dictMatCats')[0] || 'Ткань', opts('dictMatCats')],
+        ['unit', 'Единица измерения', 'шт', opts('dictUnits')]);
+    }
+    window.editJournalRecord('Добавить · ' + title, fields, values => {
+      const {name, bank, art, cat, unit} = values;
+      const same = (a, b) => window.normStr(a).toLocaleLowerCase('ru') === window.normStr(b).toLocaleLowerCase('ru');
+      if (type === 'orgs') {
+        if (window.db.orgs.some(row => same(row.name, name))) return 'Организация с таким названием уже существует.';
+        window.db.orgs.push({id: 'o_' + crypto.randomUUID(), name, bank});
+      } else if (type === 'models') {
+        if (Object.keys(window.getFolderNames()).some(key => same(key, art)) ||
+            (window.db.skus || []).some(row => same(row.art, art) || same(row.bc, art))) {
+          return 'Этот артикул уже есть в каталоге.';
+        }
+        window.setFolderName(art, name);
+        window.db.skus.unshift({id: 's_' + crypto.randomUUID(), name, art, col: '—', siz: '—',
+          bc: art, usd: 0, src: 'Вручную', isNew: true});
+      } else {
+        const materials = window.ensureStore().materials;
+        if (materials.some(row => same(row.name, name))) return 'Материал с таким названием уже существует.';
+        materials.unshift({name, cat, unit, initQty: 0, initUsd: 0});
+      }
+      window.save(true);
+      if (type === 'orgs') window.fillAllSelects();
+      window.refreshQuickSelect(type, selectId, name);
+    });
   };
 
   window.withPlusBtn = (lbl, type, title, selId) => window.__skosReadOnly
     ? '<label>' + lbl + '</label>'
-    : `<label style="display:flex;justify-content:space-between;align-items:center"><span>${lbl}</span><button type="button" class="btn" style="padding:0 6px;font-size:11px;line-height:1.3;background:#eff6ff;color:#1d4ed8;border-color:#93c5fd" onclick="quickAdd('${type}','${title}','${selId}')">+</button></label>`;
+    : `<label style="display:flex;justify-content:space-between;align-items:center"><span>${lbl}</span><button type="button" class="btn" aria-label="Открыть справочник: ${window.esc(title)}" style="padding:0 6px;font-size:11px;line-height:1.3;background:#eff6ff;color:#1d4ed8;border-color:#93c5fd" onclick="quickAdd('${type}','${title}','${selId}')">+</button></label>`;
 
   window.exportJson = () => {
     if (window.__skosReadOnly) return;
@@ -1312,7 +1352,10 @@
     const fNames = window.getFolderNames(), map = new Map();
     Object.keys(fNames).forEach(k => { if (fNames[k]) map.set(fNames[k], fNames[k]); });
     (window.db.skus || []).forEach(s => { const nm = fNames[s.art] || s.name || s.art; if (nm) map.set(nm, nm); });
-    window.ensureStore().bom.forEach(b => { if (b.product) map.set(b.product, b.product); });
+    const store = window.ensureStore();
+    for (const record of [...store.bom, ...(store.inventoryCosts || [])]) {
+      if (record.product) map.set(record.product, record.product);
+    }
     return '<option value="">— Модель —</option>' + Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'ru')).map(n => `<option value="${window.esc(n)}"${n === sel ? ' selected' : ''}>${window.esc(n)}</option>`).join('');
   };
   window.directoryRows = key => key === 'ddsCats' ? (window.db.ddsCats || []) : (window.ensureStore()[key] || []);
@@ -1325,6 +1368,7 @@
     if (key === 'materials' && e.materials[idx] && (e.matIn.some(r => r.matName === e.materials[idx].name) ||
       e.orders.some(r => r.lines?.some(line => line.matName === e.materials[idx].name)) ||
       e.bom.some(r => r.items?.some(line => line.matName === e.materials[idx].name)) ||
+      (e.inventoryCosts || []).some(row => row.material === e.materials[idx].name) ||
       (e.materialDefects || []).some(r => r.material === e.materials[idx].name))) return alert('Материал используется в складских записях.');
     if (!window.__skosReadOnly && e[key]?.[idx] && confirm('Удалить запись?')) { e[key].splice(idx, 1); window.save(true); window.render(); } };
 
@@ -1352,6 +1396,9 @@
         order.production?.issues?.forEach(issue => issue.materials.forEach(rename));
       });
       store.bom.forEach(card => card.items?.forEach(rename));
+      for (const row of store.inventoryCosts || []) {
+        if (row.material === material.name) row.material = values.name;
+      }
       for (const row of store.materialDefects || []) {
         if (row.material === material.name) row.material = values.name;
       }
@@ -1398,9 +1445,27 @@
 
   window.p4MatAdd = () => { if (window.__skosReadOnly) return; const e = window.ensureStore(), nm = document.getElementById('sm-nm').value.trim(); if (!nm) return alert('Введите название!'); if (e.materials.some(item => window.normStr(item.name).toLocaleLowerCase('ru') === nm.toLocaleLowerCase('ru'))) return alert('Материал с таким названием уже существует. Добавьте приход или измените его карточку.'); e.materials.unshift({ name: nm, cat: document.getElementById('sm-cat').value, unit: document.getElementById('sm-un').value, initQty: window.num(document.getElementById('sm-q').value), initUsd: window.num(document.getElementById('sm-u').value) }); window.save(true); window.renderStkTab(); };
   window.p4MatInAdd = () => { if (window.__skosReadOnly) return; const e = window.ensureStore(), m = document.getElementById('si-m').value, q = window.num(document.getElementById('si-q').value), p = window.num(document.getElementById('si-p').value); if (!m || q <= 0) return alert('Выберите сырьё и кол-во!'); e.matIn.unshift({ date: document.getElementById('si-d').value || window.today(), matName: m, supplier: document.getElementById('si-s').value, qty: q, priceUsd: p, totalUsd: q * p, comment: document.getElementById('si-note')?.value.trim() || '' }); window.save(true); window.renderStkTab(); };
-  window.p4OrderAdd = () => { const e = window.ensureStore(), pr = document.getElementById('so-p').value, q = window.num(document.getElementById('so-q').value); if (window.__skosReadOnly || !pr || !Number.isSafeInteger(q) || q <= 0) return alert('Выберите модель и целое количество!'); const rec = e.bom.find(b => b.product === pr);
-    if (rec?.arch) return alert('Техкарта в архиве. Сначала восстановите её.');
-    let tot = 0; const lines = (rec?.items || []).map(it => { const u = window.num(it.norm) * q; tot += u * window.num(it.priceUsd); return { matName: it.matName, usedQty: u, priceUsd: window.num(it.priceUsd) }; }); e.orders.unshift({ date: document.getElementById('so-d').value || window.today(), doneDate: '', status: 'WIP', product: pr, qty: q, totalUsd: tot, comment: document.getElementById('so-c').value.trim(), lines, production:{issues:[],releases:[]} }); window.save(true); window.renderStkTab(); };
+  window.p4OrderAdd = () => {
+    if (window.__skosReadOnly) return;
+    const store = window.ensureStore();
+    const product = document.getElementById('so-p').value;
+    const qty = window.num(document.getElementById('so-q').value);
+    const date = document.getElementById('so-d').value || window.today();
+    if (!product || !Number.isSafeInteger(qty) || qty <= 0) return alert('Выберите модель и целое количество!');
+    const recipe = window.inventoryCostRecipe(store, product, date);
+    if (!recipe.length) return alert('Добавьте состав модели во вкладке «Себестоимость» на дату заказа.');
+    const lines = recipe.map(item => ({
+      matName: item.matName, usedQty: item.norm * qty, priceUsd: item.priceUsd
+    }));
+    const totalUsd = lines.reduce((sum, line) => sum + line.usedQty * line.priceUsd, 0);
+    store.orders.unshift({
+      date, doneDate: '', status: 'WIP', product, qty, totalUsd,
+      comment: document.getElementById('so-c').value.trim(), lines,
+      production: {recipe, issues: [], releases: []}
+    });
+    window.save(true);
+    window.renderStkTab();
+  };
   window.p4OrderDone = index => {
     if (window.__skosReadOnly) return;
     const order = window.ensureStore().orders[index];
@@ -1423,7 +1488,6 @@
     window.save(true);
     window.renderStkTab();
   };
-  window.p4BomAdd = () => { if (window.__skosReadOnly) return; const e = window.ensureStore(), pr = document.getElementById('sb-p').value, m = document.getElementById('sb-m').value, n = window.num(document.getElementById('sb-n').value), p = window.num(document.getElementById('sb-pr').value); if (!pr || !m || n <= 0) return alert('Заполните модель, материал и норму!'); let rec = e.bom.find(b => b.product === pr); if (rec?.arch) return alert('Сначала восстановите техкарту из архива.'); if (!rec) { rec = { product: pr, items: [] }; e.bom.unshift(rec); } rec.items.push({ matName: m, norm: n, priceUsd: p }); window.save(true); window.renderStkTab(); };
   window.p4FgAdd = () => { const e = window.ensureStore(), pr = document.getElementById('sf-p').value; if (!pr) return alert('Выберите модель!'); const ru = window.num(document.getElementById('sf-ru').value), tm = window.num(document.getElementById('sf-tm').value), way = window.num(document.getElementById('sf-way').value), u = window.num(document.getElementById('sf-u').value); e.fgStocks.unshift({ month: document.getElementById('sf-m').value || window.today().slice(0, 7), product: pr, ruQty: ru, tmQty: tm, wayQty: way, unitUsd: u, lockedUsd: (ru + tm + way) * u }); window.save(true); window.renderStkTab(); };
   window.p4DefAdd = () => { const e = window.ensureStore(), pr = document.getElementById('sd-p').value, q = window.num(document.getElementById('sd-q').value); if (!pr || q <= 0) return alert('Выберите модель и кол-во!'); e.defects.unshift({ date: document.getElementById('sd-d').value || window.today(), product: pr, qty: q, unitUsd: window.num(document.getElementById('sd-u').value), reason: document.getElementById('sd-r').value.trim() || 'Брак' }); window.save(true); window.renderStkTab(); };
   /* === Часть 10Б-1: Рендер склада (Свод, Материалы, Приход) === */
@@ -1437,13 +1501,9 @@
 
     let body = '';
     if (sub === 'sum') {
-      const low = st.matRows.filter(m => m.qty < 15).map(m => `<tr style="background:#fff1f2"><td class="bold">${window.esc(m.name)}</td><td class="num text-red bold">${m.qty.toFixed(2)} ${window.esc(m.unit)}</td><td class="num">${window.fmtU(m.usd)}</td></tr>`).join('');
-      body = `<div class="kpi-grid"><div class="kpi-card"><div>Сырьё</div><div class="kpi-val">${window.fmtU(st.rawUsd)}</div></div><div class="kpi-card"><div>НЗП</div><div class="kpi-val">${window.fmtU(st.wipUsd)}</div></div><div class="kpi-card"><div>ГП</div><div class="kpi-val">${window.fmtU(st.fgUsd)}</div></div><div class="kpi-card highlight"><div>ИТОГО</div><div class="kpi-val text-green">${window.fmtR(st.totalUsd * rate)}</div></div></div>
-        <table><thead><tr><th>Критичные (&lt;15)</th><th class="num">Остаток</th><th class="num">Сумма $</th></tr></thead><tbody>${low || '<tr><td colspan="3" style="text-align:center;color:#64748b">Дефицита нет</td></tr>'}</tbody></table>`;
+      body = `<div class="kpi-grid"><div class="kpi-card"><div>Сырьё</div><div class="kpi-val">${window.fmtU(st.rawUsd)}</div></div><div class="kpi-card"><div>НЗП</div><div class="kpi-val">${window.fmtU(st.wipUsd)}</div></div><div class="kpi-card"><div>ГП</div><div class="kpi-val">${window.fmtU(st.fgUsd)}</div></div><div class="kpi-card highlight"><div>ИТОГО</div><div class="kpi-val text-green">${window.fmtR(st.totalUsd * rate)}</div></div></div>`;
     } else if (sub === 'mat') {
-      const rows = st.matRows.map(m => `<tr><td class="bold">${window.esc(m.name)}</td><td>${window.esc(m.cat)}</td><td class="num bold">${m.qty.toFixed(2)} ${window.esc(m.unit)}</td><td class="num">${window.fmtU(m.usd)}</td><td class="num" style="white-space:nowrap"><button class="btn" onclick="p4EditMat(${m.idx})">Редактировать</button> <button class="btn btn-danger" onclick="p4DelRow('materials',${m.idx})">Удалить</button></td></tr>`).join('');
-      body = `<div class="form-grid" style="margin-bottom:10px"><div><label>Название</label><input id="sm-nm" class="input"></div><div>${window.withPlusBtn('Категория', 'dictMatCats', 'Категория сырья', 'sm-cat')}<select id="sm-cat" class="select">${window.getDictOptions(window.directoryRows('dictMatCats'))}</select></div><div>${window.withPlusBtn('Ед. изм.', 'dictUnits', 'Ед. измерения', 'sm-un')}<select id="sm-un" class="select">${window.getDictOptions(window.directoryRows('dictUnits'))}</select></div><div><label>Нач. ост.</label><input id="sm-q" type="number" class="input" value="0"></div><div><label>Сумма $</label><input id="sm-u" type="number" step="0.01" class="input" value="0"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4MatAdd()">+ Сырьё</button></div></div>
-        <table><thead><tr><th>Материал</th><th>Кат.</th><th class="num">Остаток</th><th class="num">Сумма $</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+      body = `<div class="form-grid" style="margin-bottom:10px"><div><label>Название</label><input id="sm-nm" class="input"></div><div>${window.withPlusBtn('Категория', 'dictMatCats', 'Категория сырья', 'sm-cat')}<select id="sm-cat" class="select">${window.getDictOptions(window.directoryRows('dictMatCats'))}</select></div><div>${window.withPlusBtn('Ед. изм.', 'dictUnits', 'Ед. измерения', 'sm-un')}<select id="sm-un" class="select">${window.getDictOptions(window.directoryRows('dictUnits'))}</select></div><div><label>Нач. ост.</label><input id="sm-q" type="number" class="input" value="0"></div><div><label>Сумма $</label><input id="sm-u" type="number" step="0.01" class="input" value="0"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4MatAdd()">+ Сырьё</button></div></div>`;
     } else if (sub === 'inc') {
       const rows = e.matIn.map((x, i) => `<tr><td>${window.esc(x.date)}</td><td class="bold">${window.esc(x.matName)}</td><td>${window.esc(x.supplier)}</td><td class="num">${x.qty}</td><td class="num bold">${window.fmtU(x.totalUsd)}</td><td>${window.esc(x.comment || '')}</td><td class="num" style="white-space:nowrap"><button class="btn" onclick="p4EditMatIn(${i})">Редактировать</button> <button class="btn btn-danger" onclick="p4DelRow('matIn',${i})">Удалить</button></td></tr>`).join('');
       body = `<div class="form-grid" style="margin-bottom:10px"><div><label>Дата</label><input id="si-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Сырьё', 'materials', 'Материал', 'si-m')}<select id="si-m" class="select">${matOpts}</select></div><div>${window.withPlusBtn('Поставщик', 'dictSuppliers', 'Поставщик сырья', 'si-s')}<select id="si-s" class="select">${window.getDictOptions(window.directoryRows('dictSuppliers'))}</select></div><div><label>Количество</label><input id="si-q" type="number" step="any" min="0" class="input"></div><div><label>Цена $</label><input id="si-p" type="number" step="0.01" class="input"></div><div><label>Комментарий</label><input id="si-note" class="input"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4MatInAdd()">+ Приход</button></div></div>
@@ -1464,19 +1524,9 @@
           ${editable?`<button class="btn" onclick="p4EditOrder(${i})">Редактировать</button>
           <button class="btn btn-danger" onclick="p4DelRow('orders',${i})">Удалить</button>`:''}</td></tr>`;
       }).join('');
-      const bRows = e.bom.map((card,index) => {
-        const total = (card.items || []).reduce((sum,item)=>sum+window.num(item.norm)*window.num(item.priceUsd),0);
-        return `<tr><td class="bold">${window.esc(card.product)}${card.arch?' <span class="badge badge-amber">В архиве</span>':''}</td>
-          <td>${(card.items || []).map(item=>window.esc(item.matName)+' ('+window.num(item.norm)+')').join(', ')}</td>
-          <td class="num bold">${window.fmtU(total)}</td><td>${window.__skosReadOnly?'':`<div class="row-actions">
-            <button type="button" class="btn" onclick="p4EditBom(${index})">Редактировать</button>
-            <button type="button" class="btn" onclick="toggleBomArchive(${index})">${card.arch?'Восстановить':'В архив'}</button>
-            <button type="button" class="btn btn-danger" onclick="p4DelRow('bom',${index})">Удалить</button></div>`}</td></tr>`;
-      }).join('');
-      body = `<div class="form-grid" style="margin-bottom:10px"><div><label>Дата</label><input id="so-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Модель', 'models', 'Модель', 'so-p')}<select id="so-p" class="select">${window.getModelsOptions()}</select></div><div><label>Шт</label><input id="so-q" type="number" class="input"></div><div><label>Коммент</label><input id="so-c" class="input"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4OrderAdd()">+ В пошив</button></div></div>
+      body = `<div class="form-grid" style="margin-bottom:10px"><div><label>Дата заказа</label><input id="so-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Модель', 'models', 'Модель', 'so-p')}<select id="so-p" class="select">${window.getModelsOptions()}</select></div><div><label>Шт</label><input id="so-q" type="number" class="input"></div><div><label>Коммент</label><input id="so-c" class="input"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4OrderAdd()">+ В пошив</button></div></div>
         <table style="margin-bottom:12px"><thead><tr><th>Дата</th><th>Модель</th><th class="num">Шт</th><th class="num">Сумма $</th><th></th></tr></thead><tbody>${oRows}</tbody></table>
-        <div class="form-grid" style="margin-bottom:10px"><div>${window.withPlusBtn('Модель', 'models', 'Модель', 'sb-p')}<select id="sb-p" class="select">${window.getModelsOptions()}</select></div><div>${window.withPlusBtn('Материал', 'materials', 'Материал', 'sb-m')}<select id="sb-m" class="select">${matOpts}</select></div><div><label>Норма</label><input id="sb-n" type="number" step="0.01" class="input"></div><div><label>Цена $</label><input id="sb-pr" type="number" step="0.01" class="input"></div><div><button class="btn btn-success" style="width:100%" onclick="p4BomAdd()">+ В техкарту</button></div></div>
-        <table><thead><tr><th>Модель</th><th>Состав</th><th class="num">Себест. $</th><th></th></tr></thead><tbody>${bRows}</tbody></table>`;
+        <button type="button" class="btn" onclick="p4StkSub('cost')">Открыть себестоимость модели</button>`;
     } else {
       const fRows = e.fgStocks.map((f, i) => `<tr><td>${window.esc(f.month)}</td><td class="bold">${window.esc(f.product)}</td><td class="num">${f.ruQty}/${f.tmQty}/${f.wayQty}</td><td class="num bold">${window.fmtU(f.lockedUsd)}</td><td class="num" style="white-space:nowrap"><button class="btn" onclick="p4EditFg(${i})">Редактировать</button> <button class="btn btn-danger" onclick="p4DelRow('fgStocks',${i})">Удалить</button></td></tr>`).join('');
       const dRows = e.defects.map((d, i) => `<tr><td>${window.esc(d.date)}</td><td class="bold">${window.esc(d.product)}</td><td class="num">${d.qty}</td><td class="num text-red">${window.fmtU(window.num(d.qty) * window.num(d.unitUsd))}</td><td>${window.esc(d.reason)}</td><td class="num" style="white-space:nowrap"><button class="btn" onclick="p4EditDef(${i})">Редактировать</button> <button class="btn btn-danger" onclick="p4DelRow('defects',${i})">Удалить</button></td></tr>`).join('');
@@ -3273,7 +3323,7 @@
     if (!sourceRows.some(r=>norm(r[0])===key)) return;
     window.db.ddsSeedRemoved=[...new Set([...(window.db.ddsSeedRemoved||[]),key])];
   }
-  function change(section, row) {
+  function change(section, row, onSave) {
     if (window.__skosReadOnly) return;
     const store=window.ensureStore();
     const list=records(store,section);
@@ -3298,6 +3348,7 @@
     box.onclose=()=>box.remove();
     form.onsubmit=event=>{
       event.preventDefault();
+      if (window.__skosReadOnly || !box.open || (row && !list.includes(row))) return;
       const values=Object.fromEntries([...new FormData(form)].map(([key,value])=>[key,String(value).trim()]));
       if(!values.name || list.some(x=>x!==row && norm(x.name)===norm(values.name))){
         form.querySelector('[role=status]').textContent='Укажи уникальное название.';
@@ -3314,12 +3365,97 @@
           if (operation.ctr === row.name) operation.ctr = values.name;
         }
       }
+      if (row && isStaff) {
+        const history = store.payrollOps.filter(operation => operation.emp === row.name);
+        if (history.length && (values.cur || 'RUB') !== (row.cur || 'RUB')) {
+          form.querySelector('[role=status]').textContent = 'У сотрудника есть операции. Валюта его остатка уже используется в ведомости.';
+          return;
+        }
+        for (const operation of history) operation.emp = values.name;
+      }
+      if (row && row.name !== values.name) {
+        const stockReference = {dictMatCats: [store.materials, 'cat'], dictUnits: [store.materials, 'unit'],
+          dictSuppliers: [store.matIn, 'supplier']}[type];
+        if (stockReference) {
+          const [items, field] = stockReference;
+          for (const item of items) {
+            if (item[field] === row.name) item[field] = values.name;
+          }
+        }
+      }
       if (row) Object.assign(row,values);
       else list.push({id:'dict-' + crypto.randomUUID(),arch:false,...values});
-      box.close(); window.save(true); window.renderDictTab();
+      box.close();
+      window.save(true);
+      if (onSave) onSave(values.name);
+      else window.renderDictTab();
     };
     box.showModal();
   }
+  window.openQuickDirectory = (key, title, selectId) => {
+    if (window.__skosReadOnly) return;
+    const store = window.ensureStore();
+    const section = {key, label: title};
+    const dialog = document.createElement('dialog');
+    dialog.className = 'card report-column-dialog';
+    dialog.innerHTML = `<h2>${window.esc(title)}</h2>
+      <div class="row-actions"><button type="button" class="btn btn-primary" data-add>Добавить</button>
+        <button type="button" class="btn" data-close>Закрыть</button></div>
+      <p><label>Поиск<input type="search" class="input" data-search></label></p>
+      <div style="overflow-x:auto"><table><thead><tr><th>Название</th><th>Статус</th><th>Действия</th></tr></thead>
+      <tbody></tbody></table></div>`;
+    const body = dialog.querySelector('tbody');
+    const search = dialog.querySelector('[data-search]');
+    const sync = selected => {
+      window.refreshQuickSelect(key, selectId, selected);
+      renderList();
+    };
+    function renderList() {
+      body.replaceChildren();
+      const sections = [section, ...store.customDictFolders.filter(folder =>
+        !store.dictFolderSettings?.[folder.id]?.removed && window.directoryPurpose(folder) === key)
+        .map(folder => ({key:folder.key, label:folder.title, usage:key}))];
+      const rows = sections.flatMap(source => records(store, source).map(row => ({row, source})))
+        .filter(({row}) => norm(row.name).includes(norm(search.value)))
+        .sort((a,b) => Number(Boolean(a.row.arch)) - Number(Boolean(b.row.arch)) ||
+          a.row.name.localeCompare(b.row.name, 'ru', {numeric:true}));
+      for (const {row, source} of rows) {
+        const line = body.insertRow();
+        line.insertCell().textContent = row.name;
+        line.insertCell().textContent = row.arch ? 'В архиве' : 'Активно';
+        const actions = line.insertCell();
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.className = 'btn';
+        edit.textContent = 'Редактировать';
+        edit.onclick = () => change(source, row, sync);
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'btn';
+        toggle.textContent = row.arch ? 'Вернуть в список' : 'Убрать из списка';
+        toggle.onclick = () => {
+          if (window.__skosReadOnly || !records(window.ensureStore(), source).includes(row)) return;
+          row.arch = !row.arch;
+          window.save(true);
+          sync();
+        };
+        actions.append(edit, ' ', toggle);
+      }
+      if (!rows.length) {
+        const empty = body.insertRow().insertCell();
+        empty.colSpan = 3;
+        empty.textContent = 'Записей нет.';
+      }
+    }
+    dialog.querySelector('[data-add]').onclick = () => change(section, undefined, sync);
+    dialog.querySelector('[data-close]').onclick = () => dialog.close();
+    search.oninput = renderList;
+    dialog.onclose = () => dialog.remove();
+    renderList();
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  };
+
   function remove(section,row) {
     if (window.__skosReadOnly) return;
     const list=records(window.ensureStore(),section);

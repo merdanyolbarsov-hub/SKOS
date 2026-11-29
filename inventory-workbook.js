@@ -6,7 +6,7 @@
   const money = window.fmtU;
   const tabs = [
     ['sum','Свод'], ['mat','Материалы и остатки'], ['inc','Приход материалов'],
-    ['ord','Пошив и техкарты'], ['mov','Списание / НЗП'],
+    ['ord','Заказы в пошив'], ['mov','Списание / НЗП'],
     ['fg','Готовый товар и брак'], ['rawdef','Брак материалов'], ['cost','Себестоимость']
   ];
   let month = window.loadViewFilter('stockMonth',''), year = window.loadViewFilter('stockYear',''), edited = '';
@@ -20,6 +20,61 @@
   function materialNames(store) {
     return names([...store.materials.map(row=>row.name),
       ...window.directoryRows('stockInputs').filter(row=>!row.arch).map(row=>row.name)]);
+  }
+
+  function isService(store, name) {
+    const material = store.materials.find(row => row.name === name);
+    return /^(услуг|пошив)/i.test(material?.cat || '') || /^пошив(?:\s|$)/i.test(name);
+  }
+
+  function costRows(store) {
+    const journal = store.inventoryCosts || [];
+    if (store.inventoryCostsIncludeLegacy) return journal;
+    const legacy = new Map();
+    for (const [cardIndex, card] of store.bom.entries()) {
+      if (card.arch || !card.product) continue;
+      for (const [lineIndex, item] of (card.items || []).entries()) {
+        const qty = num(item.norm);
+        if (!item.matName || qty <= 0) continue;
+        const key = JSON.stringify([card.product, item.matName]);
+        const row = legacy.get(key) || {
+          id: `legacy-cost-${cardIndex}-${lineIndex}`, date: '', product: card.product, material: item.matName,
+          qty: 0, total: 0, note: '', service: isService(store, item.matName)
+        };
+        row.qty += qty;
+        row.total += qty * num(item.priceUsd);
+        legacy.set(key, row);
+      }
+    }
+    return [...journal, ...[...legacy.values()].map(({total, ...row}) => ({...row, price: total / row.qty}))];
+  }
+
+  function effectiveCosts(rows, cutoff, product = '') {
+    const active = new Map();
+    for (const row of rows) {
+      if ((product && row.product !== product) || !row.product || !row.material ||
+          (row.date && row.date > cutoff) || !(num(row.qty) > 0) || num(row.price) < 0) continue;
+      const key = JSON.stringify([row.product, row.material]);
+      const previous = active.get(key);
+      if (!previous || (row.date || '') > (previous.date || '')) active.set(key, row);
+    }
+    return [...active.values()];
+  }
+
+  window.inventoryCostRecipe = (store, product, date) => {
+    if (!product) return [];
+    return effectiveCosts(costRows(store), date, product).map(row => ({
+      matName: row.material, norm: num(row.qty), priceUsd: num(row.price),
+      service: row.service ?? isService(store, row.material)
+    }));
+  };
+
+  function editableCostRows(store) {
+    if (!store.inventoryCostsIncludeLegacy) {
+      store.inventoryCosts = costRows(store);
+      store.inventoryCostsIncludeLegacy = true;
+    }
+    return store.inventoryCosts ||= [];
   }
 
   function renderMovements(store) {
@@ -45,11 +100,16 @@
 
   const quantity = value => num(value).toLocaleString('ru-RU',{maximumFractionDigits:6});
   function renderBalances() {
+    const writable = !window.__skosReadOnly;
     const rows = window.calcStockStats().matRows;
-    return `<h3 style="margin:16px 0 8px">Остаток сырья и фурнитуры на руках</h3>
-      <p>Остаток = начальный запас + приход − списано по заказам − брак материалов. Расход по незавершённым заказам показан отдельно.</p>
-      ${table(['Материал','Категория','Ед.','Начальный','Приход','Списано по заказам','Брак','В пошиве','На руках'],rows.map(row =>
-        cells([row.name,row.cat,row.unit,...[row.initialQty,row.receivedQty,row.orderQty,row.defectQty,row.plannedQty,row.qty].map(quantity)])))}`;
+    return table(['Материал','Категория','Ед.','Начальный','Приход','Списано по заказам','Брак','В пошиве','На руках','Сумма USD',
+      ...(writable ? ['Действия'] : [])], rows.map(row => {
+      const content = cells([row.name, row.cat, row.unit,
+        ...[row.initialQty, row.receivedQty, row.orderQty, row.defectQty, row.plannedQty, row.qty].map(quantity), money(row.usd)]);
+      return writable ? content.replace('</tr>', `<td><div class="row-actions">
+        <button type="button" class="btn" onclick="p4EditMat(${row.idx})">Редактировать</button>
+        <button type="button" class="btn btn-danger" onclick="p4DelRow('materials',${row.idx})">Удалить</button></div></td></tr>`) : content;
+    }));
   }
 
   function renderMaterialDefects(store) {
@@ -67,19 +127,23 @@
       ${table(['Дата','Материал','Списано','Причина',...(writable?['Действия']:[])],(store.materialDefects || []).map(row=>{
         const content = cells([row.date,row.material,quantity(row.qty),row.reason]);
         return writable?content.replace('</tr>',`<td><button type="button" class="btn" data-remove-material-defect="${esc(row.id)}">Отменить списание</button></td></tr>`):content;
-      }))}${renderBalances()}`;
+      }))}`;
   }
 
   function costForm(store, current) {
     const materialOptions = materialNames(store);
     if (current?.material && !materialOptions.includes(current.material)) materialOptions.push(current.material);
     const modelOptions = window.getModelsOptions(current?.product || '');
+    const service = current && (current.service ?? isService(store, current.material));
     return `<form class="form-grid" id="stock-cost-form" style="margin:12px 0">
-      <label>Дата<input name="date" type="date" class="input" required value="${esc(current?.date || window.today())}"></label>
+      <label>Дата<input name="date" type="date" class="input" ${current?.date === '' ? '' : 'required'} value="${esc(current?.date ?? window.today())}"></label>
       <label>Материал / услуга<select name="material" class="select" required><option value="">Выберите</option>
         ${materialOptions.map(name=>`<option value="${esc(name)}"${name===current?.material?' selected':''}>${esc(name)}</option>`).join('')}</select></label>
-      <label>Товар<select name="product" class="select" required>${modelOptions}</select></label>
-      <label>Количество<input name="qty" type="number" min="0.000001" step="any" class="input" required value="${esc(current?.qty ?? '')}"></label>
+      <div>${window.withPlusBtn('Модель', 'models', 'Модель', 'stock-cost-product')}
+        <select id="stock-cost-product" name="product" class="select" required>${modelOptions}</select></div>
+      <label>Вид<select name="kind" class="select"><option value="material">Материал</option>
+        <option value="service"${service?' selected':''}>Услуга</option></select></label>
+      <label>Норма на 1 изделие<input name="qty" type="number" min="0.000001" step="any" class="input" required value="${esc(current?.qty ?? '')}"></label>
       <label>Цена за ед., USD<input name="price" type="number" min="0" step="any" class="input" required value="${esc(current?.price ?? '')}"></label>
       <label>Комментарий<input name="note" class="input" value="${esc(current?.note || '')}"></label>
       <button class="btn btn-primary" type="submit">${current?'Сохранить':'Добавить строку'}</button>
@@ -87,22 +151,25 @@
   }
 
   function renderCosts(store) {
-    const list = store.inventoryCosts || [];
+    const list = costRows(store);
     const selected = list.find(row=>row.id===edited);
-    const rows = list.filter(row=>!month || period(row.date)===month).sort((a,b)=>b.date.localeCompare(a.date));
+    const rows = list.filter(row=>!month || period(row.date)===month).sort((a,b)=>String(b.date || '').localeCompare(String(a.date || '')));
     const groups = new Map();
-    for (const row of rows) groups.set(row.product, (groups.get(row.product) || 0) + num(row.qty)*num(row.price));
+    const cutoff = month ? month + '-31' : window.today();
+    for (const row of effectiveCosts(list, cutoff)) {
+      groups.set(row.product, (groups.get(row.product) || 0) + num(row.qty) * num(row.price));
+    }
     const writable = !window.__skosReadOnly;
-    return `<p style="margin:8px 0">Добавляйте материалы и услуги из связанной папки справочника. Журнал считает состав себестоимости и не меняет стоимость штрихкодов или остатки склада.</p>
+    return `<p style="margin:8px 0">Здесь задаётся состав модели на одно изделие. Новый заказ берёт последнюю норму и цену каждого материала или услуги на дату заказа. Для изменения нормы или цены добавьте строку с новой датой либо исправьте существующую.</p>
       <div style="margin:10px 0">${monthField()}</div>
       ${writable?costForm(store, selected):''}
-      ${table(['Месяц','Дата','Количество','Цена USD','Итого USD','Материал / услуга','Товар','Комментарий',
+      ${table(['Месяц','Дата','Норма','Цена USD','Итого USD','Материал / услуга','Товар','Комментарий',
           ...(writable?['Действия']:[])],rows.map(row=>{
-        const output = cells([period(row.date),row.date,row.qty,money(row.price),money(num(row.qty)*num(row.price)),row.material,row.product,row.note]);
+        const output = cells([period(row.date),row.date || 'Начальный состав',row.qty,money(row.price),money(num(row.qty)*num(row.price)),row.material + ((row.service ?? isService(store, row.material)) ? ' · услуга' : ''),row.product,row.note]);
         return writable?output.replace('</tr>',`<td><button type="button" class="btn" data-edit-stock-cost="${esc(row.id)}">Редактировать</button>
           <button type="button" class="btn btn-danger" data-delete-stock-cost="${esc(row.id)}">Удалить</button></td></tr>`):output;
       }))}
-      <h3 style="margin:16px 0 8px">Свод по моделям</h3>${table(['Товар','Итого USD'],[...groups].map(([name,total])=>cells([name,money(total)]))) }`;
+      <h3 style="margin:16px 0 8px">Себестоимость на 1 изделие по моделям</h3>${table(['Товар','Итого USD'],[...groups].map(([name,total])=>cells([name,money(total)]))) }`;
   }
 
   function finishedBatches(store) {
@@ -153,11 +220,48 @@
     } else {
       renderExisting.apply(this,arguments);
       target.querySelector('.card-header + div')?.setAttribute('data-stock-tabs','');
-      if (sub==='fg') target.firstElementChild?.insertAdjacentHTML('beforeend',renderFinishedBatches(store));
+      if (sub==='fg') {
+        target.firstElementChild?.insertAdjacentHTML('beforeend', renderFinishedBatches(store));
+        for (const [modelId, dateId, priceId] of [['sf-p', 'sf-m', 'sf-u'], ['sd-p', 'sd-d', 'sd-u']]) {
+          const model = target.querySelector('#' + modelId);
+          const date = target.querySelector('#' + dateId);
+          const price = target.querySelector('#' + priceId);
+          if (!model || !date || !price) continue;
+          let suggested = price.value;
+          const fillPrice = () => {
+            if (price.value !== suggested && price.value !== '') return;
+            const cutoff = date.value.length === 7 ? date.value + '-31' : date.value || window.today();
+            const recipe = window.inventoryCostRecipe(store, model.value, cutoff);
+            suggested = String(Math.round(recipe.reduce((sum, line) => sum + line.norm * line.priceUsd, 0) * 100) / 100);
+            price.value = suggested;
+          };
+          model.addEventListener('change', fillPrice);
+          date.addEventListener('change', fillPrice);
+        }
+      }
       if (sub==='sum') target.insertAdjacentHTML('beforeend',renderMonthly(store));
-      if (['sum','mat','inc'].includes(sub)) target.firstElementChild?.insertAdjacentHTML('beforeend',renderBalances());
+      if (sub === 'mat') target.firstElementChild?.insertAdjacentHTML('beforeend',renderBalances());
     }
 
+    const orderModel = target.querySelector('#so-p');
+    if (sub === 'ord' && orderModel) {
+      const date = target.querySelector('#so-d');
+      const qty = target.querySelector('#so-q');
+      const preview = document.createElement('p');
+      preview.setAttribute('role', 'status');
+      orderModel.closest('.form-grid').after(preview);
+      const updatePreview = () => {
+        const recipe = window.inventoryCostRecipe(store, orderModel.value, date.value || window.today());
+        const unitCost = recipe.reduce((sum, item) => sum + item.norm * item.priceUsd, 0);
+        preview.textContent = !orderModel.value ? '' : !recipe.length
+          ? 'Добавьте состав модели во вкладке «Себестоимость».'
+          : 'Плановая себестоимость: ' + money(unitCost) + ' за изделие' +
+            (num(qty.value) > 0 ? ' · ' + money(unitCost * num(qty.value)) + ' за заказ' : '') + '.';
+      };
+      orderModel.addEventListener('change', updatePreview);
+      date.addEventListener('change', updatePreview);
+      qty.addEventListener('input', updatePreview);
+    }
     const navigation = target.querySelector('[data-stock-tabs]');
     if (!navigation) return;
     navigation.innerHTML = tabs.map(([id,label])=>`<button type="button" class="btn ${id===sub?'btn-primary':''}" data-inventory-tab="${id}">${esc(label)}</button>`).join('');
@@ -205,17 +309,23 @@
     const form=target.querySelector('#stock-cost-form');
     if (!form || window.__skosReadOnly) return;
     const save=()=>{edited='';window.save(true);window.renderStkTab();};
+    form.elements.material.onchange = () => {
+      form.elements.kind.value = isService(store, form.elements.material.value) ? 'service' : 'material';
+    };
     form.onsubmit=event=>{
       event.preventDefault();
       if (window.__skosReadOnly) return;
       const values=Object.fromEntries(new FormData(form));
-      const row={id:edited || crypto.randomUUID(),date:values.date,product:values.product,material:values.material,
+      const old = costRows(store).find(item => item.id === edited);
+      const row={id:edited || crypto.randomUUID(),date:values.date || old?.date,product:values.product,material:values.material,
+        service:values.kind==='service',
         qty:Number(values.qty),price:Number(values.price),note:values.note.trim()};
-      if (!row.date || !row.product || !row.material || !Number.isFinite(row.qty) || row.qty<=0 ||
+      if ((!row.date && old?.date !== '') || !row.product || !row.material || !Number.isFinite(row.qty) || row.qty<=0 ||
         !Number.isFinite(row.price) || row.price<0) return;
-      store.inventoryCosts ||= [];
-      const index=store.inventoryCosts.findIndex(item=>item.id===row.id);
-      if (index<0) store.inventoryCosts.unshift(row); else store.inventoryCosts[index]=row;
+      const data = editableCostRows(store);
+      const index = data.findIndex(item => item.id === row.id);
+      if (index >= 0) data.splice(index, 1);
+      data.unshift(row);
       save();
     };
     target.querySelector('[data-cancel-cost]')?.addEventListener('click',()=>{edited='';window.renderStkTab();});
@@ -225,8 +335,8 @@
       target.querySelector('#stock-cost-form [name=date]')?.focus();
     };
     for (const button of target.querySelectorAll('[data-delete-stock-cost]')) button.onclick=()=>{
-      if (window.__skosReadOnly || !confirm('Удалить эту строку журнала себестоимости?')) return;
-      store.inventoryCosts=store.inventoryCosts.filter(row=>row.id!==button.dataset.deleteStockCost);
+      if (window.__skosReadOnly || !confirm('Удалить строку? Если есть предыдущая норма, она снова будет применяться к новым заказам.')) return;
+      store.inventoryCosts=editableCostRows(store).filter(row=>row.id!==button.dataset.deleteStockCost);
       save();
     };
   };
