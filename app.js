@@ -1645,6 +1645,69 @@
 
   window.p4TdAdd = () => { window.ensureStore().taxDebts.unshift({ org: document.getElementById('td-o').value, tax: document.getElementById('td-t').value, debt: window.num(document.getElementById('td-a').value) }); window.save(true); window.renderExpTab(); };
   window.p4TdEdit = i => { const t = window.ensureStore().taxDebts[i]; if (!t) return; const v = prompt('Новое сальдо 01.01 (₽):', t.debt); if (v !== null) { t.debt = window.num(v); window.save(true); window.renderExpTab(); } };
+  function openPayrollWallets(currency, onChange) {
+    if (window.__skosReadOnly) return;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'card report-column-dialog';
+    dialog.innerHTML = `<h2>Кассы выплат</h2>
+      <p>Скрытая касса сохраняется в истории и остатках ДДС.</p>
+      <form class="form-grid">
+        <label>Название<input class="input" name="cashName" required></label>
+        <label>Валюта<select class="select" name="cashCurrency"><option>RUB</option><option>USD</option></select></label>
+        <button class="btn btn-primary" type="submit">Добавить кассу</button>
+      </form><p role="status"></p><div data-wallet-list></div>
+      <button class="btn" type="button" data-wallet-close>Закрыть</button>`;
+    const form = dialog.querySelector('form');
+    const list = dialog.querySelector('[data-wallet-list]');
+    const status = dialog.querySelector('[role=status]');
+    form.elements.cashCurrency.value = currency;
+    const save = wallets => {
+      window.db.cashWallets = wallets;
+      window.save(true);
+      window.fillAllSelects();
+      document.getElementById('skos-init-bal-box')?.remove();
+      onChange();
+    };
+    const renderList = () => {
+      list.replaceChildren();
+      for (const wallet of window.getCashWallets()) {
+        const row = document.createElement('p');
+        row.textContent = wallet.name + ' · ' + wallet.cur + ' ';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn';
+        button.textContent = wallet.arch ? 'Вернуть в список' : 'Скрыть из списка';
+        button.onclick = () => {
+          if (window.__skosReadOnly) return;
+          save(window.getCashWallets().map(item => item.id === wallet.id ? {...item, arch: !item.arch} : item));
+          renderList();
+        };
+        row.append(button);
+        list.append(row);
+      }
+    };
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (window.__skosReadOnly) return;
+      const name = form.elements.cashName.value.trim();
+      const cur = form.elements.cashCurrency.value;
+      const wallets = window.getCashWallets();
+      if (!name || wallets.some(wallet => wallet.cur === cur && wallet.name.toLowerCase() === name.toLowerCase())) {
+        status.textContent = 'Введите уникальное название кассы для этой валюты.';
+        return;
+      }
+      save([...wallets, {id: 'cash-' + crypto.randomUUID(), name, cur}]);
+      status.textContent = 'Касса добавлена.';
+      form.elements.cashName.value = '';
+      renderList();
+    };
+    dialog.querySelector('[data-wallet-close]').onclick = () => dialog.close();
+    dialog.onclose = () => dialog.remove();
+    renderList();
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
   const payrollCurrency = value => value === 'USD' ? 'USD' : 'RUB';
   const payrollRate = date => window.getRate(String(date || '').slice(0, 7));
   const payrollConvert = (amount, from, to, rate) => from === to ? amount : from === 'USD' ? amount * rate : amount / rate;
@@ -1663,13 +1726,13 @@
     const employee = window.directoryRows('staffList').find(row => row.name === emp && !row.arch);
     const date = field('zp-d').value;
     const amt = field('zp-a').valueAsNumber;
-    const rate = field('zp-rate').valueAsNumber;
+    const rate = window.getRate();
     if (!employee || !date || !Number.isFinite(amt) || amt <= 0 || !Number.isFinite(rate) || rate <= 0) {
-      return alert('Выберите сотрудника и дату. Введите положительную сумму и курс.');
+      return alert('Выберите сотрудника и дату. Введите положительную сумму.');
     }
     const cur = payrollCurrency(field('zp-cur').value);
     const kind = field('zp-k').value;
-    const wallet = window.getCashWallets().find(cash => cash.id === field('zp-wallet').value && cash.cur === cur);
+    const wallet = window.getCashWallets().find(cash => cash.id === field('zp-wallet').value && cash.cur === cur && !cash.arch);
     window.ensureStore().payrollOps.unshift({date, emp, kind, amt, cur, rate, convertForBalance: true,
       ...(kind === 'Выплачено' && wallet ? {walletId: wallet.id, walletName: wallet.name} : {})});
     window.save(true);
@@ -1681,13 +1744,12 @@
     if (window.__skosReadOnly || !op) return;
     window.editJournalRecord('Редактировать зарплатную операцию', [
       ['amt', 'Сумма, ' + payrollCurrency(op.cur), op.amt, 'number'],
-      ['rate', 'Курс ₽ за 1 USD', op.rate || payrollRate(op.date), 'number'],
       ...(op.kind === 'Выплачено' ? [['wallet', 'Касса выплаты', op.walletName || 'Без кассы / оплата с банка',
-        ['Без кассы / оплата с банка', ...window.getCashWallets().filter(cash => cash.cur === payrollCurrency(op.cur)).map(cash => cash.name)]]] : [])
+        ['Без кассы / оплата с банка', ...window.getCashWallets().filter(cash => cash.cur === payrollCurrency(op.cur) && !cash.arch).map(cash => cash.name)]]] : [])
     ], values => {
       if (window.ensureStore().payrollOps[index] !== op) return 'Запись обновилась. Откройте её снова.';
-      if (!Number.isFinite(values.amt) || values.amt <= 0 || !Number.isFinite(values.rate) || values.rate <= 0) {
-        return 'Введите положительную сумму и курс.';
+      if (!Number.isFinite(values.amt) || values.amt <= 0) {
+        return 'Введите положительную сумму.';
       }
       const {wallet, ...amounts} = values;
       const cash = window.getCashWallets().find(item => item.name === wallet && item.cur === payrollCurrency(op.cur));
@@ -1751,8 +1813,9 @@
         <a href="https://drive.google.com/file/d/1LANYDZswqMSc8buOKKpTIRc841wtmbqq/view" target="_blank" rel="noopener">Полная инструкция Word</a>
       </details><div class="form-grid" style="margin-bottom:10px"><div><label>Дата</label><input id="zp-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Сотрудник', 'staffList', 'Сотрудник', 'zp-e')}<select id="zp-e" class="select"><option value="">— Сотрудник —</option>${stAct.map(x => `<option value="${window.esc(x.name)}">${window.esc(x.name)}</option>`).join('')}</select></div><div><label>Операция</label><select id="zp-k" class="select"><option>Начислено</option><option>Выплачено</option></select></div><div><label>Сумма</label><input id="zp-a" type="number" step="0.01" min="0.01" class="input"></div>
       <label>Валюта<select id="zp-cur" class="select"><option value="RUB">RUB</option><option value="USD">USD</option></select></label>
-      <label>Курс ₽ за 1 USD<input id="zp-rate" type="number" step="any" min="0.0001" class="input"></label>
-      <label id="zp-wallet-field" hidden>Касса выплаты<select id="zp-wallet" class="select"></select></label><div><button class="btn btn-primary" style="width:100%" onclick="p4ZpAdd()">+ Провести</button></div></div><p id="zp-preview" aria-live="polite"></p>
+      <div id="zp-wallet-field" hidden><label for="zp-wallet">Касса выплаты</label>
+        <select id="zp-wallet" class="select"></select>
+        <button id="zp-wallet-manage" type="button" class="btn">Управлять кассами</button></div><div><button class="btn btn-primary" style="width:100%" onclick="p4ZpAdd()">+ Провести</button></div></div><p id="zp-preview" aria-live="polite"></p>
       <p>Остаток ведётся в валюте сотрудника. Эквивалент показан по курсу сводки: ${window.esc(rate)} ₽ за 1 USD.</p>
       <table style="margin-bottom:10px"><thead><tr><th>Сотрудник</th><th>Должность</th><th class="num">Долг 01.01</th><th class="num">Остаток</th><th>Кто должен</th></tr></thead><tbody>${zpRows}</tbody></table>
       <h3>История зарплаты</h3>
@@ -1762,11 +1825,9 @@
       <table><thead><tr><th>Дата</th><th>Сотрудник</th><th>Операция</th><th class="num">Сумма</th><th></th></tr></thead><tbody data-payroll-rows></tbody></table>
       <div class="row-actions" style="margin-top:8px"><span data-payroll-count></span><button type="button" class="btn" data-payroll-more>Показать ещё 40</button></div></div>`;
 
-    const payDate = box.querySelector('#zp-d');
     const payEmployee = box.querySelector('#zp-e');
     const payAmount = box.querySelector('#zp-a');
     const payCurrency = box.querySelector('#zp-cur');
-    const payRate = box.querySelector('#zp-rate');
     const preview = box.querySelector('#zp-preview');
     const payKind = box.querySelector('#zp-k');
     const walletField = box.querySelector('#zp-wallet-field');
@@ -1774,26 +1835,26 @@
     const updateWallets = () => {
       walletField.hidden = payKind.value !== 'Выплачено';
       const previous = walletSelect.value;
-      const options = window.getCashWallets().filter(wallet => wallet.cur === payCurrency.value);
+      const options = window.getCashWallets().filter(wallet => wallet.cur === payCurrency.value && !wallet.arch);
       walletSelect.replaceChildren(new Option('Без кассы / оплата с банка', ''),
         ...options.map(wallet => new Option(wallet.name, wallet.id)));
       if (options.some(wallet => wallet.id === previous)) walletSelect.value = previous;
     };
+    const manageWallets = box.querySelector('#zp-wallet-manage');
+    manageWallets.hidden = Boolean(window.__skosReadOnly);
+    manageWallets.onclick = () => openPayrollWallets(payCurrency.value, updateWallets);
     payKind.onchange = updateWallets;
     updateWallets();
     const showPreview = () => {
-      const amount = payAmount.valueAsNumber, actualRate = payRate.valueAsNumber;
+      const amount = payAmount.valueAsNumber, actualRate = window.getRate();
       preview.textContent = amount > 0 && actualRate > 0 ? payrollPair(amount, payCurrency.value, actualRate) : '';
     };
-    const resetRate = () => { payRate.value = payrollRate(payDate.value); showPreview(); };
-    resetRate();
-    payDate.onchange = resetRate;
     payEmployee.onchange = () => {
       payCurrency.value = baseCurrencies.get(payEmployee.value) || 'RUB';
       updateWallets();
       showPreview();
     };
-    payAmount.oninput = payRate.oninput = showPreview;
+    payAmount.oninput = showPreview;
     payCurrency.onchange = () => { updateWallets(); showPreview(); };
 
     const employeeField = box.querySelector('[data-payroll-employee]');
@@ -1970,8 +2031,8 @@
   window.fillAllSelects = () => {
     const orgNames = [...new Set((window.db.orgs || []).map(o => o.name))];
     ['f-org', 'up-org', 'tx-org', 'ex-org', 'mn-org'].forEach(id => { const el = document.getElementById(id); if (!el) return; const cur = el.value; el.innerHTML = (id === 'f-org' ? '<option value="ALL">Все юрлица (5 ИП + ООО)</option>' : '') + orgNames.map(n => `<option value="${window.esc(n)}">${window.esc(n)}</option>`).join(''); if (cur) el.value = cur; });
-    const allWals = (window.db.orgs || []).map(o => ({ id: o.id, name: o.name + ' (' + o.bank + ')', cur: 'RUB' })).concat(window.getCashWallets());
-    ['dds-wal', 'd-wal', 'tr-from', 'tr-to'].forEach(id => { const el = document.getElementById(id); if (!el) return; const cur = el.value; el.innerHTML = allWals.map(w => `<option value="${w.id}">${window.esc(w.name)} [${w.cur}]</option>`).join(''); if (cur) el.value = cur; });
+    const allWals = (window.db.orgs || []).map(o => ({ id: o.id, name: o.name + ' (' + o.bank + ')', cur: 'RUB' })).concat(window.getCashWallets().filter(wallet => !wallet.arch));
+    ['dds-wal', 'd-wal', 'tr-from', 'tr-to'].forEach(id => { const el = document.getElementById(id); if (!el) return; const cur = el.value; el.innerHTML = allWals.map(w => `<option value="${w.id}">${window.esc(w.name)} [${w.cur}]</option>`).join(''); if (allWals.some(wallet => wallet.id === cur)) el.value = cur; });
   };
 
   window.applyGuestRestrictions = () => { window.__skosReadOnly = true; if (!document.getElementById('ro-css')) { const st = document.createElement('style'); st.id = 'ro-css'; st.textContent = '#tab-set,#nav-set,input[type="file"],.btn-danger,.btn-success,form:not([data-skos-login]),.form-grid:not([data-view-filters]):has(input:not([type="checkbox"])){display:none!important}td .btn{display:none!important}'; document.head.appendChild(st); } };
