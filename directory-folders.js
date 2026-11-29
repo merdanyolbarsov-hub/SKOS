@@ -140,6 +140,7 @@
             <button type="button" class="btn btn-danger" data-remove-folder="${esc(folder.id)}">Удалить</button>
           </div>`}
         </div>`).join('')}
+        ${readOnly ? '' : '<div style="border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;padding:10px"><button type="button" class="btn" data-open-settings style="width:100%;text-align:left;white-space:normal;min-height:46px">⚙️ Облако и настройки</button></div>'}
       </div>
       ${!readOnly && hidden.length ? `<details style="margin-top:12px"><summary>Удалённые папки (${hidden.length})</summary>
         ${hidden.map(folder => `<div style="margin-top:8px">${esc(folder.label)} <button type="button" class="btn" data-restore-folder="${esc(folder.id)}">Восстановить</button></div>`).join('')}
@@ -151,6 +152,10 @@
       else { openFolderId = id; window.renderDictTab(); }
     };
     if (readOnly) return;
+    target.querySelector('[data-open-settings]').onclick = () => {
+      openFolderId = 'skos-cloud-settings';
+      window.renderDictTab();
+    };
     target.querySelector('#skos-add-folder').onclick = () => editFolder(store);
     for (const button of target.querySelectorAll('[data-rename-folder]')) button.onclick = () => editFolder(store, byId.get(button.dataset.renameFolder));
     for (const button of target.querySelectorAll('[data-remove-folder]')) button.onclick = () => removeFolder(store, byId.get(button.dataset.removeFolder));
@@ -282,6 +287,17 @@
     if (!target) return;
     const store = window.ensureStore();
     const all = sections(store);
+    if (openFolderId === 'skos-cloud-settings' && !window.__skosReadOnly) {
+      const template = document.getElementById('skos-settings-template');
+      target.replaceChildren(template.content.cloneNode(true));
+      const status = document.getElementById('skos-cloud-button').title;
+      if (status) target.querySelector('#skos-cloud-settings').textContent = status;
+      target.querySelector('[data-settings-back]').onclick = () => {
+        openFolderId = '';
+        window.renderDictTab();
+      };
+      return;
+    }
     const current = all.find(folder => folder.id === openFolderId && !folder.hidden);
     if (!current) {
       openFolderId = '';

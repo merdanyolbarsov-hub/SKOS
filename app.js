@@ -270,30 +270,16 @@
     r.readAsText(f, 'UTF-8'); ev.target.value = '';
   };
 
-  window.ensureDictNav = () => {
-    const navSet = document.getElementById('nav-set');
-    if (navSet && !document.getElementById('nav-dict')) {
-      const b = document.createElement('button');
-      b.className = 'nav-btn'; b.id = 'nav-dict'; b.textContent = '📚 Справочники';
-      b.onclick = () => window.tab('dict');
-      navSet.insertAdjacentElement('afterend', b);
-    }
-    const main = document.querySelector('main.content');
-    if (main && !document.getElementById('tab-dict')) {
-      const s = document.createElement('section'); s.id = 'tab-dict'; s.className = 'hidden'; main.appendChild(s);
-    }
-  };
-
   const CRUMBS = {
     dash: 'SKOS / Сводка и 5 ИП + 1 ООО', abc: 'SKOS / Двойной ABC-анализ', rep: 'SKOS / Отчёты WB, Ozon и Яндекс Маркет',
     sku: 'SKOS / Справочники / Товары, ШК и себестоимость', stk: 'SKOS / Запасы, Брак и Фурнитура', dds: 'SKOS / ДДС, Выписки и Кассы',
-    exp: 'SKOS / Расходы, Налоги и ЗПВ', sup: 'SKOS / Контрагенты и Основные средства', set: 'SKOS / Облако и настройки', opiu: 'SKOS / ОПиУ', balance: 'SKOS / Управленческий баланс', dict: 'SKOS / Единые справочники'
+    exp: 'SKOS / Расходы, Налоги и ЗПВ', sup: 'SKOS / Контрагенты и Основные средства', opiu: 'SKOS / ОПиУ', balance: 'SKOS / Управленческий баланс', dict: 'SKOS / Единые справочники'
   };
 
   window.tab = id => {
-    window.ensureDictNav();
+    if (id === 'set') id = 'dict';
     window.db.tab = id;
-    ['dash', 'abc', 'rep', 'sku', 'stk', 'dds', 'exp', 'sup', 'set', 'dict', 'opiu', 'balance'].forEach(t => {
+    ['dash', 'abc', 'rep', 'sku', 'stk', 'dds', 'exp', 'sup', 'dict', 'opiu', 'balance'].forEach(t => {
       document.getElementById('tab-' + t)?.classList.toggle('hidden', t !== id);
       document.getElementById('nav-' + t)?.classList.toggle('active', t === (id === 'sku' ? 'dict' : id));
     });
@@ -349,10 +335,10 @@
     rafQueued = true;
     requestAnimationFrame(() => {
       rafQueued = false;
-      window.ensureStore(); window.ensureDictNav();
+      window.ensureStore();
       if (window.fillAllSelects) window.fillAllSelects();
       const act = window.db.tab || 'dash';
-      const map = { dash: 'renderDashTab', abc: 'renderAbcTab', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', set: 'renderSetTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab' };
+      const map = { dash: 'renderDashTab', abc: 'renderAbcTab', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab' };
       if (map[act] && typeof window[map[act]] === 'function') window[map[act]]();
     });
   };
@@ -2124,7 +2110,6 @@
     sec.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">📚 Единые справочники SKOS</div><button class="btn btn-success" onclick="p4AddCustomDictFolder()">+ Новая папка</button></div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${baseFolders.map(f => `<button class="btn ${f.id === cur.id ? 'btn-primary' : ''}" onclick="p4DictSub('${f.id}')">${f.title} (${(e[f.key] || []).length})</button>`).join('')}</div><div class="form-grid" style="margin-bottom:10px"><div><label>Название</label><input id="d-nm" class="input"></div>${extra}<div><button class="btn btn-primary" style="width:100%" onclick="p4DictAdd('${cur.key}')">+ Добавить</button></div></div><table><thead><tr><th>Название</th><th>Параметры</th><th class="num">Действия</th></tr></thead><tbody>${rows || '<tr><td colspan="3">Пусто</td></tr>'}</tbody></table></div>`;
   };
 
-  window.renderSetTab = () => {};
 
   window.fillAllSelects = () => {
     const orgNames = [...new Set((window.db.orgs || []).map(o => o.name))];
@@ -2133,7 +2118,7 @@
     ['dds-wal', 'd-wal', 'tr-from', 'tr-to'].forEach(id => { const el = document.getElementById(id); if (!el) return; const cur = el.value; el.innerHTML = allWals.map(w => `<option value="${w.id}">${window.esc(w.name)} [${w.cur}]</option>`).join(''); if (allWals.some(wallet => wallet.id === cur)) el.value = cur; });
   };
 
-  window.applyGuestRestrictions = () => { window.__skosReadOnly = true; if (!document.getElementById('ro-css')) { const st = document.createElement('style'); st.id = 'ro-css'; st.textContent = '#tab-set,#nav-set,input[type="file"],.btn-danger,.btn-success,form:not([data-skos-login]),.form-grid:not([data-view-filters]):has(input:not([type="checkbox"])){display:none!important}td .btn{display:none!important}'; document.head.appendChild(st); } };
+  window.applyGuestRestrictions = () => { window.__skosReadOnly = true; if (!document.getElementById('ro-css')) { const st = document.createElement('style'); st.id = 'ro-css'; st.textContent = 'input[type="file"],.btn-danger,.btn-success,form:not([data-skos-login]),.form-grid:not([data-view-filters]):has(input:not([type="checkbox"])){display:none!important}td .btn{display:none!important}'; document.head.appendChild(st); } };
 
   window.addEventListener('DOMContentLoaded', () => {
     window.ensureStore();
@@ -2368,29 +2353,17 @@
     }
   };
 
-  // Очиститель тестовых данных в Настройках
+  // Очистка операций текущего черновика
   window.resetAllTestData = function () {
     if (window.__skosReadOnly) return;
-    if (!confirm('Очистить ВСЕ тестовые операции (отчёты МП, ABC, ДДС, расходы, налоги, остатки склада) и начать с чистого листа?\n\nБаза товаров (32 папки ШК), юрлица и справочники СОХРАНЯТСЯ!')) return;
+    if (!confirm('Удалить все операции из указанных журналов текущего черновика, включая рабочие записи?\n\nКаталог товаров, юрлица и справочники сохранятся.')) return;
     window.db.reports = []; window.db.itemSales = []; window.db.dds = []; window.db.ddsHashes = {};
     window.db.initBalances = {}; window.db.taxes = []; window.db.expenses = [];
     if (window.db.erp) ['matIn', 'orders', 'fgStocks', 'defects', 'materialDefects', 'contractorOps', 'payrollOps', 'taxDebts'].forEach(k => { window.db.erp[k] = []; });
     window.save(true); window.render();
-    alert('✅ Все тестовые данные очищены! Каталог товаров (ШК) и справочники сохранены.');
+    alert('Операции в черновике очищены. Каталог товаров и справочники сохранены.');
   };
 
-  const _origSetTabReset = window.renderSetTab;
-  window.renderSetTab = function () {
-    if (typeof _origSetTabReset === 'function') _origSetTabReset.apply(this, arguments);
-    const sec = document.getElementById('tab-set');
-    if (sec && !document.getElementById('skos-reset-card')) {
-      const div = document.createElement('div');
-      div.id = 'skos-reset-card'; div.className = 'card';
-      div.style.cssText = 'border:1.5px solid #fecaca;background:#fef2f2';
-      div.innerHTML = '<div class="card-header"><div class="card-title" style="color:#991b1b">🧹 Очиститель тестовых данных</div><button type="button" class="btn btn-danger" style="padding:7px 14px;font-size:13px" onclick="resetAllTestData()">🧹 Очистить все тестовые операции</button></div><div style="font-size:12px;color:#7f1d1d">Удаляет тестовые отчёты МП, продажи ABC, выписки ДДС, налоги и расходы. Каталог из 32 папок товаров (ШК), юрлица и справочники остаются нетронутыми.</div>';
-      sec.appendChild(div);
-    }
-  };
     /* === Финальное улучшение: Папки ДДС по месяцам/годам + Кнопка Очистить + Быстрое Google Облако === */
   // 1. Кнопка «🗑️ Очистить» в черновике отчётов
   window.resetMpDraft = function () {

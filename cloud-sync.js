@@ -27,7 +27,6 @@
   const form = gate.querySelector('form');
   const login = form.querySelector('button');
   const cloud = document.getElementById('skos-cloud-button');
-  const settings = document.getElementById('skos-cloud-settings');
   const logout = document.createElement('button');
   const history = document.createElement('button');
   const ownedFolders = window.getFolderNames;
@@ -49,7 +48,8 @@
   const tell = text => {
     message.textContent = text;
     if (!startup.hidden) startupMessage.textContent = text;
-    settings.textContent = text;
+    const settings = document.getElementById('skos-cloud-settings');
+    if (settings) settings.textContent = text;
     cloud.title = text;
   };
   const format = date => new Date(date).toLocaleString('ru-RU');
