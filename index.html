@@ -40,6 +40,7 @@
         <button class="nav-btn" id="nav-dds" onclick="tab('dds')">💳 ДДС, Выписки и Кассы</button>
         <button class="nav-btn" id="nav-exp" onclick="tab('exp')">💸 Расходы и Налоги (КВ/3)</button>
         <button class="nav-btn" id="nav-sup" onclick="tab('sup')">🤝 Поставщики и ОС</button>
+        <button class="nav-btn" id="nav-trade" onclick="tab('trade')">Купля-продажа</button>
         <button class="nav-btn" id="nav-dict" onclick="tab('dict')">📚 Справочники</button>
       </div>
     </div>
@@ -306,6 +307,13 @@
           <div style="overflow-x:auto;margin-top:10px"><table><thead><tr><th>Объект</th><th class="num">Стоимость</th><th class="num">Срок (мес.)</th><th class="num">Износ в месяц (ОПиУ)</th><th></th></tr></thead><tbody id="tb-ast"></tbody></table></div>
         </div>
       </section>
+      <section id="tab-trade" class="hidden">
+        <div class="card">
+          <div class="card-header"><div class="card-title">Купля-продажа между организациями</div></div>
+          <p>Суммы относятся только к этому журналу.</p>
+          <div data-internal-trade></div>
+        </div>
+      </section>
       <section id="tab-dict" class="hidden"></section>
       <template id="skos-settings-template">
         <button type="button" class="btn" data-settings-back style="margin-bottom:12px">← Все папки</button>
@@ -440,7 +448,7 @@
     })();
   </script>
   
-   <script src="app.js?v=20261129-14"></script>
+   <script src="app.js?v=20261129-15"></script>
   <script src="unit.js?v=20261128-5"></script>
   <script src="directory-folders.js?v=20261129-14"></script>
   <script src="production-batches.js?v=20261129-10"></script>
@@ -449,8 +457,8 @@
   <script src="financial-reports.js?v=20261129-7"></script>
   <script src="journal-folders.js?v=20261129-10"></script>
   <script src="dds-journal.js?v=20261129-12"></script>
-  <script src="internal-trade.js?v=20261129-12"></script>
-  <script src="sheets-transfer-2026.js?v=20261129-13"></script>
+  <script src="internal-trade.js?v=20261129-15"></script>
+  <script src="sheets-transfer-2026.js?v=20261129-15"></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261128-7" defer></script>
   <script src="mobile-layout.js?v=20261128-10" defer></script>

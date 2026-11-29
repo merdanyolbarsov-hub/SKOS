@@ -273,13 +273,13 @@
   const CRUMBS = {
     dash: 'SKOS / Сводка и 5 ИП + 1 ООО', abc: 'SKOS / Двойной ABC-анализ', rep: 'SKOS / Отчёты WB, Ozon и Яндекс Маркет',
     sku: 'SKOS / Справочники / Товары, ШК и себестоимость', stk: 'SKOS / Запасы, Брак и Фурнитура', dds: 'SKOS / ДДС, Выписки и Кассы',
-    exp: 'SKOS / Расходы, Налоги и ЗПВ', sup: 'SKOS / Контрагенты и Основные средства', opiu: 'SKOS / ОПиУ', balance: 'SKOS / Управленческий баланс', dict: 'SKOS / Единые справочники'
+    exp: 'SKOS / Расходы, Налоги и ЗПВ', sup: 'SKOS / Контрагенты и Основные средства', trade: 'SKOS / Купля-продажа', opiu: 'SKOS / ОПиУ', balance: 'SKOS / Управленческий баланс', dict: 'SKOS / Единые справочники'
   };
 
   window.tab = id => {
     if (id === 'set') id = 'dict';
     window.db.tab = id;
-    ['dash', 'abc', 'rep', 'sku', 'stk', 'dds', 'exp', 'sup', 'dict', 'opiu', 'balance'].forEach(t => {
+    ['dash', 'abc', 'rep', 'sku', 'stk', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance'].forEach(t => {
       document.getElementById('tab-' + t)?.classList.toggle('hidden', t !== id);
       document.getElementById('nav-' + t)?.classList.toggle('active', t === (id === 'sku' ? 'dict' : id));
     });
@@ -338,7 +338,7 @@
       window.ensureStore();
       if (window.fillAllSelects) window.fillAllSelects();
       const act = window.db.tab || 'dash';
-      const map = { dash: 'renderDashTab', abc: 'renderAbcTab', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab' };
+      const map = { dash: 'renderDashTab', abc: 'renderAbcTab', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', trade: 'renderTradeTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab' };
       if (map[act] && typeof window[map[act]] === 'function') window[map[act]]();
     });
   };

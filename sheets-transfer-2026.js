@@ -158,7 +158,6 @@
         if (key==='contractorOps') return {...row,ctr:counterparties.get(norm(row.ctr)) || row.ctr};
         if (key==='matIn') return {...row,matName:mats.get(norm(row.matName)) || row.matName};
         if (key==='inventoryCosts') return {...row,material:mats.get(norm(row.material)) || row.material};
-        if (key==='internalTrade') return {...row,party:mappedOrg(row.party)};
         if (key==='orders') return {...row,lines:row.lines.map(line=>({...line,matName:mats.get(norm(line.matName)) || line.matName}))};
         return row;
       });
