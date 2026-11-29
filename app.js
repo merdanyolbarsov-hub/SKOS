@@ -599,12 +599,14 @@
   const monthName = period => reportMonthLabel.format(new Date(period + '-01T00:00:00Z'));
 
   window.reportPeriodFolders = function (periods, selectedYear, selectedMonth, onSelect) {
-    const sorted = [...new Set(periods.filter(Boolean))].sort().reverse();
-    if (!sorted.length) return null;
+    const loaded = new Set(periods.filter(Boolean));
+    const years = new Set([...loaded].map(period => period.slice(0, 4)));
+    if (/^\d{4}$/.test(selectedYear)) years.add(selectedYear);
+    if (!years.size) return null;
     const section = document.createElement('div');
     section.className = 'analysis-periods';
     const label = document.createElement('strong');
-    label.textContent = 'Загруженные периоды';
+    label.textContent = 'Периоды';
     section.append(label);
     const button = (title, year, month) => {
       const el = document.createElement('button');
@@ -617,22 +619,24 @@
       return el;
     };
     section.append(button('Все периоды', 'ALL', 'ALL'));
-    const years = new Map();
-    for (const period of sorted) {
-      const [year, month] = period.split('-');
-      if (!years.has(year)) {
-        const folder = document.createElement('details');
-        const summary = document.createElement('summary');
-        summary.textContent = year;
-        folder.open = selectedYear === year || (selectedYear === 'ALL' && !years.size);
-        const months = document.createElement('div');
-        months.className = 'row-actions';
-        months.append(button('Весь год', year, 'ALL'));
-        folder.append(summary, months);
-        section.append(folder);
-        years.set(year, months);
+    const sortedYears = [...years].sort().reverse();
+    for (const year of sortedYears) {
+      const folder = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = year;
+      folder.open = selectedYear === year || (selectedYear === 'ALL' && year === sortedYears[0]);
+      const months = document.createElement('div');
+      months.className = 'row-actions';
+      months.append(button('Весь год', year, 'ALL'));
+      for (let index = 1; index <= 12; index++) {
+        const month = String(index).padStart(2, '0');
+        const period = year + '-' + month;
+        const monthButton = button(monthName(period), year, month);
+        if (!loaded.has(period)) monthButton.textContent += ' · нет данных';
+        months.append(monthButton);
       }
-      years.get(year).append(button(monthName(period), year, month));
+      folder.append(summary, months);
+      section.append(folder);
     }
     return section;
   };
