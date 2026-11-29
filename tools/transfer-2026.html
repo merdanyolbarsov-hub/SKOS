@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Перенос данных SKOS за 2026 год</title>
+<style>
+  :root {color-scheme:light; font: 16px/1.55 system-ui,sans-serif; color:#142839; background:#edf1f4}
+  body {margin:0;padding:clamp(1rem,5vw,4rem)}
+  main {max-width:780px;margin:auto;padding:clamp(1rem,4vw,2.5rem);background:#f8fafb;border:1px solid #cad5de;border-radius:16px}
+  h1 {font-size:clamp(1.5rem,5vw,2.2rem);line-height:1.16;margin:0 0 1rem}
+  h2 {font-size:1.15rem;margin:1.5rem 0 .5rem}
+  p {margin:.5rem 0}
+  label {display:block;font-weight:650;margin:.5rem 0 .3rem}
+  input, textarea {width:100%;box-sizing:border-box;padding:.65rem;border:1px solid #a1aeb9;border-radius:7px;font:inherit}
+  textarea {min-height:9rem;font: .84rem/1.4 ui-monospace,monospace}
+  button, .button {display:inline-block;margin-top:.7rem;border:1px solid #27495f;border-radius:7px;padding:.55rem .85rem;color:white;background:#2c4d62;font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
+  a {color:#21536b}
+  [hidden] {display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Перенос данных SKOS за 2026 год</h1>
+<p>Google создаст файл из ваших таблиц на вашем Диске. Для переноса откройте Google Apps Script под аккаунтом, который видит папку «УУ SKOS».</p>
+
+<h2>Подготовить код</h2>
+<label for="folder">Ссылка на папку «УУ SKOS»</label>
+<input id="folder" type="url" autocomplete="off" spellcheck="false" placeholder="https://drive.google.com/drive/folders/…">
+<button type="button" id="copy">Скопировать код</button>
+<p id="status" role="status"></p>
+<label for="source" id="source-label" hidden>Код для Google Apps Script</label>
+<textarea id="source" readonly hidden></textarea>
+
+<h2>Создать файл на своём Диске</h2>
+<p>В новом проекте замените весь текст в <code>Код.gs</code> скопированным кодом. Сохраните проект, выберите функцию <code>createSkos2026File</code> и нажмите «Выполнить». Если Google запросит доступ, выберите свой аккаунт.</p>
+<a class="button" href="https://script.google.com/home/projects/create" target="_blank" rel="noopener noreferrer">Открыть Google Apps Script</a>
+<p>После выполнения откройте ссылку «Скачать файл» в журнале выполнения. Имя файла на Диске — <strong>SKOS-2026-transfer.json</strong>.</p>
+
+<h2>Загрузить в SKOS</h2>
+<p>Нажмите «Загрузить», выберите скачанный JSON и подтвердите перенос. Проверьте данные в черновике, затем нажмите «Облако».</p>
+<a href="../">Открыть SKOS</a>
+</main>
+<script type="text/plain" id="migration-code">
+// Replace the empty string with the link to your SKOS Google Drive folder.
+const SKOS_FOLDER_LINK = '';
+
+function createSkos2026File() {
+  const folderId = String(SKOS_FOLDER_LINK).match(/(?:\/folders\/|^)([\w-]{15,})(?:[/?#]|$)/)?.[1];
+  if (!folderId) throw new Error('Вставьте ссылку на папку «УУ SKOS» в строку SKOS_FOLDER_LINK.');
+  const folder = DriveApp.getFolderById(folderId);
+  const yearFolder = folder.getName().trim() === 'УУ 2026 SKOS'
+    ? folder : onlyFolder(folder, 'УУ 2026 SKOS');
+  const files = new Map();
+  for (const subfolder of ['Вспомогательные отчеты','3 отчета']) {
+    const entries = onlyFolder(yearFolder, subfolder).getFilesByType(MimeType.GOOGLE_SHEETS);
+    while (entries.hasNext()) {
+      const file = entries.next();
+      const name = file.getName().trim();
+      if (files.has(name)) throw new Error('В папке 2026 есть несколько таблиц «' + name + '».');
+      files.set(name,file.getId());
+    }
+  }
+  const books = new Map();
+  const source = (bookName, sheetName, columns, start = 2) => {
+    const id = files.get(bookName);
+    if (!id) throw new Error('В папке 2026 не найдена таблица «' + bookName + '».');
+    if (!books.has(id)) books.set(id,SpreadsheetApp.openById(id));
+    const book = books.get(id);
+    const sheet = book.getSheetByName(sheetName);
+    if (!sheet) throw new Error('Не найден лист «' + sheetName + '» в «' + bookName + '».');
+    let last = sheet.getLastRow();
+    if (last < start) return [];
+    if (sheetName === 'UNIT ВБ' || sheetName === 'UNIT Озон') {
+      const keys = sheet.getRange(start,1,last-start+1,3).getValues();
+      while (last>=start) {
+        const [account,month,product] = keys[last-start];
+        if (account && Number.isInteger(month) && month>=1 && month<=12 && product) break;
+        last--;
+      }
+      if (last < start) return [];
+    }
+    const timezone = book.getSpreadsheetTimeZone();
+    const width = Math.min(columns,sheet.getMaxColumns());
+    return sheet.getRange(start,1,last-start+1,width).getValues().map(row => row.map(value =>
+      value instanceof Date ? Utilities.formatDate(value,timezone,'yyyy-MM-dd') : value));
+  };
+  const payload = buildSkos2026File(source);
+  if (!payload.data.dds.length || !payload.data.reports.length || !payload.data.skus.length) {
+    throw new Error('В исходных листах не найдены операции ДДС, отчёты МП или каталог. Файл не создан.');
+  }
+  const filename = 'SKOS-2026-transfer.json';
+  const file = DriveApp.createFile(Utilities.newBlob(JSON.stringify(payload),'application/json',filename));
+  console.log('Готово. ДДС: ' + payload.data.dds.length + ' операций. Скачать файл: ' + file.getUrl());
+}
+
+function onlyFolder(parent,name) {
+  const matches = parent.getFoldersByName(name);
+  if (!matches.hasNext()) throw new Error('Не найдена папка «' + name + '».');
+  const folder = matches.next();
+  if (matches.hasNext()) throw new Error('Найдено несколько папок «' + name + '».');
+  return folder;
+}
+
+function buildSkos2026File(read) {
+  const year = '2026';
+  const orgs = new Map([
+    ['ИП Каримов А','ИП Каримов Артем'],
+    ['ИП Джуманиязова М.','ИП Джуманиязова Мавлюда'],
+    ['ИП Джуманиязова Э.','ИП Джуманиязова Эльмира'],
+    ['ИП Тыррыков К','ИП Тыррыков Курбан'],
+    ['ИП Керимов С','ИП Керимов Сахет'],
+    ['ООО Скос','ООО «Скос»'],
+    ['ООО СКОС','ООО «Скос»'],
+    ['ИП Триков Курбан','ИП Тыррыков Курбан']
+  ]);
+  const errors = new Set(['#N/A','#REF!','#VALUE!','#DIV/0!','#NUM!']);
+  const text = value => errors.has(String(value ?? '').trim()) ? '' : String(value ?? '').trim();
+  const norm = value => text(value).toLowerCase().replace(/\s+/g,' ');
+  const org = value => orgs.get(text(value)) || text(value);
+  const round = (value,precision=8) => Number(value.toFixed(precision));
+  const numeric = value => typeof value === 'number' && Number.isFinite(value);
+  const number = value => numeric(value) ? round(value) : 0;
+  const dateOnly = value => {
+    if (numeric(value) && value > 35000 && value < 70000) {
+      return new Date(Date.UTC(1899,11,30)+Math.trunc(value)*86400000).toISOString().slice(0,10);
+    }
+    const raw = text(value);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+    const local = raw.match(/^(\d{2})\.(\d{2})\.(\d{4})$/);
+    return local ? local[3]+'-'+local[2]+'-'+local[1] : '';
+  };
+  const inYear = value => dateOnly(value).startsWith(year+'-');
+  const period = value => Number.isInteger(value) && value>=1 && value<=12 ? year+'-'+String(value).padStart(2,'0') : '';
+  const currency = value => text(value).toUpperCase()==='USD' ? 'USD' : 'RUB';
+  const stamp = day => ({yr:day.slice(0,4),mo:day.slice(5,7),per:day.slice(0,7)});
+  const id = (kind,row) => 'gs26-'+kind+'-'+row;
+  const named = list => [...new Set(list.filter(Boolean))].sort().map(name=>({name,arch:false}));
+  const join = (...values) => values.map(text).filter(Boolean).join(' · ');
+  const indexed = (name,sheet,columns,start=2) => read(name,sheet,columns,start).map((row,i)=>[i+start,row]);
+  const data = {wallets:[],dds:[],expenses:[],taxes:[],skus:[],reports:[],itemSales:[],ddsCats:[],rates:{}};
+  const erp = data.erp = {staffList:[],contractors:[],payrollOps:[],contractorOps:[],internalTrade:[],
+    inventoryCosts:[],matIn:[],materials:[],orders:[],fgStocks:[],osList:[],taxDebts:[]};
+  const payroll = 'Зарплатная ведомость SKOS';
+  const cash = 'ДДС SKOS';
+  const profit = 'ОПиУ SKOS';
+  const suppliers = 'Учет поставщиков SKOS';
+  const taxes = 'Учет налогов SKOS';
+  const trade = 'Купли-продажа между органицасиями';
+  const stock = 'Учет запасов SKOS';
+  const costs = 'Учет себестоимости товара SKOS';
+  const assets = 'Учет основных средств SKOS';
+  const deals = 'Учет сделок SKOS';
+
+  for (const [m,rate] of read(payroll,'Курс USD',2)) {
+    const key = period(m);
+    if (key && number(rate)>0) data.rates[key] = number(rate);
+  }
+  const walletDefinitions = new Map([
+    ['ИП Каримов ВТБ',['o1',org('ИП Каримов А'),'ВТБ']],
+    ['ИП Джуманиязова М. Альфа',['o2',org('ИП Джуманиязова М.'),'Альфа-Банк']],
+    ['ИП Джуманиязова Точка',['o3',org('ИП Джуманиязова М.'),'Точка']],
+    ['ИП Джуманиязова Э. Альфа',['o4',org('ИП Джуманиязова Э.'),'Альфа-Банк']],
+    ['ИП Тыррыков ВТБ',['o5',org('ИП Тыррыков К'),'ВТБ']],
+    ['ИП Керимов ВТБ',['o6',org('ИП Керимов С'),'ВТБ']],
+    ['ООО СКОС',['o7',org('ООО Скос'),'Расчётный счёт ООО']],
+    ['Наличные RUB',['c1','Наличные RUB (Главный)']],
+    ['Склад Москва RUB',['c2','Склад Москва RUB']],
+    ['Наличные USD Главный',['c3','Наличные USD Главный']],
+    ['Наличные USD Китай',['c4','Наличные USD Китай']],
+    ['Наличные USD Туркменистан',['c5','Наличные USD Туркменистан']],
+    ['Касым Туркменистан USD',['c6','Касым Туркменистан USD']]
+  ]);
+  const walletsByName = new Map();
+  const walletsById = new Map();
+  for (const [raw,opening,cur] of read(cash,'Настройки',3,3)) {
+    const name = text(raw);
+    if (!name) continue;
+    const def = walletDefinitions.get(name);
+    if (!def) throw new Error('Требуется сопоставить кошелёк «'+name+'».');
+    const wallet = {id:def[0],name:def[2]?name:def[1],cur:currency(cur),opening:number(opening)};
+    if (def[2]) Object.assign(wallet,{org:def[1],bank:def[2]});
+    walletsByName.set(name,wallet);
+    walletsById.set(wallet.id,wallet);
+    data.wallets.push(wallet);
+  }
+  for (const [i,[,,day,amt,wallet,party,business,note,article,group,activity]] of indexed(cash,'Ввод операций',12,8)) {
+    if (!inYear(day) || !number(amt)) continue;
+    const found = walletsByName.get(text(wallet));
+    if (!found) throw new Error('В операции ДДС '+i+' указан неизвестный кошелёк.');
+    const date = dateOnly(day);
+    const row = {id:id('dds',i),date,wal:found.id,amt:number(amt),counterparty:text(party),
+      note:text(note),cat:text(article),business:text(business),group:text(group),activity:text(activity)};
+    if (found.cur==='USD' && data.rates[date.slice(0,7)]) row.rate=data.rates[date.slice(0,7)];
+    data.dds.push(row);
+  }
+  for (const [name,direction,activity,,,cur] of read(cash,'Статьи',6)) {
+    if (text(name)) data.ddsCats.push({name:text(name),grp:text(direction),direction:text(direction),
+      activity:text(activity),cur:text(cur),sourceMetadata:true,arch:false});
+  }
+  const rules = new Map(read(profit,'Статьи',11).filter(r=>text(r[0])).map(r=>[norm(r[0]),r]));
+  const articles = new Set([...rules.values()].filter(r=>!r[6]&&!r[9]&&!r[10]).map(r=>text(r[0])));
+  function expense(rowId,date,amt,cat,cur,tit='',organization='') {
+    if (!cat || !number(amt)) return;
+    const rate = data.rates[date.slice(0,7)];
+    if (cur==='USD' && rate) {
+      amt=round(amt*rate,2);
+      cur='RUB';
+    }
+    data.expenses.push({id:rowId,...stamp(date),cat,org:organization,cur,amt:number(amt),tit});
+    articles.add(cat);
+  }
+  for (const [i,[,day,amt,article,,account,note]] of indexed(profit,'Начисления',7)) {
+    if (inYear(day)) expense(id('opiu',i),dateOnly(day),amt,text(article),'RUB',text(note),org(account));
+  }
+  for (const row of data.dds) {
+    const rule = rules.get(norm(row.cat));
+    const wallet = walletsById.get(row.wal);
+    if (rule?.[wallet.cur==='RUB'?4:5] === true) {
+      expense(id('opiu',row.id),row.date,-row.amt,text(rule[0]),wallet.cur,row.note,wallet.org);
+    }
+  }
+
+  for (const [name,role,art,status,debt,cur] of read(payroll,'Штат',6)) {
+    if (text(name)) erp.staffList.push({name:text(name),role:text(role),art:text(art),initDebt:number(debt),
+      cur:currency(cur),arch:Boolean(text(status) && norm(status)!=='работает')});
+  }
+  const staff = new Map(erp.staffList.map(row=>[norm(row.name),row.name]));
+  for (const [kind,sheet] of [['Начислено','Начисления'],['Выплачено','Выплаты']]) {
+    for (const [i,[,day,amt,cur,emp,operation,art,note]] of indexed(payroll,sheet,8)) {
+      if (!inYear(day) || !number(amt) || !staff.has(norm(emp))) continue;
+      const date = dateOnly(day);
+      erp.payrollOps.push({id:id('pay-'+sheet,i),date,emp:staff.get(norm(emp)),kind,amt:number(amt),
+        cur:currency(cur),rate:data.rates[date.slice(0,7)] || 0,convertForBalance:true,comment:join(operation,art,note)});
+    }
+  }
+  for (const [i,[,day,amt,,emp,,art,note]] of indexed(payroll,'Начисления для ОПиУ',8)) {
+    if (inYear(day) && rules.get(norm(art))?.[7]===true) expense(id('opiu-pay',i),dateOnly(day),amt,text(art),'RUB',join(emp,note));
+  }
+
+  for (const [name,art,status,debt,cur] of read(suppliers,'Контрагенты',5)) {
+    if (text(name)) erp.contractors.push({name:text(name),art:text(art),initDebt:number(debt),
+      cur:currency(cur),arch:Boolean(text(status) && norm(status)!=='работаем')});
+  }
+  const parties = new Map(erp.contractors.map(row=>[norm(row.name),row.name]));
+  for (const [i,[,day,amt,cur,,party,note]] of indexed(suppliers,'Начисления',7)) {
+    if (inYear(day) && number(amt) && parties.has(norm(party))) {
+      erp.contractorOps.push({id:id('supplier-accrual',i),date:dateOnly(day),ctr:parties.get(norm(party)),
+        kind:'Начислено',cur:currency(cur),amt:number(amt),note:text(note)});
+    }
+  }
+  for (const row of data.dds) {
+    const party = parties.get(norm(row.counterparty));
+    if (party && row.amt<0 && !['Выбытие — Перевод между счетами','Выбытие - Конвертация валют RUB'].includes(row.cat)) {
+      erp.contractorOps.push({id:id('supplier-payment',row.id),date:row.date,ctr:party,
+        kind:'Выплачено',cur:walletsById.get(row.wal).cur,amt:-row.amt,note:row.note});
+    }
+  }
+  for (const [i,[,day,amt,,art,party,note]] of indexed(suppliers,'Начисления для ОПиУ',7)) {
+    if (inYear(day) && rules.get(norm(art))?.[8]===true) expense(id('opiu-contractor',i),dateOnly(day),amt,text(art),'RUB',join(party,note));
+  }
+  erp.dictOpiuArticles = named([...articles]);
+
+  for (const [i,[,day,amt,tax,party,note]] of indexed(taxes,'Начисления',6)) {
+    if (!inYear(day) || !number(amt) || !text(tax) || !text(party)) continue;
+    const date = dateOnly(day);
+    data.taxes.push({id:id('tax',i),...stamp(date),date,org:org(party),type:text(tax),
+      kv:Math.ceil(Number(date.slice(5,7))/3),amt:number(amt),mSum:number(amt),note:text(note)});
+  }
+  for (const [i,[party,tax,debt]] of indexed(taxes,'Справочник',3)) {
+    if (text(party) && text(tax) && number(debt)) erp.taxDebts.push({id:id('tax-opening',i),org:org(party),tax:text(tax),debt:number(debt)});
+  }
+  erp.dictTaxTypes = named([...erp.taxDebts.map(row=>row.tax),...data.taxes.map(row=>row.type)]);
+
+  const tradeOpening = new Map();
+  for (const [kind,sheet] of [['sale','ПРОДАЖИ'],['payment','ПЛАТЕЖИ']]) {
+    for (const [i,[day,rawParty,amt]] of indexed(trade,sheet,3)) {
+      const date = dateOnly(day);
+      const party = org(rawParty);
+      if (!date || !party || !number(amt)) continue;
+      if (inYear(day)) {
+        erp.internalTrade.push({id:id('trade-'+kind,i),date,party,kind,amt:number(amt),note:''});
+      } else if (date<year+'-01-01') {
+        tradeOpening.set(party,(tradeOpening.get(party) || 0)+(kind==='sale'?amt:-amt));
+      }
+    }
+  }
+  for (const [i,party] of [...tradeOpening.keys()].sort().entries()) {
+    const amt = round(tradeOpening.get(party),2);
+    if (amt) erp.internalTrade.push({id:id('trade-opening',i+1),date:year+'-01-01',party,kind:'opening',amt,note:'Сальдо на 1 января'});
+  }
+
+  const isService = value => /^(пошив|услуг)/.test(norm(value));
+  for (const [raw,category,qty,unit,value] of read(stock,'Запасы',5)) {
+    const name = text(raw);
+    if (!name || norm(name).startsWith('итого') || !text(unit) || isService(name)) continue;
+    erp.materials.push({name,cat:text(category)==='Материал'?'Ткань':text(category)||'Материалы',
+      unit:text(unit),initQty:number(qty),initUsd:number(value)});
+  }
+  const materialNames = new Map(erp.materials.map(row=>[norm(row.name),row.name]));
+  const materialName = value => materialNames.get(norm(value)) || text(value);
+  for (const [i,[,day,qty,price,total,material,supplier,note]] of indexed(stock,'Приход материалов',8)) {
+    if (inYear(day) && dateOnly(day)>=year+'-03-01' && number(qty)>0 && text(material)) {
+      erp.matIn.push({id:id('stock-in',i),date:dateOnly(day),matName:materialName(material),
+        supplier:text(supplier),qty:number(qty),priceUsd:number(price),totalUsd:number(total)||number(qty)*number(price),comment:text(note)});
+    }
+  }
+  const orders = new Map();
+  for (const [i,[,day,qty,price,total,material,rawProduct,note,done]] of indexed(stock,'Списание материалов (НЗП) с 1 м',9)) {
+    const date = dateOnly(day);
+    const product = text(rawProduct);
+    if (!inYear(day) || date<year+'-03-01' || !text(material) || !product || !number(qty)) continue;
+    const comment = text(note);
+    const doneDate = dateOnly(done);
+    const key = JSON.stringify([date,product,comment,doneDate]);
+    if (!orders.has(key)) {
+      const amount = comment.match(/в объ[её]ме\s*["«]?\s*(\d+)/i);
+      orders.set(key,{id:id('order',i),date,product,comment,doneDate,status:doneDate?'DONE':'WIP',
+        qty:amount?Number(amount[1]):0,lines:[],totalUsd:0});
+    }
+    const row = orders.get(key);
+    row.totalUsd+=number(total)||number(qty)*number(price);
+    if (isService(material)) row.qty ||= Math.trunc(number(qty));
+    else row.lines.push({matName:materialName(material),usedQty:number(qty),priceUsd:number(price)});
+  }
+  erp.orders = [...orders.values()].filter(row=>row.qty>0);
+  const snapshots = new Map();
+  let lastPeriod = '';
+  for (const [i,[mo,rawProduct,ru,tm,way,,total]] of indexed(stock,'Кол-во готового товара',7,3)) {
+    const month = period(mo);
+    const product = text(rawProduct);
+    const qty = number(ru)+number(tm)+number(way);
+    if (!month || !product || norm(product).startsWith('итого') || qty<=0) continue;
+    if (!snapshots.has(product)) snapshots.set(product,new Map());
+    snapshots.get(product).set(month,{id:id('fg',i),month,product,ruQty:number(ru),tmQty:number(tm),
+      wayQty:number(way),unitUsd:number(total)/qty,lockedUsd:number(total)});
+    if (month>lastPeriod) lastPeriod=month;
+  }
+  erp.fgStocks = [...snapshots.values()].map(months=>months.get(lastPeriod)).filter(Boolean);
+
+  for (const [i,[,day,qty,price,,material,product,note]] of indexed(costs,'Себестоимость',8,1)) {
+    if (inYear(day) && numeric(qty) && qty>0 && numeric(price) && price>=0 && text(material) && text(product)) {
+      erp.inventoryCosts.push({id:id('cost',i),date:dateOnly(day),product:text(product),material:materialName(material),
+        qty:number(qty),price:number(price),note:text(note),service:isService(material)});
+    }
+  }
+  erp.dictSuppliers = named(erp.matIn.map(row=>row.supplier));
+  erp.dictMatCats = named(erp.materials.map(row=>row.cat));
+  erp.dictUnits = named(erp.materials.map(row=>row.unit));
+  erp.stockInputs = named(erp.inventoryCosts.map(row=>row.material));
+
+  const monthsBetween = (a,b) => 12*(Number(b.slice(0,4))-Number(a.slice(0,4))) + Number(b.slice(5,7))-Number(a.slice(5,7));
+  for (const [i,[,name,inventory,qty,price,owner,room,type,commissioned,,bought,,,months,,revalue,,,sold,,,soldQty]] of indexed(assets,'Учёт ОС',22)) {
+    if (!text(name) || number(qty)<=0 || number(price)<=0 || number(months)<=0) continue;
+    const started = dateOnly(commissioned)||dateOnly(bought);
+    const soldDate = dateOnly(sold);
+    if (!started || started.slice(0,4)>year || (soldDate && soldDate.slice(0,4)<year)) continue;
+    if (number(revalue) || (soldDate && number(soldQty)>0 && number(soldQty)<number(qty))) continue;
+    const passed = Math.max(0,monthsBetween(started,soldDate||year+'-11-01'));
+    erp.osList.push({id:id('asset',i),name:text(name),qty:number(qty),price:number(price),room:text(room),
+      months:Math.trunc(months),passed:Math.min(Math.trunc(months),passed),arch:Boolean(soldDate),assetStart:started.slice(0,7),
+      inventoryNumber:text(inventory),responsible:text(owner),assetType:text(type),
+      archivePeriods:soldDate?[{from:soldDate.slice(0,7)}]:[]});
+  }
+
+  const bars = new Map();
+  for (const [i,[name,barcode,usd,day]] of indexed(costs,'Свод себестоимости',4,1)) {
+    const bc = text(barcode);
+    if (!bc || !text(name) || !numeric(usd) || usd<0 || (dateOnly(day) && !inYear(day))) continue;
+    bars.set(bc,{id:id('sku',i),bc,name:text(name),usd:number(usd),isNew:!number(usd)});
+  }
+  data.skus = [...bars.values()];
+  const marketplaces = new Map([['Wildberries','WB'],['Ozon','OZON'],['Яндекс Маркет','YM']]);
+  const reports = new Map();
+  const sourceReports = new Set();
+  const addAmounts = (target,amounts) => {
+    for (const [field,value] of Object.entries(amounts)) target[field]=(target[field]||0)+value;
+  };
+  for (const [i,row] of indexed(deals,'Отчеты маркетплейсов',37,1)) {
+    const per = period(row[6]);
+    const mp = marketplaces.get(row[1]);
+    if (!per || (!inYear(row[4]) && !inYear(row[5])) || !mp || !orgs.has(row[2])) continue;
+    const organization = org(row[2]);
+    const key = JSON.stringify([organization,mp,per]);
+    const unique = JSON.stringify([key,row[0],dateOnly(row[4]),dateOnly(row[5]),...row.slice(7,37)]);
+    if (sourceReports.has(unique)) continue;
+    sourceReports.add(unique);
+    const values = {rev:number(row[27])+number(row[18]),ret:Math.abs(number(row[8])),ads:number(row[17]),
+      log:number(row[13]),com:[29,14,15,16,21,22,23,24,26].reduce((sum,j)=>sum+number(row[j]),0),cogs:number(row[19])};
+    if (!reports.has(key)) reports.set(key,{id:id('mp',i),org:organization,mp,...stamp(per+'-01'),source:'sheets-2026',sQty:0,rQty:0});
+    addAmounts(reports.get(key),values);
+  }
+  data.reports = [...reports.values()];
+
+  const itemSales = new Map();
+  for (const [sheet,mp,rev,cost,log,com,acq] of [
+    ['UNIT ВБ','WB',9,13,15,20,44],['UNIT Озон','OZON',11,15,32,37,39]
+  ]) {
+    for (const row of read(deals,sheet,45,2)) {
+      const per = period(row[1]);
+      const organization = org(row[0]);
+      const reportKey = JSON.stringify([organization,mp,per]);
+      const report = reports.get(reportKey);
+      const name = text(row[2]);
+      if (!report || !name) continue;
+      const values = {sQty:number(row[3]),rQty:Math.abs(number(row[4])),rev:number(row[rev]),
+        cogs:number(row[cost]),log:number(row[log]),com:number(row[com])+number(row[acq])};
+      if (!Object.values(values).some(Boolean)) continue;
+      const itemKey = JSON.stringify([reportKey,name]);
+      if (!itemSales.has(itemKey)) itemSales.set(itemKey,{repId:report.id,org:organization,mp,...stamp(per+'-01'),
+        bc:'',name,source:'sheets-2026',hasCost:true});
+      addAmounts(itemSales.get(itemKey),values);
+      report.sQty+=values.sQty;
+      report.rQty+=values.rQty;
+    }
+  }
+  data.itemSales = [...itemSales.values()];
+  for (const row of data.itemSales) row.fee=row.log+row.com;
+  for (const row of data.reports) {
+    if (row.sQty>0) row.bo=100*(row.sQty-row.rQty)/row.sQty;
+  }
+
+  return {format:'skos-transfer-2026-v1',source:'google-sheets-skos-2026',data};
+}
+</script>
+<script>
+const input = document.getElementById('folder');
+const status = document.getElementById('status');
+const output = document.getElementById('source');
+document.getElementById('copy').addEventListener('click', async () => {
+  const url = input.value.trim();
+  if (!/^https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/[\w-]{15,}(?:[/?#]|$)/.test(url)) {
+    status.textContent = 'Вставьте ссылку на папку Google Диска.';
+    input.focus();
+    return;
+  }
+  const template = document.getElementById('migration-code').textContent.trim();
+  output.value = template.replace("const SKOS_FOLDER_LINK = '';", () => 'const SKOS_FOLDER_LINK = '+JSON.stringify(url)+';');
+  output.hidden = false;
+  document.getElementById('source-label').hidden = false;
+  try {
+    await navigator.clipboard.writeText(output.value);
+    status.textContent = 'Код скопирован. Откройте Google Apps Script.';
+  } catch {
+    output.focus();
+    output.select();
+    status.textContent = 'Код выделен. Нажмите Ctrl+C.';
+  }
+});
+</script>
+</body>
+</html>
