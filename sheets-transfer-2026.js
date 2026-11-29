@@ -147,8 +147,13 @@
     const staff = new Map(next.erp.staffList.map(row=>[norm(row.name),row.name]));
     const counterparties = new Map(next.erp.contractors.map(row=>[norm(row.name),row.name]));
     const mats = new Map(next.erp.materials.map(row=>[norm(row.name),row.name]));
+    const existingStock = new Set((next.erp.fgStocks || []).map(row=>norm(row.product)));
     for (const [key,signature] of Object.entries(erpSets)) {
-      const source = (data.erp?.[key] || []).map(row=>{
+      const source = (data.erp?.[key] || []).filter(row=>{
+        if (key!=='fgStocks' || !existingStock.has(norm(row.product))) return true;
+        issues.push('Остаток готовой продукции уже есть в SKOS: ' + row.product);
+        return false;
+      }).map(row=>{
         if (key==='payrollOps') return {...row,emp:staff.get(norm(row.emp)) || row.emp};
         if (key==='contractorOps') return {...row,ctr:counterparties.get(norm(row.ctr)) || row.ctr};
         if (key==='matIn') return {...row,matName:mats.get(norm(row.matName)) || row.matName};
