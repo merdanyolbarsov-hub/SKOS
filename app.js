@@ -166,6 +166,15 @@
   window.addEventListener('beforeunload', window.flushLocalSave);
 
   window.curPer = () => (document.getElementById('f-yr')?.value || '2026') + '-' + (document.getElementById('f-mo')?.value || '11');
+  const payrollCashWallets = [
+    {id: 'payroll-rub', name: 'Касса зарплаты RUB', cur: 'RUB'},
+    {id: 'payroll-usd', name: 'Касса зарплаты USD', cur: 'USD'}
+  ];
+  window.getCashWallets = () => {
+    const wallets = window.db.cashWallets || [];
+    return [...wallets, ...payrollCashWallets.filter(wallet => !wallets.some(existing => existing.id === wallet.id))];
+  };
+
   window.getRate = per => { const p = per || window.curPer(); return (p && window.db?.rates && window.num(window.db.rates[p]) > 0) ? window.num(window.db.rates[p]) : (window.num(localStorage.getItem('skos_manual_default_rate')) || 80); };
   window.setRate = v => { if (window.__skosReadOnly) return; const p = window.curPer(); if (window.db.locked?.[p]) return alert('Месяц закрыт!'); const n = window.num(v); if (n > 0) { if (!window.db.rates) window.db.rates = {}; window.db.rates[p] = n; localStorage.setItem('skos_manual_default_rate', String(n)); window.save(); window.render(); } };
   window.onPerChange = () => { const p = window.curPer(); const r = document.getElementById('usd-rate'), b = document.getElementById('lock-btn'); if (r) r.value = window.getRate(p); if (b) b.textContent = window.db.locked?.[p] ? '🔒 Закрыт' : '🔓 Открыт'; window.render(); };
@@ -1518,7 +1527,9 @@
   window.calcTrf = () => {
     const a = window.num(document.getElementById('tr-amt')?.value), f = window.num(document.getElementById('tr-fee')?.value), r = window.num(document.getElementById('tr-rate')?.value) || 1;
     const from = document.getElementById('tr-from')?.value, to = document.getElementById('tr-to')?.value;
-    const isF = ['c3', 'c4', 'c5', 'c6'].includes(from), isT = ['c3', 'c4', 'c5', 'c6'].includes(to);
+    const wallets = window.getCashWallets();
+    const isF = wallets.some(wallet => wallet.id === from && wallet.cur === 'USD');
+    const isT = wallets.some(wallet => wallet.id === to && wallet.cur === 'USD');
     let res = Math.max(0, a - f);
     if (!isF && isT && r > 1) res = (a - f) / r; else if (isF && !isT && r > 1) res = (a - f) * r;
     const el = document.getElementById('tr-res'); if (el) el.value = res.toFixed(2) + (isT ? ' $' : ' ₽');
@@ -1528,7 +1539,9 @@
     e.preventDefault(); if (window.__skosReadOnly) return;
     const dt = document.getElementById('tr-date').value, from = document.getElementById('tr-from').value, to = document.getElementById('tr-to').value;
     const a = window.num(document.getElementById('tr-amt').value), f = window.num(document.getElementById('tr-fee').value), r = window.num(document.getElementById('tr-rate').value) || 1;
-    const isF = ['c3', 'c4', 'c5', 'c6'].includes(from), isT = ['c3', 'c4', 'c5', 'c6'].includes(to);
+    const wallets = window.getCashWallets();
+    const isF = wallets.some(wallet => wallet.id === from && wallet.cur === 'USD');
+    const isT = wallets.some(wallet => wallet.id === to && wallet.cur === 'USD');
     let res = Math.max(0, a - f);
     if (!isF && isT && r > 1) res = (a - f) / r; else if (isF && !isT && r > 1) res = (a - f) * r;
     window.db.dds.unshift({ id: 'd_' + Date.now() + 1, date: dt, wal: from, cat: 'Выбытие — Перевод между счетами', amt: -a });
@@ -1578,7 +1591,7 @@
 
   window.renderDdsTab = function () {
     const rate = window.getRate(), initB = window.db.initBalances || {};
-    const allWals = (window.db.orgs || []).map(o => ({ id: o.id, name: o.name + ' (' + o.bank + ')', cur: 'RUB' })).concat(window.db.cashWallets || []);
+    const allWals = (window.db.orgs || []).map(o => ({ id: o.id, name: o.name + ' (' + o.bank + ')', cur: 'RUB' })).concat(window.getCashWallets());
     const kpiEl = document.getElementById('dds-kpis');
     if (kpiEl) kpiEl.innerHTML = allWals.map(w => { const bal = window.num(initB[w.id]) + (window.db.dds || []).filter(d => d.wal === w.id).reduce((s, d) => s + window.num(d.amt), 0); return `<div class="kpi-card"><div style="font-size:11px;color:#64748b;font-weight:700">${window.esc(w.name)}</div><div class="kpi-val ${w.cur === 'USD' ? 'text-green' : ''}" style="font-size:16px">${w.cur === 'USD' ? window.fmtU(bal) : window.fmtR(bal)}</div></div>`; }).join('');
 
@@ -1632,8 +1645,51 @@
 
   window.p4TdAdd = () => { window.ensureStore().taxDebts.unshift({ org: document.getElementById('td-o').value, tax: document.getElementById('td-t').value, debt: window.num(document.getElementById('td-a').value) }); window.save(true); window.renderExpTab(); };
   window.p4TdEdit = i => { const t = window.ensureStore().taxDebts[i]; if (!t) return; const v = prompt('Новое сальдо 01.01 (₽):', t.debt); if (v !== null) { t.debt = window.num(v); window.save(true); window.renderExpTab(); } };
-  window.p4ZpAdd = () => { const e = window.ensureStore(), emp = document.getElementById('zp-e').value, amt = window.num(document.getElementById('zp-a').value); if (!emp || amt <= 0) return alert('Выберите сотрудника и сумму!'); const st = window.directoryRows('staffList').find(x => x.name === emp); e.payrollOps.unshift({ date: document.getElementById('zp-d').value || window.today(), emp, kind: document.getElementById('zp-k').value, amt, cur: st ? st.cur : 'RUB' }); window.save(true); window.renderExpTab(); };
-  window.p4ZpEdit = i => { const op = window.ensureStore().payrollOps[i]; if (!op) return; const a = prompt('Сумма (' + op.emp + '):', op.amt); if (a !== null) { op.amt = window.num(a); window.save(true); window.renderExpTab(); } };
+  const payrollCurrency = value => value === 'USD' ? 'USD' : 'RUB';
+  const payrollRate = date => window.getRate(String(date || '').slice(0, 7));
+  const payrollConvert = (amount, from, to, rate) => from === to ? amount : from === 'USD' ? amount * rate : amount / rate;
+  const payrollMoney = (amount, currency) => new Intl.NumberFormat('ru-RU', {
+    style: 'currency', currency, maximumFractionDigits: 2
+  }).format(amount);
+  const payrollPair = (amount, currency, rate) => {
+    const other = currency === 'USD' ? 'RUB' : 'USD';
+    return payrollMoney(amount, currency) + ' ≈ ' + payrollMoney(payrollConvert(amount, currency, other, rate), other);
+  };
+
+  window.p4ZpAdd = () => {
+    if (window.__skosReadOnly) return;
+    const field = id => document.getElementById(id);
+    const emp = field('zp-e').value;
+    const employee = window.directoryRows('staffList').find(row => row.name === emp && !row.arch);
+    const date = field('zp-d').value;
+    const amt = field('zp-a').valueAsNumber;
+    const rate = field('zp-rate').valueAsNumber;
+    if (!employee || !date || !Number.isFinite(amt) || amt <= 0 || !Number.isFinite(rate) || rate <= 0) {
+      return alert('Выберите сотрудника и дату. Введите положительную сумму и курс.');
+    }
+    const cur = payrollCurrency(field('zp-cur').value);
+    const kind = field('zp-k').value;
+    window.ensureStore().payrollOps.unshift({date, emp, kind, amt, cur, rate, convertForBalance: true});
+    window.save(true);
+    window.renderExpTab();
+  };
+
+  window.p4ZpEdit = index => {
+    const op = window.ensureStore().payrollOps[index];
+    if (window.__skosReadOnly || !op) return;
+    window.editJournalRecord('Редактировать зарплатную операцию', [
+      ['amt', 'Сумма, ' + payrollCurrency(op.cur), op.amt, 'number'],
+      ['rate', 'Курс ₽ за 1 USD', op.rate || payrollRate(op.date), 'number']
+    ], values => {
+      if (window.ensureStore().payrollOps[index] !== op) return 'Запись обновилась. Откройте её снова.';
+      if (!Number.isFinite(values.amt) || values.amt <= 0 || !Number.isFinite(values.rate) || values.rate <= 0) {
+        return 'Введите положительную сумму и курс.';
+      }
+      Object.assign(op, values);
+      window.save(true);
+      window.renderExpTab();
+    });
+  };
 
   let payrollFilter = {employee: '', month: '', limit: 40};
   window.renderExpTab = function () {
@@ -1656,9 +1712,13 @@
     if (!box) { box = document.createElement('div'); box.id = 'p4-exp-box'; sec.appendChild(box); }
     const stAct = window.directoryRows('staffList').filter(s => !s.arch);
     const tdRows = e.taxDebts.map((t, i) => `<tr><td>${window.esc(t.org)}</td><td>${window.esc(t.tax)}</td><td class="num bold">${window.fmtR(t.debt)}</td><td class="num" style="white-space:nowrap"><button class="btn" onclick="p4TdEdit(${i})">Редактировать</button> <button class="btn btn-danger" onclick="p4DelRow('taxDebts',${i})">Удалить</button></td></tr>`).join('');
+    const baseCurrencies = new Map(stAct.map(employee => [employee.name, payrollCurrency(employee.cur)]));
     const payrollBalances = new Map();
     for (const op of e.payrollOps) {
-      const delta = (op.kind === 'Начислено' ? 1 : -1) * window.num(op.amt);
+      const base = baseCurrencies.get(op.emp);
+      const amount = window.num(op.amt);
+      const converted = base && op.convertForBalance && Number(op.rate) > 0 ? payrollConvert(amount, payrollCurrency(op.cur), base, op.rate) : amount;
+      const delta = (op.kind === 'Начислено' ? 1 : -1) * converted;
       payrollBalances.set(op.emp, (payrollBalances.get(op.emp) || 0) + delta);
     }
     const zpRows = stAct.map(employee => {
@@ -1666,7 +1726,7 @@
       const status = balance > 0 ? 'Мы должны' : balance < 0 ? 'Аванс / переплата' : 'Расчёты закрыты';
       return `<tr><td class="bold">${window.esc(employee.name)}</td><td>${window.esc(employee.role)}</td>
         <td class="num">${window.num(employee.initDebt)} ${window.esc(employee.cur)}</td>
-        <td class="num bold">${balance} ${window.esc(employee.cur)}</td><td>${status}</td></tr>`;
+        <td class="num bold">${payrollPair(balance, payrollCurrency(employee.cur), rate)}</td><td>${status}</td></tr>`;
     }).join('');
     const payrollNames = [...new Set([...stAct.map(employee => employee.name), ...e.payrollOps.map(op => op.emp)].filter(Boolean))]
       .sort((a,b) => a.localeCompare(b,'ru'));
@@ -1677,15 +1737,38 @@
       <details style="margin-bottom:12px"><summary>Как провести зарплату</summary>
         <ol><li>В ведомости выберите «Начислено», чтобы увеличить долг сотруднику.</li>
         <li>Начисленный ФОТ отразите в операционных расходах за месяц работы.</li>
-        <li>После выдачи денег проведите «Выплачено». В ДДС платёж отражается один раз, из выписки или вручную.</li></ol>
+        <li>После выдачи денег проведите «Выплачено». Выберите валюту фактической выплаты. Наличную выплату запишите один раз в ДДС по кассе «Касса зарплаты RUB» или «Касса зарплаты USD». Банковскую выплату отражайте по фактическому счёту.</li></ol>
         <a href="https://drive.google.com/file/d/1LANYDZswqMSc8buOKKpTIRc841wtmbqq/view" target="_blank" rel="noopener">Полная инструкция Word</a>
-      </details><div class="form-grid" style="margin-bottom:10px"><div><label>Дата</label><input id="zp-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Сотрудник', 'staffList', 'Сотрудник', 'zp-e')}<select id="zp-e" class="select"><option value="">— Сотрудник —</option>${stAct.map(x => `<option value="${window.esc(x.name)}">${window.esc(x.name)}</option>`).join('')}</select></div><div><label>Операция</label><select id="zp-k" class="select"><option>Начислено</option><option>Выплачено</option></select></div><div><label>Сумма</label><input id="zp-a" type="number" class="input"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4ZpAdd()">+ Провести</button></div></div><table style="margin-bottom:10px"><thead><tr><th>Сотрудник</th><th>Должность</th><th class="num">Долг 01.01</th><th class="num">Остаток</th><th>Кто должен</th></tr></thead><tbody>${zpRows}</tbody></table>
+      </details><div class="form-grid" style="margin-bottom:10px"><div><label>Дата</label><input id="zp-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Сотрудник', 'staffList', 'Сотрудник', 'zp-e')}<select id="zp-e" class="select"><option value="">— Сотрудник —</option>${stAct.map(x => `<option value="${window.esc(x.name)}">${window.esc(x.name)}</option>`).join('')}</select></div><div><label>Операция</label><select id="zp-k" class="select"><option>Начислено</option><option>Выплачено</option></select></div><div><label>Сумма</label><input id="zp-a" type="number" step="0.01" min="0.01" class="input"></div>
+      <label>Валюта<select id="zp-cur" class="select"><option value="RUB">RUB</option><option value="USD">USD</option></select></label>
+      <label>Курс ₽ за 1 USD<input id="zp-rate" type="number" step="any" min="0.0001" class="input"></label><div><button class="btn btn-primary" style="width:100%" onclick="p4ZpAdd()">+ Провести</button></div></div><p id="zp-preview" aria-live="polite"></p>
+      <p>Остаток ведётся в валюте сотрудника. Эквивалент показан по курсу сводки: ${window.esc(rate)} ₽ за 1 USD.</p>
+      <table style="margin-bottom:10px"><thead><tr><th>Сотрудник</th><th>Должность</th><th class="num">Долг 01.01</th><th class="num">Остаток</th><th>Кто должен</th></tr></thead><tbody>${zpRows}</tbody></table>
       <h3>История зарплаты</h3>
       <div class="form-grid" style="margin:8px 0"><label>Сотрудник<select class="select" data-payroll-employee>
         <option value="">Все сотрудники</option>${payrollNames.map(name=>`<option value="${window.esc(name)}">${window.esc(name)}</option>`).join('')}
       </select></label><label>Месяц<input type="month" class="input" data-payroll-month></label></div>
       <table><thead><tr><th>Дата</th><th>Сотрудник</th><th>Операция</th><th class="num">Сумма</th><th></th></tr></thead><tbody data-payroll-rows></tbody></table>
       <div class="row-actions" style="margin-top:8px"><span data-payroll-count></span><button type="button" class="btn" data-payroll-more>Показать ещё 40</button></div></div>`;
+
+    const payDate = box.querySelector('#zp-d');
+    const payEmployee = box.querySelector('#zp-e');
+    const payAmount = box.querySelector('#zp-a');
+    const payCurrency = box.querySelector('#zp-cur');
+    const payRate = box.querySelector('#zp-rate');
+    const preview = box.querySelector('#zp-preview');
+    const showPreview = () => {
+      const amount = payAmount.valueAsNumber, actualRate = payRate.valueAsNumber;
+      preview.textContent = amount > 0 && actualRate > 0 ? payrollPair(amount, payCurrency.value, actualRate) : '';
+    };
+    const resetRate = () => { payRate.value = payrollRate(payDate.value); showPreview(); };
+    resetRate();
+    payDate.onchange = resetRate;
+    payEmployee.onchange = () => {
+      payCurrency.value = baseCurrencies.get(payEmployee.value) || 'RUB';
+      showPreview();
+    };
+    payAmount.oninput = payRate.oninput = payCurrency.onchange = showPreview;
 
     const employeeField = box.querySelector('[data-payroll-employee]');
     const monthField = box.querySelector('[data-payroll-month]');
@@ -1700,7 +1783,8 @@
       const visible = matches.slice(0, limit);
       box.querySelector('[data-payroll-rows]').innerHTML = visible.map(({op, index}) => `<tr>
         <td>${window.esc(op.date)}</td><td class="bold">${window.esc(op.emp)}</td><td>${window.esc(op.kind)}</td>
-        <td class="num bold">${window.esc(op.amt)} ${window.esc(op.cur)}</td><td class="num">
+        <td class="num bold">${payrollPair(window.num(op.amt), payrollCurrency(op.cur), Number(op.rate) || payrollRate(op.date))}
+        <div>${op.rate ? 'Курс ' + window.esc(op.rate) : 'Оценка по месячному курсу'}</div></td><td class="num">
         ${window.__skosReadOnly ? '' : `<button class="btn" onclick="p4ZpEdit(${index})">Редактировать</button>
         <button class="btn btn-danger" onclick="p4DelRow('payrollOps',${index})">Удалить</button>`}</td></tr>`).join('')
         || '<tr><td colspan="5">За выбранный период записей нет.</td></tr>';
@@ -1860,7 +1944,7 @@
   window.fillAllSelects = () => {
     const orgNames = [...new Set((window.db.orgs || []).map(o => o.name))];
     ['f-org', 'up-org', 'tx-org', 'ex-org', 'mn-org'].forEach(id => { const el = document.getElementById(id); if (!el) return; const cur = el.value; el.innerHTML = (id === 'f-org' ? '<option value="ALL">Все юрлица (5 ИП + ООО)</option>' : '') + orgNames.map(n => `<option value="${window.esc(n)}">${window.esc(n)}</option>`).join(''); if (cur) el.value = cur; });
-    const allWals = (window.db.orgs || []).map(o => ({ id: o.id, name: o.name + ' (' + o.bank + ')', cur: 'RUB' })).concat(window.db.cashWallets || []);
+    const allWals = (window.db.orgs || []).map(o => ({ id: o.id, name: o.name + ' (' + o.bank + ')', cur: 'RUB' })).concat(window.getCashWallets());
     ['dds-wal', 'd-wal', 'tr-from', 'tr-to'].forEach(id => { const el = document.getElementById(id); if (!el) return; const cur = el.value; el.innerHTML = allWals.map(w => `<option value="${w.id}">${window.esc(w.name)} [${w.cur}]</option>`).join(''); if (cur) el.value = cur; });
   };
 
@@ -2145,7 +2229,7 @@
     if (!tbl) return;
 
     const rate = window.getRate();
-    const allWals = (window.db.orgs || []).map(o => ({ id: o.id, name: o.name + ' (' + o.bank + ')', cur: 'RUB' })).concat(window.db.cashWallets || []);
+    const allWals = (window.db.orgs || []).map(o => ({ id: o.id, name: o.name + ' (' + o.bank + ')', cur: 'RUB' })).concat(window.getCashWallets());
     const wMap = new Map(allWals.map(w => [w.id, w]));
 
     if (!document.getElementById('skos-dds-tree-wrap')) {

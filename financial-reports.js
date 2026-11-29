@@ -33,7 +33,7 @@
 
   window.renderBalanceTab = function () {
     const target = document.getElementById('tab-balance');
-    const store = window.ensureStore(), currency = new Map((window.db.cashWallets || []).map(wallet=>[wallet.id,wallet.cur]));
+    const store = window.ensureStore(), currency = new Map(window.getCashWallets().map(wallet=>[wallet.id,wallet.cur]));
     const rate = window.getRate();
     const toRub = (id,amount) => num(amount) * (currency.get(id)==='USD' || (!currency.has(id) && /^c[3-6]$/.test(id)) ? rate : 1);
     const cash = Object.entries(window.db.initBalances || {}).reduce((sum,[id,amount])=>sum+toRub(id,amount),0) +
