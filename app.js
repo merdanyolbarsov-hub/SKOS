@@ -499,11 +499,26 @@
     });
   }
 
+  const isHistoricalWb = report => report.mp === 'WB' && report.source === 'sheets-2026' &&
+    window.reportPeriod(report).startsWith('2026-');
+  const wbAdvertisingTransfer = report => isHistoricalWb(report) ? window.num(report.otherExpenses) : 0;
+  const readOtherMarketplaceExpenses = report => isHistoricalWb(report)
+    ? report.otherExpenses == null ? null : 0
+    : report.otherExpenses;
+
   window.calcPeriodStats = function (yr, mo, orgF, mp = 'ALL') {
     const rate = window.getRate((yr === 'ALL' ? '2026' : yr) + '-' + (mo === 'ALL' ? '11' : mo));
     const reps = filterMarketplaceReports(window.db.reports || [], yr, mo, orgF, mp);
     let rev = 0, ret = 0, ads = 0, log = 0, com = 0, cogs = 0;
-    reps.forEach(r => { rev += window.num(r.rev); ret += window.num(r.ret); ads += window.num(r.ads); log += window.num(r.log); com += window.num(r.com); cogs += window.num(r.cogs); });
+    for (const report of reps) {
+      const transfer = wbAdvertisingTransfer(report);
+      rev += window.num(report.rev);
+      ret += window.num(report.ret);
+      ads += window.num(report.ads) + transfer;
+      log += window.num(report.log);
+      com += window.num(report.com) - transfer;
+      cogs += window.num(report.cogs);
+    }
     const mpFee = ads + log + com, afterMp = rev - mpFee, mpProf = afterMp - cogs;
 
     let taxMonth = 0, expRub = 0, depMonth = 0, defectRub = 0;
@@ -565,9 +580,16 @@
 
   function readAdvertising(report) {
     if (report.mp !== 'WB') return report.ads;
+    if (isHistoricalWb(report)) return window.num(report.advertising ?? report.ads) + wbAdvertisingTransfer(report);
     if (report.advertising != null) return report.advertising;
     // The initial Sheets transfer used the promotion column, while marketplace CSV totals can include all WB withholdings.
     return report.source === 'sheets-2026' || (!report.source && !report.sources?.length) ? report.ads : null;
+  }
+
+  function summarizeAdvertising(reports) {
+    const amount = summarizeReportAmount(reports, readAdvertising);
+    amount.partial ||= reports.some(report => isHistoricalWb(report) && report.otherExpenses == null);
+    return amount;
   }
 
   const withPartialMarker = value => value.text + (value.partial ? ' *' : '');
@@ -593,7 +615,7 @@
         ['Амортизация', fmtR(stats.depMonth)], ['Брак', fmtR(stats.defectRub)]);
     }
     write('k-profit-breakdown', profit);
-    const advertising = summarizeReportAmount(reports, readAdvertising);
+    const advertising = summarizeAdvertising(reports);
     document.getElementById('k-ads').textContent = withPartialMarker(advertising);
     const adTotal = reports.reduce((sum, report) => sum + num(readAdvertising(report)), 0);
     const drr = document.getElementById('k-drr');
@@ -604,7 +626,7 @@
       : [[marketplace, marketplaceNames.get(marketplace)]];
     write('k-ads-breakdown', platforms.map(([key, name]) => {
       const selected = reports.filter(report => (marketplaceNames.has(report.mp) ? report.mp : 'OTHER') === key);
-      return [name, selected.length ? withPartialMarker(summarizeReportAmount(selected, readAdvertising)) : fmtR(0), key];
+      return [name, selected.length ? withPartialMarker(summarizeAdvertising(selected)) : fmtR(0), key];
     }));
     const adNote = document.getElementById('k-ads-note');
     adNote.textContent = advertising.partial ? '* Реклама по отчётам с детализацией.' :
@@ -613,7 +635,7 @@
 
     const commission = summarizeReportAmount(reports, report => report.commission);
     const storage = summarizeReportAmount(reports, report => report.storage);
-    const other = summarizeReportAmount(reports.filter(report => report.mp === 'WB'), report => report.otherExpenses);
+    const other = summarizeReportAmount(reports.filter(report => report.mp === 'WB'), readOtherMarketplaceExpenses);
     const showOther = marketplace === 'WB' || (marketplace === 'ALL' && reports.some(report => report.mp === 'WB'));
     const bundled = reports.length && commission.text === '—' && storage.text === '—';
     write('k-fee-breakdown', [
@@ -719,10 +741,11 @@
       const sub = visibleReports.filter(report => report.mp === m);
       const r = sub.reduce((a, b) => a + window.num(b.rev), 0), rt = sub.reduce((a, b) => a + window.num(b.ret), 0), ad = sub.reduce((a, b) => a + window.num(b.ads), 0), lg = sub.reduce((a, b) => a + window.num(b.log), 0), cm = sub.reduce((a, b) => a + window.num(b.com), 0), cg = sub.reduce((a, b) => a + window.num(b.cogs), 0);
       const pr = r - ad - lg - cm - cg, buyout = reportBuyout(sub);
-      const advertising = summarizeReportAmount(sub, readAdvertising);
-      const otherExpenses = summarizeReportAmount(sub, report => report.otherExpenses);
+      const advertising = summarizeAdvertising(sub);
+      const otherExpenses = summarizeReportAmount(sub, readOtherMarketplaceExpenses);
+      const correctedCommission = cm - sub.reduce((sum, report) => sum + wbAdvertisingTransfer(report), 0);
       const bo = formatBuyout(buyout) + (buyout.boPartial ? ' *' : '');
-      return `<tr><th class="bold" scope="row">${marketplaceLabel(m)}</th><td class="num bold">${window.fmtR(r)}</td><td class="num text-red">${window.fmtR(rt)}</td><td class="num">${withPartialMarker(advertising)}</td><td class="num">${withPartialMarker(otherExpenses)}</td><td class="num">${window.fmtR(lg)}</td><td class="num">${window.fmtR(cm)}</td><td class="num">${window.fmtR(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(pr)}</td></tr>`;
+      return `<tr><th class="bold" scope="row">${marketplaceLabel(m)}</th><td class="num bold">${window.fmtR(r)}</td><td class="num text-red">${window.fmtR(rt)}</td><td class="num">${withPartialMarker(advertising)}</td><td class="num">${withPartialMarker(otherExpenses)}</td><td class="num">${window.fmtR(lg)}</td><td class="num">${window.fmtR(correctedCommission)}</td><td class="num">${window.fmtR(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(pr)}</td></tr>`;
     }).join('');
 
     const dash = document.getElementById('tab-dash');
