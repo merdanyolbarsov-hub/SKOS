@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/png" href="skos-mark.png?v=20261130-5" />
-  <link rel="stylesheet" href="style.css?v=20261130-7" />
+  <link rel="stylesheet" href="style.css?v=20261130-8" />
 </head>
 <body>
   <noscript>
@@ -148,7 +148,15 @@
           </div>
         </div>
         <div class="card">
-          <div class="card-header"><div class="card-title">Реестр загруженных отчётов</div><span class="badge badge-blue" id="rep-cnt">0 отчётов</span></div>
+          <div class="card-header">
+            <div class="card-title">Реестр загруженных отчётов</div>
+            <div class="row-actions">
+              <span class="badge badge-blue" id="rep-cnt">0 отчётов</span>
+              <button type="button" class="btn" id="market-sheet-details-button" data-owner-action onclick="document.getElementById('market-sheet-details-file').click()">Загрузить детализацию из Google CSV</button>
+              <input type="file" id="market-sheet-details-file" accept=".csv,text/csv" hidden onchange="importMarketplaceSheetDetails(event)">
+            </div>
+          </div>
+          <p id="market-sheet-details-status" class="kpi-sub" role="status"></p>
           <div style="overflow-x:auto"><table><thead><tr><th>Период</th><th>Юрлицо</th><th>МП</th><th class="num">Выручка</th><th class="num">Возвраты</th><th class="num">Реклама</th><th class="num">Логистика</th><th class="num">Комиссия/Усл.</th><th class="num">Себест.</th><th class="num">Прибыль</th><th></th></tr></thead><tbody id="tb-reps"></tbody></table></div>
         </div>
       </section>
@@ -463,7 +471,7 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261130-8"></script>
+  <script src="app.js?v=20261130-9"></script>
   <script src="unit.js?v=20261130-1"></script>
   <script src="directory-folders.js?v=20261129-14"></script>
   <script src="production-batches.js?v=20261129-10"></script>

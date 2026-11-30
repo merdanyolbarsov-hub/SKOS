@@ -549,29 +549,48 @@
       groups.get(key).reports.push(report);
     }
 
-    const format = window.fmtR;
-    const total = (rows, field) => rows.reduce((sum, row) => sum + window.num(row[field]), 0);
-    const breakdown = (rows, field) => {
-      const available = rows.flatMap(row => {
-        if (Object.hasOwn(row, field)) return row[field] == null ? [] : [window.num(row[field])];
-        // In older Ozon and Yandex Market reports, ads already stores promotion.
-        return field === 'advertising' && (row.mp === 'OZON' || row.mp === 'YM') && row.ads != null
-          ? [window.num(row.ads)] : [];
-      });
-      if (!available.length) return '—';
-      return format(available.reduce((sum, value) => sum + value, 0)) + (available.length < rows.length ? ' *' : '');
+    const metrics = [
+      ['sales', 'Продажи до возвратов'],
+      ['ret', 'Возвраты'],
+      ['cogs', 'Себестоимость'],
+      ['log', 'Логистика'],
+      ['storage', 'Хранение'],
+      ['penalties', 'Штрафы'],
+      ['advertising', 'Реклама']
+    ];
+    const detailValue = (row, field) => {
+      if (field === 'sales') return window.num(row.rev) + window.num(row.ret);
+      if (!marketplaceDetailFields.includes(field)) return window.num(row[field]);
+      if (Object.hasOwn(row, field)) return row[field] == null ? null : window.num(row[field]);
+      // Earlier Ozon and Yandex Market reports stored promotion in the ads total.
+      if (field === 'advertising' && ['OZON', 'YM'].includes(row.mp) && row.ads != null) return window.num(row.ads);
+      return null;
     };
-    const cells = rows => {
-      const returns = total(rows, 'ret');
-      return `<td class="num market-detail-sales market-detail-divider">${format(total(rows, 'rev') + returns)}</td><td class="num market-detail-sales">${format(returns)}</td>
-        <td class="num market-detail-expenses market-detail-divider">${format(total(rows, 'log'))}</td>
-        ${marketplaceDetailFields.map(field => `<td class="num market-detail-expenses">${breakdown(rows, field)}</td>`).join('')}`;
+    const amount = (rows, field) => {
+      const values = rows.map(row => detailValue(row, field)).filter(value => value !== null);
+      return {
+        text: values.length ? window.fmtR(values.reduce((sum, value) => sum + value, 0)) : '—',
+        partial: values.length > 0 && values.length < rows.length
+      };
+    };
+    const card = (field, label, rows) => {
+      const {text, partial} = amount(rows, field);
+      const note = partial ? 'По отчётам с детализацией' : text === '—' ? 'Нет отдельной суммы в отчётах' : '';
+      return `<div class="kpi-card${field === 'sales' ? ' highlight' : ''}">
+        <dt>${label}</dt><dd class="kpi-val${field === 'sales' ? ' text-green' : ' text-red'}">${text}</dd>
+        ${note ? `<dd class="kpi-sub">${note}</dd>` : ''}
+      </div>`;
     };
     const option = (value, label, selected) => `<option value="${window.esc(value)}"${value === selected ? ' selected' : ''}>${window.esc(label)}</option>`;
     const rows = [...groups.values()].sort((a, b) => String(a.mp).localeCompare(String(b.mp)) ||
       (a.org || '').localeCompare(b.org || '', 'ru'));
+    const selectedReports = rows.flatMap(row => row.reports);
     const tableRows = rows.map(row => `<tr><th scope="row">${window.esc(markets.get(row.mp) || row.mp || '—')}</th>
-      <td>${window.esc(row.org || 'Без аккаунта')}</td>${cells(row.reports)}</tr>`).join('');
+      <td>${window.esc(row.org || 'Без аккаунта')}</td>${metrics.map(([field]) => {
+        const {text, partial} = amount(row.reports, field);
+        return `<td class="num">${text}${partial ? ' *' : ''}</td>`;
+      }).join('')}</tr>`).join('');
+    const breakdownOpen = box.querySelector('.market-detail-breakdown')?.open;
     box.innerHTML = `<div class="card">
       <div class="card-header"><div class="card-title">Продажи и расходы маркетплейсов</div>
         <div class="row-actions">
@@ -581,27 +600,18 @@
             ${orgFilter === 'ALL' ? option('ALL', 'Все аккаунты', account) + accounts.map(name => option(name, name, account)).join('') : option(orgFilter, orgFilter, account)}</select></label>
         </div>
       </div>
-      <div class="market-detail-scroll" tabindex="0" role="region" aria-label="Продажи и расходы по маркетплейсам и аккаунтам">
-        <table aria-label="Продажи и расходы по маркетплейсам и аккаунтам">
-          <colgroup span="2"></colgroup><colgroup span="2"></colgroup><colgroup span="4"></colgroup>
-          <thead>
-            <tr>
-              <th scope="col" rowspan="2">Маркетплейс</th><th scope="col" rowspan="2">Аккаунт</th>
-              <th scope="colgroup" colspan="2" class="market-detail-sales market-detail-divider market-detail-heading">Продажи</th>
-              <th scope="colgroup" colspan="4" class="market-detail-expenses market-detail-divider market-detail-heading">Расходы маркетплейса</th>
-            </tr><tr>
-              <th scope="col" class="num market-detail-sales market-detail-divider">До возвратов</th>
-              <th scope="col" class="num market-detail-sales">Возвраты</th>
-              <th scope="col" class="num market-detail-expenses market-detail-divider">Логистика</th>
-              <th scope="col" class="num market-detail-expenses">Хранение</th>
-              <th scope="col" class="num market-detail-expenses">Штрафы</th>
-              <th scope="col" class="num market-detail-expenses">Реклама</th>
-            </tr>
-          </thead>
-        <tbody>${tableRows || '<tr><td colspan="8">Нет отчётов за выбранный период</td></tr>'}</tbody>
-        ${rows.length ? `<tfoot><tr class="bold"><th scope="row" colspan="2">Итого</th>${cells(rows.flatMap(row => row.reports))}</tr></tfoot>` : ''}
-      </table></div>
-      ${rows.length ? '<p class="section-hint">Суммы в рублях. Прочерк означает, что в отчётах нет отдельной суммы. * Сумма по отчётам с детализацией.</p>' : ''}
+      ${rows.length ? `
+        <dl class="kpi-grid market-detail-cards">${metrics.map(([field, label]) => card(field, label, selectedReports)).join('')}</dl>
+        ${rows.length > 1 ? `<details class="market-detail-breakdown"${breakdownOpen ? ' open' : ''}>
+          <summary>Разбивка по площадкам и аккаунтам</summary>
+          <div class="market-detail-scroll" tabindex="0" role="region" aria-label="Разбивка по площадкам и аккаунтам">
+            <table><thead><tr><th scope="col">Маркетплейс</th><th scope="col">Аккаунт</th>
+              ${metrics.map(([, label]) => `<th scope="col" class="num">${label}</th>`).join('')}
+            </tr></thead><tbody>${tableRows}</tbody></table>
+          </div>
+          ${metrics.some(([field]) => amount(selectedReports, field).partial) ? '<p class="kpi-sub">* Сумма по отчётам с детализацией.</p>' : ''}
+        </details>` : ''}
+      ` : '<p class="section-hint">Нет отчётов за выбранный период.</p>'}
     </div>`;
     const bindFilter = (selector, update) => {
       box.querySelector(selector).onchange = event => {
@@ -1081,6 +1091,146 @@
     }
     out.push(cur.trim()); return out;
   }
+
+  function planMarketplaceSheetDetails(text, data) {
+    const labels = {
+      mp: 'Маркетплейс', org: 'Аккаунт', start: 'Дата начала отчета', end: 'Дата окончания отчета', month: 'Месяц',
+      rev: 'Выручка в ценах до СПП (для ОПиУ)', compensation: 'Компенсации и доплаты',
+      ret: 'Сумма возвратов в ценах до СПП', log: 'Логистика маркетплейса',
+      storage: 'Хранение (размещение)', penalties: 'Штрафы маркетплейсов', advertising: 'Продвижение на маркетплейсе'
+    };
+    const records = [];
+    let record = '', quoted = false;
+    for (const line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+      record += (record ? '\n' : '') + line;
+      if ((line.match(/"/g) || []).length % 2) quoted = !quoted;
+      if (!quoted) {
+        records.push(record);
+        record = '';
+      }
+    }
+    if (quoted) throw new Error('В CSV не закрыты кавычки.');
+    const fields = Object.keys(labels);
+    let header = -1, delimiter, indices;
+    for (const [index, line] of records.slice(0, 8).entries()) {
+      for (const sep of [',', ';', '\t']) {
+        const cells = splitCsvLine(line, sep);
+        const positions = Object.fromEntries(fields.map(field => [field, cells.indexOf(labels[field])]));
+        if (fields.every(field => positions[field] >= 0)) {
+          header = index;
+          delimiter = sep;
+          indices = positions;
+          break;
+        }
+      }
+      if (header >= 0) break;
+    }
+    if (header < 0) throw new Error('Загрузите CSV листа «Отчеты маркетплейсов» с заголовками столбцов.');
+
+    const norm = value => String(value || '').normalize('NFKC').toLowerCase()
+      .replace(/ё/g, 'е').replace(/[«»".]/g, '').trim().replace(/\s+/g, ' ');
+    const aliases = new Map([
+      ['ип каримов а', 'ип каримов артем'], ['ип джуманиязова м', 'ип джуманиязова мавлюда'],
+      ['ип джуманиязова э', 'ип джуманиязова эльмира'], ['ип тыррыков к', 'ип тыррыков курбан'],
+      ['ип триков курбан', 'ип тыррыков курбан'], ['ип керимов с', 'ип керимов сахет']
+    ]);
+    const key = (org, mp, period) => JSON.stringify([aliases.get(norm(org)) || norm(org), mp, period]);
+    const markets = new Map([['wildberries', 'WB'], ['ozon', 'OZON'], ['яндекс маркет', 'YM']]);
+    const rawNumber = value => {
+      const normalized = String(value || '').replace(/\s/g, '').replace(',', '.');
+      return /^[+-]?\d+(?:\.\d+)?$/.test(normalized) ? Number(normalized) : null;
+    };
+    const source = new Map();
+    const seen = new Set();
+    for (const record of records.slice(header + 1)) {
+      const row = splitCsvLine(record, delimiter);
+      const read = field => row[indices[field]] || '';
+      const mp = markets.get(norm(read('mp')));
+      const org = read('org');
+      const month = Number(read('month'));
+      const dates = ['start', 'end'].map(field => window.ddsDateKey(read(field)));
+      if (!mp || !org || !Number.isInteger(month) || month < 1 || month > 12 ||
+          !dates.some(date => date.startsWith('2026-'))) continue;
+      const period = '2026-' + String(month).padStart(2, '0');
+      const signature = JSON.stringify(row);
+      if (seen.has(signature)) continue;
+      seen.add(signature);
+      const groupKey = key(org, mp, period);
+      if (!source.has(groupKey)) source.set(groupKey, {rev: 0, ret: 0, log: 0, rows: 0, detail: new Map(), invalid: new Set()});
+      const group = source.get(groupKey);
+      const values = Object.fromEntries(['rev', 'compensation', 'ret', 'log', ...marketplaceDetailFields].map(field => {
+        const raw = read(field);
+        const value = rawNumber(raw);
+        if (raw && !Number.isFinite(value)) group.invalid.add(field);
+        return [field, Number.isFinite(value) ? value : null];
+      }));
+      for (const field of marketplaceDetailFields) {
+        if (values[field] != null) group.detail.set(field, (group.detail.get(field) || 0) + values[field]);
+      }
+      group.rev += (values.rev || 0) + (values.compensation || 0);
+      group.ret += Math.abs(values.ret || 0);
+      group.log += values.log || 0;
+      group.rows++;
+    }
+    if (!source.size) throw new Error('В CSV не найдено строк отчётов за 2026 год.');
+
+    const existing = new Map();
+    for (const report of data.reports || []) {
+      if (report.source !== 'sheets-2026') continue;
+      const groupKey = key(report.org, report.mp, window.reportPeriod(report));
+      if (!existing.has(groupKey)) existing.set(groupKey, []);
+      existing.get(groupKey).push(report);
+    }
+    const updates = new Map();
+    let unmatched = 0, locked = 0;
+    for (const [groupKey, group] of source) {
+      const matches = existing.get(groupKey) || [];
+      const report = matches[0];
+      if (matches.length !== 1 || ['rev', 'ret', 'log', 'compensation'].some(field => group.invalid.has(field)) ||
+          ['rev', 'ret', 'log'].some(field => Math.abs(window.num(report[field]) - group[field]) > 0.02 + group.rows * 0.011)) {
+        unmatched++;
+        continue;
+      }
+      if (data.locked?.[window.reportPeriod(report)]) {
+        locked++;
+        continue;
+      }
+      const detail = Object.fromEntries([...group.detail].filter(([field]) => report[field] == null && !group.invalid.has(field))
+        .map(([field, value]) => [field, Math.round(value * 100) / 100]));
+      if (Object.keys(detail).length) updates.set(report, {...report, ...detail});
+    }
+    return {updates, unmatched, locked};
+  }
+
+  window.importMarketplaceSheetDetails = async event => {
+    const input = event.target;
+    const file = input.files[0];
+    input.value = '';
+    if (!file || window.__skosReadOnly) return;
+    const status = document.getElementById('market-sheet-details-status');
+    const button = document.getElementById('market-sheet-details-button');
+    button.disabled = true;
+    try {
+      const text = await file.text();
+      if (window.__skosReadOnly) return;
+      const {updates, unmatched, locked} = planMarketplaceSheetDetails(text, window.db);
+      const skipped = [
+        unmatched && ('Без совпадения с отчётом SKOS: ' + unmatched + '.'),
+        locked && ('Закрытые периоды: ' + locked + '.')
+      ].filter(Boolean).join(' ');
+      status.textContent = updates.size ? '' : 'Нет недостающих сумм для загрузки. ' + skipped;
+      if (!updates.size || !confirm('Заполнить недостающие суммы хранения, штрафов и рекламы в отчётах (' + updates.size + ')?\n' + skipped)) return;
+      const reports = window.db.reports.map(report => updates.get(report) || report);
+      localStorage.setItem(window._CFG.KEY, JSON.stringify({...window.db, reports}));
+      window.db.reports = reports;
+      status.textContent = 'Детализация добавлена в черновик. Отчётов: ' + updates.size + '. ' + skipped;
+      window.render();
+    } catch (error) {
+      status.textContent = error.name === 'QuotaExceededError' ? 'В браузере не хватило места. Детализация не сохранена.' : error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
 
   let mpBatch = null;
   let readingMpFiles = false;
