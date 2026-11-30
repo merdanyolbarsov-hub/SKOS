@@ -550,7 +550,7 @@
     return `<span class="marketplace-label">${marketplaceLogo(marketplace)}<span>${window.esc(label)}</span></span>`;
   }
 
-  const marketplaceDetailFields = ['storage', 'penalties', 'advertising', 'commission'];
+  const marketplaceDetailFields = ['storage', 'penalties', 'advertising', 'commission', 'otherExpenses'];
 
   function summarizeReportAmount(reports, getValue) {
     let total = 0, count = 0;
@@ -565,6 +565,7 @@
 
   function renderSummaryBreakdowns(stats, reports, stock, rate, marketplace) {
     const {fmtR, fmtU, num} = window;
+    const withPartialMarker = value => value.text + (value.partial ? ' *' : '');
     const write = (id, rows) => {
       document.getElementById(id).innerHTML = rows.map(([label, value, market]) =>
         `<div><dt>${market ? marketplaceLabel(market, label) : window.esc(label)}</dt><dd>${window.esc(value)}</dd></div>`).join('');
@@ -572,9 +573,10 @@
     write('k-rev-breakdown', [
       ['До возвратов', fmtR(stats.rev + stats.ret)], ['Возвраты', fmtR(stats.ret)]
     ]);
+    const hasWbWithholdings = reports.some(report => report.mp === 'WB' && report.sources?.length && report.source !== 'sheets-2026');
     const profit = [
       ['Расходы площадок', fmtR(stats.log + stats.com)],
-      ['Реклама и выкупы', fmtR(stats.ads)],
+      [hasWbWithholdings ? 'Реклама и удержания' : 'Реклама и выкупы', fmtR(stats.ads)],
       ['Себестоимость', fmtR(stats.cogs)]
     ];
     if (window.db.mode === 'FULL' && marketplace === 'ALL') {
@@ -582,28 +584,44 @@
         ['Амортизация', fmtR(stats.depMonth)], ['Брак', fmtR(stats.defectRub)]);
     }
     write('k-profit-breakdown', profit);
-    const adsByMarketplace = new Map();
-    for (const report of reports) {
-      const key = marketplaceNames.has(report.mp) ? report.mp : 'OTHER';
-      adsByMarketplace.set(key, (adsByMarketplace.get(key) || 0) + num(report.ads));
-    }
+    const readAdvertising = report => {
+      if (report.mp !== 'WB') return report.ads;
+      if (report.advertising != null) return report.advertising;
+      // The initial Sheets transfer used the promotion column, while marketplace CSV totals can include all WB withholdings.
+      return report.source === 'sheets-2026' || (!report.source && !report.sources?.length) ? report.ads : null;
+    };
+    const advertising = summarizeReportAmount(reports, readAdvertising);
+    document.getElementById('k-ads').textContent = withPartialMarker(advertising);
+    const adTotal = reports.reduce((sum, report) => sum + num(readAdvertising(report)), 0);
+    const drr = document.getElementById('k-drr');
+    drr.textContent = 'ДРР ' + (advertising.partial || advertising.text === '—' || stats.rev <= 0
+      ? '—' : ((adTotal / stats.rev) * 100).toFixed(1) + '%');
     const platforms = marketplace === 'ALL'
-      ? [...marketplaceNames, ...(adsByMarketplace.has('OTHER') ? [['OTHER', 'Другие площадки']] : [])]
+      ? [...marketplaceNames, ...(reports.some(r => !marketplaceNames.has(r.mp)) ? [['OTHER', 'Другие площадки']] : [])]
       : [[marketplace, marketplaceNames.get(marketplace)]];
-    write('k-ads-breakdown', platforms.map(([key, name]) => [name, fmtR(adsByMarketplace.get(key) || 0), key]));
+    write('k-ads-breakdown', platforms.map(([key, name]) => {
+      const selected = reports.filter(report => (marketplaceNames.has(report.mp) ? report.mp : 'OTHER') === key);
+      return [name, selected.length ? withPartialMarker(summarizeReportAmount(selected, readAdvertising)) : fmtR(0), key];
+    }));
+    const adNote = document.getElementById('k-ads-note');
+    adNote.textContent = advertising.partial ? '* Реклама по отчётам с детализацией.' :
+      advertising.text === '—' && reports.length ? 'Реклама отдельно не указана в отчётах.' : '';
+    adNote.hidden = !adNote.textContent;
 
     const commission = summarizeReportAmount(reports, report => report.commission);
     const storage = summarizeReportAmount(reports, report => report.storage);
-    const withPartialMarker = value => value.text + (value.partial ? ' *' : '');
+    const other = summarizeReportAmount(reports.filter(report => report.mp === 'WB'), report => report.otherExpenses);
+    const showOther = marketplace === 'WB' || (marketplace === 'ALL' && reports.some(report => report.mp === 'WB'));
     const bundled = reports.length && commission.text === '—' && storage.text === '—';
     write('k-fee-breakdown', [
       [bundled ? 'Комиссия и услуги' : 'Комиссия', bundled ? fmtR(stats.com) : withPartialMarker(commission)],
       ['Логистика', fmtR(stats.log)],
-      ['Хранение', withPartialMarker(storage)]
+      ['Хранение', withPartialMarker(storage)],
+      ...(showOther ? [['Прочие расходы WB', withPartialMarker(other)]] : [])
     ]);
     const feeNote = document.getElementById('k-fee-note');
-    feeNote.textContent = [commission.partial || storage.partial ? '* По отчётам с детализацией.' : '',
-      commission.text === '—' || storage.text === '—' ? 'Прочерк — нет отдельной суммы.' : ''].filter(Boolean).join(' ');
+    feeNote.textContent = [commission.partial || storage.partial || (showOther && other.partial) ? '* По отчётам с детализацией.' : '',
+      commission.text === '—' || storage.text === '—' || (showOther && other.text === '—') ? 'Прочерк — нет отдельной суммы.' : ''].filter(Boolean).join(' ');
     feeNote.hidden = !reports.length || !feeNote.textContent;
 
     write('k-stock-breakdown', [
@@ -660,8 +678,6 @@
     document.getElementById('market-profit-heading').textContent = profitTitle;
     document.getElementById('k-cmp').textContent = (cmp === 'MOM' ? 'К прошл. мес.: ' : 'К прошл. году: ') +
       (diff == null ? '—' : (diff >= 0 ? '+' : '') + diff.toFixed(1) + '%');
-    document.getElementById('k-ads').textContent = window.fmtR(st.ads);
-    document.getElementById('k-drr').textContent = 'ДРР ' + (st.rev > 0 ? ((st.ads / st.rev) * 100).toFixed(1) : '0.0') + '%';
     document.getElementById('k-fee').textContent = window.fmtR(st.log + st.com);
 
     const stk = window.calcStockStats();
@@ -1083,7 +1099,7 @@
       rev: 'Выручка в ценах до СПП (для ОПиУ)', compensation: 'Компенсации и доплаты',
       ret: 'Сумма возвратов в ценах до СПП', log: 'Логистика маркетплейса',
       storage: 'Хранение (размещение)', penalties: 'Штрафы маркетплейсов', advertising: 'Продвижение на маркетплейсе',
-      commission: 'Комиссия МП факт'
+      commission: 'Комиссия МП факт', otherExpenses: 'Прочие расходы'
     };
     const records = [];
     let record = '', quoted = false;
@@ -1102,7 +1118,7 @@
       for (const sep of [',', ';', '\t']) {
         const cells = splitCsvLine(line, sep);
         const positions = Object.fromEntries(fields.map(field => [field, cells.indexOf(labels[field])]));
-        if (fields.every(field => field === 'commission' || positions[field] >= 0)) {
+        if (fields.every(field => field === 'commission' || field === 'otherExpenses' || positions[field] >= 0)) {
           header = index;
           delimiter = sep;
           indices = positions;
@@ -1213,7 +1229,7 @@
       ].filter(Boolean).join(' ');
       status.textContent = updates.size ? '' : 'Нет сумм для обновления. ' + skipped;
       const corrections = correctedZeros ? ' Нулевых сумм хранения и штрафов к исправлению: ' + correctedZeros + '.' : '';
-      if (!updates.size || !confirm('Обновить детализацию комиссии, хранения, штрафов и рекламы в совпавших отчётах (' +
+      if (!updates.size || !confirm('Обновить детализацию расходов площадок в совпавших отчётах (' +
         updates.size + ')?' + corrections + '\n' + skipped)) return;
       const reports = window.db.reports.map(report => updates.get(report) || report);
       localStorage.setItem(window._CFG.KEY, JSON.stringify({...window.db, reports}));
@@ -1592,7 +1608,7 @@
     if (window.db.locked?.[window.reportPeriod(report)]) return alert('Месяц закрыт!');
     const fields = [['rev','Выручка'],['ret','Возвраты'],['ads','Реклама'],
       ['log','Логистика'],['com','Комиссия и услуги'],['cogs','Себестоимость']];
-    const detailLabels = ['Хранение отдельно', 'Штрафы отдельно', 'Реклама отдельно', 'Комиссия отдельно'];
+    const detailLabels = ['Хранение отдельно', 'Штрафы отдельно', 'Реклама отдельно', 'Комиссия отдельно', 'Прочие расходы отдельно'];
     window.editJournalRecord('Редактировать итоги отчёта', [...fields.map(([name, label]) =>
       [name, label + ', ₽', report[name] ?? 0, 'number']), ...marketplaceDetailFields.map((name, index) =>
       [name, detailLabels[index] + ' (пусто, если нет данных), ₽', report[name] ?? '', 'optional'])], values => {
@@ -2850,7 +2866,7 @@
         'услуги по доставке товара': ['логистика', 'стоимость логистики'],
         'возмещение издержек по перемещению': [],
         'общая сумма штрафов': ['сумма штрафов'],
-        'удержания': [], 'реклама': ['расходы на рекламу', 'продвижение'], 'хранение': ['стоимость хранения'],
+        'удержания': [], 'реклама': ['расходы на рекламу', 'продвижение'], 'прочие расходы': ['прочие расходы маркетплейса'], 'хранение': ['стоимость хранения'],
         'услуга по обработке товара': [], 'srid': ['s rid']
       }
     },
@@ -2982,6 +2998,7 @@
     if (columns.has('хранение') || ozon) out.storage = 0;
     if (columns.has(wb ? 'общая сумма штрафов' : 'штрафы') || ozon) out.penalties = 0;
     if (columns.has(wb ? 'реклама' : 'буст продаж') || ozon) out.advertising = 0;
+    if (wb && columns.has('прочие расходы')) out.otherExpenses = 0;
     if (ymItems) out.orderVariants = [];
     const ymCashColumns = ymItems ? headers.flatMap((label, i) => /^сумма платежа(?: руб)?$/.test(normalizeReportHeading(label)) ? [i] : []) : [];
     const variantColumn = labels => {
@@ -2992,7 +3009,7 @@
     const alternateSizeColumn = variantColumn(['размер','размер товара','размер производителя','размер продавца','size']);
     const rowOccurrences = new Map();
     const mappedFields = new Map([...columns]
-      .filter(([field]) => field !== 'реклама' && !(ym && (field === 'хранение' || field === 'штрафы')))
+      .filter(([field]) => field !== 'реклама' && field !== 'прочие расходы' && !(ym && (field === 'хранение' || field === 'штрафы')))
       .map(([field, index]) => [index, field]));
     const canonicalColumns = headers.map((header, index) => ({
       field: mappedFields.get(index) || normalizeReportHeading(header), index
@@ -3013,7 +3030,7 @@
       const color = (row[colorColumn] || '').trim();
       const size = (row[columns.get('размер') ?? alternateSizeColumn] || '').trim();
       let art = '', bc = '', name = '', sold = 0, returned = 0, rev = 0, refunds = 0, log = 0, com = 0, ads = 0;
-      let storage = 0, penalties = 0, advertising = 0;
+      let storage = 0, penalties = 0, advertising = 0, otherExpenses = 0;
       if (wb) {
         const reason = value('обоснование для оплаты').toLowerCase();
         if (!reason) continue;
@@ -3030,6 +3047,7 @@
         storage = amount('хранение');
         penalties = amount('общая сумма штрафов');
         advertising = amount('реклама');
+        otherExpenses = amount('прочие расходы');
         ads = penalties + amount('удержания');
         com = sign * (Math.abs(amount('вайлдберриз реализовал')) - Math.abs(amount('к перечислению продавцу'))) + amount('хранение') + amount('услуга по обработке товара');
       } else if (ozon) {
@@ -3081,7 +3099,7 @@
       }
       const orderKey = (ym || ymItems) ? value('id магазинов') + '/' + value('номер заказа') : '';
       if (ymItems) out.orderVariants.push({orderKey, art, name});
-      if (!(sold || returned || rev || log || com || ads || storage || penalties || advertising)) continue;
+      if (!(sold || returned || rev || log || com || ads || storage || penalties || advertising || otherExpenses)) continue;
       const operation = wb ? value('srid') : ozon ? value('id начисления') : orderKey;
       let importKey = '';
       if (operation && operation !== '/') {
@@ -3099,6 +3117,7 @@
       if (out.storage != null) out.storage += storage;
       if (out.penalties != null) out.penalties += penalties;
       if (out.advertising != null) out.advertising += advertising;
+      if (out.otherExpenses != null) out.otherExpenses += otherExpenses;
       out.items.push({bc, art, name, size, color, source: 'marketplace-csv', sQty: sold, rQty: returned, rev, fee: log + com + ads, log, com, ads, cogs, hasCost: !!(meta && meta.usd > 0), orderKey, importKey, ...(ymItems ? {ymPoints,ymCash} : {})});
     }
     out.duplicates = duplicates;
