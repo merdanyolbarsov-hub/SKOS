@@ -563,9 +563,17 @@
     return {text: count ? window.fmtR(total) : '—', partial: count > 0 && count < reports.length};
   }
 
+  function readAdvertising(report) {
+    if (report.mp !== 'WB') return report.ads;
+    if (report.advertising != null) return report.advertising;
+    // The initial Sheets transfer used the promotion column, while marketplace CSV totals can include all WB withholdings.
+    return report.source === 'sheets-2026' || (!report.source && !report.sources?.length) ? report.ads : null;
+  }
+
+  const withPartialMarker = value => value.text + (value.partial ? ' *' : '');
+
   function renderSummaryBreakdowns(stats, reports, stock, rate, marketplace) {
     const {fmtR, fmtU, num} = window;
-    const withPartialMarker = value => value.text + (value.partial ? ' *' : '');
     const write = (id, rows) => {
       document.getElementById(id).innerHTML = rows.map(([label, value, market]) =>
         `<div><dt>${market ? marketplaceLabel(market, label) : window.esc(label)}</dt><dd>${window.esc(value)}</dd></div>`).join('');
@@ -584,12 +592,6 @@
         ['Амортизация', fmtR(stats.depMonth)], ['Брак', fmtR(stats.defectRub)]);
     }
     write('k-profit-breakdown', profit);
-    const readAdvertising = report => {
-      if (report.mp !== 'WB') return report.ads;
-      if (report.advertising != null) return report.advertising;
-      // The initial Sheets transfer used the promotion column, while marketplace CSV totals can include all WB withholdings.
-      return report.source === 'sheets-2026' || (!report.source && !report.sources?.length) ? report.ads : null;
-    };
     const advertising = summarizeReportAmount(reports, readAdvertising);
     document.getElementById('k-ads').textContent = withPartialMarker(advertising);
     const adTotal = reports.reduce((sum, report) => sum + num(readAdvertising(report)), 0);
@@ -716,8 +718,10 @@
       const sub = visibleReports.filter(report => report.mp === m);
       const r = sub.reduce((a, b) => a + window.num(b.rev), 0), rt = sub.reduce((a, b) => a + window.num(b.ret), 0), ad = sub.reduce((a, b) => a + window.num(b.ads), 0), lg = sub.reduce((a, b) => a + window.num(b.log), 0), cm = sub.reduce((a, b) => a + window.num(b.com), 0), cg = sub.reduce((a, b) => a + window.num(b.cogs), 0);
       const pr = r - ad - lg - cm - cg, buyout = reportBuyout(sub);
+      const advertising = summarizeReportAmount(sub, readAdvertising);
+      const otherExpenses = summarizeReportAmount(sub, report => report.otherExpenses);
       const bo = formatBuyout(buyout) + (buyout.boPartial ? ' *' : '');
-      return `<tr><th class="bold" scope="row">${marketplaceLabel(m)}</th><td class="num bold">${window.fmtR(r)}</td><td class="num text-red">${window.fmtR(rt)}</td><td class="num">${window.fmtR(ad)}</td><td class="num">${window.fmtR(lg)}</td><td class="num">${window.fmtR(cm)}</td><td class="num">${window.fmtR(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(pr)}</td></tr>`;
+      return `<tr><th class="bold" scope="row">${marketplaceLabel(m)}</th><td class="num bold">${window.fmtR(r)}</td><td class="num text-red">${window.fmtR(rt)}</td><td class="num">${withPartialMarker(advertising)}</td><td class="num">${withPartialMarker(otherExpenses)}</td><td class="num">${window.fmtR(lg)}</td><td class="num">${window.fmtR(cm)}</td><td class="num">${window.fmtR(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(pr)}</td></tr>`;
     }).join('');
 
     const dash = document.getElementById('tab-dash');
