@@ -2774,6 +2774,12 @@
     out.unitType = ymItems ? 'items' : ym ? 'services' : '';
     if (ymItems) out.orderVariants = [];
     const ymCashColumns = ymItems ? headers.flatMap((label, i) => /^сумма платежа(?: руб)?$/.test(normalizeReportHeading(label)) ? [i] : []) : [];
+    const variantColumn = labels => {
+      const indices = headers.flatMap((header,index) => labels.includes(normalizeReportHeading(header)) ? [index] : []);
+      return indices.length === 1 ? indices[0] : -1;
+    };
+    const colorColumn = variantColumn(['цвет','цвет товара','расцветка','color']);
+    const alternateSizeColumn = variantColumn(['размер','размер товара','размер производителя','размер продавца','size']);
     const rowOccurrences = new Map();
     const mappedFields = new Map([...columns].map(([field, index]) => [index, field]));
     const canonicalColumns = headers.map((header, index) => ({
@@ -2792,14 +2798,15 @@
       const value = field => (row[columns.get(field)] || '').trim();
       const amount = prefix => window.num(value(prefix).replace(/\s/g, ''));
       let ymPoints = 0, ymCash = 0;
-      let art = '', bc = '', name = '', size = '', sold = 0, returned = 0, rev = 0, refunds = 0, log = 0, com = 0, ads = 0;
+      const color = (row[colorColumn] || '').trim();
+      const size = (row[columns.get('размер') ?? alternateSizeColumn] || '').trim();
+      let art = '', bc = '', name = '', sold = 0, returned = 0, rev = 0, refunds = 0, log = 0, com = 0, ads = 0;
       if (wb) {
         const reason = value('обоснование для оплаты').toLowerCase();
         if (!reason) continue;
         art = value('артикул поставщика');
         bc = value('баркод');
         name = value('название');
-        size = value('размер');
         const qty = Math.abs(amount('кол-во'));
         const sign = reason === 'продажа' ? 1 : reason === 'возврат' ? -1 : 0;
         sold = sign > 0 ? qty : 0;
@@ -2866,7 +2873,7 @@
       const cogs = meta && meta.usd > 0 ? (sold - returned) * meta.usd * rate : 0;
       out.rev += rev; out.ret += refunds; out.sQty += sold; out.rQty += returned;
       out.log += log; out.com += com; out.ads += ads; out.cogs += cogs;
-      out.items.push({bc, art, name, size, source: 'marketplace-csv', sQty: sold, rQty: returned, rev, fee: log + com + ads, log, com, ads, cogs, hasCost: !!(meta && meta.usd > 0), orderKey, importKey, ...(ymItems ? {ymPoints,ymCash} : {})});
+      out.items.push({bc, art, name, size, color, source: 'marketplace-csv', sQty: sold, rQty: returned, rev, fee: log + com + ads, log, com, ads, cogs, hasCost: !!(meta && meta.usd > 0), orderKey, importKey, ...(ymItems ? {ymPoints,ymCash} : {})});
     }
     out.duplicates = duplicates;
     return out;

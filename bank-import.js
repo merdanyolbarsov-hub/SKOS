@@ -8,7 +8,8 @@
   const incoming = 'Поступление — Перевод между счетами';
   const outgoing = 'Выбытие — Перевод между счетами';
   const oldDescription = row => row.bankDescription ?? (row.counterparty ? row.counterparty + ' — ' + (row.note || '') : row.note || '');
-  const doc = row => row.documentNumber || row.bankOperationId || '';
+  const doc = row => row.bankOperationId || row.documentNumber || '';
+  const fingerprintOf = row => JSON.stringify([amountKey(row),doc(row),text(row.bankDescription)]);
   const isBankRow = row => row.source === 'bank-csv' || Boolean(row.batchId && !row.transferId && !String(row.id).endsWith('_c'));
   const formats = new Map();
   const money = (amount, currency) => {
@@ -108,7 +109,7 @@
     }
     const result = records.map(row => {
       const key = amountKey(row), number = doc(row);
-      const fingerprint = JSON.stringify([key,number,text(row.bankDescription)]);
+      const fingerprint = fingerprintOf(row);
       if (number && seen.has(fingerprint)) return {row,repeated:true};
       if (number) seen.add(fingerprint);
       const exact = (buckets.get(key) || []).find(item => !used.has(item) && (
@@ -121,7 +122,8 @@
     });
     for (const item of result) {
       if (item.repeated) continue;
-      item.ambiguous = (buckets.get(item.key) || []).find(entry => !used.has(entry) && !doc(entry) && (!item.exact || !isBankRow(entry)));
+      item.ambiguous = (buckets.get(item.key) || []).find(entry => !used.has(entry) && !doc(entry) &&
+        !entry.bankSeparateFrom?.includes(fingerprintOf(item.row)) && (!item.exact || !isBankRow(entry)));
       if (item.ambiguous) used.add(item.ambiguous);
     }
     return result;
@@ -276,6 +278,19 @@
         return;
       }
       const additions = [], patches = new Map(), removed = new Set(), rules = [];
+      const matched = new Set();
+      const augment = (existing,row) => ({
+        bankDescription:row.bankDescription,
+        ...(row.documentNumber ? {documentNumber:row.documentNumber} : {}),
+        ...(row.bankOperationId ? {bankOperationId:row.bankOperationId} : {}),
+        ...(row.counterpartyInn ? {counterpartyInn:row.counterpartyInn} : {}),
+        counterparty:existing.counterparty || row.counterparty,
+        note:existing.note || row.note,
+        bankVerified:true
+      });
+      for (const {row,exact} of definite) {
+        if (exact && doc(row) && !doc(exact) && !window.ddsClosingLock(row.date)) patches.set(exact,augment(exact,row));
+      }
       const batch = 'b_' + crypto.randomUUID();
       const clear = [];
       function addCash(row,id,parent) {
@@ -284,18 +299,24 @@
       }
       for (const [index,item] of controls.entries()) {
         const {row,action,article,ambiguous,exact,remember} = item;
-        if (action.value === 'skip' || (action.value === 'add' && exact)) continue;
+        if (action.value === 'skip') continue;
         const lock = window.ddsClosingLock(row.date);
         if (lock) { message.textContent = 'Запись относится к закрытому месяцу ' + lock + '.'; return; }
         const id = batch + '_' + index;
+        if (ambiguous && (action.value === 'add' || action.value === 'cash')) {
+          patches.set(ambiguous,{bankSeparateFrom:[...new Set([...(ambiguous.bankSeparateFrom || []),fingerprintOf(row)])]});
+          if (exact) {
+            if (doc(row) && !doc(exact)) patches.set(exact,augment(exact,row));
+            continue;
+          }
+        }
         if (action.value === 'match' || action.value === 'match-cash') {
           if (ambiguous.documentNumber && row.documentNumber && ambiguous.documentNumber !== row.documentNumber) {
             message.textContent = 'У выбранной записи другой номер документа.'; return;
           }
-          const details = {bankDescription:row.bankDescription, ...(row.documentNumber ? {documentNumber:row.documentNumber} : {}),
-            ...(row.bankOperationId ? {bankOperationId:row.bankOperationId} : {}), ...(row.counterpartyInn ? {counterpartyInn:row.counterpartyInn} : {}),
-            counterparty:ambiguous.counterparty || row.counterparty, note:ambiguous.note || row.note};
-          patches.set(ambiguous,{...details, cat:action.value === 'match-cash' ? outgoing : (article.value || ambiguous.cat), source:ambiguous.source || (String(ambiguous.id).startsWith('gs26-') ? 'sheets-2026' : 'manual'), bankVerified:true});
+          matched.add(ambiguous);
+          const source = ambiguous.source || (String(ambiguous.id).startsWith('gs26-') ? 'sheets-2026' : isBankRow(ambiguous) ? 'bank-csv' : 'manual');
+          patches.set(ambiguous,{...augment(ambiguous,row),cat:action.value === 'match-cash' ? outgoing : (article.value || ambiguous.cat),source});
           if (exact) {
             removed.add(exact);
             for (const old of original) if (old.bankParentId === exact.id || old.id === exact.id + '_c') removed.add(old);
@@ -330,7 +351,7 @@
       const difference = Math.round((snapshotEnd-statementEnd)*100)/100;
       dialog.close();
       window.showToastProgress('Новые банковские строки: ' + additions.filter(row=>row.wal===wallet.id).length +
-        ' · Связано с журналом: ' + patches.size + ' · Убрано повторов: ' + clear.length +
+        ' · Связано с журналом: ' + matched.size + ' · Убрано повторов: ' + clear.length +
         (difference ? ' · Разница за период ' + money(difference,wallet.cur) : ' · Оборот за период сходится'),6500);
     };
     document.body.append(dialog);
