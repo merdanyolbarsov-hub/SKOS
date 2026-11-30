@@ -80,21 +80,26 @@
         if (blocks.some(block => !block) || result.size !== chunks) throw new Error('Версия неполная.');
         return {id:title,title,date:dateString(date),snapshot:await expand(blocks)};
       },
-      async publish(value) {
+      async publish(value, expectedVersion) {
         if (currentUid() !== config.ownerUid) throw Object.assign(new Error('Только чтение.'), {status:403});
         const packed = await compress(value);
         const date = new Date().toISOString();
         const title = 'SKOS_V_' + date.replace(/\D/g, '') + '_' + crypto.randomUUID().slice(0, 8);
         const chunks = Math.ceil(packed.length / chunkSize);
         if (packed.length > 6 * 1024 * 1024) throw Object.assign(new Error('Снимок слишком велик.'), {status:413});
-        const batch = sdk.writeBatch(db);
-        batch.set(versionRef(title), {date:sdk.serverTimestamp(),chunks});
-        for (let i = 0; i < chunks; i++) {
-          const bytes = sdk.Bytes.fromUint8Array(packed.subarray(i * chunkSize, (i + 1) * chunkSize));
-          batch.set(sdk.doc(parts(title), String(i).padStart(2, '0')), {bytes});
-        }
-        batch.set(pointer, {title,date:sdk.serverTimestamp()});
-        await batch.commit();
+        await sdk.runTransaction(db, async transaction => {
+          const current = await transaction.get(pointer);
+          const latestTitle = current.exists() ? current.data().title : null;
+          if (expectedVersion !== undefined && latestTitle !== expectedVersion) {
+            throw Object.assign(new Error('В другом браузере уже опубликована новая версия. Сравните версии в настройках облака.'), {status:409});
+          }
+          transaction.set(versionRef(title), {date:sdk.serverTimestamp(),chunks});
+          for (let i = 0; i < chunks; i++) {
+            const bytes = sdk.Bytes.fromUint8Array(packed.subarray(i * chunkSize, (i + 1) * chunkSize));
+            transaction.set(sdk.doc(parts(title), String(i).padStart(2, '0')), {bytes});
+          }
+          transaction.set(pointer, {title,date:sdk.serverTimestamp()});
+        });
         return {id:title,title,date};
       }
     };

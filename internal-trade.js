@@ -13,9 +13,15 @@
     const store = window.ensureStore();
     const entries = store.internalTrade || [];
     const writable = !window.__skosReadOnly;
-    const names = [...new Set(entries.map(row=>row.party))]
-      .filter(Boolean).sort((a,b)=>a.localeCompare(b,'ru'));
-    const years = [...new Set([defaultYear(),...entries.map(row=>row.date.slice(0,4))])].sort().reverse();
+    const officialNames = [
+      ...window.directoryRows('contractors').filter(row=>!row.arch).map(row=>row.name),
+      ...(window.db.orgs || []).filter(row=>!row.archived).map(row=>row.name)
+    ];
+    const nameKey = name => String(name).toLocaleLowerCase('ru').replace(/[«»"\s]+/g,'');
+    const knownNames = new Map(officialNames.filter(Boolean).map(name=>[nameKey(name),name]));
+    for (const row of entries) if (row.party && !knownNames.has(nameKey(row.party))) knownNames.set(nameKey(row.party),row.party);
+    const names = [...knownNames.values()].sort((a,b)=>a.localeCompare(b,'ru'));
+    const years = [...new Set([defaultYear(),...Array.from({length:31},(_,i)=>String(i+2020)),...entries.map(row=>row.date.slice(0,4))])].sort().reverse();
     const selectOptions = values => values.map(value=>`<option>${esc(value)}</option>`).join('');
     container.innerHTML = `<div class="form-grid" data-view-filters>
       <label>Контрагент<select class="select" data-trade-party><option value="">Все контрагенты</option>${selectOptions(names)}</select></label>
@@ -48,11 +54,12 @@
       const groups = new Map();
       const history = [];
       for (const [index,row] of entries.entries()) {
-        if (party.value && row.party !== party.value) continue;
+        if (party.value && nameKey(row.party) !== nameKey(party.value)) continue;
         const rowYear = row.date.slice(0,4);
         if (year.value && rowYear > year.value) continue;
-        const totals = groups.get(row.party) || {opening:0,sales:0,paid:0};
-        groups.set(row.party,totals);
+        const canonical = knownNames.get(nameKey(row.party)) || row.party;
+        const totals = groups.get(canonical) || {opening:0,sales:0,paid:0};
+        groups.set(canonical,totals);
         if ((year.value && rowYear < year.value) || row.kind === 'opening') {
           totals.opening += row.kind === 'payment' ? -row.amt : row.amt;
         } else if (row.kind === 'sale') totals.sales += row.amt;
@@ -80,14 +87,27 @@
       }
       history.sort((a,b)=>b.row.date.localeCompare(a.row.date) || a.index-b.index);
       const historyBox = container.querySelector('[data-trade-history]');
-      historyBox.innerHTML = history.length ? `<details open><summary>Операции · ${history.length}</summary>
+      const periods = new Map();
+      for (const entry of history) {
+        const month = entry.row.date.slice(0,7);
+        if (!periods.has(month)) periods.set(month,[]);
+        periods.get(month).push(entry);
+      }
+      const byYear = new Map();
+      for (const [month, rows] of periods) {
+        const year = month.slice(0,4);
+        if (!byYear.has(year)) byYear.set(year,[]);
+        byYear.get(year).push(`<details class="journal-details"><summary>${esc(month)} · ${rows.length} операций</summary>
         <div style="overflow-x:auto"><table><thead><tr><th>Дата</th><th>Контрагент</th><th>Операция</th>
         <th class="num">Сумма</th><th>Комментарий</th>${writable ? '<th>Действия</th>' : ''}</tr></thead>
-        <tbody>${history.map(({row,index})=>`<tr><td>${esc(row.date)}</td><td>${esc(row.party)}</td>
+        <tbody>${rows.map(({row,index})=>`<tr><td>${esc(row.date)}</td><td>${esc(row.party)}</td>
           <td>${esc(kinds.get(row.kind))}</td><td class="num">${rub(row.amt)}</td><td>${esc(row.note || '')}</td>
           ${writable ? `<td><button type="button" class="btn" data-trade-edit="${index}">Редактировать</button>
           <button type="button" class="btn btn-danger" data-trade-remove="${index}">Удалить</button></td>` : ''}</tr>`).join('')}
-        </tbody></table></div></details>` : '<p>По выбранным фильтрам операций нет.</p>';
+        </tbody></table></div></details>`);
+      }
+      historyBox.innerHTML = [...byYear].map(([year,months])=>`<details class="journal-details"><summary>${esc(year)}</summary>${months.join('')}</details>`).join('') ||
+        '<p>По выбранным фильтрам операций нет.</p>';
       historyBox.onclick = event => {
         const editable = event.target.closest('[data-trade-edit]');
         const removable = event.target.closest('[data-trade-remove]');
@@ -104,8 +124,9 @@
 
     function edit(row) {
       if (window.__skosReadOnly) return;
+      if (!row && !names.length) return alert('Добавьте контрагента или юрлицо в «Справочниках».');
       window.editJournalRecord(row ? 'Редактировать внутреннюю операцию' : 'Добавить внутреннюю операцию', [
-        ['party','Контрагент',row?.party || party.value || ''],
+        ['party','Контрагент',row?.party || party.value || '',names],
         ['date','Дата',row?.date || window.today(),'date'],
         ['kind','Операция',kinds.get(row?.kind || historyKind || 'sale'),[...kinds.values()]],
         ['amt','Сумма, ₽',row?.amt ?? '', 'number'],

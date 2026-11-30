@@ -9,7 +9,7 @@
   const rateLabel = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:4});
   const monthLabel = period => monthNames.format(new Date(period + '-01T00:00:00Z'));
   const toOption = (value, text) => `<option value="${esc(value)}">${esc(text)}</option>`;
-  const monthlyOpen = new Set();
+  const monthlyOpen = new Set(), yearlyOpen = new Set();
 
   window.renderDdsJournal = () => {
     const root = document.getElementById('skos-dds-journal');
@@ -24,7 +24,7 @@
     const years = [...new Set([window.today().slice(0,4), ...(corrections.size ? ['2027'] : []),
       ...ops.map(entry => entry.date.slice(0,4))])].filter(Boolean).sort().reverse();
     const months = Array.from({length:12}, (_,index) => String(index+1).padStart(2,'0'));
-    const categories = [...new Set(ops.map(entry => entry.row.cat).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru'));
+    const categories = [...new Set([...window.directoryRows('ddsCats').filter(row=>!row.arch).map(row=>row.name),...ops.map(entry => entry.row.cat)].filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru'));
     root.innerHTML = `<div class="card-header"><div class="card-title">Журнал ДДС</div>
       ${readOnly ? '' : '<button type="button" class="btn" data-open-reconciliation>Сверка месяца</button>'}</div>
       <div class="form-grid" data-view-filters>
@@ -101,6 +101,7 @@
 
       const wrap = root.querySelector('#skos-dds-tree-wrap');
       wrap.replaceChildren();
+      const years = new Map();
       for (const [period, entries] of [...buckets].sort(([a],[b])=>b.localeCompare(a))) {
         entries.sort((a,b)=>b.date.localeCompare(a.date) || a.index-b.index);
         const folder = document.createElement('details');
@@ -112,13 +113,15 @@
         const renderRows = () => {
           if (folder.querySelector('table')) return;
           folder.insertAdjacentHTML('beforeend', `<div style="overflow-x:auto;margin-top:8px"><table><thead><tr>
-            <th>Дата</th><th>Кошелёк</th><th>Статья</th><th>Контрагент</th><th>Назначение</th>
+            <th>Дата</th><th>Кошелёк</th><th>Статья</th><th>Контрагент</th><th>Назначение</th><th>Источник / Документ</th>
             <th class="num">Сумма</th><th class="num">В рублях</th>${readOnly ? '' : '<th>Действия</th>'}
             </tr></thead><tbody>${entries.map(({row,date,wallet:w,index}) => {
               const amt = window.num(row.amt);
               const rate = window.num(row.rate) || window.getRate(date.slice(0,7));
               return `<tr><td>${esc(date || row.date)}</td><td>${esc(w.name)}</td><td>${esc(row.cat)}</td>
                 <td>${esc(row.counterparty || '')}</td><td>${esc(row.note || '')}</td>
+                <td>${row.source === 'bank-csv' || (row.batchId && !row.transferId) ? (row.source === 'bank-cash' || String(row.id).endsWith('_c') ? 'Касса по выписке' : 'Банковская выписка') : row.source === 'sheets-2026' || String(row.id).startsWith('gs26-') ? 'Google Таблицы' : row.source === 'manual' || String(row.id).startsWith('d_') ? 'Вручную' : row.transferId ? 'Перевод' : '—'}
+                ${row.documentNumber || row.bankOperationId ? '<small>№ ' + esc(row.documentNumber || row.bankOperationId) + '</small>' : ''}</td>
                 <td class="num">${formatMoney(amt,w.cur)}</td><td class="num">${formatMoney(w.cur==='USD'?amt*rate:amt,'RUB')}</td>
                 ${readOnly ? '' : `<td>${window.ddsClosingLock(date) ? 'Месяц закрыт' : `<button type="button" class="btn" data-edit-dds="${index}">Редактировать</button>
                 <button type="button" class="btn btn-danger" data-delete-dds="${index}">Удалить</button>`}</td>`}</tr>`;
@@ -129,7 +132,20 @@
           else monthlyOpen.delete(period);
         };
         if (monthlyOpen.has(period)) {folder.open=true;renderRows();}
-        wrap.append(folder);
+        const year = period.slice(0,4) || 'Без даты';
+        if (!years.has(year)) {
+          const parent = document.createElement('details');
+          parent.className = 'journal-details';
+          parent.append(document.createElement('summary'));
+          parent.open = yearlyOpen.has(year);
+          parent.ontoggle = () => parent.open ? yearlyOpen.add(year) : yearlyOpen.delete(year);
+          years.set(year,{parent,count:0});
+          wrap.append(parent);
+        }
+        const group = years.get(year);
+        group.count += entries.length;
+        group.parent.firstElementChild.textContent = year + ' · ' + group.count + ' оп.';
+        group.parent.append(folder);
       }
       if (!buckets.size) wrap.textContent = 'Операций за выбранный период нет.';
       wrap.onclick = event => {

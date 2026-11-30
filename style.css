@@ -381,3 +381,36 @@ table tbody tr.journal-collapsed { display: none !important; }
 }
 .journal-folder button::before { content: '▸'; margin-right: 8px; }
 .journal-folder button[aria-expanded="true"]::before { content: '▾'; }
+
+.brand-logo { object-fit:contain; background:transparent; flex:none; }
+.section-hint { margin:6px 0 12px; color:var(--muted,#506579); font-size:13px; line-height:1.45; }
+.journal-details { border:1px solid #cbd5e1; border-radius:8px; margin:8px 0; padding:8px 10px; }
+.journal-details summary { cursor:pointer; padding:2px; font-weight:650; }
+.journal-details[open] > summary { margin-bottom:7px; }
+.sold-totals { display:flex; flex-wrap:wrap; gap:12px 24px; padding:12px 0; }
+.sold-totals span { display:grid; gap:2px; color:#425a70; }
+.sold-totals strong { color:#142737; }
+.bank-statement-review { width:min(1120px,96vw); }
+.bank-statement-review p,.bank-statement-review details { margin:8px 0; }
+.bank-review-table { overflow-x:auto; margin:8px 0; }
+.bank-statement-review .bank-review-table { max-height:53vh; overflow:auto; }
+.bank-statement-review table { min-width:680px; }
+.bank-statement-review table td { vertical-align:top; }
+.bank-statement-review table td:nth-child(4) { width:32%; }
+.bank-statement-review table label { display:block; margin-bottom:5px; }
+.bank-statement-review table [hidden] { display:none!important; }
+.bank-statement-review small,#skos-dds-journal small { display:block; margin-top:4px; color:#526981; }
+.bank-account-approval { display:block; margin:10px 0; }
+.finance-chart { margin-top:14px; }
+.finance-legend { display:flex; flex-wrap:wrap; gap:16px; margin:8px 0 14px; }
+.finance-key::before { content:''; display:inline-block; width:12px; height:9px; margin-right:6px; border-radius:2px; background:var(--series); }
+.series-0 { --series:#386681; }
+.series-1 { --series:#0c8068; }
+.finance-chart-row { display:grid; grid-template-columns: minmax(60px,120px) minmax(60px,1fr) max-content; align-items:center; column-gap:10px; padding:4px; }
+.finance-chart-row.chosen { background:#e7eff3; border-radius:6px; }
+.finance-chart-bars { display:grid; gap:3px; }
+.finance-track { display:block; height:9px; position:relative; background:#e1e7e9; border-radius:3px; }
+.finance-track::before { content:''; position:absolute; left:var(--zero); height:100%; border-left:1px solid #344e63; }
+.finance-track i { position:absolute; left:var(--zero); height:100%; border-radius:2px; background:var(--series); }
+.finance-track i.negative { left:auto; right:calc(100% - var(--zero)); background:#b43b56; }
+.finance-chart-amount { display:grid; color:#233d50; text-align:right; font-size:11px; font-variant-numeric:tabular-nums; }

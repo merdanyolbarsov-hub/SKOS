@@ -12,7 +12,7 @@
       ${window.__skosReadOnly?'':'<button type="button" class="btn" onclick="tab(\'exp\')">Расходы и налоги</button>'}</div>
       <div class="form-grid" data-opiu-filters style="margin-bottom:12px"></div>
       <p style="margin-bottom:12px">Режим: ${window.db.mode==='FULL'?'Вся компания':'Только маркетплейсы'}. Движение денег — в ДДС.</p>
-      ${window.getOpiuRows(totals)}</div>`;
+      ${window.getOpiuRows(totals)}</div>${opiuChart(year,month,org)}`;
     const filters = target.querySelector('[data-opiu-filters]');
     selections.forEach((select,i)=>{
       const label = document.createElement('label');
@@ -55,6 +55,42 @@
       <p style="margin-bottom:12px">Текущие учтённые остатки. Курс ${esc(rate)} ₽ за USD. В баланс входят только перечисленные статьи.</p>
       <table><thead><tr><th>Статья</th><th class="num">Сумма</th></tr></thead><tbody>
       ${rows.map(([label,value])=>`<tr><td>${esc(label)}</td><td class="num">${rub(value)}</td></tr>`).join('')}
-      </tbody></table></div>`;
+      </tbody></table></div>${chart('Состав активов', [
+        {label:'Деньги',values:[cash]}, {label:'Запасы',values:[stock]}, {label:'Основные средства',values:[fixed]}
+      ],['Стоимость'])}`;
   };
+  function opiuChart(year, month, org) {
+    const months = new Intl.DateTimeFormat('ru-RU',{month:'short',timeZone:'UTC'});
+    const periods = year === 'ALL' ? [...new Set((window.db.reports || []).map(row=>window.reportPeriod(row).slice(0,4))
+      .concat((window.db.expenses || []).map(row=>String(row.yr)),(window.db.taxes || []).map(row=>String(row.yr))))]
+      .filter(year=>/^\d{4}$/.test(year)).sort().map(year=>[year,month,year]) :
+      Array.from({length:12},(_,i)=>{
+        const key = String(i+1).padStart(2,'0');
+        return [year,key,months.format(new Date(year+'-'+key+'-01T00:00:00Z'))];
+      });
+    const data = periods.map(([year,month,label]) => {
+      const stat = window.calcPeriodStats(year,month,org);
+      return {label,values:[stat.rev,stat.net]};
+    });
+    return chart('Динамика выручки и чистой прибыли',data,['Чистая выручка','Чистая прибыль'],
+      year !== 'ALL' && month !== 'ALL' ? Number(month)-1 : -1);
+  }
+
+  function chart(title, data, series, highlight = -1) {
+    const maximum = Math.max(0,...data.flatMap(row=>row.values));
+    const minimum = Math.min(0,...data.flatMap(row=>row.values));
+    const extent = maximum - minimum;
+    const chartWidth = value => (100 * Math.abs(value) / extent).toFixed(4) + '%';
+    const zero = extent ? (-100 * minimum / extent).toFixed(4) + '%' : '0%';
+    if (!extent) return `<div class="card finance-chart"><h3>${title}</h3><p class="section-hint">Нет ненулевых значений для графика.</p></div>`;
+    return `<figure class="card finance-chart">
+      <figcaption><h3>${title}</h3></figcaption>
+      <div class="finance-legend">${series.map((name,index)=>`<span class="finance-key series-${index}">${name}</span>`).join('')}</div>
+      <div class="finance-chart-rows">${data.map(({label,values},index)=>`<div class="finance-chart-row${index===highlight?' chosen':''}">
+        <strong>${esc(label)}</strong><div class="finance-chart-bars" style="--zero:${zero}">
+        ${values.map((value,seriesIndex)=>`<span class="finance-track" role="img" aria-label="${series[seriesIndex]} · ${esc(rub(value))}"
+          title="${series[seriesIndex]} · ${esc(rub(value))}">
+          <i class="series-${seriesIndex}${value<0?' negative':''}" style="width:${chartWidth(value)}"></i></span>`).join('')}</div>
+        <span class="finance-chart-amount">${values.map(value=>`<span>${rub(value)}</span>`).join('')}</span></div>`).join('')}</div></figure>`;
+  }
 })();

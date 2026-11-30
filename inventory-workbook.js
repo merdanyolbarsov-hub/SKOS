@@ -189,7 +189,7 @@
     const batches=finishedBatches(store).sort((a,b)=>b.date.localeCompare(a.date));
     const editable=!window.__skosReadOnly;
     return `<h3 style="margin:16px 0 8px">Готовая продукция из пошива</h3>
-      <p>Партии уже учтены в запасах. При отгрузке уточняйте фактический остаток в строке партии.</p>
+      <p class="section-hint">Уточняйте остатки отдельных партий, пока по модели нет более позднего месячного остатка.</p>
       ${table(['Дата выпуска','Модель','Выпущено, шт.','Остаток, шт.','Склад выпуска','Себестоимость за шт., USD','Стоимость остатка, USD',...(editable?['Действия']:[])],batches.map(batch=>{
         const cost=(batch.materialUsd+batch.serviceUsd)/batch.qty;
         const left=batch.remainingQty ?? batch.qty;
@@ -230,6 +230,8 @@
       renderExisting.apply(this,arguments);
       target.querySelector('.card-header + div')?.setAttribute('data-stock-tabs','');
       if (sub==='fg') {
+        target.querySelector('#sf-m')?.closest('.form-grid')?.insertAdjacentHTML('beforebegin',
+          '<h3>Фактический остаток на конец месяца</h3><p class="section-hint">Распределите изделия по трём местам: склад РФ, склад ТМ и в пути в РФ. После приёмки перенесите количество из «В пути» на склад РФ. Последний остаток по модели учитывается в балансе вместе с партиями, выпущенными позже.</p>');
         target.firstElementChild?.insertAdjacentHTML('beforeend', renderFinishedBatches(store));
         for (const [modelId, dateId, priceId] of [['sf-p', 'sf-m', 'sf-u'], ['sd-p', 'sd-d', 'sd-u']]) {
           const model = target.querySelector('#' + modelId);
@@ -240,8 +242,10 @@
           const fillPrice = () => {
             if (price.value !== suggested && price.value !== '') return;
             const cutoff = date.value.length === 7 ? date.value + '-31' : date.value || window.today();
+            const snapshot = modelId === 'sf-p' ? store.fgStocks.filter(row=>row.product === model.value && row.month <= date.value)
+              .sort((a,b)=>b.month.localeCompare(a.month))[0] : null;
             const recipe = window.inventoryCostRecipe(store, model.value, cutoff);
-            suggested = String(Math.round(recipe.reduce((sum, line) => sum + line.norm * line.priceUsd, 0) * 100) / 100);
+            suggested = recipe.length ? String(Math.round(recipe.reduce((sum, line) => sum + line.norm * line.priceUsd, 0) * 100) / 100) : String(snapshot?.unitUsd || 0);
             price.value = suggested;
           };
           model.addEventListener('change', fillPrice);

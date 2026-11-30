@@ -1,0 +1,143 @@
+(() => {
+  'use strict';
+  const esc = window.esc, num = window.num;
+  const markets = {WB:'Wildberries',OZON:'Ozon',YM:'Яндекс Маркет'};
+  const labels = new Intl.DateTimeFormat('ru-RU',{month:'long',timeZone:'UTC'});
+  const quantity = new Intl.NumberFormat('ru-RU');
+  const sizeKey = value => String(value || '').trim().toUpperCase().replace(/[ХМ]/g, char => char === 'Х' ? 'X' : 'M').replace('–','-');
+  const historical = value => value && !['—','Базовый','0'].includes(value) ? String(value).trim() : '';
+  const costRub = value => window.fmtR(value);
+  const aggregate = rows => rows.reduce((total,row) => ({
+    sold:total.sold+row.sold, returned:total.returned+row.returned, rub:total.rub+row.rub, unknown:total.unknown + (row.priced ? 0 : 1)
+  }),{sold:0,returned:0,rub:0,unknown:0});
+  const formatCost = (rub, unknown) => (unknown && !rub ? '—' : costRub(rub)) + (unknown && rub ? ' (частично)' : '');
+
+  window.salesVariant = (row,meta) => {
+    const reportedColor = historical(row.color || row.col);
+    const reportedSize = historical(row.size || row.siz);
+    if (row.variantReviewed) return {color:reportedColor,size:sizeKey(reportedSize)};
+    const includeDerived = row.source !== 'sheets-2026';
+    return {color:reportedColor || (includeDerived ? historical(meta.col) : ''),
+      size:sizeKey(reportedSize || (includeDerived ? historical(meta.siz) : ''))};
+  };
+
+  window.renderSoldGoods = () => {
+    const root = document.getElementById('tab-sold');
+    if (!root) return;
+    const index = window.buildSkuIndex();
+    const reportIds = new Set((window.db.reports || []).map(report=>String(report.id)));
+    const list = [];
+    for (const row of window.db.itemSales || []) {
+      const report = row.repId || row.rId || row.reportId;
+      if (report && !reportIds.has(String(report))) continue;
+      const period = window.reportPeriod(row);
+      const sold = num(row.sQty), returned = num(row.rQty);
+      if (!period || (!sold && !returned)) continue;
+      const meta = row.source === 'sheets-2026' ? window.resolveMetaFast(index,row.bc,row.art,row.name)
+        : window.resolveMarketplaceMeta(index,row.bc,row.art,row.name,row.size,row.mp);
+      const folder = row.omitFromProducts ? 'Без привязки к товару' : meta.art || 'Без артикула';
+      const {color,size} = window.salesVariant(row,meta);
+      const priced = row.source === 'sheets-2026' ? Number.isFinite(row.cogs) : Boolean(row.hasCost || meta.usd > 0);
+      const rub = !priced ? 0 : row.source === 'sheets-2026' || row.hasCost ? num(row.cogs) :
+        meta.usd * (sold-returned) * window.getRate(period);
+      list.push({period,org:row.org || '',mp:row.mp || '',folder,name:row.omitFromProducts ? folder : meta.modelTitle || row.name || folder,
+        barcode:row.bc || '',color:row.omitFromProducts ? '' : color,size:row.omitFromProducts ? '' : size,sold,returned,rub,priced});
+    }
+    const unique = values => [...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru',{numeric:true}));
+    const dirs = key => window.directoryRows(key).filter(row=>!row.arch).map(row=>row.name);
+    const specialized = (field,label,values) => [[field,label,unique(values)]];
+    const saveKey = 'sold-good-filters';
+    const fields = [
+      ['year','Год',unique([window.today().slice(0,4),...list.map(row=>row.period.slice(0,4))]).reverse()],
+      ['month','Месяц',Array.from({length:12},(_,i)=>String(i+1).padStart(2,'0')),month=>labels.format(new Date('2026-'+month+'-01T00:00:00Z'))],
+      ...specialized('org','Юрлицо',[...(window.db.orgs || []).map(row=>row.name),...list.map(row=>row.org)]),
+      ['mp','Маркетплейс',Object.keys(markets),key=>markets[key]],
+      ...specialized('folder','Модель / папка',[...Object.keys(index.reportFolders || {}),...(window.db.skus || []).map(row=>row.art),...list.map(row=>row.folder)]),
+      ...specialized('color','Цвет',[...dirs('dictColors'),...list.map(row=>row.color)]),
+      ...specialized('size','Размер',[...dirs('dictSizes').map(sizeKey),...list.map(row=>row.size)])
+    ];
+    root.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">Проданные товары</div></div>
+      <p class="section-hint">Журнал заполняется из отчётов маркетплейсов. Данные по моделям, цветам и размерам доступны там, где отчёт содержит товарные строки.</p>
+      <div class="form-grid" data-view-filters></div><div data-sold-totals></div><div data-sold-history></div></div>`;
+    const filters = root.querySelector('[data-view-filters]');
+    const previous = window.loadViewFilter(saveKey,{});
+    for (const [key,label,options,display = value=>value] of fields) {
+      const field = document.createElement('label');
+      field.textContent = label;
+      const select = document.createElement('select');
+      select.className = 'select';
+      select.dataset.field = key;
+      select.add(new Option('Все',''));
+      for (const option of options) select.add(new Option(display(option),option));
+      select.value = options.includes(previous[key]) ? previous[key] : '';
+      field.append(select);
+      filters.append(field);
+    }
+    filters.onchange = draw;
+    draw();
+
+    function draw() {
+      const values = Object.fromEntries([...filters.querySelectorAll('select')].map(select=>[select.dataset.field,select.value]));
+      window.saveViewFilter(saveKey,values);
+      const rows = list.filter(row => (!values.year || row.period.startsWith(values.year)) &&
+        (!values.month || row.period.endsWith(values.month)) && (!values.org || row.org===values.org) &&
+        (!values.mp || row.mp===values.mp) && (!values.folder || row.folder===values.folder) &&
+        (!values.color || row.color===values.color) && (!values.size || row.size===values.size));
+      const out = root.querySelector('[data-sold-history]');
+      const total = aggregate(rows), qty = value => quantity.format(value);
+      root.querySelector('[data-sold-totals]').innerHTML = rows.length ? `<div class="sold-totals">
+        <span>Продано <strong>${qty(total.sold)}</strong></span><span>Возвраты <strong>${qty(total.returned)}</strong></span>
+        <span>После возвратов <strong>${qty(total.sold-total.returned)}</strong></span>
+        <span>Себестоимость <strong>${formatCost(total.rub,total.unknown)}</strong></span></div>` : '';
+      out.replaceChildren();
+      if (!rows.length) { out.textContent = 'За выбранный период нет товарных строк с количеством.'; return; }
+      const group = (rows, key) => {
+        const result = new Map();
+        for (const row of rows) {
+          const label = key(row);
+          if (!result.has(label)) result.set(label,[]);
+          result.get(label).push(row);
+        }
+        return [...result.entries()];
+      };
+      const folder = (title, items, render) => {
+        const details = document.createElement('details');
+        details.className = 'journal-details';
+        const summary = document.createElement('summary');
+        summary.textContent = title + ' · ' + qty(aggregate(items).sold-aggregate(items).returned) + ' шт. после возвратов';
+        details.append(summary);
+        details.ontoggle = () => {
+          if (details.open && details.children.length === 1) render(details,items);
+        };
+        return details;
+      };
+      for (const [year,yearItems] of group(rows,row=>row.period.slice(0,4)).sort(([a],[b])=>b.localeCompare(a))) {
+        out.append(folder(year,yearItems,(yearBox,items)=>{
+          for (const [period,periodItems] of group(items,row=>row.period).sort(([a],[b])=>b.localeCompare(a))) {
+            yearBox.append(folder(labels.format(new Date(period+'-01T00:00:00Z')),periodItems,(monthBox,items)=>{
+              for (const [article,productRows] of group(items,row=>row.folder).sort(([a],[b])=>a.localeCompare(b,'ru'))) {
+                const title = productRows[0].name === article ? article : article+' — '+productRows[0].name;
+                monthBox.append(folder(title,productRows,table));
+              }
+            }));
+          }
+        }));
+      }
+
+      function table(target, items) {
+        const variants = group(items,row=>JSON.stringify([row.org,row.mp,row.color,row.size,row.barcode]));
+        const body = variants.map(([,subset])=>{
+          const row = subset[0], total = aggregate(subset);
+          return `<tr><td>${esc(row.org)}</td><td>${esc(markets[row.mp] || row.mp)}</td>
+            <td>${esc(row.color || '—')}</td><td>${esc(row.size || '—')}</td><td>${esc(row.barcode || '—')}</td>
+            <td class="num">${qty(total.sold)}</td><td class="num">${qty(total.returned)}</td><td class="num">${qty(total.sold-total.returned)}</td>
+            <td class="num">${formatCost(total.rub,total.unknown)}</td></tr>`;
+        }).join('');
+        target.insertAdjacentHTML('beforeend',`<div class="bank-review-table"><table><thead><tr>
+          <th>Аккаунт</th><th>Маркетплейс</th><th>Цвет</th><th>Размер</th><th>ШК</th>
+          <th>Продано, шт.</th><th>Возврат, шт.</th><th>Итого, шт.</th><th>Себестоимость, ₽</th>
+        </tr></thead><tbody>${body}</tbody></table></div>`);
+      }
+    }
+  };
+})();
