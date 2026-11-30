@@ -274,6 +274,13 @@ tbody tr:hover > td { background-color: #e8ede9; }
 
 .row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 #skos-market-detail .row-actions label { display: grid; gap: 3px; min-width: 0; }
+#skos-market-detail .market-detail-scroll { overflow-x: auto; }
+#skos-market-detail table { display: table; min-width: 680px; }
+#skos-market-detail td.num { white-space: nowrap; }
+#skos-market-detail .market-detail-sales { background: #edf5ff; }
+#skos-market-detail .market-detail-expenses { background: #fff5eb; }
+#skos-market-detail .market-detail-divider { border-inline-start: 2px solid var(--line); }
+#skos-market-detail .market-detail-heading { text-align: center; }
 .bom-editor { width: min(94vw, 520px); margin: auto; padding: 18px; border: 1px solid var(--line); border-radius: 12px; }
 .bom-editor > p { margin: 7px 0 12px; }
 .bom-editor form { display: grid; gap: 10px; }

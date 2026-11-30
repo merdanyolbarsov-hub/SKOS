@@ -1,4 +1,4 @@
-/* === SKOS Finance 3.0 — Чистое турбо-ядро (Часть 1/10) === */
+/* === SKOS Finance — Чистое турбо-ядро (Часть 1/10) === */
 (function () {
   'use strict';
   if (window.__SKOS_TURBO_CORE__) return;
@@ -299,7 +299,7 @@
       document.getElementById('nav-' + t)?.classList.toggle('active', t === (id === 'sku' ? 'dict' : id));
     });
     const c = document.getElementById('crumb');
-    if (c) c.textContent = (CRUMBS[id] || 'SKOS Finance 3.0') + (window.__skosReadOnly ? ' [👁️ ТОЛЬКО ПРОСМОТР]' : '');
+    if (c) c.textContent = (CRUMBS[id] || 'SKOS Finance') + (window.__skosReadOnly ? ' [👁️ ТОЛЬКО ПРОСМОТР]' : '');
     window.render();
   };
 
@@ -563,9 +563,9 @@
     };
     const cells = rows => {
       const returns = total(rows, 'ret');
-      return `<td class="num">${format(total(rows, 'rev') + returns)}</td><td class="num">${format(returns)}</td>
-        <td class="num">${format(total(rows, 'log'))}</td>
-        ${marketplaceDetailFields.map(field => `<td class="num">${breakdown(rows, field)}</td>`).join('')}`;
+      return `<td class="num market-detail-sales market-detail-divider">${format(total(rows, 'rev') + returns)}</td><td class="num market-detail-sales">${format(returns)}</td>
+        <td class="num market-detail-expenses market-detail-divider">${format(total(rows, 'log'))}</td>
+        ${marketplaceDetailFields.map(field => `<td class="num market-detail-expenses">${breakdown(rows, field)}</td>`).join('')}`;
     };
     const option = (value, label, selected) => `<option value="${window.esc(value)}"${value === selected ? ' selected' : ''}>${window.esc(label)}</option>`;
     const rows = [...groups.values()].sort((a, b) => String(a.mp).localeCompare(String(b.mp)) ||
@@ -581,10 +581,23 @@
             ${orgFilter === 'ALL' ? option('ALL', 'Все аккаунты', account) + accounts.map(name => option(name, name, account)).join('') : option(orgFilter, orgFilter, account)}</select></label>
         </div>
       </div>
-      <div style="overflow-x:auto"><table aria-label="Продажи и расходы по маркетплейсам и аккаунтам">
-        <thead><tr><th scope="col">Маркетплейс</th><th scope="col">Аккаунт</th><th scope="col" class="num">Продажи до возвратов</th>
-          <th scope="col" class="num">Возвраты</th><th scope="col" class="num">Логистика</th>
-          <th scope="col" class="num">Хранение</th><th scope="col" class="num">Штрафы</th><th scope="col" class="num">Реклама</th></tr></thead>
+      <div class="market-detail-scroll" tabindex="0" role="region" aria-label="Продажи и расходы по маркетплейсам и аккаунтам">
+        <table aria-label="Продажи и расходы по маркетплейсам и аккаунтам">
+          <colgroup span="2"></colgroup><colgroup span="2"></colgroup><colgroup span="4"></colgroup>
+          <thead>
+            <tr>
+              <th scope="col" rowspan="2">Маркетплейс</th><th scope="col" rowspan="2">Аккаунт</th>
+              <th scope="colgroup" colspan="2" class="market-detail-sales market-detail-divider market-detail-heading">Продажи</th>
+              <th scope="colgroup" colspan="4" class="market-detail-expenses market-detail-divider market-detail-heading">Расходы маркетплейса</th>
+            </tr><tr>
+              <th scope="col" class="num market-detail-sales market-detail-divider">До возвратов</th>
+              <th scope="col" class="num market-detail-sales">Возвраты</th>
+              <th scope="col" class="num market-detail-expenses market-detail-divider">Логистика</th>
+              <th scope="col" class="num market-detail-expenses">Хранение</th>
+              <th scope="col" class="num market-detail-expenses">Штрафы</th>
+              <th scope="col" class="num market-detail-expenses">Реклама</th>
+            </tr>
+          </thead>
         <tbody>${tableRows || '<tr><td colspan="8">Нет отчётов за выбранный период</td></tr>'}</tbody>
         ${rows.length ? `<tfoot><tr class="bold"><th scope="row" colspan="2">Итого</th>${cells(rows.flatMap(row => row.reports))}</tr></tfoot>` : ''}
       </table></div>
