@@ -563,66 +563,6 @@
     return {text: count ? window.fmtR(total) : '—', partial: count > 0 && count < reports.length};
   }
 
-  function renderMarketplaceDetail(box, reports) {
-    const groups = new Map();
-    for (const report of reports) {
-      const key = JSON.stringify([report.mp, report.org || '']);
-      if (!groups.has(key)) groups.set(key, {mp: report.mp, org: report.org, reports: []});
-      groups.get(key).reports.push(report);
-    }
-
-    const metrics = [
-      ['sales', 'Продажи до возвратов'],
-      ['ret', 'Возвраты'],
-      ['cogs', 'Себестоимость'],
-      ['log', 'Логистика'],
-      ['storage', 'Хранение'],
-      ['penalties', 'Штрафы'],
-      ['advertising', 'Реклама']
-    ];
-    const detailValue = (row, field) => {
-      if (field === 'sales') return window.num(row.rev) + window.num(row.ret);
-      if (!marketplaceDetailFields.includes(field)) return window.num(row[field]);
-      if (Object.hasOwn(row, field)) return row[field] == null ? null : window.num(row[field]);
-      // Earlier Ozon and Yandex Market reports stored promotion in the ads total.
-      if (field === 'advertising' && ['OZON', 'YM'].includes(row.mp) && row.ads != null) return window.num(row.ads);
-      return null;
-    };
-    const amount = (rows, field) => summarizeReportAmount(rows, row => detailValue(row, field));
-    const card = (field, label, rows) => {
-      const {text, partial} = amount(rows, field);
-      const note = partial ? 'По отчётам с детализацией' : text === '—' ? 'Нет отдельной суммы в отчётах' : '';
-      return `<div class="kpi-card${field === 'sales' ? ' highlight' : ''}">
-        <dt>${label}</dt><dd class="kpi-val${field === 'sales' ? ' text-green' : ' text-red'}">${text}</dd>
-        ${note ? `<dd class="kpi-sub">${note}</dd>` : ''}
-      </div>`;
-    };
-    const rows = [...groups.values()].sort((a, b) => String(a.mp).localeCompare(String(b.mp)) ||
-      (a.org || '').localeCompare(b.org || '', 'ru'));
-    const selectedReports = rows.flatMap(row => row.reports);
-    const tableRows = rows.map(row => `<tr><th scope="row">${marketplaceLabel(row.mp)}</th>
-      <td>${window.esc(row.org || 'Без аккаунта')}</td>${metrics.map(([field]) => {
-        const {text, partial} = amount(row.reports, field);
-        return `<td class="num">${text}${partial ? ' *' : ''}</td>`;
-      }).join('')}</tr>`).join('');
-    const breakdownOpen = box.querySelector('.market-detail-breakdown')?.open;
-    box.innerHTML = `<div class="card">
-      <div class="card-header"><div class="card-title">Продажи и расходы маркетплейсов</div></div>
-      ${rows.length ? `
-        <dl class="kpi-grid market-detail-cards">${metrics.map(([field, label]) => card(field, label, selectedReports)).join('')}</dl>
-        ${rows.length > 1 ? `<details class="market-detail-breakdown"${breakdownOpen ? ' open' : ''}>
-          <summary>Разбивка по площадкам и аккаунтам</summary>
-          <div class="market-detail-scroll" tabindex="0" role="region" aria-label="Разбивка по площадкам и аккаунтам">
-            <table><thead><tr><th scope="col">Маркетплейс</th><th scope="col">Аккаунт</th>
-              ${metrics.map(([, label]) => `<th scope="col" class="num">${label}</th>`).join('')}
-            </tr></thead><tbody>${tableRows}</tbody></table>
-          </div>
-          ${metrics.some(([field]) => amount(selectedReports, field).partial) ? '<p class="kpi-sub">* Сумма по отчётам с детализацией.</p>' : ''}
-        </details>` : ''}
-      ` : '<p class="section-hint">Нет отчётов за выбранный период.</p>'}
-    </div>`;
-  }
-
   function renderSummaryBreakdowns(stats, reports, stock, rate, marketplace) {
     const {fmtR, fmtU, num} = window;
     const write = (id, rows) => {
@@ -756,17 +696,17 @@
       document.getElementById('company-assets-remaining').textContent = window.fmtR(assets.remaining);
     }
 
-    const dash = document.getElementById('tab-dash');
-    let detailBox = document.getElementById('skos-market-detail');
-    if (!detailBox) {
-      detailBox = document.createElement('div');
-      detailBox.id = 'skos-market-detail';
-      dash.querySelector('.kpi-grid').insertAdjacentElement('afterend', detailBox);
-    }
-    renderMarketplaceDetail(detailBox, visibleReports);
+    document.getElementById('tb-mps').innerHTML = (marketplace === 'ALL' ? [...marketplaceNames.keys()] : [marketplace]).map(m => {
+      const sub = visibleReports.filter(report => report.mp === m);
+      const r = sub.reduce((a, b) => a + window.num(b.rev), 0), rt = sub.reduce((a, b) => a + window.num(b.ret), 0), ad = sub.reduce((a, b) => a + window.num(b.ads), 0), lg = sub.reduce((a, b) => a + window.num(b.log), 0), cm = sub.reduce((a, b) => a + window.num(b.com), 0), cg = sub.reduce((a, b) => a + window.num(b.cogs), 0);
+      const pr = r - ad - lg - cm - cg, buyout = reportBuyout(sub);
+      const bo = formatBuyout(buyout) + (buyout.boPartial ? ' *' : '');
+      return `<tr><th class="bold" scope="row">${marketplaceLabel(m)}</th><td class="num bold">${window.fmtR(r)}</td><td class="num text-red">${window.fmtR(rt)}</td><td class="num">${window.fmtR(ad)}</td><td class="num">${window.fmtR(lg)}</td><td class="num">${window.fmtR(cm)}</td><td class="num">${window.fmtR(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(pr)}</td></tr>`;
+    }).join('');
 
+    const dash = document.getElementById('tab-dash');
     let dynBox = document.getElementById('skos-dyn-card');
-    if (!dynBox) { dynBox = document.createElement('div'); dynBox.id = 'skos-dyn-card'; detailBox.insertAdjacentElement('afterend', dynBox); }
+    if (!dynBox) { dynBox = document.createElement('div'); dynBox.id = 'skos-dyn-card'; dash.querySelector('.kpi-grid').insertAdjacentElement('afterend', dynBox); }
     const monthsRu = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
     const tYr = yr === 'ALL' ? '2026' : yr;
     let rowsData = [];

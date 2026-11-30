@@ -284,21 +284,6 @@ tbody tr:hover > td { background-color: #e8ede9; }
 }
 
 .row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-#skos-market-detail .market-detail-cards {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin: 0;
-}
-@media (max-width: 860px) {
-  #skos-market-detail .market-detail-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-#skos-market-detail .market-detail-cards dt { color: #53657d; font-size: 12px; font-weight: 650; }
-#skos-market-detail .market-detail-cards dd { margin-inline-start: 0; }
-#skos-market-detail .market-detail-cards .kpi-val { font-size: clamp(18px, 1.65vw, 24px); }
-#skos-market-detail .market-detail-breakdown { margin-top: 12px; }
-#skos-market-detail .market-detail-breakdown summary { cursor: pointer; color: #405d75; font-size: 12px; font-weight: 700; }
-#skos-market-detail .market-detail-scroll { margin-top: 8px; overflow-x: auto; }
-#skos-market-detail table { display: table; min-width: 680px; }
-#skos-market-detail td.num { white-space: nowrap; }
 .bom-editor { width: min(94vw, 520px); margin: auto; padding: 18px; border: 1px solid var(--line); border-radius: 12px; }
 .bom-editor > p { margin: 7px 0 12px; }
 .bom-editor form { display: grid; gap: 10px; }
