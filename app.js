@@ -537,6 +537,19 @@
   };
 
   const marketplaceNames = new Map([['WB', 'Wildberries'], ['OZON', 'Ozon'], ['YM', 'Яндекс Маркет']]);
+  const marketplaceLogos = new Map([
+    ['WB', 'wildberries'], ['OZON', 'ozon'], ['YM', 'yandex-market']
+  ]);
+
+  function marketplaceLogo(marketplace) {
+    const icon = marketplaceLogos.get(marketplace);
+    return icon ? `<img class="marketplace-logo" src="assets/marketplaces/${icon}.png" width="20" height="20" alt="">` : '';
+  }
+
+  function marketplaceLabel(marketplace, label = marketplaceNames.get(marketplace) || marketplace || '—') {
+    return `<span class="marketplace-label">${marketplaceLogo(marketplace)}<span>${window.esc(label)}</span></span>`;
+  }
+
   const marketplaceDetailFields = ['storage', 'penalties', 'advertising', 'commission'];
 
   function summarizeReportAmount(reports, getValue) {
@@ -587,7 +600,7 @@
     const rows = [...groups.values()].sort((a, b) => String(a.mp).localeCompare(String(b.mp)) ||
       (a.org || '').localeCompare(b.org || '', 'ru'));
     const selectedReports = rows.flatMap(row => row.reports);
-    const tableRows = rows.map(row => `<tr><th scope="row">${window.esc(marketplaceNames.get(row.mp) || row.mp || '—')}</th>
+    const tableRows = rows.map(row => `<tr><th scope="row">${marketplaceLabel(row.mp)}</th>
       <td>${window.esc(row.org || 'Без аккаунта')}</td>${metrics.map(([field]) => {
         const {text, partial} = amount(row.reports, field);
         return `<td class="num">${text}${partial ? ' *' : ''}</td>`;
@@ -613,8 +626,8 @@
   function renderSummaryBreakdowns(stats, reports, stock, rate, marketplace) {
     const {fmtR, fmtU, num} = window;
     const write = (id, rows) => {
-      document.getElementById(id).innerHTML = rows.map(([label, value]) =>
-        `<div><dt>${window.esc(label)}</dt><dd>${window.esc(value)}</dd></div>`).join('');
+      document.getElementById(id).innerHTML = rows.map(([label, value, market]) =>
+        `<div><dt>${market ? marketplaceLabel(market, label) : window.esc(label)}</dt><dd>${window.esc(value)}</dd></div>`).join('');
     };
     write('k-rev-breakdown', [
       ['До возвратов', fmtR(stats.rev + stats.ret)], ['Возвраты', fmtR(stats.ret)]
@@ -637,7 +650,7 @@
     const platforms = marketplace === 'ALL'
       ? [...marketplaceNames, ...(adsByMarketplace.has('OTHER') ? [['OTHER', 'Другие площадки']] : [])]
       : [[marketplace, marketplaceNames.get(marketplace)]];
-    write('k-ads-breakdown', platforms.map(([key, name]) => [name, fmtR(adsByMarketplace.get(key) || 0)]));
+    write('k-ads-breakdown', platforms.map(([key, name]) => [name, fmtR(adsByMarketplace.get(key) || 0), key]));
 
     const commission = summarizeReportAmount(reports, report => report.commission);
     const storage = summarizeReportAmount(reports, report => report.storage);
@@ -664,6 +677,7 @@
   window.renderDashTab = function () {
     const yr = document.getElementById('f-yr')?.value || '2026', mo = document.getElementById('f-mo')?.value || '11', orgF = document.getElementById('f-org')?.value || 'ALL', cmp = document.getElementById('f-cmp')?.value || 'MOM';
     const marketplace = document.getElementById('f-mp').value || 'ALL';
+    document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(marketplace);
     const rate = window.getRate(yr + '-' + mo);
     document.getElementById('h-rate').textContent = rate + ' ₽/$';
     const st = window.calcPeriodStats(yr, mo, orgF, marketplace);
@@ -747,7 +761,7 @@
       const r = sub.reduce((a, b) => a + window.num(b.rev), 0), rt = sub.reduce((a, b) => a + window.num(b.ret), 0), ad = sub.reduce((a, b) => a + window.num(b.ads), 0), lg = sub.reduce((a, b) => a + window.num(b.log), 0), cm = sub.reduce((a, b) => a + window.num(b.com), 0), cg = sub.reduce((a, b) => a + window.num(b.cogs), 0);
       const pr = r - ad - lg - cm - cg, buyout = reportBuyout(sub);
       const bo = formatBuyout(buyout) + (buyout.boPartial ? ' *' : '');
-      return `<tr><td class="bold">${m}</td><td class="num bold">${window.fmtR(r)}</td><td class="num text-red">${window.fmtR(rt)}</td><td class="num">${window.fmtR(ad)}</td><td class="num">${window.fmtR(lg)}</td><td class="num">${window.fmtR(cm)}</td><td class="num">${window.fmtR(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(pr)}</td></tr>`;
+      return `<tr><th class="bold" scope="row">${marketplaceLabel(m)}</th><td class="num bold">${window.fmtR(r)}</td><td class="num text-red">${window.fmtR(rt)}</td><td class="num">${window.fmtR(ad)}</td><td class="num">${window.fmtR(lg)}</td><td class="num">${window.fmtR(cm)}</td><td class="num">${window.fmtR(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(pr)}</td></tr>`;
     }).join('');
 
     const dash = document.getElementById('tab-dash');
@@ -1216,30 +1230,37 @@
 
     const existing = new Map();
     for (const report of data.reports || []) {
-      if (report.source !== 'sheets-2026') continue;
       const groupKey = key(report.org, report.mp, window.reportPeriod(report));
       if (!existing.has(groupKey)) existing.set(groupKey, []);
       existing.get(groupKey).push(report);
     }
+    const totals = ['rev', 'ret', 'log'];
     const updates = new Map();
-    let unmatched = 0, locked = 0;
+    let unmatched = 0, locked = 0, correctedZeros = 0;
     for (const [groupKey, group] of source) {
-      const matches = existing.get(groupKey) || [];
-      const report = matches[0];
-      if (matches.length !== 1 || ['rev', 'ret', 'log', 'compensation'].some(field => group.invalid.has(field)) ||
-          ['rev', 'ret', 'log'].some(field => Math.abs(window.num(report[field]) - group[field]) > 0.02 + group.rows * 0.011)) {
+      const tolerance = 0.02 + group.rows * 0.011;
+      const matches = (existing.get(groupKey) || []).filter(report =>
+        totals.every(field => Math.abs(window.num(report[field]) - group[field]) <= tolerance));
+      if (matches.length !== 1 || [...totals, 'compensation'].some(field => group.invalid.has(field))) {
         unmatched++;
         continue;
       }
+      const report = matches[0];
       if (data.locked?.[window.reportPeriod(report)]) {
         locked++;
         continue;
       }
-      const detail = Object.fromEntries([...group.detail].filter(([field]) => report[field] == null && !group.invalid.has(field))
-        .map(([field, value]) => [field, Math.round(value * 100) / 100]));
+      const detail = {};
+      for (const [field, value] of group.detail) {
+        if (group.invalid.has(field)) continue;
+        const amount = Math.round(value * 100) / 100;
+        const correctZero = ['storage', 'penalties'].includes(field) && report[field] === 0 && amount !== 0;
+        if (correctZero) correctedZeros++;
+        if (report[field] == null || correctZero) detail[field] = amount;
+      }
       if (Object.keys(detail).length) updates.set(report, {...report, ...detail});
     }
-    return {updates, unmatched, locked};
+    return {updates, unmatched, locked, correctedZeros};
   }
 
   window.importMarketplaceSheetDetails = async event => {
@@ -1253,13 +1274,15 @@
     try {
       const text = await file.text();
       if (window.__skosReadOnly) return;
-      const {updates, unmatched, locked} = planMarketplaceSheetDetails(text, window.db);
+      const {updates, unmatched, locked, correctedZeros} = planMarketplaceSheetDetails(text, window.db);
       const skipped = [
         unmatched && ('Без совпадения с отчётом SKOS: ' + unmatched + '.'),
         locked && ('Закрытые периоды: ' + locked + '.')
       ].filter(Boolean).join(' ');
-      status.textContent = updates.size ? '' : 'Нет недостающих сумм для загрузки. ' + skipped;
-      if (!updates.size || !confirm('Заполнить недостающие суммы комиссии, хранения, штрафов и рекламы в отчётах (' + updates.size + ')?\n' + skipped)) return;
+      status.textContent = updates.size ? '' : 'Нет сумм для обновления. ' + skipped;
+      const corrections = correctedZeros ? ' Нулевых сумм хранения и штрафов к исправлению: ' + correctedZeros + '.' : '';
+      if (!updates.size || !confirm('Обновить детализацию комиссии, хранения, штрафов и рекламы в совпавших отчётах (' +
+        updates.size + ')?' + corrections + '\n' + skipped)) return;
       const reports = window.db.reports.map(report => updates.get(report) || report);
       localStorage.setItem(window._CFG.KEY, JSON.stringify({...window.db, reports}));
       window.db.reports = reports;
