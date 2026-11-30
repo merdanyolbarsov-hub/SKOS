@@ -311,7 +311,7 @@ function buildSkos2026File(read) {
     }
   }
   const orders = new Map();
-  for (const [i,[,day,qty,price,total,material,rawProduct,note,done]] of indexed(stock,'Списание материалов (НЗП) с 1 м',9)) {
+  for (const [i,[,day,qty,price,total,material,rawProduct,note,done]] of indexed(stock,'Списание материалов (НЗП) с 1 марта',9)) {
     const date = dateOnly(day);
     const product = text(rawProduct);
     if (!inYear(day) || date<year+'-03-01' || !text(material) || !product || !number(qty)) continue;
