@@ -317,6 +317,42 @@ tbody tr:hover > td { background-color: #e8ede9; }
 .analysis-periods details .row-actions { margin-top: 8px; }
 .report-column-dialog { width: min(950px, 94vw); max-height: 88vh; overflow: auto; }
 .report-column-dialog::backdrop { background: rgb(15 23 42 / 45%); }
+.reconciliation-dialog {
+  width: min(1080px, calc(100vw - 24px));
+  max-height: 90dvh;
+  margin: auto;
+  padding: 18px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.reconciliation-dialog::backdrop { background: rgb(15 23 42 / 45%); }
+.reconciliation-dialog h2 { font-size: 18px; margin: 0; }
+.reconciliation-dialog h3 { font-size: 15px; margin: 0; }
+.reconciliation-dialog p { margin: 7px 0; }
+.reconciliation-dialog fieldset { border: 0; min-width: 0; padding: 0; }
+.reconciliation-period { display: flex; align-items: center; gap: 8px; width: max-content; }
+.reconciliation-block, .reconciliation-market {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.reconciliation-block summary { cursor: pointer; font-weight: 650; }
+.reconciliation-table { overflow-x: auto; }
+.reconciliation-table input { min-width: 112px; }
+.reconciliation-check { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; }
+.reconciliation-check input { margin-top: 2px; }
+.reconciliation-footer {
+  position: sticky;
+  bottom: -18px;
+  padding: 8px 0 12px;
+  margin-top: 8px;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+.reconciliation-dialog [data-kind="diff"] { color: #a52836; font-weight: 700; }
+.reconciliation-dialog [data-kind="match"] { color: #146647; }
 
 table tbody tr.journal-collapsed { display: none !important; }
 .journal-folder td { padding: 0; }

@@ -20,10 +20,13 @@
     const ops = (window.db.dds || []).map((row,index) => ({
       row, index, date:dateOf(row.date), wallet:walletById.get(row.wal) || {id:row.wal,name:row.wal,cur:'RUB'}
     }));
-    const years = [...new Set([window.today().slice(0,4), ...ops.map(entry => entry.date.slice(0,4))])].filter(Boolean).sort().reverse();
+    const corrections = window.ddsOpeningCorrections();
+    const years = [...new Set([window.today().slice(0,4), ...(corrections.size ? ['2027'] : []),
+      ...ops.map(entry => entry.date.slice(0,4))])].filter(Boolean).sort().reverse();
     const months = Array.from({length:12}, (_,index) => String(index+1).padStart(2,'0'));
     const categories = [...new Set(ops.map(entry => entry.row.cat).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru'));
-    root.innerHTML = `<div class="card-header"><div class="card-title">Журнал ДДС</div></div>
+    root.innerHTML = `<div class="card-header"><div class="card-title">Журнал ДДС</div>
+      ${readOnly ? '' : '<button type="button" class="btn" data-open-reconciliation>Сверка месяца</button>'}</div>
       <div class="form-grid" data-view-filters>
         <label>Год<select id="dds-f-yr" class="select">${toOption('ALL','Все годы')}${years.map(y=>toOption(y,y)).join('')}</select></label>
         <label>Месяц<select id="dds-f-mo" class="select">${toOption('ALL','Все месяцы')}${months.map(m=>toOption(m,monthLabel('2026-'+m))).join('')}</select></label>
@@ -32,6 +35,9 @@
         <label>Статья<select id="dds-f-cat" class="select">${toOption('ALL','Все статьи')}${categories.map(c=>toOption(c,c)).join('')}</select></label>
       </div><div data-dds-summary></div><div id="skos-dds-tree-wrap"></div>`;
     const filters = [...root.querySelectorAll('select')];
+    const openReconciliation = root.querySelector('[data-open-reconciliation]');
+    if (openReconciliation) openReconciliation.onclick = () =>
+      window.openMonthReconciliation(filters[0].value + '-' + filters[1].value);
     for (const select of filters) {
       const selected = window.loadViewFilter(select.id,'ALL');
       select.value = [...select.options].some(option => option.value === selected) ? selected : 'ALL';
@@ -48,10 +54,16 @@
       const start = year === 'ALL' ? '' : year + '-' + (month === 'ALL' ? '01' : month);
       const summary = new Map();
       const balance = cur => {
-        if (!summary.has(cur)) summary.set(cur,{opening:0,income:0,expense:0});
+        if (!summary.has(cur)) summary.set(cur,{opening:0,income:0,expense:0,correction:0});
         return summary.get(cur);
       };
-      for (const w of wallets.filter(walletMatches)) balance(w.cur).opening += window.num(window.db.initBalances?.[w.id]);
+      for (const w of wallets.filter(walletMatches)) {
+        const amounts = balance(w.cur);
+        amounts.opening += window.num(window.db.initBalances?.[w.id]);
+        const correction = corrections.get(w.id) || 0;
+        if (window.isReconciliationMonth(start)) amounts.opening += correction;
+        else if (year === 'ALL' && month === 'ALL') amounts.correction += correction;
+      }
       const buckets = new Map(), differentRates = new Map();
       for (const entry of ops) {
         const {row,wallet:w,date} = entry;
@@ -72,12 +84,15 @@
         if (!buckets.has(period)) buckets.set(period, []);
         buckets.get(period).push(entry);
       }
+      const showCorrection = [...summary.values()].some(amount => Math.abs(amount.correction) >= 0.005);
       root.querySelector('[data-dds-summary]').innerHTML = `<div style="overflow-x:auto;margin:12px 0"><table>
-        <thead><tr><th>Валюта</th><th class="num">На начало</th><th class="num">Поступило</th><th class="num">Выплачено</th><th class="num">На конец</th></tr></thead>
+        <thead><tr><th>Валюта</th><th class="num">На начало</th><th class="num">Поступило</th><th class="num">Выплачено</th>
+          ${showCorrection ? '<th class="num">Уточнение остатка на 01.01.2027</th>' : ''}<th class="num">На конец</th></tr></thead>
         <tbody>${[...summary].map(([cur,a]) => `<tr><td>${esc(cur)}</td>
           <td class="num">${continuous ? formatMoney(a.opening,cur) : '—'}</td>
           <td class="num">${formatMoney(a.income,cur)}</td><td class="num">${formatMoney(a.expense,cur)}</td>
-          <td class="num bold">${continuous ? formatMoney(a.opening + a.income - a.expense,cur) : '—'}</td></tr>`).join('')}</tbody>
+          ${showCorrection ? `<td class="num">${formatMoney(a.correction,cur)}</td>` : ''}
+          <td class="num bold">${continuous ? formatMoney(a.opening + a.income - a.expense + a.correction,cur) : '—'}</td></tr>`).join('')}</tbody>
         </table></div>${category !== 'ALL' ? '<p>Фильтр по статье применяется к журналу. Остатки и обороты выше относятся ко всем статьям выбранных кошельков.</p>' : ''}
         ${continuous ? '' : '<p>Для расчёта начального и конечного остатка за месяц выберите год.</p>'}
         ${[...differentRates].sort(([a],[b]) => b.localeCompare(a)).map(([period, rates]) =>
@@ -105,8 +120,8 @@
               return `<tr><td>${esc(date || row.date)}</td><td>${esc(w.name)}</td><td>${esc(row.cat)}</td>
                 <td>${esc(row.counterparty || '')}</td><td>${esc(row.note || '')}</td>
                 <td class="num">${formatMoney(amt,w.cur)}</td><td class="num">${formatMoney(w.cur==='USD'?amt*rate:amt,'RUB')}</td>
-                ${readOnly ? '' : `<td><button type="button" class="btn" data-edit-dds="${index}">Редактировать</button>
-                <button type="button" class="btn btn-danger" data-delete-dds="${index}">Удалить</button></td>`}</tr>`;
+                ${readOnly ? '' : `<td>${window.ddsClosingLock(date) ? 'Месяц закрыт' : `<button type="button" class="btn" data-edit-dds="${index}">Редактировать</button>
+                <button type="button" class="btn btn-danger" data-delete-dds="${index}">Удалить</button>`}</td>`}</tr>`;
             }).join('')}</tbody></table></div>`);
         };
         folder.ontoggle = () => {
@@ -125,6 +140,8 @@
         const row = ops[index]?.row;
         const current = window.db.dds || [];
         if (!row || !current.includes(row)) return;
+        const lock = window.ddsClosingLock(row.date);
+        if (lock) return alert('Операция влияет на закрытый месяц ' + lock + '. Сначала откройте его для сверки.');
         if (edit) window.editDdsRow(row.id);
         else if (confirm('Удалить операцию ДДС?')) {
           window.db.dds = current.filter(entry=>entry!==row);

@@ -180,7 +180,14 @@
   window.getRate = per => { const p = per || window.curPer(); return (p && window.db?.rates && window.num(window.db.rates[p]) > 0) ? window.num(window.db.rates[p]) : (window.num(localStorage.getItem('skos_manual_default_rate')) || 80); };
   window.setRate = v => { if (window.__skosReadOnly) return; const p = window.curPer(); if (window.db.locked?.[p]) return alert('Месяц закрыт!'); const n = window.num(v); if (n > 0) { if (!window.db.rates) window.db.rates = {}; window.db.rates[p] = n; localStorage.setItem('skos_manual_default_rate', String(n)); window.save(); window.render(); } };
   window.onPerChange = () => { const p = window.curPer(); const r = document.getElementById('usd-rate'), b = document.getElementById('lock-btn'); if (r) r.value = window.getRate(p); if (b) b.textContent = window.db.locked?.[p] ? '🔒 Закрыт' : '🔓 Открыт'; window.render(); };
-  window.toggleLock = () => { if (!window.__skosReadOnly) { const p = window.curPer(); if (!window.db.locked) window.db.locked = {}; window.db.locked[p] = !window.db.locked[p]; window.save(true); window.onPerChange(); } };
+  window.toggleLock = () => {
+    if (window.__skosReadOnly) return;
+    const period = window.curPer();
+    if (Number(period.slice(0,4)) >= 2027) return window.openMonthReconciliation(period);
+    (window.db.locked ||= {})[period] = !window.db.locked[period];
+    window.save(true);
+    window.onPerChange();
+  };
   window.setMode = m => { window.db.mode = m; document.getElementById('m-full').className = m === 'FULL' ? 'btn btn-primary' : 'btn'; document.getElementById('m-mp').className = m === 'MP' ? 'btn btn-primary' : 'btn'; window.render(); };
   window.openMan = () => document.getElementById('m-man')?.classList.remove('hidden');
   window.openTransferModal = () => { document.getElementById('m-trf')?.classList.remove('hidden'); if (window.calcTrf) window.calcTrf(); };
@@ -424,7 +431,7 @@
 
   const reportItemId = row => row.repId || row.rId || row.reportId;
 
-  function reportBuyout(reports) {
+  window.reportQuantities = function (reports) {
     const quantities = new Map(reports.map(report => [report.id, {sold:0, returned:0}]));
     for (const row of window.db.itemSales || []) {
       const total = quantities.get(reportItemId(row));
@@ -433,15 +440,23 @@
       total.sold += row.sQty == null ? window.num(row.sold ?? row.q ?? row.qty) + returned : window.num(row.sQty);
       total.returned += returned;
     }
-    let sold = 0, returned = 0, partial = false;
     for (const report of reports) {
       const detail = quantities.get(report.id);
-      const hasDetail = detail.sold > 0 || detail.returned > 0;
-      const s = hasDetail ? detail.sold : window.num(report.sQty);
-      const r = hasDetail ? detail.returned : window.num(report.rQty);
-      sold += s;
-      returned += r;
-      if (!s && !r && (window.num(report.rev) || window.num(report.ret))) partial = true;
+      if (!(detail.sold > 0 || detail.returned > 0)) {
+        detail.sold = window.num(report.sQty);
+        detail.returned = window.num(report.rQty);
+      }
+      detail.missing = !detail.sold && !detail.returned && Boolean(window.num(report.rev) || window.num(report.ret));
+    }
+    return quantities;
+  };
+
+  function reportBuyout(reports) {
+    let sold = 0, returned = 0, partial = false;
+    for (const detail of window.reportQuantities(reports).values()) {
+      sold += detail.sold;
+      returned += detail.returned;
+      partial ||= detail.missing;
     }
     const manual = reports.length === 1 && !reports[0].source && !reports[0].sources?.length &&
       reports[0].bo != null ? window.num(reports[0].bo) : null;
@@ -527,12 +542,13 @@
     document.getElementById('k-frz-u').textContent = 'В валюте: ' + window.fmtU(stk.totalUsd);
         /* === Часть 6А: Таблицы ИП/МП и Каскад прибыли === */
     const initB = window.db.initBalances || {};
+    const openingCorrections = yr === 'ALL' || Number(yr) >= 2027 ? window.ddsOpeningCorrections() : new Map();
     const yNum = yr === 'ALL' ? 2026 : parseInt(yr, 10);
     const visNames = [...new Set((window.db.orgs || []).filter(o => !o.closedYear || o.closedYear >= yNum).map(o => o.name))];
     document.getElementById('tb-orgs').innerHTML = visNames.map(on => {
       const os = window.calcPeriodStats(yr, mo, on);
       const bIds = window.db.orgs.filter(o => o.name === on).map(o => o.id);
-      const bBal = bIds.reduce((s, id) => s + window.num(initB[id]), 0) + (window.db.dds || []).filter(d => bIds.includes(d.wal)).reduce((s, d) => s + window.num(d.amt), 0);
+      const bBal = bIds.reduce((s, id) => s + window.num(initB[id]) + (openingCorrections.get(id) || 0), 0) + (window.db.dds || []).filter(d => bIds.includes(d.wal)).reduce((s, d) => s + window.num(d.amt), 0);
       return `<tr><td class="bold">${window.esc(on)}</td><td class="num bold">${window.fmtR(os.rev)}</td><td class="num text-red">${window.fmtR(os.ret)}</td><td class="num">${window.fmtR(os.mpFee)}</td><td class="num">${window.fmtR(os.cogs)}</td><td class="num">${window.fmtR(os.taxMonth)}</td><td class="num">${window.fmtR(os.expRub)}</td><td class="num bold ${os.net >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(os.net)}</td><td class="num bold">${window.fmtR(bBal)}</td></tr>`;
     }).join('');
 
@@ -955,7 +971,9 @@
   window.recalcReportsCogs = function () {
     const skuIdx = window.buildSkuIndex();
     (window.db.reports || []).forEach(r => {
-      if (r.mp === 'YM' && r.source === 'sheets-2026') return;
+      const period = window.reportPeriod(r);
+      if ((r.mp === 'YM' && r.source === 'sheets-2026') ||
+          (window.isReconciliationMonth(period) && window.db.locked?.[period])) return;
       const rate = window.getRate(r.yr + '-' + r.mo);
       const its = (window.db.itemSales || []).filter(i => i.org === r.org && i.mp === r.mp && String(i.yr) === String(r.yr) && String(i.mo) === String(r.mo));
       if (its.length) {
@@ -1665,6 +1683,8 @@
     const t = document.getElementById('d-type').value, a = window.num(document.getElementById('d-amt').value);
     const field = id => document.getElementById(id).value;
     if (!field('d-wal') || !field('d-cat') || !(a > 0)) return alert('Выберите кошелёк и статью, затем введите положительную сумму.');
+    const lock = window.ddsClosingLock(field('d-date'));
+    if (lock) return alert('Операция влияет на закрытый месяц ' + lock + '. Сначала откройте его для сверки.');
     window.db.dds.unshift({id:'d_' + crypto.randomUUID(), date:field('d-date'), wal:field('d-wal'),
       cat:field('d-cat'), amt:t === 'IN' ? a : -a, counterparty:field('d-party').trim(), note:field('d-note').trim()});
     e.target.reset(); window.save(true); window.renderDdsTab();
@@ -1673,9 +1693,9 @@
   window.editDdsRow = id => {
     if (window.__skosReadOnly) return;
     const d = (window.db.dds || []).find(x => x.id === id); if (!d) return;
-    const savedDate = String(d.date || '');
-    const localized = savedDate.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
-    const date = localized ? localized[3] + '-' + localized[2].padStart(2,'0') + '-' + localized[1].padStart(2,'0') : savedDate.slice(0,10);
+    const date = window.ddsDateKey(d.date);
+    const lock = window.ddsClosingLock(date);
+    if (lock) return alert('Операция влияет на закрытый месяц ' + lock + '. Сначала откройте его для сверки.');
     window.editJournalRecord('Редактировать операцию ДДС', [
       ['date', 'Дата', date, 'date'],
       ['cat', 'Статья', d.cat, window.directoryRows('ddsCats').filter(row=>!row.arch).map(row=>row.name)],
@@ -1684,6 +1704,8 @@
       ['note', 'Комментарий', d.note || '', 'optional']
     ], values => {
       if (!(window.db.dds || []).includes(d)) return 'Запись обновилась. Откройте её снова.';
+      const lock = window.ddsClosingLock(d.date) || window.ddsClosingLock(values.date);
+      if (lock) return 'Операция влияет на закрытый месяц ' + lock + '. Сначала откройте его для сверки.';
       if (!Number.isFinite(values.amt) || values.amt === 0) return 'Укажите ненулевую сумму.';
       if (values.date.slice(0,7) !== date.slice(0,7)) delete d.rate;
       Object.assign(d, values);
@@ -1706,6 +1728,8 @@
   window.saveTransfer = e => {
     e.preventDefault(); if (window.__skosReadOnly) return;
     const dt = document.getElementById('tr-date').value, from = document.getElementById('tr-from').value, to = document.getElementById('tr-to').value;
+    const lock = window.ddsClosingLock(dt);
+    if (lock) return alert('Перевод влияет на закрытый месяц ' + lock + '. Сначала откройте его для сверки.');
     const a = window.num(document.getElementById('tr-amt').value), f = window.num(document.getElementById('tr-fee').value), r = window.num(document.getElementById('tr-rate').value) || 1;
     const wallets = window.getCashWallets();
     const isF = wallets.some(wallet => wallet.id === from && wallet.cur === 'USD');
@@ -1759,14 +1783,15 @@
 
   window.renderDdsTab = function () {
     const rate = window.getRate(), initB = window.db.initBalances || {};
+    const corrections = window.ddsOpeningCorrections();
     const allWals = window.getBankWallets().concat(window.getCashWallets());
     const kpiEl = document.getElementById('dds-kpis');
-    if (kpiEl) kpiEl.innerHTML = allWals.map(w => { const bal = window.num(initB[w.id]) + (window.db.dds || []).filter(d => d.wal === w.id).reduce((s, d) => s + window.num(d.amt), 0); return `<div class="kpi-card"><div style="font-size:11px;color:#64748b;font-weight:700">${window.esc(w.name)}</div><div class="kpi-val ${w.cur === 'USD' ? 'text-green' : ''}" style="font-size:16px">${w.cur === 'USD' ? window.fmtU(bal) : window.fmtR(bal)}</div></div>`; }).join('');
+    if (kpiEl) kpiEl.innerHTML = allWals.map(w => { const bal = window.num(initB[w.id]) + (corrections.get(w.id) || 0) + (window.db.dds || []).filter(d => d.wal === w.id).reduce((s, d) => s + window.num(d.amt), 0); return `<div class="kpi-card"><div style="font-size:11px;color:#64748b;font-weight:700">${window.esc(w.name)}</div><div class="kpi-val ${w.cur === 'USD' ? 'text-green' : ''}" style="font-size:16px">${w.cur === 'USD' ? window.fmtU(bal) : window.fmtR(bal)}</div></div>`; }).join('');
 
     if (kpiEl && !document.getElementById('skos-init-bal-box')) {
       const box = document.createElement('div'); box.id = 'skos-init-bal-box';
       box.style.cssText = 'margin:10px 0;padding:10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;';
-      box.innerHTML = `<details><summary style="cursor:pointer;font-weight:700;font-size:13px">🏦 Входящее сальдо на 01.01 (нажмите, чтобы открыть)</summary>
+      box.innerHTML = `<details><summary style="cursor:pointer;font-weight:700;font-size:13px">Входящее сальдо исходной базы</summary>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:8px;margin-top:8px">${allWals.map(w => `<div style="display:flex;justify-content:space-between;align-items:center;background:#fff;padding:5px 8px;border:1px solid #e2e8f0;border-radius:6px"><span style="font-size:12px">${window.esc(w.name)} [${w.cur}]</span><input type="number" step="0.01" class="input skos-init-inp" data-wal="${w.id}" value="${initB[w.id] || ''}" style="width:110px;text-align:right"></div>`).join('')}</div>
         <div style="margin-top:8px;text-align:right"><button type="button" class="btn btn-primary" onclick="saveInitBalances()">💾 Сохранить остатки</button></div></details>`;
       kpiEl.insertAdjacentElement('afterend', box);
@@ -2549,6 +2574,8 @@
         const previous = existingIds.get(idKey) || history.get(key)?.find(row => !used.has(row) &&
           (!bankOperationId || !row.bankOperationId) && (!row.bankDescription || bankText(row.bankDescription) === bankText(desc)));
         if (previous) { used.add(previous); skip++; continue; }
+        const lock = window.ddsClosingLock(iso);
+        if (lock) throw new Error('Операция влияет на закрытый месяц ' + lock + '. Сначала откройте его для сверки.');
         const lowDesc = desc.toLowerCase();
         if (amt > 0) sumIn += amt; else sumOut += Math.abs(amt);
 

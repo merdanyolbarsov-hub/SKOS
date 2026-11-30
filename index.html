@@ -10,7 +10,7 @@
     #skos-startup strong{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:10px;background:#172638;color:#f6f4ef;font-size:24px}
     #skos-startup progress{display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
-  <link rel="stylesheet" href="style.css?v=20261129-4" />
+  <link rel="stylesheet" href="style.css?v=20261130-2" />
 </head>
 <body>
   <div id="skos-startup" role="status">
@@ -124,7 +124,10 @@
         <div class="card">
           <div class="card-header">
             <div><div class="card-title">📥 Загрузка отчётов WB, Ozon и Яндекс Маркет (CSV)</div><div style="font-size:11.5px;color:#64748b">Сам распознаёт WB, Ozon и ЯМ (Ваш SKU), добавляет новые ШК без дублей и запоминает столбцы.</div></div>
-            <button class="btn" onclick="openMan()">✍️ Внести итоги вручную</button>
+            <div class="row-actions">
+              <button type="button" class="btn" onclick="openMonthReconciliation(document.getElementById('up-yr').value + '-' + document.getElementById('up-mo').value)">Сверка месяца</button>
+              <button class="btn" onclick="openMan()">✍️ Внести итоги вручную</button>
+            </div>
           </div>
           <div class="form-grid">
             <div><label>Организация (5 ИП + ООО)</label><select id="up-org" class="select"></select></div>
@@ -448,15 +451,16 @@
     })();
   </script>
   
-   <script src="app.js?v=20261130-1"></script>
+   <script src="app.js?v=20261130-2"></script>
   <script src="unit.js?v=20261130-1"></script>
   <script src="directory-folders.js?v=20261129-14"></script>
   <script src="production-batches.js?v=20261129-10"></script>
   <script src="inventory-workbook.js?v=20261129-11"></script>
   <script src="contractor-reconciliation.js?v=20261129-4"></script>
-  <script src="financial-reports.js?v=20261129-7"></script>
+  <script src="financial-reports.js?v=20261130-2"></script>
   <script src="journal-folders.js?v=20261129-10"></script>
-  <script src="dds-journal.js?v=20261130-1"></script>
+  <script src="monthly-reconciliation.js?v=20261130-2"></script>
+  <script src="dds-journal.js?v=20261130-2"></script>
   <script src="internal-trade.js?v=20261129-15"></script>
   <script src="sheets-transfer-2026.js?v=20261129-15"></script>
   <script src="cloud-config.js" defer></script>

@@ -37,7 +37,8 @@
     const rate = window.getRate();
     const toRub = (id,amount) => num(amount) * (currency.get(id)==='USD' || (!currency.has(id) && /^c[3-6]$/.test(id)) ? rate : 1);
     const cash = Object.entries(window.db.initBalances || {}).reduce((sum,[id,amount])=>sum+toRub(id,amount),0) +
-      (window.db.dds || []).reduce((sum,entry)=>sum+toRub(entry.wal,entry.amt),0);
+      (window.db.dds || []).reduce((sum,entry)=>sum+toRub(entry.wal,entry.amt),0) +
+      [...window.ddsOpeningCorrections()].reduce((sum,[id,amount])=>sum+toRub(id,amount),0);
     const stock = window.calcStockStats().totalUsd * rate;
     const fixed = store.osList.reduce((sum,item)=>sum+(item.arch ? 0 : window.fixedAssetAmounts(item).remaining),0);
     const tax = store.taxDebts.reduce((sum,item)=>sum+num(item.debt),0);
