@@ -550,7 +550,7 @@
     return `<span class="marketplace-label">${marketplaceLogo(marketplace)}<span>${window.esc(label)}</span></span>`;
   }
 
-  const marketplaceDetailFields = ['storage', 'penalties', 'advertising', 'commission', 'otherExpenses'];
+  const marketplaceDetailFields = ['storage', 'penalties', 'advertising', 'commission', 'otherExpenses', 'expectedPayout'];
 
   function summarizeReportAmount(reports, getValue) {
     let total = 0, count = 0;
@@ -578,9 +578,15 @@
       document.getElementById(id).innerHTML = rows.map(([label, value, market]) =>
         `<div><dt>${market ? marketplaceLabel(market, label) : window.esc(label)}</dt><dd>${window.esc(value)}</dd></div>`).join('');
     };
+    const payout = summarizeReportAmount(reports, report => report.expectedPayout);
     write('k-rev-breakdown', [
-      ['До возвратов', fmtR(stats.rev + stats.ret)], ['Возвраты', fmtR(stats.ret)]
+      ['До возвратов', fmtR(stats.rev + stats.ret)], ['Возвраты', fmtR(stats.ret)],
+      ['Ожидаем к оплате', withPartialMarker(payout)]
     ]);
+    const payoutNote = document.getElementById('k-payout-note');
+    payoutNote.textContent = payout.partial ? '* Ожидаемая оплата по отчётам с этой суммой.' :
+      payout.text === '—' && reports.length ? 'Ожидаемая оплата в отчётах не указана.' : '';
+    payoutNote.hidden = !payoutNote.textContent;
     const hasWbWithholdings = reports.some(report => report.mp === 'WB' && report.sources?.length && report.source !== 'sheets-2026');
     const profit = [
       ['Расходы площадок', fmtR(stats.log + stats.com)],
@@ -1103,7 +1109,7 @@
       rev: 'Выручка в ценах до СПП (для ОПиУ)', compensation: 'Компенсации и доплаты',
       ret: 'Сумма возвратов в ценах до СПП', log: 'Логистика маркетплейса',
       storage: 'Хранение (размещение)', penalties: 'Штрафы маркетплейсов', advertising: 'Продвижение на маркетплейсе',
-      commission: 'Комиссия МП факт', otherExpenses: 'Прочие расходы'
+      commission: 'Комиссия МП факт', otherExpenses: 'Прочие расходы', expectedPayout: 'Ожидаем к оплате'
     };
     const records = [];
     let record = '', quoted = false;
@@ -1122,7 +1128,7 @@
       for (const sep of [',', ';', '\t']) {
         const cells = splitCsvLine(line, sep);
         const positions = Object.fromEntries(fields.map(field => [field, cells.indexOf(labels[field])]));
-        if (fields.every(field => field === 'commission' || field === 'otherExpenses' || positions[field] >= 0)) {
+        if (fields.every(field => ['commission', 'otherExpenses', 'expectedPayout'].includes(field) || positions[field] >= 0)) {
           header = index;
           delimiter = sep;
           indices = positions;
@@ -1233,7 +1239,7 @@
       ].filter(Boolean).join(' ');
       status.textContent = updates.size ? '' : 'Нет сумм для обновления. ' + skipped;
       const corrections = correctedZeros ? ' Нулевых сумм хранения и штрафов к исправлению: ' + correctedZeros + '.' : '';
-      if (!updates.size || !confirm('Обновить детализацию расходов площадок в совпавших отчётах (' +
+      if (!updates.size || !confirm('Дополнить данные в совпавших отчётах (' +
         updates.size + ')?' + corrections + '\n' + skipped)) return;
       const reports = window.db.reports.map(report => updates.get(report) || report);
       localStorage.setItem(window._CFG.KEY, JSON.stringify({...window.db, reports}));
@@ -1612,7 +1618,7 @@
     if (window.db.locked?.[window.reportPeriod(report)]) return alert('Месяц закрыт!');
     const fields = [['rev','Выручка'],['ret','Возвраты'],['ads','Реклама'],
       ['log','Логистика'],['com','Комиссия и услуги'],['cogs','Себестоимость']];
-    const detailLabels = ['Хранение отдельно', 'Штрафы отдельно', 'Реклама отдельно', 'Комиссия отдельно', 'Прочие расходы отдельно'];
+    const detailLabels = ['Хранение отдельно', 'Штрафы отдельно', 'Реклама отдельно', 'Комиссия отдельно', 'Прочие расходы отдельно', 'Ожидаем к оплате'];
     window.editJournalRecord('Редактировать итоги отчёта', [...fields.map(([name, label]) =>
       [name, label + ', ₽', report[name] ?? 0, 'number']), ...marketplaceDetailFields.map((name, index) =>
       [name, detailLabels[index] + ' (пусто, если нет данных), ₽', report[name] ?? '', 'optional'])], values => {

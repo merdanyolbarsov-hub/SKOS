@@ -392,6 +392,7 @@ function buildSkos2026File(read) {
     sourceReports.add(unique);
     const values = {rev:number(row[27])+number(row[18]),ret:Math.abs(number(row[8])),ads:number(row[17]),
       log:number(row[13]),com:[29,14,15,16,21,22,23,24,26].reduce((sum,j)=>sum+number(row[j]),0),cogs:number(row[19])};
+    if (numeric(row[31])) values.expectedPayout = number(row[31]);
     if (!reports.has(key)) reports.set(key,{id:id('mp',i),org:organization,mp,...stamp(per+'-01'),source:'sheets-2026',sQty:0,rQty:0});
     addAmounts(reports.get(key),values);
   }
