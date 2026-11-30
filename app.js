@@ -303,7 +303,7 @@
     window.render();
   };
 
-  const summaryFilterIds = ['f-yr', 'f-mo', 'f-cmp', 'f-org'];
+  const summaryFilterIds = ['f-yr', 'f-mo', 'f-cmp', 'f-org', 'f-mp'];
   const summaryFilterKey = 'skos_summary_filters';
   function restoreSummaryFilters() {
     let saved = {};
@@ -359,8 +359,6 @@
   };
   /* === Часть 5/10: Сводка руководителя (KPI, ИП/ООО, МП и детализация) === */
   let dynMode = 'MONTH';
-  let detailMp = 'ALL';
-  let detailOrg = 'ALL';
   let compareYears = ['2024', '2025', '2026'];
   window.setSkosDynMode = m => { dynMode = m; window.renderDashTab(); };
   window.toggleSkosYr = y => { const i = compareYears.indexOf(y); if (i >= 0) { if (compareYears.length > 1) compareYears.splice(i, 1); } else { compareYears.push(y); compareYears.sort(); } window.renderDashTab(); };
@@ -493,13 +491,17 @@
     ? '—'
     : buyoutFormat.format(stats.bo) + '%';
 
+  function filterMarketplaceReports(reports, yr, mo, account, marketplace) {
+    return reports.filter(report => {
+      const [year, month] = window.reportPeriod(report).split('-');
+      return (yr === 'ALL' || String(yr) === year) && (mo === 'ALL' || String(mo) === month) &&
+        (account === 'ALL' || account === report.org) && (marketplace === 'ALL' || marketplace === report.mp);
+    });
+  }
+
   window.calcPeriodStats = function (yr, mo, orgF, mp = 'ALL') {
     const rate = window.getRate((yr === 'ALL' ? '2026' : yr) + '-' + (mo === 'ALL' ? '11' : mo));
-    const reps = (window.db.reports || []).filter(r => {
-      const [year,month]=window.reportPeriod(r).split('-');
-      return (yr === 'ALL' || year === String(yr)) && (mo === 'ALL' || month === String(mo)) &&
-        (orgF === 'ALL' || r.org === orgF) && (mp === 'ALL' || r.mp === mp);
-    });
+    const reps = filterMarketplaceReports(window.db.reports || [], yr, mo, orgF, mp);
     let rev = 0, ret = 0, ads = 0, log = 0, com = 0, cogs = 0;
     reps.forEach(r => { rev += window.num(r.rev); ret += window.num(r.ret); ads += window.num(r.ads); log += window.num(r.log); com += window.num(r.com); cogs += window.num(r.cogs); });
     const mpFee = ads + log + com, afterMp = rev - mpFee, mpProf = afterMp - cogs;
@@ -534,16 +536,23 @@
     return { rev, ret, ads, log, com, mpFee, afterMp, cogs, mpProf, taxMonth, expRub, depMonth, defectRub, net };
   };
 
-  const marketplaceDetailFields = ['storage', 'penalties', 'advertising'];
+  const marketplaceNames = new Map([['WB', 'Wildberries'], ['OZON', 'Ozon'], ['YM', 'Яндекс Маркет']]);
+  const marketplaceDetailFields = ['storage', 'penalties', 'advertising', 'commission'];
 
-  function renderMarketplaceDetail(box, reports, orgFilter) {
-    const markets = new Map([['WB', 'Wildberries'], ['OZON', 'Ozon'], ['YM', 'Яндекс Маркет']]);
-    const accounts = [...new Set(reports.map(report => report.org).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
-    if (detailMp !== 'ALL' && !markets.has(detailMp)) detailMp = 'ALL';
-    const account = orgFilter !== 'ALL' ? orgFilter : accounts.includes(detailOrg) ? detailOrg : 'ALL';
+  function summarizeReportAmount(reports, getValue) {
+    let total = 0, count = 0;
+    for (const report of reports) {
+      const value = getValue(report);
+      if (value == null) continue;
+      total += window.num(value);
+      count++;
+    }
+    return {text: count ? window.fmtR(total) : '—', partial: count > 0 && count < reports.length};
+  }
+
+  function renderMarketplaceDetail(box, reports) {
     const groups = new Map();
     for (const report of reports) {
-      if ((detailMp !== 'ALL' && report.mp !== detailMp) || (account !== 'ALL' && report.org !== account)) continue;
       const key = JSON.stringify([report.mp, report.org || '']);
       if (!groups.has(key)) groups.set(key, {mp: report.mp, org: report.org, reports: []});
       groups.get(key).reports.push(report);
@@ -566,13 +575,7 @@
       if (field === 'advertising' && ['OZON', 'YM'].includes(row.mp) && row.ads != null) return window.num(row.ads);
       return null;
     };
-    const amount = (rows, field) => {
-      const values = rows.map(row => detailValue(row, field)).filter(value => value !== null);
-      return {
-        text: values.length ? window.fmtR(values.reduce((sum, value) => sum + value, 0)) : '—',
-        partial: values.length > 0 && values.length < rows.length
-      };
-    };
+    const amount = (rows, field) => summarizeReportAmount(rows, row => detailValue(row, field));
     const card = (field, label, rows) => {
       const {text, partial} = amount(rows, field);
       const note = partial ? 'По отчётам с детализацией' : text === '—' ? 'Нет отдельной суммы в отчётах' : '';
@@ -581,25 +584,17 @@
         ${note ? `<dd class="kpi-sub">${note}</dd>` : ''}
       </div>`;
     };
-    const option = (value, label, selected) => `<option value="${window.esc(value)}"${value === selected ? ' selected' : ''}>${window.esc(label)}</option>`;
     const rows = [...groups.values()].sort((a, b) => String(a.mp).localeCompare(String(b.mp)) ||
       (a.org || '').localeCompare(b.org || '', 'ru'));
     const selectedReports = rows.flatMap(row => row.reports);
-    const tableRows = rows.map(row => `<tr><th scope="row">${window.esc(markets.get(row.mp) || row.mp || '—')}</th>
+    const tableRows = rows.map(row => `<tr><th scope="row">${window.esc(marketplaceNames.get(row.mp) || row.mp || '—')}</th>
       <td>${window.esc(row.org || 'Без аккаунта')}</td>${metrics.map(([field]) => {
         const {text, partial} = amount(row.reports, field);
         return `<td class="num">${text}${partial ? ' *' : ''}</td>`;
       }).join('')}</tr>`).join('');
     const breakdownOpen = box.querySelector('.market-detail-breakdown')?.open;
     box.innerHTML = `<div class="card">
-      <div class="card-header"><div class="card-title">Продажи и расходы маркетплейсов</div>
-        <div class="row-actions">
-          <label>Маркетплейс <select class="select" data-detail-market>${option('ALL', 'Все маркетплейсы', detailMp)}
-            ${[...markets].map(([code, name]) => option(code, name, detailMp)).join('')}</select></label>
-          <label>Аккаунт <select class="select" data-detail-account${orgFilter !== 'ALL' ? ' disabled' : ''}>
-            ${orgFilter === 'ALL' ? option('ALL', 'Все аккаунты', account) + accounts.map(name => option(name, name, account)).join('') : option(orgFilter, orgFilter, account)}</select></label>
-        </div>
-      </div>
+      <div class="card-header"><div class="card-title">Продажи и расходы маркетплейсов</div></div>
       ${rows.length ? `
         <dl class="kpi-grid market-detail-cards">${metrics.map(([field, label]) => card(field, label, selectedReports)).join('')}</dl>
         ${rows.length > 1 ? `<details class="market-detail-breakdown"${breakdownOpen ? ' open' : ''}>
@@ -613,35 +608,74 @@
         </details>` : ''}
       ` : '<p class="section-hint">Нет отчётов за выбранный период.</p>'}
     </div>`;
-    const bindFilter = (selector, update) => {
-      box.querySelector(selector).onchange = event => {
-        update(event.target.value);
-        renderMarketplaceDetail(box, reports, orgFilter);
-        box.querySelector(selector).focus({preventScroll:true});
-      };
+  }
+
+  function renderSummaryBreakdowns(stats, reports, stock, rate, marketplace) {
+    const {fmtR, fmtU, num} = window;
+    const write = (id, rows) => {
+      document.getElementById(id).innerHTML = rows.map(([label, value]) =>
+        `<div><dt>${window.esc(label)}</dt><dd>${window.esc(value)}</dd></div>`).join('');
     };
-    bindFilter('[data-detail-market]', value => { detailMp = value; });
-    bindFilter('[data-detail-account]', value => { detailOrg = value; });
+    write('k-rev-breakdown', [
+      ['До возвратов', fmtR(stats.rev + stats.ret)], ['Возвраты', fmtR(stats.ret)]
+    ]);
+    const profit = [
+      ['Расходы площадок', fmtR(stats.log + stats.com)],
+      ['Реклама и выкупы', fmtR(stats.ads)],
+      ['Себестоимость', fmtR(stats.cogs)]
+    ];
+    if (window.db.mode === 'FULL' && marketplace === 'ALL') {
+      profit.push(['Налоги', fmtR(stats.taxMonth)], ['Операционные расходы', fmtR(stats.expRub)],
+        ['Амортизация', fmtR(stats.depMonth)], ['Брак', fmtR(stats.defectRub)]);
+    }
+    write('k-profit-breakdown', profit);
+    const adsByMarketplace = new Map();
+    for (const report of reports) {
+      const key = marketplaceNames.has(report.mp) ? report.mp : 'OTHER';
+      adsByMarketplace.set(key, (adsByMarketplace.get(key) || 0) + num(report.ads));
+    }
+    const platforms = marketplace === 'ALL'
+      ? [...marketplaceNames, ...(adsByMarketplace.has('OTHER') ? [['OTHER', 'Другие площадки']] : [])]
+      : [[marketplace, marketplaceNames.get(marketplace)]];
+    write('k-ads-breakdown', platforms.map(([key, name]) => [name, fmtR(adsByMarketplace.get(key) || 0)]));
+
+    const commission = summarizeReportAmount(reports, report => report.commission);
+    const storage = summarizeReportAmount(reports, report => report.storage);
+    const withPartialMarker = value => value.text + (value.partial ? ' *' : '');
+    const bundled = reports.length && commission.text === '—' && storage.text === '—';
+    write('k-fee-breakdown', [
+      [bundled ? 'Комиссия и услуги' : 'Комиссия', bundled ? fmtR(stats.com) : withPartialMarker(commission)],
+      ['Логистика', fmtR(stats.log)],
+      ['Хранение', withPartialMarker(storage)]
+    ]);
+    const feeNote = document.getElementById('k-fee-note');
+    feeNote.textContent = [commission.partial || storage.partial ? '* По отчётам с детализацией.' : '',
+      commission.text === '—' || storage.text === '—' ? 'Прочерк — нет отдельной суммы.' : ''].filter(Boolean).join(' ');
+    feeNote.hidden = !reports.length || !feeNote.textContent;
+
+    write('k-stock-breakdown', [
+      ['Сырьё', fmtR(stock.rawUsd * rate)],
+      ['В производстве', fmtR(stock.wipUsd * rate)],
+      ['Готовая продукция', fmtR(stock.fgUsd * rate)],
+      ['Всего в валюте', fmtU(stock.totalUsd)]
+    ]);
   }
 
   window.renderDashTab = function () {
     const yr = document.getElementById('f-yr')?.value || '2026', mo = document.getElementById('f-mo')?.value || '11', orgF = document.getElementById('f-org')?.value || 'ALL', cmp = document.getElementById('f-cmp')?.value || 'MOM';
+    const marketplace = document.getElementById('f-mp').value || 'ALL';
     const rate = window.getRate(yr + '-' + mo);
     document.getElementById('h-rate').textContent = rate + ' ₽/$';
-    const st = window.calcPeriodStats(yr, mo, orgF);
+    const st = window.calcPeriodStats(yr, mo, orgF, marketplace);
     let pYr = yr, pMo = mo;
     if (cmp === 'YOY' && yr !== 'ALL') pYr = String(Number(yr) - 1);
     else if (cmp === 'MOM' && mo !== 'ALL') { const mN = Number(mo); if (mN === 1) { pMo = '12'; if (yr !== 'ALL') pYr = String(Number(yr) - 1); } else pMo = String(mN - 1).padStart(2, '0'); }
-    const prev = window.calcPeriodStats(pYr, pMo, orgF);
-    const diffPct = prev.net !== 0 ? (((st.net - prev.net) / Math.abs(prev.net)) * 100).toFixed(1) : '0.0';
+    const prev = pYr !== yr || pMo !== mo ? window.calcPeriodStats(pYr, pMo, orgF, marketplace) : null;
+    const diff = prev?.net ? ((st.net - prev.net) / Math.abs(prev.net)) * 100 : null;
 
     document.getElementById('k-rev').textContent = window.fmtR(st.rev);
-    document.getElementById('k-ret').textContent = 'Возвраты: ' + window.fmtR(st.ret);
     const allReports = window.db.reports || [];
-    const visibleReports = allReports.filter(report => {
-      const [year, month] = window.reportPeriod(report).split('-');
-      return (yr === 'ALL' || yr === year) && (mo === 'ALL' || mo === month) && (orgF === 'ALL' || orgF === report.org);
-    });
+    const visibleReports = filterMarketplaceReports(allReports, yr, mo, orgF, marketplace);
     const buyout = reportBuyout(visibleReports);
     let reportNotice = document.getElementById('skos-report-filter-notice');
     const latestYear = visibleReports.length ? '' : allReports.map(window.reportPeriod).filter(Boolean).sort().at(-1)?.slice(0,4);
@@ -659,6 +693,7 @@
         year.value = latestYear;
         document.getElementById('f-mo').value = 'ALL';
         document.getElementById('f-org').value = 'ALL';
+        document.getElementById('f-mp').value = 'ALL';
         year.dispatchEvent(new Event('change'));
       };
     } else if (reportNotice) reportNotice.hidden = true;
@@ -666,24 +701,28 @@
     document.getElementById('k-bo-note').hidden = !buyout.boPartial;
     const kp = document.getElementById('k-prof'); kp.textContent = window.fmtR(st.net); kp.className = 'kpi-val ' + (st.net >= 0 ? 'text-green' : 'text-red');
     document.getElementById('k-mar').textContent = 'Маржа ' + (st.rev > 0 ? ((st.net / st.rev) * 100).toFixed(1) : '0.0') + '%';
-    document.getElementById('k-cmp').textContent = (cmp === 'MOM' ? 'К прошл. мес.: ' : 'К прошл. году: ') + (Number(diffPct) >= 0 ? '+' : '') + diffPct + '%';
+    const profitTitle = marketplace === 'ALL' && window.db.mode === 'FULL' ? 'Чистая прибыль' : 'Маржинальная прибыль';
+    document.getElementById('k-profit-title').textContent = profitTitle;
+    document.getElementById('market-profit-heading').textContent = profitTitle;
+    document.getElementById('k-cmp').textContent = (cmp === 'MOM' ? 'К прошл. мес.: ' : 'К прошл. году: ') +
+      (diff == null ? '—' : (diff >= 0 ? '+' : '') + diff.toFixed(1) + '%');
     document.getElementById('k-ads').textContent = window.fmtR(st.ads);
     document.getElementById('k-drr').textContent = 'ДРР ' + (st.rev > 0 ? ((st.ads / st.rev) * 100).toFixed(1) : '0.0') + '%';
     document.getElementById('k-fee').textContent = window.fmtR(st.log + st.com);
 
     const stk = window.calcStockStats();
     document.getElementById('k-frz').textContent = window.fmtR(stk.totalUsd * rate);
-    document.getElementById('k-frz-u').textContent = 'В валюте: ' + window.fmtU(stk.totalUsd);
+    renderSummaryBreakdowns(st, visibleReports, stk, rate, marketplace);
         /* === Часть 6А: Таблицы ИП/МП и Каскад прибыли === */
     const initB = window.db.initBalances || {};
     const openingCorrections = yr === 'ALL' || Number(yr) >= 2027 ? window.ddsOpeningCorrections() : new Map();
     const yNum = yr === 'ALL' ? 2026 : parseInt(yr, 10);
     const visNames = [...new Set((window.db.orgs || []).filter(o => !o.closedYear || o.closedYear >= yNum).map(o => o.name))];
-    document.getElementById('tb-orgs').innerHTML = visNames.map(on => {
-      const os = window.calcPeriodStats(yr, mo, on);
+    document.getElementById('tb-orgs').innerHTML = (orgF === 'ALL' ? visNames : [orgF]).map(on => {
+      const os = window.calcPeriodStats(yr, mo, on, marketplace);
       const bIds = window.db.orgs.filter(o => o.name === on).map(o => o.id);
       const bBal = bIds.reduce((s, id) => s + window.num(initB[id]) + (openingCorrections.get(id) || 0), 0) + (window.db.dds || []).filter(d => bIds.includes(d.wal)).reduce((s, d) => s + window.num(d.amt), 0);
-      return `<tr><td class="bold">${window.esc(on)}</td><td class="num bold">${window.fmtR(os.rev)}</td><td class="num text-red">${window.fmtR(os.ret)}</td><td class="num">${window.fmtR(os.mpFee)}</td><td class="num">${window.fmtR(os.cogs)}</td><td class="num">${window.fmtR(os.taxMonth)}</td><td class="num">${window.fmtR(os.expRub)}</td><td class="num bold ${os.net >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(os.net)}</td><td class="num bold">${window.fmtR(bBal)}</td></tr>`;
+      return `<tr><td class="bold">${window.esc(on)}</td><td class="num bold">${window.fmtR(os.rev)}</td><td class="num text-red">${window.fmtR(os.ret)}</td><td class="num">${window.fmtR(os.mpFee)}</td><td class="num">${window.fmtR(os.cogs)}</td><td class="num">${marketplace === 'ALL' ? window.fmtR(os.taxMonth) : '—'}</td><td class="num">${marketplace === 'ALL' ? window.fmtR(os.expRub) : '—'}</td><td class="num bold ${os.net >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(os.net)}</td><td class="num bold">${window.fmtR(bBal)}</td></tr>`;
     }).join('');
 
     const assetsBlock = document.getElementById('company-assets');
@@ -697,14 +736,14 @@
         }
         return totals;
       }, {cost:0, remaining:0});
-      const companyStats = orgF === 'ALL' ? st : window.calcPeriodStats(yr, mo, 'ALL');
+      const companyStats = orgF === 'ALL' && marketplace === 'ALL' ? st : window.calcPeriodStats(yr, mo, 'ALL');
       document.getElementById('company-assets-depreciation').textContent = window.fmtR(companyStats.depMonth);
       document.getElementById('company-assets-cost').textContent = window.fmtR(assets.cost);
       document.getElementById('company-assets-remaining').textContent = window.fmtR(assets.remaining);
     }
 
-    document.getElementById('tb-mps').innerHTML = ['WB', 'OZON', 'YM'].map(m => {
-      const sub = (window.db.reports || []).filter(r => (yr === 'ALL' || String(r.yr) === yr) && (mo === 'ALL' || String(r.mo) === mo) && (orgF === 'ALL' || r.org === orgF) && r.mp === m);
+    document.getElementById('tb-mps').innerHTML = (marketplace === 'ALL' ? [...marketplaceNames.keys()] : [marketplace]).map(m => {
+      const sub = visibleReports.filter(report => report.mp === m);
       const r = sub.reduce((a, b) => a + window.num(b.rev), 0), rt = sub.reduce((a, b) => a + window.num(b.ret), 0), ad = sub.reduce((a, b) => a + window.num(b.ads), 0), lg = sub.reduce((a, b) => a + window.num(b.log), 0), cm = sub.reduce((a, b) => a + window.num(b.com), 0), cg = sub.reduce((a, b) => a + window.num(b.cogs), 0);
       const pr = r - ad - lg - cm - cg, buyout = reportBuyout(sub);
       const bo = formatBuyout(buyout) + (buyout.boPartial ? ' *' : '');
@@ -718,16 +757,16 @@
       detailBox.id = 'skos-market-detail';
       dash.querySelector('.kpi-grid').insertAdjacentElement('afterend', detailBox);
     }
-    renderMarketplaceDetail(detailBox, visibleReports, orgF);
+    renderMarketplaceDetail(detailBox, visibleReports);
 
     let dynBox = document.getElementById('skos-dyn-card');
     if (!dynBox) { dynBox = document.createElement('div'); dynBox.id = 'skos-dyn-card'; detailBox.insertAdjacentElement('afterend', dynBox); }
     const monthsRu = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
     const tYr = yr === 'ALL' ? '2026' : yr;
     let rowsData = [];
-    if (dynMode === 'MONTH') rowsData = monthsRu.map((lb, i) => { const m = window.calcPeriodStats(tYr, String(i + 1).padStart(2, '0'), orgF); return { label: lb, rev: m.rev, fee: m.mpFee, cogs: m.cogs, prof: m.net }; });
-    else if (dynMode === 'YEAR') rowsData = compareYears.map(y => { const m = window.calcPeriodStats(y, 'ALL', orgF); return { label: y + ' год', rev: m.rev, fee: m.mpFee, cogs: m.cogs, prof: m.net }; });
-    else rowsData = (window.db.reports || []).filter(r => String(r.yr) === tYr && (mo === 'ALL' || String(r.mo) === mo) && (orgF === 'ALL' || r.org === orgF)).map((r, i) => ({ label: `Отчёт #${i + 1} (${r.mp} ${r.mo}.${r.yr})`, rev: window.num(r.rev), fee: window.num(r.com) + window.num(r.log) + window.num(r.ads), cogs: window.num(r.cogs), prof: window.num(r.rev) - window.num(r.com) - window.num(r.log) - window.num(r.ads) - window.num(r.cogs) }));
+    if (dynMode === 'MONTH') rowsData = monthsRu.map((lb, i) => { const m = window.calcPeriodStats(tYr, String(i + 1).padStart(2, '0'), orgF, marketplace); return { label: lb, rev: m.rev, fee: m.mpFee, cogs: m.cogs, prof: m.net }; });
+    else if (dynMode === 'YEAR') rowsData = compareYears.map(y => { const m = window.calcPeriodStats(y, 'ALL', orgF, marketplace); return { label: y + ' год', rev: m.rev, fee: m.mpFee, cogs: m.cogs, prof: m.net }; });
+    else rowsData = visibleReports.map((r, i) => ({ label: `Отчёт #${i + 1} (${window.esc(r.mp)} ${window.reportPeriod(r)})`, rev: window.num(r.rev), fee: window.num(r.com) + window.num(r.log) + window.num(r.ads), cogs: window.num(r.cogs), prof: window.num(r.rev) - window.num(r.com) - window.num(r.log) - window.num(r.ads) - window.num(r.cogs) }));
     const totR = rowsData.reduce((a, x) => a + Math.max(0, x.rev), 0);
     const yrChips = dynMode === 'YEAR' ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;font-size:12px"><b>Сравнить годы:</b> ${Array.from(new Set(['2024', '2025', '2026', ...compareYears])).sort().map(y => `<label style="padding:2px 7px;border:1px solid #cbd5e1;border-radius:6px;cursor:pointer"><input type="checkbox" ${compareYears.includes(y) ? 'checked' : ''} onchange="toggleSkosYr('${y}')"> ${y}</label>`).join('')} <select class="select" style="width:auto;padding:2px 6px" onchange="addSkosYr(this)"><option value="">+ Год...</option>${Array.from({ length: 31 }, (_, i) => 2020 + i).map(y => `<option value="${y}">${y}</option>`).join('')}</select></div>` : '';
     dynBox.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">📈 Динамика продаж и прибыли</div><div style="display:flex;gap:6px"><button class="btn ${dynMode === 'WEEK' ? 'btn-primary' : ''}" onclick="setSkosDynMode('WEEK')">📅 По отчётам</button><button class="btn ${dynMode === 'MONTH' ? 'btn-primary' : ''}" onclick="setSkosDynMode('MONTH')">🗓️ По месяцам</button><button class="btn ${dynMode === 'YEAR' ? 'btn-primary' : ''}" onclick="setSkosDynMode('YEAR')">📊 По годам</button></div></div>${yrChips}<div style="overflow-x:auto"><table><thead><tr><th>Период</th><th class="num">Выручка</th><th class="num">Доля %</th><th class="num">Нагрузка МП</th><th class="num">Себестоимость</th><th class="num">Прибыль</th></tr></thead><tbody>${rowsData.map(rw => `<tr><td class="bold">${rw.label}</td><td class="num bold">${window.fmtR(rw.rev)}</td><td class="num"><span class="badge badge-blue">${totR > 0 ? ((Math.max(0, rw.rev) / totR) * 100).toFixed(1) : '0.0'}%</span></td><td class="num">${window.fmtR(rw.fee)}</td><td class="num">${window.fmtR(rw.cogs)}</td><td class="num bold ${rw.prof >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(rw.prof)}</td></tr>`).join('') || '<tr><td colspan="6" style="text-align:center;color:#94a3b8">Нет данных</td></tr>'}</tbody></table></div></div>`;
@@ -1097,7 +1136,8 @@
       mp: 'Маркетплейс', org: 'Аккаунт', start: 'Дата начала отчета', end: 'Дата окончания отчета', month: 'Месяц',
       rev: 'Выручка в ценах до СПП (для ОПиУ)', compensation: 'Компенсации и доплаты',
       ret: 'Сумма возвратов в ценах до СПП', log: 'Логистика маркетплейса',
-      storage: 'Хранение (размещение)', penalties: 'Штрафы маркетплейсов', advertising: 'Продвижение на маркетплейсе'
+      storage: 'Хранение (размещение)', penalties: 'Штрафы маркетплейсов', advertising: 'Продвижение на маркетплейсе',
+      commission: 'Комиссия МП факт'
     };
     const records = [];
     let record = '', quoted = false;
@@ -1116,7 +1156,7 @@
       for (const sep of [',', ';', '\t']) {
         const cells = splitCsvLine(line, sep);
         const positions = Object.fromEntries(fields.map(field => [field, cells.indexOf(labels[field])]));
-        if (fields.every(field => positions[field] >= 0)) {
+        if (fields.every(field => field === 'commission' || positions[field] >= 0)) {
           header = index;
           delimiter = sep;
           indices = positions;
@@ -1219,7 +1259,7 @@
         locked && ('Закрытые периоды: ' + locked + '.')
       ].filter(Boolean).join(' ');
       status.textContent = updates.size ? '' : 'Нет недостающих сумм для загрузки. ' + skipped;
-      if (!updates.size || !confirm('Заполнить недостающие суммы хранения, штрафов и рекламы в отчётах (' + updates.size + ')?\n' + skipped)) return;
+      if (!updates.size || !confirm('Заполнить недостающие суммы комиссии, хранения, штрафов и рекламы в отчётах (' + updates.size + ')?\n' + skipped)) return;
       const reports = window.db.reports.map(report => updates.get(report) || report);
       localStorage.setItem(window._CFG.KEY, JSON.stringify({...window.db, reports}));
       window.db.reports = reports;
@@ -1596,8 +1636,8 @@
     if (!report) return;
     if (window.db.locked?.[window.reportPeriod(report)]) return alert('Месяц закрыт!');
     const fields = [['rev','Выручка'],['ret','Возвраты'],['ads','Реклама'],
-      ['log','Логистика'],['com','Комиссия'],['cogs','Себестоимость']];
-    const detailLabels = ['Хранение отдельно', 'Штрафы отдельно', 'Реклама отдельно'];
+      ['log','Логистика'],['com','Комиссия и услуги'],['cogs','Себестоимость']];
+    const detailLabels = ['Хранение отдельно', 'Штрафы отдельно', 'Реклама отдельно', 'Комиссия отдельно'];
     window.editJournalRecord('Редактировать итоги отчёта', [...fields.map(([name, label]) =>
       [name, label + ', ₽', report[name] ?? 0, 'number']), ...marketplaceDetailFields.map((name, index) =>
       [name, detailLabels[index] + ' (пусто, если нет данных), ₽', report[name] ?? '', 'optional'])], values => {
@@ -2549,7 +2589,16 @@
 
   window.fillAllSelects = () => {
     const orgNames = [...new Set((window.db.orgs || []).map(o => o.name))];
-    ['f-org', 'up-org', 'tx-org', 'ex-org', 'mn-org'].forEach(id => { const el = document.getElementById(id); if (!el) return; const cur = el.value; el.innerHTML = (id === 'f-org' ? '<option value="ALL">Все юрлица (5 ИП + ООО)</option>' : '') + orgNames.map(n => `<option value="${window.esc(n)}">${window.esc(n)}</option>`).join(''); if (cur) el.value = cur; });
+    const reportAccounts = [...new Set([...orgNames, ...(window.db.reports || []).map(report => report.org).filter(Boolean)])];
+    ['f-org', 'up-org', 'tx-org', 'ex-org', 'mn-org'].forEach(id => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const cur = el.value;
+      const names = id === 'f-org' ? reportAccounts : orgNames;
+      el.innerHTML = (id === 'f-org' ? '<option value="ALL">Все аккаунты</option>' : '') +
+        names.map(name => `<option value="${window.esc(name)}">${window.esc(name)}</option>`).join('');
+      if (cur && (cur === 'ALL' || names.includes(cur))) el.value = cur;
+    });
     const parties = document.getElementById('dds-party-list');
     if (parties) parties.replaceChildren(...[...new Set([...orgNames,
       ...window.directoryRows('contractors').filter(row=>!row.arch).map(row=>row.name)].filter(Boolean))]

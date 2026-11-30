@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/png" href="skos-mark.png?v=20261130-5" />
-  <link rel="stylesheet" href="style.css?v=20261130-8" />
+  <link rel="stylesheet" href="style.css?v=20261130-9" />
 </head>
 <body>
   <noscript>
@@ -79,23 +79,24 @@
             <p style="font-size:12px;color:#dbeafe">Курс периода: <strong id="h-rate">96.5 ₽/$</strong></p>
           </div>
           <div class="filters-box">
-            <div><label style="display:block;font-size:10px;color:#bfdbfe">ГОД</label><select id="f-yr" class="filter-select" onchange="onPerChange()"></select></div>
-            <div><label style="display:block;font-size:10px;color:#bfdbfe">МЕСЯЦ</label><select id="f-mo" class="filter-select" onchange="onPerChange()"><option value="ALL">Весь год</option><option value="01">Янв</option><option value="02">Фев</option><option value="03">Мар</option><option value="04">Апр</option><option value="05">Май</option><option value="06">Июн</option><option value="07">Июл</option><option value="08">Авг</option><option value="09">Сен</option><option value="10">Окт</option><option value="11" selected>Ноя</option><option value="12">Дек</option></select></div>
-            <div><label style="display:block;font-size:10px;color:#bfdbfe">СРАВНИТЬ</label><select id="f-cmp" class="filter-select" onchange="render()"><option value="MOM">К прошл. мес.</option><option value="YOY">К прошл. году</option></select></div>
-            <div><label style="display:block;font-size:10px;color:#bfdbfe">ЮРЛИЦО</label><select id="f-org" class="filter-select" onchange="render()"></select></div>
+            <div><label for="f-yr" style="display:block;font-size:10px;color:#bfdbfe">ГОД</label><select id="f-yr" class="filter-select" onchange="onPerChange()"></select></div>
+            <div><label for="f-mo" style="display:block;font-size:10px;color:#bfdbfe">МЕСЯЦ</label><select id="f-mo" class="filter-select" onchange="onPerChange()"><option value="ALL">Весь год</option><option value="01">Янв</option><option value="02">Фев</option><option value="03">Мар</option><option value="04">Апр</option><option value="05">Май</option><option value="06">Июн</option><option value="07">Июл</option><option value="08">Авг</option><option value="09">Сен</option><option value="10">Окт</option><option value="11" selected>Ноя</option><option value="12">Дек</option></select></div>
+            <div><label for="f-cmp" style="display:block;font-size:10px;color:#bfdbfe">СРАВНИТЬ</label><select id="f-cmp" class="filter-select" onchange="render()"><option value="MOM">К прошл. мес.</option><option value="YOY">К прошл. году</option></select></div>
+            <div><label for="f-org" style="display:block;font-size:10px;color:#bfdbfe">АККАУНТ / ЮРЛИЦО</label><select id="f-org" class="filter-select" onchange="render()"></select></div>
+            <div><label for="f-mp" style="display:block;font-size:10px;color:#bfdbfe">МАРКЕТПЛЕЙС</label><select id="f-mp" class="filter-select" onchange="render()"><option value="ALL">Все площадки</option><option value="WB">Wildberries</option><option value="OZON">Ozon</option><option value="YM">Яндекс Маркет</option></select></div>
           </div>
         </div>
         <div class="kpi-grid">
-          <div class="kpi-card"><div style="font-size:11.5px;color:#64748b;font-weight:600;display:flex;justify-content:space-between"><span>Чистая выручка</span><span class="badge badge-blue" id="k-bo" title="По учтённым продажам и возвратам в штуках">Выкуп —</span></div><div class="kpi-val" id="k-rev">0 ₽</div><div class="kpi-sub" id="k-ret">Возвраты: 0 ₽</div><div class="kpi-sub" id="k-bo-note" hidden>Выкуп по отчётам с детализацией</div></div>
-          <div class="kpi-card highlight"><div style="font-size:11.5px;color:#1d4ed8;font-weight:700;display:flex;justify-content:space-between"><span>Чистая прибыль</span><span class="badge badge-green" id="k-mar">Маржа 0%</span></div><div class="kpi-val text-green" id="k-prof">0 ₽</div><div class="kpi-sub" id="k-cmp">К прошл. периоду: 0%</div></div>
-          <div class="kpi-card"><div style="font-size:11.5px;color:#64748b;font-weight:600;display:flex;justify-content:space-between"><span>Реклама + Выкупы</span><span class="badge badge-amber" id="k-drr">ДРР 0%</span></div><div class="kpi-val" id="k-ads">0 ₽</div><div class="kpi-sub">WB Продвижение, Трафареты, ЯМ</div></div>
-          <div class="kpi-card"><div style="font-size:11.5px;color:#64748b;font-weight:600">Расходы площадок</div><div class="kpi-val" id="k-fee">0 ₽</div><div class="kpi-sub">Комиссия, логистика, хранение</div></div>
-          <div class="kpi-card"><div style="font-size:11.5px;color:#64748b;font-weight:600">Заморожено в запасах</div><div class="kpi-val" id="k-frz">0 ₽</div><div class="kpi-sub" id="k-frz-u">Сырьё + Пошив + В пути + РФ</div></div>
+          <div class="kpi-card"><div style="font-size:11.5px;color:#64748b;font-weight:600;display:flex;justify-content:space-between"><span>Чистая выручка</span><span class="badge badge-blue" id="k-bo" title="По учтённым продажам и возвратам в штуках">Выкуп —</span></div><div class="kpi-val" id="k-rev">0 ₽</div><dl class="kpi-breakdown kpi-sub" id="k-rev-breakdown"></dl><div class="kpi-sub" id="k-bo-note" hidden>Выкуп по отчётам с детализацией</div></div>
+          <div class="kpi-card highlight"><div style="font-size:11.5px;color:#1d4ed8;font-weight:700;display:flex;justify-content:space-between"><span id="k-profit-title">Чистая прибыль</span><span class="badge badge-green" id="k-mar">Маржа 0%</span></div><div class="kpi-val text-green" id="k-prof">0 ₽</div><dl class="kpi-breakdown kpi-sub" id="k-profit-breakdown"></dl><div class="kpi-sub" id="k-cmp">К прошл. периоду: 0%</div></div>
+          <div class="kpi-card"><div style="font-size:11.5px;color:#64748b;font-weight:600;display:flex;justify-content:space-between"><span>Реклама + Выкупы</span><span class="badge badge-amber" id="k-drr">ДРР 0%</span></div><div class="kpi-val" id="k-ads">0 ₽</div><dl class="kpi-breakdown kpi-sub" id="k-ads-breakdown"></dl></div>
+          <div class="kpi-card"><div style="font-size:11.5px;color:#64748b;font-weight:600">Расходы площадок</div><div class="kpi-val" id="k-fee">0 ₽</div><dl class="kpi-breakdown kpi-sub" id="k-fee-breakdown"></dl><div class="kpi-sub" id="k-fee-note" hidden></div></div>
+          <div class="kpi-card"><div style="font-size:11.5px;color:#64748b;font-weight:600">Запасы компании</div><div class="kpi-val" id="k-frz">0 ₽</div><dl class="kpi-breakdown kpi-sub" id="k-stock-breakdown"></dl></div>
         </div>
 
         <div class="card">
           <div class="card-header"><div class="card-title">Разрез по юрлицам</div><button class="btn btn-primary" onclick="tab('rep')">📥 Загрузить отчёт МП</button></div>
-          <div style="overflow-x:auto"><table><thead><tr><th>Юрлицо (ИП / ООО)</th><th class="num">Выручка</th><th class="num">Возвраты</th><th class="num">Услуги и рекл. МП</th><th class="num">Себестоимость</th><th class="num">Налоги (1/3 кв.)</th><th class="num">Расходы юрлица</th><th class="num">Чистая прибыль</th><th class="num">Остаток в банках</th></tr></thead><tbody id="tb-orgs"></tbody></table></div>
+          <div style="overflow-x:auto"><table><thead><tr><th>Юрлицо (ИП / ООО)</th><th class="num">Выручка</th><th class="num">Возвраты</th><th class="num">Услуги и рекл. МП</th><th class="num">Себестоимость</th><th class="num">Налоги (1/3 кв.)</th><th class="num">Расходы юрлица</th><th id="market-profit-heading" class="num">Чистая прибыль</th><th class="num">Остаток в банках</th></tr></thead><tbody id="tb-orgs"></tbody></table></div>
           <section class="company-assets" id="company-assets" aria-labelledby="company-assets-title">
             <h2 id="company-assets-title">Общие ОС компании</h2>
             <dl>
@@ -471,7 +472,7 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261130-9"></script>
+  <script src="app.js?v=20261130-10"></script>
   <script src="unit.js?v=20261130-1"></script>
   <script src="directory-folders.js?v=20261129-14"></script>
   <script src="production-batches.js?v=20261129-10"></script>
