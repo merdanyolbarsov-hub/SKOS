@@ -90,6 +90,17 @@ body { background: var(--canvas); color: var(--ink); }
 #tab-dash .kpi-card.highlight { border-color: var(--line); border-inline-start: 3px solid var(--profit); background: #f7fcfa; }
 #tab-dash .kpi-val { font-size: clamp(18px, 1.65vw, 25px); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .kpi-sub { color: #53657d; }
+#skos-cloud-status:not([hidden]) {
+  flex-shrink: 0;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  color: #40556a;
+  font-size: 11.5px;
+}
+.skos-startup-actions:not([hidden]) { justify-content: center; }
+.skos-startup-actions[hidden], #skos-report-filter-notice[hidden] { display: none; }
+#skos-report-filter-notice { margin: 8px 0; color: #40556a; font-size: 12px; }
 th { color: #405571; background: #e9f0f9; }
 tbody tr:hover > td { background-color: #f6f9fd; }
 .text-green { color: var(--profit); }

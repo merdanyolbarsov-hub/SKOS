@@ -524,10 +524,31 @@
 
     document.getElementById('k-rev').textContent = window.fmtR(st.rev);
     document.getElementById('k-ret').textContent = 'Возвраты: ' + window.fmtR(st.ret);
-    const buyout = reportBuyout((window.db.reports || []).filter(report => {
+    const allReports = window.db.reports || [];
+    const visibleReports = allReports.filter(report => {
       const [year, month] = window.reportPeriod(report).split('-');
       return (yr === 'ALL' || yr === year) && (mo === 'ALL' || mo === month) && (orgF === 'ALL' || orgF === report.org);
-    }));
+    });
+    const buyout = reportBuyout(visibleReports);
+    let reportNotice = document.getElementById('skos-report-filter-notice');
+    const latestYear = visibleReports.length ? '' : allReports.map(window.reportPeriod).filter(Boolean).sort().at(-1)?.slice(0,4);
+    if (latestYear) {
+      if (!reportNotice) {
+        reportNotice = document.createElement('div');
+        reportNotice.id = 'skos-report-filter-notice';
+        reportNotice.className = 'row-actions';
+        document.querySelector('#tab-dash .hero').after(reportNotice);
+      }
+      reportNotice.hidden = false;
+      reportNotice.innerHTML = '<span>По выбранным фильтрам отчётов МП нет.</span><button type="button" class="btn">Показать ' + latestYear + ' год</button>';
+      reportNotice.querySelector('button').onclick = () => {
+        const year = document.getElementById('f-yr');
+        year.value = latestYear;
+        document.getElementById('f-mo').value = 'ALL';
+        document.getElementById('f-org').value = 'ALL';
+        year.dispatchEvent(new Event('change'));
+      };
+    } else if (reportNotice) reportNotice.hidden = true;
     document.getElementById('k-bo').textContent = 'Выкуп ' + formatBuyout(buyout);
     document.getElementById('k-bo-note').hidden = !buyout.boPartial;
     const kp = document.getElementById('k-prof'); kp.textContent = window.fmtR(st.net); kp.className = 'kpi-val ' + (st.net >= 0 ? 'text-green' : 'text-red');
