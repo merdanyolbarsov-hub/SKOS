@@ -12,15 +12,29 @@
     return value;
   }
 
+  async function gzipBytes(source, decompress = false) {
+    const Stream = decompress ? globalThis.DecompressionStream : globalThis.CompressionStream;
+    if (typeof Stream === 'function' && typeof source.stream === 'function') {
+      try {
+        const stream = source.stream().pipeThrough(new Stream('gzip'));
+        return new Uint8Array(await new Response(stream).arrayBuffer());
+      } catch {
+        // Some embedded browsers expose the API with incomplete gzip support.
+      }
+    }
+    const {gzipSync, gunzipSync} = await import('./vendor/fflate-0.8.2.mjs');
+    const bytes = new Uint8Array(await new Response(source).arrayBuffer());
+    return decompress ? gunzipSync(bytes) : gzipSync(bytes);
+  }
+
   async function compress(value) {
     const source = new Blob([JSON.stringify(validate(value))]);
     if (source.size > maxBytes) throw Object.assign(new Error('Снимок слишком велик.'), {status:413});
-    const stream = source.stream().pipeThrough(new CompressionStream('gzip'));
-    return new Uint8Array(await new Response(stream).arrayBuffer());
+    return gzipBytes(source);
   }
 
   async function expand(blocks) {
-    const raw = new Blob(blocks).stream().pipeThrough(new DecompressionStream('gzip'));
+    const raw = await gzipBytes(new Blob(blocks), true);
     return validate(await new Response(raw).json());
   }
 

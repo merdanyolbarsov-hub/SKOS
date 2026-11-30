@@ -241,7 +241,7 @@ tbody tr:hover > td { background-color: #e8ede9; }
   .mobile-menu-toggle { font-size: 18px; }
   .mobile-actions-toggle { font-size: 12px; }
   .topbar-actions { display: none; }
-  .topbar:has(.mobile-actions-toggle[aria-expanded="true"]) .topbar-actions {
+  .topbar.mobile-actions-open .topbar-actions {
     display: flex;
     justify-content: flex-start;
     margin-top: 8px;
@@ -251,7 +251,7 @@ tbody tr:hover > td { background-color: #e8ede9; }
     overflow-y: auto;
   }
   .topbar-actions .btn { min-height: 40px; display: inline-flex; align-items: center; }
-  .topbar-actions [hidden], :root:has(#ro-css) .topbar-actions [data-owner-action] { display: none; }
+  .topbar-actions [hidden] { display: none; }
   .content { padding: 10px; }
   .card, .hero, .kpi-card { min-width: 0; }
   .card-header { gap: 7px; }

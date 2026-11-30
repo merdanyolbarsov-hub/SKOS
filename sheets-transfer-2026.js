@@ -62,7 +62,7 @@
   function plan(current, pack) {
     if (!pack.data || Object.getPrototypeOf(pack.data) !== Object.prototype) throw new Error('Неверный формат переноса 2026.');
     const data = pack.data;
-    const next = structuredClone(current);
+    const next = window.skosClone(current);
     const counts = {};
     const issues = [];
     next.erp ||= {};

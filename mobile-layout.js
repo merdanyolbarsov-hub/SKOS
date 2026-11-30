@@ -7,6 +7,7 @@
   const close = document.querySelector('.mobile-drawer-close');
   const backdrop = document.querySelector('.mobile-backdrop');
   const actions = document.querySelector('.mobile-actions-toggle');
+  const topbar = actions.closest('.topbar');
   const content = document.querySelector('.content');
   let opened = false;
 
@@ -23,15 +24,16 @@
 
   menu.onclick = () => setMenu(!opened,true);
   close.onclick = backdrop.onclick = () => setMenu(false,true);
-  actions.onclick = () => {
-    const expanded = actions.getAttribute('aria-expanded') === 'true';
-    actions.setAttribute('aria-expanded',String(!expanded));
-  };
+  function setActions(expanded) {
+    actions.setAttribute('aria-expanded',String(expanded));
+    topbar.classList.toggle('mobile-actions-open',expanded);
+  }
+  actions.onclick = () => setActions(actions.getAttribute('aria-expanded') !== 'true');
 
   sidebar.addEventListener('click',event => {
     if (!mobile.matches || !event.target.closest('.nav-btn')) return;
     setMenu(false,true);
-    actions.setAttribute('aria-expanded','false');
+    setActions(false);
     content.scrollTop = 0;
   });
 
@@ -56,6 +58,6 @@
 
   mobile.addEventListener('change', () => {
     setMenu(false);
-    actions.setAttribute('aria-expanded','false');
+    setActions(false);
   });
 })();

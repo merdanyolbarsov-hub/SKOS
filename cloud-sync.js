@@ -1,8 +1,14 @@
 (() => {
   'use strict';
   const config = window.skosCloudConfig;
-  const defaults = structuredClone(window.db);
+  const defaults = window.skosClone(window.db);
   const gate = document.createElement('dialog');
+  if (typeof gate.showModal !== 'function' || !window.crypto?.subtle) {
+    document.querySelector('[data-startup-message]').textContent =
+      'Для входа в SKOS обновите браузер и откройте сайт по HTTPS.';
+    document.querySelector('#skos-startup progress').hidden = true;
+    return;
+  }
   gate.style.cssText = 'max-width:min(420px,92vw);margin:auto;padding:24px;border:1px solid #cbd5e1;border-radius:14px';
   gate.innerHTML = '<h2>SKOS Finance</h2><p role="status" style="margin:12px 0">Проверяем доступ…</p><form data-skos-login><label>Логин (почта)<input class="input" type="email" name="email" autocomplete="username" required></label><label>Пароль<input class="input" type="password" name="password" autocomplete="current-password" required></label><button type="submit" class="btn btn-primary" style="margin-top:12px" disabled>Войти</button></form>';
   gate.addEventListener('cancel', event => event.preventDefault());
@@ -97,10 +103,10 @@
     return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
   }
   function apply(payload, owner) {
-    const {cloud, tab, ...data} = structuredClone(payload.data);
+    const {cloud, tab, ...data} = window.skosClone(payload.data);
     const selectedTab = window.db.tab;
     for (const key of Object.keys(window.db)) delete window.db[key];
-    Object.assign(window.db, structuredClone(defaults), data, {tab:selectedTab});
+    Object.assign(window.db, window.skosClone(defaults), data, {tab:selectedTab});
     window.getFolderNames = () => payload.folderNames || {};
     if (owner) {
       try {
@@ -241,7 +247,7 @@
     let notice;
     try {
       window.flushLocalSave();
-      const snapshot = structuredClone(capture());
+      const snapshot = window.skosClone(capture());
       if (!hasRecords(snapshot)) {
         const latest = await fetchOwnerLatest();
         if (latest && hasRecords(latest.snapshot)) {
@@ -295,7 +301,7 @@
         }
         if (!window.__skosReadOnly) {
           window.flushLocalSave();
-          const draft = structuredClone(capture());
+          const draft = window.skosClone(capture());
           const hash = await signature(draft);
           if (active !== session) return;
           const cloudHash = await signature(latest.snapshot);
@@ -376,7 +382,7 @@
           if (!shouldDownload) {
             if (!viewer && !window.__skosReadOnly) {
               window.flushLocalSave();
-              const draft = structuredClone(capture());
+              const draft = window.skosClone(capture());
               const hash = await signature(draft);
               if (active !== session) return;
               ownerWork = ownerLatest && hash === baselineSignature() ? null : draft;
@@ -391,12 +397,7 @@
             dialog.close();
             return;
           }
-          const url = URL.createObjectURL(new Blob([JSON.stringify(snapshot)],{type:'application/json'}));
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = title + '.json';
-          link.click();
-          setTimeout(() => URL.revokeObjectURL(url),1000);
+          window.skosDownload(new Blob([JSON.stringify(snapshot)],{type:'application/json;charset=utf-8'}), title + '.json');
         } catch {
           if (active !== session) return;
           if (viewer) archivedVersion = previousArchive;
@@ -425,10 +426,12 @@
     const auth = authSdk.getAuth(app);
     firestore = window.makeSkosFirestore(databaseSdk, databaseSdk.getFirestore(app), config, () => user?.uid);
     await auth.authStateReady();
-    try {
-      await authSdk.setPersistence(auth,authSdk.browserLocalPersistence);
-    } catch {
-      if (authSdk.inMemoryPersistence) await authSdk.setPersistence(auth,authSdk.inMemoryPersistence);
+    const persistenceModes = [authSdk.browserLocalPersistence,authSdk.browserSessionPersistence,authSdk.inMemoryPersistence];
+    for (const mode of persistenceModes.filter(Boolean)) {
+      try {
+        await authSdk.setPersistence(auth,mode);
+        break;
+      } catch {}
     }
     form.onsubmit = async event => {
       event.preventDefault();

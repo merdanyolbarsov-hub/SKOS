@@ -256,10 +256,8 @@
   window.exportJson = () => {
     if (window.__skosReadOnly) return;
     window.flushLocalSave();
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(window.db)], { type: 'application/json;charset=utf-8' }));
-    a.download = 'SKOS_3_Backup_' + window.today() + '.json';
-    a.click();
+    const backup = new Blob([JSON.stringify(window.db)], {type:'application/json;charset=utf-8'});
+    window.skosDownload(backup, 'SKOS_3_Backup_' + window.today() + '.json');
   };
 
   window.importJson = ev => {
@@ -2239,7 +2237,7 @@
     ['dds-wal', 'd-wal', 'tr-from', 'tr-to'].forEach(id => { const el = document.getElementById(id); if (!el) return; const cur = el.value; el.innerHTML = allWals.map(w => `<option value="${w.id}">${window.esc(w.name)} [${w.cur}]</option>`).join(''); if (allWals.some(wallet => wallet.id === cur)) el.value = cur; });
   };
 
-  window.applyGuestRestrictions = () => { window.__skosReadOnly = true; if (!document.getElementById('ro-css')) { const st = document.createElement('style'); st.id = 'ro-css'; st.textContent = 'input[type="file"],.btn-danger,.btn-success,form:not([data-skos-login]),.form-grid:not([data-view-filters]):has(input:not([type="checkbox"])){display:none!important}td .btn{display:none!important}'; document.head.appendChild(st); } };
+  window.applyGuestRestrictions = () => { window.__skosReadOnly = true; if (!document.getElementById('ro-css')) { const st = document.createElement('style'); st.id = 'ro-css'; st.textContent = 'input[type="file"],.btn-danger,.btn-success,form:not([data-skos-login]),[data-owner-action],td .btn{display:none!important}.form-grid:not([data-view-filters]):has(input:not([type="checkbox"])){display:none!important}'; document.head.appendChild(st); } };
 
   window.addEventListener('DOMContentLoaded', () => {
     window.ensureStore();
@@ -2290,7 +2288,7 @@
     if (skus.length) {
       skus.forEach(s => { const art = window.normStr(s.art) || 'Без артикула', bc = window.normStr(s.bc), nm = window.normStr(fNames[art] || s.name || art); csv += '"' + art.replace(/"/g, '""') + '";"' + bc.replace(/"/g, '""') + '";"' + nm.replace(/"/g, '""') + '";' + String(window.num(s.usd)).replace('.', ',') + '\r\n'; });
     } else csv += 'SKOS-B;2043192743629;Брюки мужские зауженные;6,60\r\n';
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' })); a.download = 'shablon_sebestoimost_SKOS_' + window.today() + '.csv'; a.click();
+    window.skosDownload(new Blob([csv], {type:'text/csv;charset=utf-8'}), 'shablon_sebestoimost_SKOS_' + window.today() + '.csv');
   };
 
   const _origSkuRenderEnd = window.renderSkuTab;
@@ -3316,12 +3314,7 @@
           'SKOS-EXAMPLE;2000000000022;Футболка пример;Чёрный;L;4,80;SKOS-EXAMPLE чёрный L'
         ].join('\r\n');
         const blob = new Blob(['\uFEFF', csv, '\r\n'], {type:'text/csv;charset=utf-8'});
-        const link = document.createElement('a');
-        const url = URL.createObjectURL(blob);
-        link.href = url;
-        link.download = 'SKOS-шаблон-баркодов.csv';
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        window.skosDownload(blob, 'SKOS-шаблон-баркодов.csv');
       };
       button.after(templateButton);
     }
