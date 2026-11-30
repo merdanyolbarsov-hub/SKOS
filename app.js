@@ -357,10 +357,10 @@
       if (map[act] && typeof window[map[act]] === 'function') window[map[act]]();
     });
   };
-  /* === Часть 5/10: Сводка руководителя (KPI, ИП/ООО, МП и Лесенка прибыли) === */
+  /* === Часть 5/10: Сводка руководителя (KPI, ИП/ООО, МП и детализация) === */
   let dynMode = 'MONTH';
-  let ladderMp = 'ALL';
-  let ladderOrg = 'ALL';
+  let detailMp = 'ALL';
+  let detailOrg = 'ALL';
   let compareYears = ['2024', '2025', '2026'];
   window.setSkosDynMode = m => { dynMode = m; window.renderDashTab(); };
   window.toggleSkosYr = y => { const i = compareYears.indexOf(y); if (i >= 0) { if (compareYears.length > 1) compareYears.splice(i, 1); } else { compareYears.push(y); compareYears.sort(); } window.renderDashTab(); };
@@ -534,6 +534,73 @@
     return { rev, ret, ads, log, com, mpFee, afterMp, cogs, mpProf, taxMonth, expRub, depMonth, defectRub, net };
   };
 
+  const marketplaceDetailFields = ['storage', 'penalties', 'advertising'];
+
+  function renderMarketplaceDetail(box, reports, orgFilter) {
+    const markets = new Map([['WB', 'Wildberries'], ['OZON', 'Ozon'], ['YM', 'Яндекс Маркет']]);
+    const accounts = [...new Set(reports.map(report => report.org).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
+    if (detailMp !== 'ALL' && !markets.has(detailMp)) detailMp = 'ALL';
+    const account = orgFilter !== 'ALL' ? orgFilter : accounts.includes(detailOrg) ? detailOrg : 'ALL';
+    const groups = new Map();
+    for (const report of reports) {
+      if ((detailMp !== 'ALL' && report.mp !== detailMp) || (account !== 'ALL' && report.org !== account)) continue;
+      const key = JSON.stringify([report.mp, report.org || '']);
+      if (!groups.has(key)) groups.set(key, {mp: report.mp, org: report.org, reports: []});
+      groups.get(key).reports.push(report);
+    }
+
+    const format = window.fmtR;
+    const total = (rows, field) => rows.reduce((sum, row) => sum + window.num(row[field]), 0);
+    const breakdown = (rows, field) => {
+      const available = rows.flatMap(row => {
+        if (Object.hasOwn(row, field)) return row[field] == null ? [] : [window.num(row[field])];
+        // In older Ozon and Yandex Market reports, ads already stores promotion.
+        return field === 'advertising' && (row.mp === 'OZON' || row.mp === 'YM') && row.ads != null
+          ? [window.num(row.ads)] : [];
+      });
+      if (!available.length) return '—';
+      return format(available.reduce((sum, value) => sum + value, 0)) + (available.length < rows.length ? ' *' : '');
+    };
+    const cells = rows => {
+      const returns = total(rows, 'ret');
+      return `<td class="num">${format(total(rows, 'rev') + returns)}</td><td class="num">${format(returns)}</td>
+        <td class="num">${format(total(rows, 'log'))}</td>
+        ${marketplaceDetailFields.map(field => `<td class="num">${breakdown(rows, field)}</td>`).join('')}`;
+    };
+    const option = (value, label, selected) => `<option value="${window.esc(value)}"${value === selected ? ' selected' : ''}>${window.esc(label)}</option>`;
+    const rows = [...groups.values()].sort((a, b) => String(a.mp).localeCompare(String(b.mp)) ||
+      (a.org || '').localeCompare(b.org || '', 'ru'));
+    const tableRows = rows.map(row => `<tr><th scope="row">${window.esc(markets.get(row.mp) || row.mp || '—')}</th>
+      <td>${window.esc(row.org || 'Без аккаунта')}</td>${cells(row.reports)}</tr>`).join('');
+    box.innerHTML = `<div class="card">
+      <div class="card-header"><div class="card-title">Продажи и расходы маркетплейсов</div>
+        <div class="row-actions">
+          <label>Маркетплейс <select class="select" data-detail-market>${option('ALL', 'Все маркетплейсы', detailMp)}
+            ${[...markets].map(([code, name]) => option(code, name, detailMp)).join('')}</select></label>
+          <label>Аккаунт <select class="select" data-detail-account${orgFilter !== 'ALL' ? ' disabled' : ''}>
+            ${orgFilter === 'ALL' ? option('ALL', 'Все аккаунты', account) + accounts.map(name => option(name, name, account)).join('') : option(orgFilter, orgFilter, account)}</select></label>
+        </div>
+      </div>
+      <div style="overflow-x:auto"><table aria-label="Продажи и расходы по маркетплейсам и аккаунтам">
+        <thead><tr><th scope="col">Маркетплейс</th><th scope="col">Аккаунт</th><th scope="col" class="num">Продажи до возвратов</th>
+          <th scope="col" class="num">Возвраты</th><th scope="col" class="num">Логистика</th>
+          <th scope="col" class="num">Хранение</th><th scope="col" class="num">Штрафы</th><th scope="col" class="num">Реклама</th></tr></thead>
+        <tbody>${tableRows || '<tr><td colspan="8">Нет отчётов за выбранный период</td></tr>'}</tbody>
+        ${rows.length ? `<tfoot><tr class="bold"><th scope="row" colspan="2">Итого</th>${cells(rows.flatMap(row => row.reports))}</tr></tfoot>` : ''}
+      </table></div>
+      ${rows.length ? '<p class="section-hint">Суммы в рублях. Прочерк означает, что в отчётах нет отдельной суммы. * Сумма по отчётам с детализацией.</p>' : ''}
+    </div>`;
+    const bindFilter = (selector, update) => {
+      box.querySelector(selector).onchange = event => {
+        update(event.target.value);
+        renderMarketplaceDetail(box, reports, orgFilter);
+        box.querySelector(selector).focus({preventScroll:true});
+      };
+    };
+    bindFilter('[data-detail-market]', value => { detailMp = value; });
+    bindFilter('[data-detail-account]', value => { detailOrg = value; });
+  }
+
   window.renderDashTab = function () {
     const yr = document.getElementById('f-yr')?.value || '2026', mo = document.getElementById('f-mo')?.value || '11', orgF = document.getElementById('f-org')?.value || 'ALL', cmp = document.getElementById('f-cmp')?.value || 'MOM';
     const rate = window.getRate(yr + '-' + mo);
@@ -621,56 +688,17 @@
       return `<tr><td class="bold">${m}</td><td class="num bold">${window.fmtR(r)}</td><td class="num text-red">${window.fmtR(rt)}</td><td class="num">${window.fmtR(ad)}</td><td class="num">${window.fmtR(lg)}</td><td class="num">${window.fmtR(cm)}</td><td class="num">${window.fmtR(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(pr)}</td></tr>`;
     }).join('');
 
-    /* === Часть 6Б: Лесенка прибыли, Динамика и Баланс SKOS === */
-    const dash = document.getElementById('tab-dash'), pct = (a, b) => b > 0 ? ((a / b) * 100).toFixed(1) : '0.0';
-    let ladderBox = document.getElementById('skos-boss-ladder-box');
-    if (!ladderBox) { ladderBox = document.createElement('div'); ladderBox.id = 'skos-boss-ladder-box'; dash.querySelector('.kpi-grid')?.insertAdjacentElement('afterend', ladderBox); }
-    const marketplaces = [['ALL', 'Все маркетплейсы'], ['WB', 'Wildberries'], ['OZON', 'Ozon'], ['YM', 'Яндекс Маркет']];
-    const accountNames = [...new Set([...visNames, ...(window.db.reports || []).map(r => r.org).filter(Boolean)])];
-    const selectedOrg = orgF !== 'ALL' ? orgF : accountNames.includes(ladderOrg) ? ladderOrg : 'ALL';
-    const accountTotals = selectedOrg === orgF ? st : window.calcPeriodStats(yr, mo, selectedOrg);
-    const ladder = ladderMp === 'ALL' ? accountTotals : window.calcPeriodStats(yr, mo, selectedOrg, ladderMp);
-    const accountExpenses = accountTotals.mpProf - accountTotals.net;
-    const expenseShare = ladderMp === 'ALL' ? 1 : accountTotals.rev > 0 ? Math.min(1, Math.max(0, ladder.rev / accountTotals.rev)) : 0;
-    const ovh = accountExpenses * expenseShare;
-    const ladderNet = ladder.mpProf - ovh;
-    const expenseLabel = ladderMp === 'ALL' ? 'Налоги, расходы, амортизация и брак' : 'Доля общих расходов по выручке';
-    const option = (value, title, selected) => `<option value="${window.esc(value)}"${value === selected ? ' selected' : ''}>${window.esc(title)}</option>`;
-    const revenueShare = amount => ladder.rev > 0 ? pct(amount,ladder.rev)+'% от выручки' : 'Доля выручки —';
-    const marketLabels = {ALL:'Все МП',WB:'WB',OZON:'ozon',YM:'Яндекс Маркет'};
-    ladderBox.innerHTML = `<div class="card profit-ladder">
-      <div class="card-header">
-        <div class="card-title">Лесенка прибыли для руководителя</div>
-        <div class="ladder-controls">
-          <div class="ladder-markets" role="group" aria-label="Маркетплейс">
-            ${marketplaces.map(([code,name])=>`<button type="button" class="btn ladder-market"
-              data-ladder-market="${code}" aria-label="${window.esc(name)}" aria-pressed="${code===ladderMp}">${code==='YM'?'<strong class="ladder-ya" aria-hidden="true">Я</strong> ':''}${marketLabels[code]}</button>`).join('')}
-          </div>
-          <label class="ladder-account">Аккаунт<select id="skos-ladder-org" class="select"${orgF === 'ALL' ? '' : ' disabled'}>${option('ALL', 'Все аккаунты', selectedOrg)}${(orgF === 'ALL' ? accountNames : [orgF]).map(name => option(name, name, selectedOrg)).join('')}</select></label>
-        </div>
-      </div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px">
-        <div style="background:#fff;border:1px solid #cbd5e1;border-left:4px solid #2563eb;border-radius:10px;padding:10px"><div style="font-size:11px;font-weight:700;color:#1d4ed8">1. ОСТАТОК ОТ МП (БЕЗ СЕБЕСТ.)</div><div style="font-size:19px;font-weight:800;margin:4px 0">${window.fmtR(ladder.afterMp)}</div><div class="ladder-revenue-share">${revenueShare(ladder.afterMp)}</div><div style="font-size:11px;color:#475569">Нагрузка МП: <b class="text-red">${window.fmtR(ladder.mpFee)} (${pct(ladder.mpFee, ladder.rev)}%)</b></div></div>
-        <div style="background:#fff;border:1px solid #cbd5e1;border-left:4px solid #d97706;border-radius:10px;padding:10px"><div style="font-size:11px;font-weight:700;color:#b45309">2. ЗАРАБОТОК НА ТОВАРЕ</div><div style="font-size:19px;font-weight:800;margin:4px 0">${window.fmtR(ladder.mpProf)}</div><div class="ladder-revenue-share">${revenueShare(ladder.mpProf)}</div><div style="font-size:11px;color:#475569">Себестоимость: <b>${window.fmtR(ladder.cogs)} (${pct(ladder.cogs, ladder.rev)}%)</b></div></div>
-        <div style="background:#fff;border:1px solid #cbd5e1;border-left:4px solid ${ladderNet >= 0 ? '#059669' : '#e11d48'};border-radius:10px;padding:10px"><div style="font-size:11px;font-weight:700;color:#047857">3. ЧИСТАЯ ПРИБЫЛЬ В КАРМАН</div><div style="font-size:19px;font-weight:800;margin:4px 0" class="${ladderNet >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(ladderNet)}</div><div class="ladder-revenue-share">${revenueShare(ladderNet)}</div><div style="font-size:11px;color:#475569">${expenseLabel}: <b>${window.fmtR(ovh)} (${pct(ovh, ladder.rev)}%)</b></div></div>
-      </div></div>`;
-
-    for (const button of ladderBox.querySelectorAll('[data-ladder-market]')) {
-      button.onclick = () => {
-        const market = button.dataset.ladderMarket;
-        if (ladderMp === market) return;
-        ladderMp = market;
-        window.renderDashTab();
-        ladderBox.querySelector('[aria-pressed="true"]').focus({preventScroll:true});
-      };
+    const dash = document.getElementById('tab-dash');
+    let detailBox = document.getElementById('skos-market-detail');
+    if (!detailBox) {
+      detailBox = document.createElement('div');
+      detailBox.id = 'skos-market-detail';
+      dash.querySelector('.kpi-grid').insertAdjacentElement('afterend', detailBox);
     }
-    ladderBox.querySelector('#skos-ladder-org').onchange = event => {
-      ladderOrg = event.target.value;
-      window.renderDashTab();
-    };
+    renderMarketplaceDetail(detailBox, visibleReports, orgF);
 
     let dynBox = document.getElementById('skos-dyn-card');
-    if (!dynBox) { dynBox = document.createElement('div'); dynBox.id = 'skos-dyn-card'; ladderBox.insertAdjacentElement('afterend', dynBox); }
+    if (!dynBox) { dynBox = document.createElement('div'); dynBox.id = 'skos-dyn-card'; detailBox.insertAdjacentElement('afterend', dynBox); }
     const monthsRu = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
     const tYr = yr === 'ALL' ? '2026' : yr;
     let rowsData = [];
@@ -1371,11 +1399,15 @@
       Object.values(grp).forEach(g => {
         const summary = g.mp === 'YM' ? currentHistory.summary : null;
         const reportId = summary?.id || 'r_' + Date.now() + '_' + g.mp;
+        const files = mpBatch.files.filter(file => file.mp === g.mp && file.unitType !== 'items');
+        const detail = Object.fromEntries(marketplaceDetailFields
+          .map(field => [field, files.length && files.every(file => file[field] != null)
+            ? files.reduce((sum, file) => sum + file[field], 0) : null]));
         const bo = g.sQty > 0 ? Math.max(0, 100 * (g.sQty - g.rQty) / g.sQty) : null;
         if (summary) {
           summary.sources = [...(summary.sources || []), ...g.sources];
         } else {
-          window.db.reports.unshift({ id: reportId, per: mpBatch.yr + '-' + mpBatch.mo, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, rev: g.rev, ret: g.ret, ads: g.ads, log: g.log, com: g.com, cogs: g.cogs, sQty:g.sQty, rQty:g.rQty, bo, sources: g.sources });
+          window.db.reports.unshift({ id: reportId, per: mpBatch.yr + '-' + mpBatch.mo, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, rev: g.rev, ret: g.ret, ads: g.ads, log: g.log, com: g.com, cogs: g.cogs, sQty:g.sQty, rQty:g.rQty, bo, sources: g.sources, ...detail });
         }
         g.items.forEach(it => window.db.itemSales.push({ ...it, repId: reportId, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, per: mpBatch.yr + '-' + mpBatch.mo }));
       });
@@ -1402,10 +1434,17 @@
     if (window.db.locked?.[window.reportPeriod(report)]) return alert('Месяц закрыт!');
     const fields = [['rev','Выручка'],['ret','Возвраты'],['ads','Реклама'],
       ['log','Логистика'],['com','Комиссия'],['cogs','Себестоимость']];
-    window.editJournalRecord('Редактировать итоги отчёта', fields.map(([name, label]) =>
-      [name, label + ', ₽', report[name] ?? 0, 'number']), values => {
+    const detailLabels = ['Хранение отдельно', 'Штрафы отдельно', 'Реклама отдельно'];
+    window.editJournalRecord('Редактировать итоги отчёта', [...fields.map(([name, label]) =>
+      [name, label + ', ₽', report[name] ?? 0, 'number']), ...marketplaceDetailFields.map((name, index) =>
+      [name, detailLabels[index] + ' (пусто, если нет данных), ₽', report[name] ?? '', 'optional'])], values => {
       if (!window.db.reports.includes(report)) return 'Отчёт обновился. Откройте его снова.';
       if (window.db.locked?.[window.reportPeriod(report)]) return 'Месяц закрыт.';
+      for (const field of marketplaceDetailFields) {
+        const raw = values[field].trim().replace(/\s/g, '').replace(',', '.');
+        if (raw && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw)) return 'Укажите сумму в рублях или оставьте поле пустым.';
+        values[field] = raw ? Number(raw) : null;
+      }
       Object.assign(report, values);
       window.save(true);
       window.renderRepTab();
@@ -2644,7 +2683,7 @@
         'услуги по доставке товара': ['логистика', 'стоимость логистики'],
         'возмещение издержек по перемещению': [],
         'общая сумма штрафов': ['сумма штрафов'],
-        'удержания': [], 'хранение': ['стоимость хранения'],
+        'удержания': [], 'реклама': ['расходы на рекламу', 'продвижение'], 'хранение': ['стоимость хранения'],
         'услуга по обработке товара': [], 'srid': ['s rid']
       }
     },
@@ -2684,7 +2723,8 @@
         'цена продажи (за шт.)': [],
         'id магазинов': ['id магазина'], 'доставка покупателю': [],
         'доставка (средняя миля)': [], 'экспресс-доставка': [],
-        'доставка из-за рубежа': [], 'буст продаж': []
+        'доставка из-за рубежа': [], 'буст продаж': [],
+        'хранение': ['стоимость хранения', 'хранение товаров'], 'штрафы': ['сумма штрафов', 'штраф']
       }
     }
   };
@@ -2772,6 +2812,9 @@
     const mp = wb ? 'WB' : ozon ? 'OZON' : 'YM';
     const out = {fileName: file.name, mp, rev: 0, ret: 0, com: 0, log: 0, ads: 0, cogs: 0, sQty: 0, rQty: 0, items: []};
     out.unitType = ymItems ? 'items' : ym ? 'services' : '';
+    if (columns.has('хранение') || ozon) out.storage = 0;
+    if (columns.has(wb ? 'общая сумма штрафов' : 'штрафы') || ozon) out.penalties = 0;
+    if (columns.has(wb ? 'реклама' : 'буст продаж') || ozon) out.advertising = 0;
     if (ymItems) out.orderVariants = [];
     const ymCashColumns = ymItems ? headers.flatMap((label, i) => /^сумма платежа(?: руб)?$/.test(normalizeReportHeading(label)) ? [i] : []) : [];
     const variantColumn = labels => {
@@ -2781,7 +2824,9 @@
     const colorColumn = variantColumn(['цвет','цвет товара','расцветка','color']);
     const alternateSizeColumn = variantColumn(['размер','размер товара','размер производителя','размер продавца','size']);
     const rowOccurrences = new Map();
-    const mappedFields = new Map([...columns].map(([field, index]) => [index, field]));
+    const mappedFields = new Map([...columns]
+      .filter(([field]) => field !== 'реклама' && !(ym && (field === 'хранение' || field === 'штрафы')))
+      .map(([field, index]) => [index, field]));
     const canonicalColumns = headers.map((header, index) => ({
       field: mappedFields.get(index) || normalizeReportHeading(header), index
     })).filter(column => column.field && !/^(номер строки|порядковый номер)$/.test(column.field));
@@ -2801,6 +2846,7 @@
       const color = (row[colorColumn] || '').trim();
       const size = (row[columns.get('размер') ?? alternateSizeColumn] || '').trim();
       let art = '', bc = '', name = '', sold = 0, returned = 0, rev = 0, refunds = 0, log = 0, com = 0, ads = 0;
+      let storage = 0, penalties = 0, advertising = 0;
       if (wb) {
         const reason = value('обоснование для оплаты').toLowerCase();
         if (!reason) continue;
@@ -2814,7 +2860,10 @@
         rev = sign * Math.abs(amount('вайлдберриз реализовал'));
         refunds = sign < 0 ? -rev : 0;
         log = amount('услуги по доставке товара') + amount('возмещение издержек по перемещению');
-        ads = amount('общая сумма штрафов') + amount('удержания');
+        storage = amount('хранение');
+        penalties = amount('общая сумма штрафов');
+        advertising = amount('реклама');
+        ads = penalties + amount('удержания');
         com = sign * (Math.abs(amount('вайлдберриз реализовал')) - Math.abs(amount('к перечислению продавцу'))) + amount('хранение') + amount('услуга по обработке товара');
       } else if (ozon) {
         const group = value('группа услуг').toLowerCase();
@@ -2834,6 +2883,10 @@
         } else if (group.includes('продвиж') || group.includes('реклам')) ads = -total;
         else if (group.includes('доставк') || /доставк|логистик|обработка возвратов|drop-off/.test(kind)) log = -total;
         else com = -total;
+        const description = group + ' ' + kind;
+        if (/хранени|размещени[ея] товар/.test(description)) storage = -total;
+        if (/штраф|неустойк/.test(description)) penalties = -total;
+        if (ads && !storage && !penalties) advertising = ads;
       } else if (ymItems) {
         const status = value('статус товара').toLowerCase();
         art = value('ваш sku');
@@ -2854,11 +2907,14 @@
         if (!status || !value('номер заказа')) continue;
         for (const field of ['доставка покупателю', 'доставка (средняя миля)', 'экспресс-доставка', 'доставка из-за рубежа']) log += amount(field);
         ads = amount('буст продаж');
+        advertising = ads;
+        storage = amount('хранение');
+        penalties = amount('штрафы');
         com = amount('все услуги маркета за заказы') - log - ads;
       }
       const orderKey = (ym || ymItems) ? value('id магазинов') + '/' + value('номер заказа') : '';
       if (ymItems) out.orderVariants.push({orderKey, art, name});
-      if (!(sold || returned || rev || log || com || ads)) continue;
+      if (!(sold || returned || rev || log || com || ads || storage || penalties || advertising)) continue;
       const operation = wb ? value('srid') : ozon ? value('id начисления') : orderKey;
       let importKey = '';
       if (operation && operation !== '/') {
@@ -2873,6 +2929,9 @@
       const cogs = meta && meta.usd > 0 ? (sold - returned) * meta.usd * rate : 0;
       out.rev += rev; out.ret += refunds; out.sQty += sold; out.rQty += returned;
       out.log += log; out.com += com; out.ads += ads; out.cogs += cogs;
+      if (out.storage != null) out.storage += storage;
+      if (out.penalties != null) out.penalties += penalties;
+      if (out.advertising != null) out.advertising += advertising;
       out.items.push({bc, art, name, size, color, source: 'marketplace-csv', sQty: sold, rQty: returned, rev, fee: log + com + ads, log, com, ads, cogs, hasCost: !!(meta && meta.usd > 0), orderKey, importKey, ...(ymItems ? {ymPoints,ymCash} : {})});
     }
     out.duplicates = duplicates;
