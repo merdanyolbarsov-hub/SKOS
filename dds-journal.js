@@ -4,13 +4,9 @@
   const moneyFormats = Object.fromEntries(['RUB','USD'].map(cur =>
     [cur, new Intl.NumberFormat('ru-RU', {style:'currency', currency:cur})]));
   const formatMoney = (amount, cur) => (moneyFormats[cur] || moneyFormats.RUB).format(amount);
-  const dateOf = value => {
-    const raw = String(value || '');
-    const localized = raw.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
-    if (localized) return localized[3] + '-' + localized[2].padStart(2,'0') + '-' + localized[1].padStart(2,'0');
-    return /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0,10) : '';
-  };
+  const dateOf = window.ddsDateKey;
   const monthNames = new Intl.DateTimeFormat('ru-RU', {month:'long', timeZone:'UTC'});
+  const rateLabel = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:4});
   const monthLabel = period => monthNames.format(new Date(period + '-01T00:00:00Z'));
   const toOption = (value, text) => `<option value="${esc(value)}">${esc(text)}</option>`;
   const monthlyOpen = new Set();
@@ -56,7 +52,7 @@
         return summary.get(cur);
       };
       for (const w of wallets.filter(walletMatches)) balance(w.cur).opening += window.num(window.db.initBalances?.[w.id]);
-      const buckets = new Map();
+      const buckets = new Map(), differentRates = new Map();
       for (const entry of ops) {
         const {row,wallet:w,date} = entry;
         if (!walletMatches(w)) continue;
@@ -68,6 +64,11 @@
         else amounts.expense -= amt;
         if (category !== 'ALL' && category !== row.cat) continue;
         const period = date.slice(0,7);
+        const recordedRate = window.num(row.rate);
+        if (period && w.cur === 'USD' && recordedRate > 0 && Math.abs(recordedRate - window.getRate(period)) >= 0.005) {
+          if (!differentRates.has(period)) differentRates.set(period, new Set());
+          differentRates.get(period).add(recordedRate);
+        }
         if (!buckets.has(period)) buckets.set(period, []);
         buckets.get(period).push(entry);
       }
@@ -78,7 +79,10 @@
           <td class="num">${formatMoney(a.income,cur)}</td><td class="num">${formatMoney(a.expense,cur)}</td>
           <td class="num bold">${continuous ? formatMoney(a.opening + a.income - a.expense,cur) : '—'}</td></tr>`).join('')}</tbody>
         </table></div>${category !== 'ALL' ? '<p>Фильтр по статье применяется к журналу. Остатки и обороты выше относятся ко всем статьям выбранных кошельков.</p>' : ''}
-        ${continuous ? '' : '<p>Для расчёта начального и конечного остатка за месяц выберите год.</p>'}`;
+        ${continuous ? '' : '<p>Для расчёта начального и конечного остатка за месяц выберите год.</p>'}
+        ${[...differentRates].sort(([a],[b]) => b.localeCompare(a)).map(([period, rates]) =>
+          `<p role="status" class="kpi-sub">${period}: курс месяца ${rateLabel.format(window.getRate(period))} ₽/$.
+          Для проведённых операций в колонке «В рублях» используется записанный курс: ${[...rates].sort((a,b) => a-b).map(rate => rateLabel.format(rate)).join(', ')} ₽/$.</p>`).join('')}`;
 
       const wrap = root.querySelector('#skos-dds-tree-wrap');
       wrap.replaceChildren();

@@ -226,31 +226,45 @@
       return;
     }
 
-    const { rows, models } = window.buildUnitRows(st.sub);
+    const { rows, models, reportCount, summaryOnly, unreconciledSummary } = window.buildUnitRows(st.sub);
+    const ym = st.sub === 'YM';
     const orgNames = [...new Set((window.db?.orgs || []).map(o => o.name))];
     let yrOpts = '<option value="ALL">Все года</option>';
     for (let y = 2020; y <= 2050; y++) yrOpts += `<option value="${y}"${String(y) === st.yr ? ' selected' : ''}>${y}</option>`;
     const mos = [['ALL', 'Все месяцы'], ['01', 'Январь'], ['02', 'Февраль'], ['03', 'Март'], ['04', 'Апрель'], ['05', 'Май'], ['06', 'Июнь'], ['07', 'Июль'], ['08', 'Август'], ['09', 'Сентябрь'], ['10', 'Октябрь'], ['11', 'Ноябрь'], ['12', 'Декабрь']];
     const moOpts = mos.map(([k, v]) => `<option value="${k}"${k === st.mo ? ' selected' : ''}>${v}</option>`).join('');
-    const tot = rows.reduce((a, r) => { a.qS += r.qS; a.qR += r.qR; a.qN += r.netQty; a.rN += r.netRev; a.cN += r.cNet; a.l += r.log; a.cm += r.comm; a.m += r.margin; return a; }, { qS: 0, qR: 0, qN: 0, rN: 0, cN: 0, l: 0, cm: 0, m: 0 });
-    const tRet = tot.qS > 0 ? (tot.qR / tot.qS) * 100 : 0, tBuy = tot.qS > 0 ? (tot.qN / tot.qS) * 100 : 0, tAvg = tot.qN > 0 ? tot.rN / tot.qN : 0;
+    const tot = rows.reduce((a, r) => { a.qS += r.qS; a.qR += r.qR; a.qN += r.netQty; a.rN += r.netRev; a.cN += r.cNet; a.l += r.log; a.cm += r.comm; a.ad += r.ads || 0; a.m += r.margin; return a; }, { qS: 0, qR: 0, qN: 0, rN: 0, cN: 0, l: 0, cm: 0, ad: 0, m: 0 });
+    const tRet = tot.qS > 0 ? (tot.qR / tot.qS) * 100 : 0, tBuy = tot.qS > 0 ? ((ym ? Math.max(0,tot.qN) : tot.qN) / tot.qS) * 100 : 0, tAvg = tot.qN > 0 ? tot.rN / tot.qN : 0;
     const tCostP = tot.rN > 0 ? (tot.cN / tot.rN) * 100 : 0, tCostU = tot.qN > 0 ? tot.cN / tot.qN : 0;
     const tLogP = tot.rN > 0 ? (tot.l / tot.rN) * 100 : 0, tLogU = tot.qN > 0 ? tot.l / tot.qN : 0;
     const tCommP = tot.rN > 0 ? (tot.cm / tot.rN) * 100 : 0, tCommU = tot.qN > 0 ? tot.cm / tot.qN : 0;
     const tMargU = tot.qN > 0 ? tot.m / tot.qN : 0, tRent = tot.rN > 0 ? (tot.m / tot.rN) * 100 : 0;
 
-    const trs = rows.map(r => `<tr>
+    const quantity = (show, value) => !ym || show ? value : '—';
+    const fmtPct = number => number.toFixed(1) + '%';
+    const showTotalQuantity = !summaryOnly && (tot.qS > 0 || tot.qR > 0);
+    const showTotalPercent = showTotalQuantity && tot.qS > 0;
+    const showTotalEach = showTotalQuantity && !unreconciledSummary && tot.qN > 0;
+    const totalLabel = ym && st.model === 'ALL' && reportCount
+      ? 'ИТОГО ПО ОТЧЁТАМ (' + reportCount + ')'
+      : 'ИТОГО (' + rows.length + ' папок)';
+    const trs = rows.map(r => {
+      const showQuantity = r.qS > 0 || r.qR > 0;
+      const showEach = showQuantity && r.netQty > 0;
+      return `<tr>
       <td>${window.esc(r.org)}</td><td>${window.esc(r.per)}</td><td class="bold">${window.esc(r.title)}</td>
-      <td class="num">${r.qS}</td><td class="num text-red">${r.qR}</td><td class="num bold">${r.netQty}</td>
-      <td class="num bold text-green">${r.buyoutPct.toFixed(1)}%</td><td class="num">${r.retPct.toFixed(1)}%</td>
-      <td class="num bold">${window.fmtR(r.netRev)}</td><td class="num bold" style="background:#f8fafc">${window.fmtR(r.avgCheck)}</td>
-      <td class="num">${window.fmtR(r.cNet)} (${r.costPct.toFixed(0)}%)</td><td class="num" style="background:#f8fafc">${window.fmtR(r.costUnit)}</td>
-      <td class="num">${window.fmtR(r.log)} (${r.logPct.toFixed(0)}%)</td><td class="num" style="background:#f8fafc">${window.fmtR(r.logUnit)}</td>
-      <td class="num">${window.fmtR(r.comm)} (${r.commPct.toFixed(0)}%)</td><td class="num" style="background:#f8fafc">${window.fmtR(r.commUnit)}</td>
+      <td class="num">${quantity(showQuantity, r.qS)}</td><td class="num text-red">${quantity(showQuantity, r.qR)}</td><td class="num bold">${quantity(showQuantity, r.netQty)}</td>
+      <td class="num bold text-green">${quantity(r.qS > 0, fmtPct(r.buyoutPct))}</td><td class="num">${quantity(r.qS > 0, fmtPct(r.retPct))}</td>
+      <td class="num bold">${window.fmtR(r.netRev)}</td><td class="num bold" style="background:#f8fafc">${quantity(showEach, window.fmtR(r.avgCheck))}</td>
+      <td class="num">${window.fmtR(r.cNet)} (${r.costPct.toFixed(0)}%)</td><td class="num" style="background:#f8fafc">${quantity(showEach, window.fmtR(r.costUnit))}</td>
+      <td class="num">${window.fmtR(r.log)} (${r.logPct.toFixed(0)}%)</td><td class="num" style="background:#f8fafc">${quantity(showEach, window.fmtR(r.logUnit))}</td>
+      <td class="num">${window.fmtR(r.comm)} (${r.commPct.toFixed(0)}%)</td><td class="num" style="background:#f8fafc">${quantity(showEach, window.fmtR(r.commUnit))}</td>
+      ${ym ? `<td class="num">${window.fmtR(r.ads)}</td>` : ''}
       <td class="num bold ${r.margin >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(r.margin)}</td>
-      <td class="num bold ${r.margUnit >= 0 ? 'text-green' : 'text-red'}" style="background:#f0fdf4">${window.fmtR(r.margUnit)}</td>
+      <td class="num bold ${r.margUnit >= 0 ? 'text-green' : 'text-red'}" style="background:#f0fdf4">${quantity(showEach, window.fmtR(r.margUnit))}</td>
       <td class="num"><span class="badge ${r.rentPct >= 25 ? 'badge-green' : (r.rentPct >= 10 ? 'badge-amber' : 'badge-red')}">${r.rentPct.toFixed(1)}%</span></td>
-    </tr>`).join('');
+    </tr>`;
+    }).join('');
 
     sec.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">🧮 Юнит-экономика SKOS (${st.sub}) — По папкам-моделям</div></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">${nav}</div>
@@ -260,11 +274,13 @@
         <div><label>Месяц</label><select class="select" onchange="unitState.mo=this.value;saveViewFilter('unit',unitState);renderUnitTab()">${moOpts}</select></div>
         <div style="grid-column:span 2"><label>Папка-модель (${models.length} шт.)</label><select class="select" onchange="unitState.model=this.value;saveViewFilter('unit',unitState);renderUnitTab()"><option value="ALL">— Все папки-модели —</option>${models.map(m => `<option value="${window.esc(m)}"${m === st.model ? ' selected' : ''}>${window.esc(m)}</option>`).join('')}</select></div>
       </div>
+      ${ym && rows.length && (summaryOnly || !showTotalQuantity) ? '<p role="status" class="kpi-sub">Нет детализации по товарам для части или всех выбранных отчётов. Общие суммы показаны по сводам. Количество и показатели на штуку доступны в строках с детализацией.</p>' : ''}
+      ${unreconciledSummary ? '<p role="status" class="kpi-sub">Суммы детализации расходятся со сводом. Разница показана в общих суммах без привязки к товару. Показатели на штуку доступны по товарам.</p>' : ''}
       <div style="overflow-x:auto"><table style="font-size:11.5px;white-space:nowrap">
         <thead>
-          <tr><th>Аккаунт</th><th>Период</th><th>Папка-модель</th><th class="num">Прод</th><th class="num">Возвр</th><th class="num">Чист</th><th class="num">Выкуп %</th><th class="num">%возв</th><th class="num">Выручка ₽</th><th class="num" style="background:#eef2ff">Ср.чек/шт</th><th class="num">Себест ₽</th><th class="num" style="background:#eef2ff">Себ/шт</th><th class="num">Логист ₽</th><th class="num" style="background:#eef2ff">Лог/шт</th><th class="num">Комис+Экв</th><th class="num" style="background:#eef2ff">Ком/шт</th><th class="num">Маржа ₽</th><th class="num" style="background:#dcfce7">Маржа/шт</th><th class="num">Рентаб</th></tr>
-          <tr style="background:#f1f5f9;font-weight:800"><td colspan="3">ИТОГО (${rows.length} папок)</td><td class="num">${tot.qS}</td><td class="num text-red">${tot.qR}</td><td class="num">${tot.qN}</td><td class="num text-green">${tBuy.toFixed(1)}%</td><td class="num">${tRet.toFixed(1)}%</td><td class="num">${window.fmtR(tot.rN)}</td><td class="num">${window.fmtR(tAvg)}</td><td class="num">${window.fmtR(tot.cN)} (${tCostP.toFixed(0)}%)</td><td class="num">${window.fmtR(tCostU)}</td><td class="num">${window.fmtR(tot.l)} (${tLogP.toFixed(0)}%)</td><td class="num">${window.fmtR(tLogU)}</td><td class="num">${window.fmtR(tot.cm)} (${tCommP.toFixed(0)}%)</td><td class="num">${window.fmtR(tCommU)}</td><td class="num ${tot.m >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(tot.m)}</td><td class="num ${tMargU >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(tMargU)}</td><td class="num">${tRent.toFixed(1)}%</td></tr>
-        </thead><tbody>${trs || '<tr><td colspan="19">Нет данных за выбранный период</td></tr>'}</tbody>
+          <tr><th>Аккаунт</th><th>Период</th><th>Папка-модель</th><th class="num">Прод</th><th class="num">Возвр</th><th class="num">Чист</th><th class="num">Выкуп %</th><th class="num">%возв</th><th class="num">Выручка ₽</th><th class="num" style="background:#eef2ff">Ср.чек/шт</th><th class="num">Себест ₽</th><th class="num" style="background:#eef2ff">Себ/шт</th><th class="num">Логист ₽</th><th class="num" style="background:#eef2ff">Лог/шт</th><th class="num">${ym ? "Комиссия и услуги" : "Комис+Экв"}</th><th class="num" style="background:#eef2ff">Ком/шт</th>${ym ? '<th class="num">Продвижение ₽</th>' : ''}<th class="num">Маржа ₽</th><th class="num" style="background:#dcfce7">Маржа/шт</th><th class="num">Рентаб</th></tr>
+          <tr style="background:#f1f5f9;font-weight:800"><td colspan="3">${totalLabel}</td><td class="num">${quantity(showTotalQuantity, tot.qS)}</td><td class="num text-red">${quantity(showTotalQuantity, tot.qR)}</td><td class="num">${quantity(showTotalQuantity, tot.qN)}</td><td class="num text-green">${quantity(showTotalPercent, fmtPct(tBuy))}</td><td class="num">${quantity(showTotalPercent, fmtPct(tRet))}</td><td class="num">${window.fmtR(tot.rN)}</td><td class="num">${quantity(showTotalEach, window.fmtR(tAvg))}</td><td class="num">${window.fmtR(tot.cN)} (${tCostP.toFixed(0)}%)</td><td class="num">${quantity(showTotalEach, window.fmtR(tCostU))}</td><td class="num">${window.fmtR(tot.l)} (${tLogP.toFixed(0)}%)</td><td class="num">${quantity(showTotalEach, window.fmtR(tLogU))}</td><td class="num">${window.fmtR(tot.cm)} (${tCommP.toFixed(0)}%)</td><td class="num">${quantity(showTotalEach, window.fmtR(tCommU))}</td>${ym ? `<td class="num">${window.fmtR(tot.ad)}</td>` : ''}<td class="num ${tot.m >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(tot.m)}</td><td class="num ${tMargU >= 0 ? 'text-green' : 'text-red'}">${quantity(showTotalEach, window.fmtR(tMargU))}</td><td class="num">${tRent.toFixed(1)}%</td></tr>
+        </thead><tbody>${trs || `<tr><td colspan="${ym ? 20 : 19}">Нет данных за выбранный период</td></tr>`}</tbody>
       </table></div></div>`;
   };
 

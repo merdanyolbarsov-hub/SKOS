@@ -422,6 +422,39 @@
     return { matRows, rawUsd, wipUsd, fgUsd, totalUsd: rawUsd + wipUsd + fgUsd };
   };
 
+  const reportItemId = row => row.repId || row.rId || row.reportId;
+
+  function reportBuyout(reports) {
+    const quantities = new Map(reports.map(report => [report.id, {sold:0, returned:0}]));
+    for (const row of window.db.itemSales || []) {
+      const total = quantities.get(reportItemId(row));
+      if (!total) continue;
+      const returned = window.num(row.rQty ?? row.rq ?? row.retQty);
+      total.sold += row.sQty == null ? window.num(row.sold ?? row.q ?? row.qty) + returned : window.num(row.sQty);
+      total.returned += returned;
+    }
+    let sold = 0, returned = 0, partial = false;
+    for (const report of reports) {
+      const detail = quantities.get(report.id);
+      const hasDetail = detail.sold > 0 || detail.returned > 0;
+      const s = hasDetail ? detail.sold : window.num(report.sQty);
+      const r = hasDetail ? detail.returned : window.num(report.rQty);
+      sold += s;
+      returned += r;
+      if (!s && !r && (window.num(report.rev) || window.num(report.ret))) partial = true;
+    }
+    const manual = reports.length === 1 && !reports[0].source && !reports[0].sources?.length &&
+      reports[0].bo != null ? window.num(reports[0].bo) : null;
+    return sold > 0
+      ? {bo: Math.max(0, 100 * (sold - returned) / sold), boPartial:partial}
+      : {bo:manual, boPartial:false};
+  }
+
+  const buyoutFormat = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:1});
+  const formatBuyout = stats => stats.bo === null
+    ? '—'
+    : buyoutFormat.format(stats.bo) + '%';
+
   window.calcPeriodStats = function (yr, mo, orgF, mp = 'ALL') {
     const rate = window.getRate((yr === 'ALL' ? '2026' : yr) + '-' + (mo === 'ALL' ? '11' : mo));
     const reps = (window.db.reports || []).filter(r => {
@@ -429,8 +462,8 @@
       return (yr === 'ALL' || year === String(yr)) && (mo === 'ALL' || month === String(mo)) &&
         (orgF === 'ALL' || r.org === orgF) && (mp === 'ALL' || r.mp === mp);
     });
-    let rev = 0, ret = 0, ads = 0, log = 0, com = 0, cogs = 0, boSum = 0;
-    reps.forEach(r => { rev += window.num(r.rev); ret += window.num(r.ret); ads += window.num(r.ads); log += window.num(r.log); com += window.num(r.com); cogs += window.num(r.cogs); boSum += window.num(r.bo); });
+    let rev = 0, ret = 0, ads = 0, log = 0, com = 0, cogs = 0;
+    reps.forEach(r => { rev += window.num(r.rev); ret += window.num(r.ret); ads += window.num(r.ads); log += window.num(r.log); com += window.num(r.com); cogs += window.num(r.cogs); });
     const mpFee = ads + log + com, afterMp = rev - mpFee, mpProf = afterMp - cogs;
 
     let taxMonth = 0, expRub = 0, depMonth = 0, defectRub = 0;
@@ -460,7 +493,7 @@
         .reduce((s, d) => s + window.num(d.qty) * window.num(d.unitUsd) * rate, 0);
     }
     const net = window.db.mode === 'FULL' ? (mpProf - taxMonth - expRub - depMonth - defectRub) : mpProf;
-    return { rev, ret, ads, log, com, mpFee, afterMp, cogs, mpProf, taxMonth, expRub, depMonth, defectRub, net, bo: reps.length ? Math.round(boSum / reps.length) : 0 };
+    return { rev, ret, ads, log, com, mpFee, afterMp, cogs, mpProf, taxMonth, expRub, depMonth, defectRub, net };
   };
 
   window.renderDashTab = function () {
@@ -476,7 +509,12 @@
 
     document.getElementById('k-rev').textContent = window.fmtR(st.rev);
     document.getElementById('k-ret').textContent = 'Возвраты: ' + window.fmtR(st.ret);
-    document.getElementById('k-bo').textContent = 'Выкуп ' + st.bo + '%';
+    const buyout = reportBuyout((window.db.reports || []).filter(report => {
+      const [year, month] = window.reportPeriod(report).split('-');
+      return (yr === 'ALL' || yr === year) && (mo === 'ALL' || mo === month) && (orgF === 'ALL' || orgF === report.org);
+    }));
+    document.getElementById('k-bo').textContent = 'Выкуп ' + formatBuyout(buyout);
+    document.getElementById('k-bo-note').hidden = !buyout.boPartial;
     const kp = document.getElementById('k-prof'); kp.textContent = window.fmtR(st.net); kp.className = 'kpi-val ' + (st.net >= 0 ? 'text-green' : 'text-red');
     document.getElementById('k-mar').textContent = 'Маржа ' + (st.rev > 0 ? ((st.net / st.rev) * 100).toFixed(1) : '0.0') + '%';
     document.getElementById('k-cmp').textContent = (cmp === 'MOM' ? 'К прошл. мес.: ' : 'К прошл. году: ') + (Number(diffPct) >= 0 ? '+' : '') + diffPct + '%';
@@ -518,7 +556,8 @@
     document.getElementById('tb-mps').innerHTML = ['WB', 'OZON', 'YM'].map(m => {
       const sub = (window.db.reports || []).filter(r => (yr === 'ALL' || String(r.yr) === yr) && (mo === 'ALL' || String(r.mo) === mo) && (orgF === 'ALL' || r.org === orgF) && r.mp === m);
       const r = sub.reduce((a, b) => a + window.num(b.rev), 0), rt = sub.reduce((a, b) => a + window.num(b.ret), 0), ad = sub.reduce((a, b) => a + window.num(b.ads), 0), lg = sub.reduce((a, b) => a + window.num(b.log), 0), cm = sub.reduce((a, b) => a + window.num(b.com), 0), cg = sub.reduce((a, b) => a + window.num(b.cogs), 0);
-      const pr = r - ad - lg - cm - cg, bo = sub.length ? Math.round(sub.reduce((a, b) => a + window.num(b.bo), 0) / sub.length) + '%' : '—';
+      const pr = r - ad - lg - cm - cg, buyout = reportBuyout(sub);
+      const bo = formatBuyout(buyout) + (buyout.boPartial ? ' *' : '');
       return `<tr><td class="bold">${m}</td><td class="num bold">${window.fmtR(r)}</td><td class="num text-red">${window.fmtR(rt)}</td><td class="num">${window.fmtR(ad)}</td><td class="num">${window.fmtR(lg)}</td><td class="num">${window.fmtR(cm)}</td><td class="num">${window.fmtR(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(pr)}</td></tr>`;
     }).join('');
 
@@ -916,6 +955,7 @@
   window.recalcReportsCogs = function () {
     const skuIdx = window.buildSkuIndex();
     (window.db.reports || []).forEach(r => {
+      if (r.mp === 'YM' && r.source === 'sheets-2026') return;
       const rate = window.getRate(r.yr + '-' + r.mo);
       const its = (window.db.itemSales || []).filter(i => i.org === r.org && i.mp === r.mp && String(i.yr) === String(r.yr) && String(i.mo) === String(r.mo));
       if (its.length) {
@@ -1009,9 +1049,23 @@
   }
   /* === Часть 8Б: Черновик отчётов, реестр (✏️/✕) и Каталог по 32 папкам === */
   function reportsForPeriod(org, mp, yr, mo) {
+    const period = String(yr) + '-' + String(mo).padStart(2, '0');
     return (window.db.reports || []).filter(report => report.org === org && report.mp === mp &&
-      String(report.yr) === String(yr) && String(report.mo).padStart(2, '0') === String(mo).padStart(2, '0'));
+      window.reportPeriod(report) === period);
   }
+
+  function ymSummaryForDraft() {
+    const reports = reportsForPeriod(mpBatch.org, 'YM', mpBatch.yr, mpBatch.mo);
+    const summary = reports.find(report => report.source === 'sheets-2026');
+    if (!summary) return {summary:null, blocked:false};
+    const alreadyDetailed = (window.db.itemSales || []).some(row => reportItemId(row) === summary.id);
+    return {summary, blocked:reports.length !== 1 || alreadyDetailed};
+  }
+
+  const ymReconciliationFields = [
+    ['rev','Выручка'], ['ret','Возвраты'], ['log','Логистика'],
+    ['com','Комиссия и услуги'], ['ads','Продвижение'], ['cogs','Себестоимость']
+  ];
 
   window.renderMpDraft = function () {
     const box = document.getElementById('map-box'); if (!box) return;
@@ -1037,7 +1091,7 @@
         const shared = matchedModels.length && matchedModels.every(meta=>meta.knownFolder && meta.art===matchedModels[0].art)
           ? matchedModels[0] : null;
         g.items.push(linked ? {...item,art:linked.art,name:linked.name} :
-          shared ? {...item,art:shared.art,name:shared.modelTitle} : item);
+          shared ? {...item,art:shared.art,name:shared.modelTitle} : {...item});
       }
     });
     const marketTypes = new Set(mpBatch.files.filter(f => f.mp === 'YM').map(f => f.unitType).filter(Boolean));
@@ -1072,7 +1126,16 @@
       }
       return total;
     },{gross:0,points:0,cash:0});
-    const overlaps = Object.keys(grp).filter(mp => reportsForPeriod(mpBatch.org, mp, mpBatch.yr, mpBatch.mo).length);
+    const ymHistory = grp.YM ? ymSummaryForDraft() : {summary:null, blocked:false};
+    const overlaps = () => Object.keys(grp).filter(mp => !(mp === 'YM' && ymSummaryForDraft().summary) &&
+      reportsForPeriod(mpBatch.org, mp, mpBatch.yr, mpBatch.mo).length);
+    const overlappingMarkets = overlaps();
+    const summaryComparison = ymHistory.blocked
+      ? '<p role="status">У этого свода ЯМ уже есть детализация или за месяц сохранено несколько отчётов. Сначала сверяйте сохранённые отчёты в реестре.</p>'
+      : ymHistory.summary && `<details open><summary>Сверка со сводом Яндекс Маркета</summary>
+        <p>CSV добавит детализацию к своду за этот аккаунт и месяц. Суммы в ОПиУ останутся по сохранённому своду. Разница будет видна в ЮЭ.</p>
+        <div style="overflow-x:auto"><table><thead><tr><th>Показатель</th><th class="num">Свод</th><th class="num">CSV до привязки товаров</th><th class="num">Разница</th></tr></thead>
+        <tbody>${ymReconciliationFields.map(([key,label]) => `<tr><td>${label}</td><td class="num">${window.fmtR(ymHistory.summary[key])}</td><td class="num">${window.fmtR(grp.YM[key])}</td><td class="num">${window.fmtR(grp.YM[key] - window.num(ymHistory.summary[key]))}</td></tr>`).join('')}</tbody></table></div></details>`;
     const unknownCosts = Object.values(grp).flatMap(group => [...new Set(group.items
       .filter(item => item.source === 'marketplace-csv' && (item.sQty || item.rQty) && !item.hasCost)
       .map(item => item.art || item.bc))].map(sku => group.mp + ': ' + sku));
@@ -1084,10 +1147,11 @@
         ${Math.abs(ymTotals.gross-ymTotals.cash-ymTotals.points)<0.01 ? 'Суммы сходятся. Баллы отдельно в выручку не прибавляются.' :
           'Цена, деньги и баллы расходятся. Сверьте компенсации и статусы со сводом Маркета.'}</p>` : '') +
       productReview +
-      (overlaps.length ? `<p role="status">В этом месяце уже есть записи для ${overlaps.join(', ')}. Проверьте периоды и ручные итоги перед сохранением.</p>` : '') +
+      (summaryComparison || '') +
+      (overlappingMarkets.length ? `<p role="status">В этом месяце уже есть записи для ${overlappingMarkets.join(', ')}. Проверьте периоды и ручные итоги перед сохранением.</p>` : '') +
       (unknownCosts.length ? `<p role="status">Себестоимость не определена для товаров (${unknownCosts.length}): ${window.esc(unknownCosts.slice(0, 8).join(', '))}. Проверьте справочник перед сохранением.</p>` : '') +
       (missingMarketFile ? `<p role="status">Для Яндекс Маркета добавьте второй CSV за тот же период: ${marketTypes.has("items") ? "«Услуги и маржа по заказам»" : "«Транзакции по заказам и товарам»"}.</p>` : '') +
-      `<div style="display:flex;gap:8px;margin-top:8px"><button type="button" class="btn btn-primary" id="btn-ok-mp"${missingMarketFile ? " disabled" : ""}>✅ Сохранить в учёт</button><button type="button" class="btn btn-danger" onclick="mpBatch=null;renderMpDraft()">🗑️ Очистить</button></div>`;
+      `<div style="display:flex;gap:8px;margin-top:8px"><button type="button" class="btn btn-primary" id="btn-ok-mp"${missingMarketFile || ymHistory.blocked ? " disabled" : ""}>${ymHistory.summary ? 'Сохранить детализацию' : '✅ Сохранить в учёт'}</button><button type="button" class="btn btn-danger" onclick="mpBatch=null;renderMpDraft()">🗑️ Очистить</button></div>`;
     const selections = mpBatch.productSelections ||= new Map();
     const selectors=[...box.querySelectorAll('[data-product-review]')];
     const newFolderFields=[...box.querySelectorAll('[data-new-product]')];
@@ -1117,7 +1181,13 @@
       if (mpBatch.files.some(f => saved.has(f.source.hash))) {
         return alert('Один из файлов уже сохранён. Очистите черновик и добавьте только новые файлы.');
       }
-      if (overlaps.length && !confirm('За этот месяц уже есть данные по ' + overlaps.join(', ') +
+      const currentHistory = grp.YM ? ymSummaryForDraft() : {summary:null, blocked:false};
+      if (currentHistory.blocked || currentHistory.summary !== ymHistory.summary) {
+        window.renderMpDraft();
+        return alert('Сохранённые отчёты изменились. Проверьте сверку ещё раз.');
+      }
+      const currentOverlaps = overlaps();
+      if (currentOverlaps.length && !confirm('За этот месяц уже есть данные по ' + currentOverlaps.join(', ') +
           '. Подтвердите, что новые файлы не дублируют сохранённые операции и ручные итоги.')) return;
       if (window.__skosReadOnly) return;
       const assignments=new Map(), additions=new Map(), hidden=new Set();
@@ -1168,9 +1238,14 @@
         }
       }
       Object.values(grp).forEach(g => {
-        const bo = (g.sQty + g.rQty) > 0 ? Math.round((g.sQty / (g.sQty + g.rQty)) * 100) : 89;
-        const reportId = 'r_' + Date.now() + '_' + g.mp;
-        window.db.reports.unshift({ id: reportId, per: mpBatch.yr + '-' + mpBatch.mo, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, rev: g.rev, ret: g.ret, ads: g.ads, log: g.log, com: g.com, cogs: g.cogs, bo, sources: g.sources });
+        const summary = g.mp === 'YM' ? currentHistory.summary : null;
+        const reportId = summary?.id || 'r_' + Date.now() + '_' + g.mp;
+        const bo = g.sQty > 0 ? Math.max(0, 100 * (g.sQty - g.rQty) / g.sQty) : null;
+        if (summary) {
+          summary.sources = [...(summary.sources || []), ...g.sources];
+        } else {
+          window.db.reports.unshift({ id: reportId, per: mpBatch.yr + '-' + mpBatch.mo, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, rev: g.rev, ret: g.ret, ads: g.ads, log: g.log, com: g.com, cogs: g.cogs, sQty:g.sQty, rQty:g.rQty, bo, sources: g.sources });
+        }
         g.items.forEach(it => window.db.itemSales.push({ ...it, repId: reportId, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, per: mpBatch.yr + '-' + mpBatch.mo }));
       });
       mpBatch = null; window.renderMpDraft(); window.save(true); window.render();
@@ -2381,16 +2456,33 @@
     }
   };
 
+  window.ddsDateKey = value => {
+    const date = String(value || '').trim();
+    const local = date.match(/^(\d{1,2})[.-](\d{1,2})[.-](\d{4})$/);
+    if (local) return local[3] + '-' + local[2].padStart(2,'0') + '-' + local[1].padStart(2,'0');
+    return /^\d{4}-\d{2}-\d{2}/.test(date) ? date.slice(0,10) : '';
+  };
+
+  const bankText = value => String(value || '').normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase();
+  const bankDescription = (party, note) => party ? party + ' — ' + note : note;
+  const bankAmountKey = row => [window.ddsDateKey(row.date), Math.round(window.num(row.amt) * 100)];
+  const bankMatchKey = (row, description) => JSON.stringify([...bankAmountKey(row), bankText(description.slice(0,140))]);
+  const bankIdKey = (row, id) => JSON.stringify([...bankAmountKey(row), id]);
+
     /* === Блок 1/3: Выписки ВТБ и Альфа-Банка (; и , + Дебет/Кредит RUR) === */
   window.importBankCsv = async function (ev) {
     if (window.__skosReadOnly) return;
     const fl = ev && ev.target && ev.target.files;
     const f = (fl && fl.length) ? Array.from(fl).shift() : null;
     if (!f) return; ev.target.value = '';
-    const walId = document.getElementById('dds-wal').value, batchId = 'b_' + Date.now();
+    const walId = document.getElementById('dds-wal').value;
     window.showToastProgress('⏳ Чтение выписки банка...');
     try {
       const buf = await f.arrayBuffer();
+      if (window.__skosReadOnly) return;
+      const wallet = [...window.getBankWallets(), ...window.getCashWallets()].find(w => w.id === walId && !w.arch);
+      if (!wallet) return alert('Выберите действующий счёт или кассу для выписки.');
+      const batchId = 'b_' + crypto.randomUUID();
       let txt = new TextDecoder('utf-8').decode(buf);
       if (txt.includes('\uFFFD')) txt = new TextDecoder('windows-1251').decode(buf);
       txt = txt.replace(/^\uFEFF/, '');
@@ -2415,16 +2507,27 @@
       const iSum = hdr.indexOf('sum_rur') >= 0 ? hdr.indexOf('sum_rur') : hdr.findIndex(h => h === 'сумма' || h.includes('сумма операц'));
       const iCtr = hdr.findIndex(h => h.includes('контрагент') && !h.includes('инн') && !h.includes('бик') && !h.includes('счет') && !h.includes('счёт') && !h.includes('банк'));
       const iText = hdr.findIndex(h => h.includes('назначен') || h === 'text70');
-      /* === Блок 2/3: Окончание парсера выписок ВТБ и Альфа-Банка === */
-      let added = 0, skip = 0, sumIn = 0, sumOut = 0, toCash = 0; const newOps = [];
+      const iId = hdr.findIndex(h => /^(id операции|идентификатор операции|operation_id|transaction_id)$/.test(h));
+      const iCurrency = hdr.findIndex(h => /^(валюта|валюта операции|код валюты|код валюты операции|currency|currency_code)$/.test(h));
+      const newOps = [], history = new Map(), existingIds = new Map(), seen = new Set(), used = new Set();
+      for (const entry of window.db.dds || []) {
+        if (entry.wal !== walId) continue;
+        const description = entry.bankDescription ?? bankDescription(entry.counterparty, entry.note || '');
+        const key = bankMatchKey(entry, description);
+        if (!history.has(key)) history.set(key, []);
+        history.get(key).push(entry);
+        if (entry.bankOperationId) existingIds.set(bankIdKey(entry, entry.bankOperationId), entry);
+      }
+      let added = 0, skip = 0, sumIn = 0, sumOut = 0;
       for (let idx = (hdrIdx >= 0 ? hdrIdx + 1 : 0); idx < rows.length; idx++) {
         const c = rows.at(idx); if (!c || c.length < 3) continue;
         const lowFull = c.join(' ').toLowerCase();
         if (lowFull.includes('входящий остаток') || lowFull.includes('исходящий остаток') || lowFull.startsWith('итого')) continue;
         let rawDt = (iDt >= 0 && c.at(iDt)) ? c.at(iDt).trim() : '';
         if (!rawDt || rawDt.length < 8 || rawDt.length > 10) rawDt = c.find(x => { const s = String(x || '').trim(); return s.length >= 8 && s.length <= 10 && (s.includes('.') || s.includes('-')); }) || '';
-        if (!rawDt) continue;
-        const dt = rawDt.indexOf('-') === 4 ? rawDt.split('-').reverse().join('.') : rawDt;
+        const iso = window.ddsDateKey(rawDt);
+        if (!iso) continue;
+        const dt = iso.split('-').reverse().join('.');
 
         let amt = 0;
         if (iDc >= 0 && iSum >= 0) { const v = Math.abs(window.num(c.at(iSum))), dc = String(c.at(iDc) || '').toUpperCase(); amt = dc === 'D' ? -v : (dc === 'C' ? v : 0); }
@@ -2432,10 +2535,21 @@
         else if (iSum >= 0) amt = window.num(c.at(iSum));
         if (!amt || Math.abs(amt) > 500000000) continue;
 
-        const desc = ((iCtr >= 0 && c.at(iCtr)) ? c.at(iCtr) + ' — ' : '') + ((iText >= 0 && c.at(iText)) ? c.at(iText) : '');
-        const lowDesc = desc.toLowerCase(), hash = walId + '_' + dt + '_' + amt + '_' + lowDesc.slice(0, 40) + '_' + idx;
-        if (window.db.ddsHashes[hash]) { skip++; continue; }
-        window.db.ddsHashes[hash] = true;
+        const rawCurrency = c[iCurrency]?.trim().toUpperCase();
+        const currency = ({'643':'RUB', '810':'RUB', RUR:'RUB', 'РУБ':'RUB', '840':'USD'})[rawCurrency] || rawCurrency;
+        if (currency && currency !== wallet.cur) throw new Error(
+          'Строка ' + (idx + 1) + ': валюта операции ' + currency + ', валюта счёта ' + wallet.cur + '. Выписка не сохранена.');
+        const desc = bankDescription(c[iCtr], c[iText] || '');
+        const bankOperationId = c[iId]?.trim();
+        const entry = {date:dt, wal:walId, amt};
+        const idKey = bankOperationId ? bankIdKey(entry, bankOperationId) : '';
+        if (idKey && seen.has(idKey)) { skip++; continue; }
+        if (idKey) seen.add(idKey);
+        const key = bankMatchKey(entry, desc);
+        const previous = existingIds.get(idKey) || history.get(key)?.find(row => !used.has(row) &&
+          (!bankOperationId || !row.bankOperationId) && (!row.bankDescription || bankText(row.bankDescription) === bankText(desc)));
+        if (previous) { used.add(previous); skip++; continue; }
+        const lowDesc = desc.toLowerCase();
         if (amt > 0) sumIn += amt; else sumOut += Math.abs(amt);
 
         let cat = amt >= 0 ? 'Прочие поступления' : 'Прочие расходы';
@@ -2446,15 +2560,25 @@
         else if (lowDesc.includes('налог') || lowDesc.includes('уфнс') || lowDesc.includes('енс') || lowDesc.includes('енп')) cat = 'ЕНП';
         else if (lowDesc.includes('выдача наличных') || lowDesc.includes('снятие') || lowDesc.includes('перевод собствен')) {
           cat = amt >= 0 ? 'Поступление — Перевод между счетами' : 'Выбытие — Перевод между счетами';
-          if (amt < 0) { newOps.push({ id: 'd_' + Date.now() + '_' + idx + '_c', date: dt, wal: 'c1', cat: 'Поступление — Перевод между счетами', amt: Math.abs(amt), note: 'Из банка: ' + desc.slice(0, 90), batchId }); toCash += Math.abs(amt); }
+          if (amt < 0) newOps.push({ id: batchId + '_' + idx + '_c', date: dt, wal: 'c1', cat: 'Поступление — Перевод между счетами', amt: Math.abs(amt), note: 'Из банка: ' + desc.slice(0, 90), batchId });
         }
-        newOps.push({ id: 'd_' + Date.now() + '_' + idx, date: dt, wal: walId, cat, amt, note: desc.slice(0, 140), batchId });
+        newOps.push({ ...entry, id:batchId + '_' + idx, cat, note:desc.slice(0,140), batchId,
+          ...(desc.length > 140 ? {bankDescription:desc} : {}),
+          ...(bankOperationId ? {bankOperationId} : {}) });
         added++;
       }
-      if (newOps.length) window.db.dds.unshift(...newOps);
-      window.save(true); window.renderDdsTab(); window.showToastProgress('✅ Выписка загружена!', 2000);
-      alert('✅ Выписка загружена! Операций: ' + added + ' (дублей: ' + skip + ')\nПриход: +' + window.fmtR(sumIn) + ' | Расход: −' + window.fmtR(sumOut));
-    } catch (err) { alert('❌ Ошибка чтения выписки: ' + err.message); }
+      if (newOps.length) {
+        window.db.dds.unshift(...newOps);
+        window.save(true);
+        window.renderDdsTab();
+      }
+      window.showToastProgress('Проверка выписки завершена', 2000);
+      const money = wallet.cur === 'USD' ? window.fmtU : window.fmtR;
+      alert('✅ Выписка загружена! Операций: ' + added + ' (дублей: ' + skip + ')\nПриход: +' + money(sumIn) + ' | Расход: −' + money(sumOut));
+    } catch (err) {
+      window.showToastProgress('Выписка не сохранена', 2000);
+      alert('❌ Ошибка чтения выписки: ' + err.message);
+    }
   };
   /* === Блок 3/3: Оба отчёта Яндекс Маркета + Тихое Облако без всплывающих окон === */
 
@@ -2860,24 +2984,28 @@
       const reports = new Map((window.db.reports || []).map(row => [String(row.id), row]));
       const catalog = window.buildSkuIndex();
       const rows = new Map(), balances = new Map(), models = new Set();
+      const selectedReports = [], reportsWithQuantities = new Set();
       const unassigned = 'Общие суммы без привязки к товару';
-      const blank = (name, per, title) => ({org:name, per, title, qS:0, qR:0, netQty:0, netRev:0, cNet:0, log:0, comm:0, missingCost:false});
+      const blank = (name, per, title) => ({org:name, per, title, qS:0, qR:0, netQty:0, netRev:0, cNet:0, log:0, comm:0, ads:0, missingCost:false});
       const matches = (name, per) => /^\d{4}-\d{2}$/.test(per) && (org === 'ALL' || org === name) &&
         (yr === 'ALL' || per.slice(0,4) === yr) && (mo === 'ALL' || per.slice(5) === mo);
       const add = (row, values, sign = 1) => {
-        for (const field of ['netRev','cNet','log','comm']) row[field] += sign * values[field];
+        for (const field of ['netRev','cNet','log','comm','ads']) row[field] += sign * values[field];
       };
+      const hasAmounts = row => ['netRev','cNet','log','comm','ads'].some(field => Math.abs(row[field]) >= 0.005);
       const values = (s, cost) => ({netRev:window.num(s.rev), cNet:cost, log:window.num(s.log),
-        comm:window.num(s.com ?? s.comm) + window.num(s.ads)});
+        comm:window.num(s.com ?? s.comm) + (mp === 'YM' ? 0 : window.num(s.ads)),
+        ads:mp === 'YM' ? window.num(s.ads) : 0});
       const getRow = (name, per, title) => {
         const key = JSON.stringify([name, per, title]);
         if (!rows.has(key)) rows.set(key, blank(name, per, title));
-        models.add(title);
+        if (mp !== 'YM' || title !== unassigned) models.add(title);
         return rows.get(key);
       };
       for (const r of reports.values()) {
         const per = period(r);
         if (String(r.mp).toUpperCase() !== mp || !matches(r.org, per)) continue;
+        selectedReports.push(r);
         const key = JSON.stringify([r.org, per]);
         if (!balances.has(key)) balances.set(key, blank(r.org, per, unassigned));
         add(balances.get(key), values(r, window.num(r.cogs)));
@@ -2891,6 +3019,7 @@
         if (String(r?.mp || s.mp).toUpperCase() !== mp || !matches(name, per)) continue;
         const returned = window.num(s.rQty ?? s.rq ?? s.retQty);
         const sold = s.sQty != null ? window.num(s.sQty) : window.num(s.sold ?? s.q ?? s.qty) + returned;
+        if (r && (sold > 0 || returned > 0)) reportsWithQuantities.add(r);
         const net = sold - returned;
         const identified = !s.omitFromProducts && (s.art || s.bc || s.name);
         const marketItem = s.source === 'marketplace-csv' || (mp === 'YM' && s.source !== 'sheets-2026');
@@ -2909,7 +3038,7 @@
         if (remaining) add(remaining, values(s, s.cogs == null ? cost : historical), -1);
       }
       for (const row of balances.values()) {
-        if (['netRev','cNet','log','comm'].some(field => Math.abs(row[field]) >= 0.005)) {
+        if (hasAmounts(row)) {
           add(getRow(row.org,row.per,unassigned), row);
         }
       }
@@ -2917,8 +3046,8 @@
       const activeModel = models.has(model) ? model : 'ALL';
       if (activeModel !== model) window.unitState.model=activeModel;
       const result = [...rows.values()].filter(r => activeModel === 'ALL' || activeModel === r.title).map(r => {
-        const attempts = Math.max(r.qS, r.qR);
-        const margin = r.netRev - r.cNet - r.log - r.comm;
+        const attempts = mp === 'YM' ? r.qS : Math.max(r.qS, r.qR);
+        const margin = r.netRev - r.cNet - r.log - r.comm - r.ads;
         return {...r, qS:attempts, margin, retPct:100*divide(r.qR,attempts),
           buyoutPct:100*divide(Math.max(0,r.netQty),attempts), avgCheck:divide(r.netRev,r.netQty),
           costPct:100*divide(r.cNet,r.netRev), costUnit:divide(r.cNet,r.netQty),
@@ -2927,7 +3056,11 @@
           margUnit:divide(margin,r.netQty), rentPct:100*divide(margin,r.netRev)};
       }).sort((a,b) => b.netRev - a.netRev);
       window.unitHasIncompleteCosts = result.some(row => row.missingCost);
-      return {rows: result, models: [...models].sort()};
+      const summaryOnly = mp === 'YM' && activeModel === 'ALL' && selectedReports.some(r =>
+        !reportsWithQuantities.has(r) && (r.source === 'sheets-2026' || window.num(r.rev) || window.num(r.ret)));
+      const unreconciledSummary = mp === 'YM' && activeModel === 'ALL' && selectedReports.some(r =>
+        r.source === 'sheets-2026' && reportsWithQuantities.has(r) && hasAmounts(balances.get(JSON.stringify([r.org, period(r)]))));
+      return {rows:result, models:[...models].sort(), reportCount:selectedReports.length, summaryOnly, unreconciledSummary};
     };
 
     const openUnitFolders = new Map();
