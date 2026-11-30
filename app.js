@@ -587,12 +587,7 @@
     payoutNote.textContent = payout.partial ? '* Ожидаемая оплата по отчётам с этой суммой.' :
       payout.text === '—' && reports.length ? 'Ожидаемая оплата в отчётах не указана.' : '';
     payoutNote.hidden = !payoutNote.textContent;
-    const hasWbWithholdings = reports.some(report => report.mp === 'WB' && report.sources?.length && report.source !== 'sheets-2026');
-    const profit = [
-      ['Расходы площадок', fmtR(stats.log + stats.com)],
-      [hasWbWithholdings ? 'Реклама и удержания' : 'Реклама и выкупы', fmtR(stats.ads)],
-      ['Себестоимость', fmtR(stats.cogs)]
-    ];
+    const profit = [['Себестоимость', fmtR(stats.cogs)]];
     if (window.db.mode === 'FULL' && marketplace === 'ALL') {
       profit.push(['Налоги', fmtR(stats.taxMonth)], ['Операционные расходы', fmtR(stats.expRub)],
         ['Амортизация', fmtR(stats.depMonth)], ['Брак', fmtR(stats.defectRub)]);
