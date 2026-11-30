@@ -756,14 +756,6 @@
       document.getElementById('company-assets-remaining').textContent = window.fmtR(assets.remaining);
     }
 
-    document.getElementById('tb-mps').innerHTML = (marketplace === 'ALL' ? [...marketplaceNames.keys()] : [marketplace]).map(m => {
-      const sub = visibleReports.filter(report => report.mp === m);
-      const r = sub.reduce((a, b) => a + window.num(b.rev), 0), rt = sub.reduce((a, b) => a + window.num(b.ret), 0), ad = sub.reduce((a, b) => a + window.num(b.ads), 0), lg = sub.reduce((a, b) => a + window.num(b.log), 0), cm = sub.reduce((a, b) => a + window.num(b.com), 0), cg = sub.reduce((a, b) => a + window.num(b.cogs), 0);
-      const pr = r - ad - lg - cm - cg, buyout = reportBuyout(sub);
-      const bo = formatBuyout(buyout) + (buyout.boPartial ? ' *' : '');
-      return `<tr><th class="bold" scope="row">${marketplaceLabel(m)}</th><td class="num bold">${window.fmtR(r)}</td><td class="num text-red">${window.fmtR(rt)}</td><td class="num">${window.fmtR(ad)}</td><td class="num">${window.fmtR(lg)}</td><td class="num">${window.fmtR(cm)}</td><td class="num">${window.fmtR(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(pr)}</td></tr>`;
-    }).join('');
-
     const dash = document.getElementById('tab-dash');
     let detailBox = document.getElementById('skos-market-detail');
     if (!detailBox) {
