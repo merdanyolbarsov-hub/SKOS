@@ -534,3 +534,15 @@ table tbody tr.journal-collapsed { display: none !important; }
   .sidebar.mobile-open { animation: nav-drawer-in 170ms ease-out both; }
   @keyframes nav-drawer-in { from { transform: translateX(-18px); opacity: .6; } }
 }
+
+.publication-history .card-header { margin-bottom: 4px; }
+.publication-history[hidden] { display: none; }
+.publication-scroll { max-height: 110px; overflow-y: auto; padding-inline: 2px 8px; }
+#skos-publication-list { list-style: none; }
+#skos-publication-list li {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#skos-publication-list li:last-child { border-bottom: 0; }
+.publication-archive { color: #53677b; font-size: 11px; }

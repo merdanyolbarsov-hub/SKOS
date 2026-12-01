@@ -78,6 +78,15 @@
         const result = await sdk.getDocsFromServer(sdk.query(versions, sdk.orderBy('date', 'desc')));
         return result.docs.map(doc => doc.id).filter(title => versionPattern.test(title));
       },
+      async publicationPage(cursor) {
+        const pageSize = 20;
+        const order = sdk.orderBy('date', 'desc');
+        const queries = cursor ? [order,sdk.startAfter(cursor)] : [order];
+        const result = await sdk.getDocsFromServer(sdk.query(versions,...queries,sdk.limit(pageSize)));
+        const rows = result.docs.filter(doc=>versionPattern.test(doc.id))
+          .map(doc=>({id:doc.id,date:dateString(doc.data().date)}));
+        return {rows,cursor:result.size===pageSize ? result.docs.at(-1) : null};
+      },
       async version(title) {
         if (!versionPattern.test(title)) throw new Error('Неверная версия.');
         const metadata = await sdk.getDocFromServer(versionRef(title));
