@@ -207,7 +207,7 @@
       sec.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">🧮 Калькулятор Юнит-экономики SKOS</div></div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">${nav}</div>
         <div class="form-grid" style="margin-bottom:12px">
           <div style="grid-column:span 2"><label>Папка-модель (Курс: ${rate} ₽/$)</label><select class="select" onchange="unitCalcState.model=this.value;renderUnitTab()"><option value="">— Выберите модель —</option>${window.getDictOptions(modelEntries.map(row=>({...row,name:row.art,
-            dirLabel:row.dirLabel===row.art ? row.art : row.art+' · '+row.dirLabel})),c.model)}</select></div>
+            dirLabel:window.directoryModelCaption(row)})),c.model)}</select></div>
           <div><label>Цена ₽</label><input type="number" class="input" value="${c.price}" onchange="unitCalcState.price=num(this.value);renderUnitTab()"></div>
           <div><label>% Выкупа</label><input type="number" class="input" value="${c.buyout}" onchange="unitCalcState.buyout=num(this.value);renderUnitTab()"></div>
           <div><label>Комиссия %</label><input type="number" step="0.1" class="input" value="${c.commPct}" onchange="unitCalcState.commPct=num(this.value);renderUnitTab()"></div>
@@ -237,7 +237,7 @@
     const { rows, articles, reportCount, summaryOnly, unreconciledSummary } = window.buildUnitRows(st.sub);
     const visibleArticles = new Set(articles);
     const models = active.filter(row=>visibleArticles.has(row.art)).map(row=>({...row,name:row.art,
-      dirLabel:row.dirLabel===row.art ? row.art : row.art+' · '+row.dirLabel}));
+      dirLabel:window.directoryModelCaption(row)}));
     const ym = st.sub === 'YM';
     const byVariant = st.groupBy === 'VARIANT';
     let yrOpts = '<option value="ALL">Все года</option>';
@@ -264,7 +264,7 @@
       const showQuantity = r.qS > 0 || r.qR > 0;
       const showEach = showQuantity && r.netQty > 0;
       return `<tr>
-      <td>${window.esc(window.directoryName('orgs',r.org,r.per))}</td><td>${window.esc(r.per)}</td><td class="bold">${window.esc(r.article && r.article !== r.title ? r.article + ' — ' + r.title : r.title)}</td>
+      <td>${window.esc(window.directoryName('orgs',r.org,r.per))}</td><td>${window.esc(r.per)}</td><td class="bold">${window.esc(window.directoryModelCaption({articleCode:r.articleCode,dirLabel:r.title}))}</td>
       ${byVariant ? `<td>${window.esc(window.directoryName('dictColors',r.color,r.per) || '—')}</td><td>${window.esc(window.directoryName('dictSizes',r.size,r.per) || '—')}</td>` : ''}
       <td class="num">${quantity(showQuantity, r.qS)}</td><td class="num text-red">${quantity(showQuantity, r.qR)}</td><td class="num bold">${quantity(showQuantity, r.netQty)}</td>
       <td class="num bold text-green">${percent(r.qS > 0,r.buyoutPct)}</td><td class="num">${percent(r.qS > 0,r.retPct)}</td>

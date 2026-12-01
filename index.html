@@ -434,54 +434,14 @@
       setInterval(function () {
         const gs = document.getElementById('skos-gsheet-url');
         if (gs && gs.parentElement) gs.parentElement.style.display = 'none';
-
-        const wrap = document.getElementById('skos-folders-wrap');
-        if (!wrap || !window.db || !Array.isArray(db.skus)) return;
-
-        let fNames = {};
-        try { fNames = JSON.parse(localStorage.getItem('skos_v3_folder_names') || '{}'); } catch (e) {}
-
-        wrap.querySelectorAll('details > summary').forEach(sum => {
-          // 1. Убираем двойную цену
-          const greenBadge = sum.querySelector('.badge-green');
-          if (greenBadge) {
-            const txt = greenBadge.textContent || '';
-            if (txt.includes('–') || txt.includes('-')) {
-              const parts = txt.split(/[–-]/);
-              const singlePrice = parts[parts.length - 1].trim();
-              if (singlePrice) greenBadge.textContent = singlePrice;
-            }
-          }
-
-          // 2. Берём точный код папки из кнопки «✏️ Папка» справа и гарантированно пишем название слева
-          const editBtn = sum.querySelector('button[onclick*="openEditFolderModal"]');
-          if (!editBtn) return;
-          const m = (editBtn.getAttribute('onclick') || '').match(/openEditFolderModal\('([^']+)'\)/);
-          if (!m || !m[1]) return;
-
-          const folderCode = decodeURIComponent(m[1]);
-          const leftBox = sum.firstElementChild;
-          if (!leftBox || leftBox.dataset.titled === folderCode) return;
-
-          const items = db.skus.filter(s => (String(s.art || '').trim() || 'Без артикула') === folderCode);
-          const title = fNames[folderCode] || (items[0] && items[0].name) || folderCode;
-
-          leftBox.dataset.titled = folderCode;
-          leftBox.style.cssText = 'display:flex;align-items:center;gap:8px;color:#0f172a;font-size:13px';
-          leftBox.innerHTML =
-            '<span style="font-size:15px">📁</span>' +
-            '<strong style="font-weight:800;color:#0f172a">' + folderCode + '</strong>' +
-            '<span style="color:#475569">— ' + title + '</span>' +
-            '<span class="badge badge-blue">' + items.length + ' ШК</span>';
-        });
       }, 600);
     })();
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261201-model1"></script>
-  <script src="unit.js?v=20261201-model1"></script>
-  <script src="directory-folders.js?v=20261201-model1"></script>
+  <script src="app.js?v=20261201-model2"></script>
+  <script src="unit.js?v=20261201-model2"></script>
+  <script src="directory-folders.js?v=20261201-model2"></script>
   <script src="production-batches.js?v=20261129-10"></script>
   <script src="inventory-workbook.js?v=20261201-dir2"></script>
   <script src="contractor-reconciliation.js?v=20261201-dir2"></script>
@@ -489,7 +449,7 @@
   <script src="journal-folders.js?v=20261201-dir2"></script>
   <script src="monthly-reconciliation.js?v=20261201-dir2"></script>
   <script src="dds-journal.js?v=20261201-dir2"></script>
-  <script src="sold-goods.js?v=20261201-model1"></script>
+  <script src="sold-goods.js?v=20261201-model2"></script>
   <script src="bank-import.js?v=20261201-dir2"></script>
   <script src="internal-trade.js?v=20261201-dir2"></script>
   <script src="sheets-transfer-2026.js?v=20261130-4"></script>

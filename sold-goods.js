@@ -31,6 +31,7 @@
     const root = document.getElementById('tab-sold');
     if (!root) return;
     const index = window.buildSkuIndex();
+    const modelLookup = window.directoryModelLookup();
     const reports = new Map((window.db.reports || []).map(report=>[String(report.id),report]));
     const list = [];
     for (const row of window.db.itemSales || []) {
@@ -54,9 +55,11 @@
         !size && 'Размер отсутствует',
         !priced && 'Себестоимость отсутствует'
       ].filter(Boolean);
-      const name = row.omitFromProducts ? folder : window.directoryModelLabel(meta.art,meta.modelTitle || row.name || folder,period);
-      const match = searchKey([folder,name,row.art,row.name,row.bc].filter(Boolean).join(' '));
-      list.push({period,org:row.org || '',mp:row.mp || '',folder,name,match,
+      const model = !row.omitFromProducts && modelLookup(meta.art,period);
+      const name = row.omitFromProducts ? folder : model?.dirLabel || meta.modelTitle || row.name || folder;
+      const articleCode = model ? model.articleCode : folder;
+      const match = searchKey([folder,articleCode,name,row.art,row.name,row.bc].filter(Boolean).join(' '));
+      list.push({period,org:row.org || '',mp:row.mp || '',folder,name,articleCode,match,
         barcode:row.bc || '',color:row.omitFromProducts ? '' : color,size:row.omitFromProducts ? '' : size,
         sold,returned,rub,priced,issues,source:report?.sources?.map(source=>source.name).filter(Boolean) || []});
     }
@@ -109,7 +112,7 @@
         select.innerHTML = '<option value="">Все</option>' + window.getDictOptions(rows,selected);
       };
       fill('org',window.directoryRows('orgs',period));
-      fill('folder',window.directoryModels(period).map(row=>({...row,name:row.art,dirLabel:row.art+' · '+row.dirLabel})));
+      fill('folder',window.directoryModels(period).map(row=>({...row,name:row.art,dirLabel:window.directoryModelCaption(row)})));
       fill('color',window.directoryRows('dictColors',period));
       fill('size',window.directoryRows('dictSizes',period).map(row=>({...row,name:sizeKey(row.name)})));
     };
@@ -176,7 +179,8 @@
               const groups = group(items,row=>row.folder).map(([article,list])=>({article,list,totals:aggregate(list)}));
               groups.sort((a,b)=>(metric ? metric(b.totals)-metric(a.totals) : 0) || a.article.localeCompare(b.article,'ru'));
               for (const {article,list:productRows} of groups) {
-                const title = productRows[0].name === article ? article : article+' — '+productRows[0].name;
+                const {name,articleCode} = productRows[0];
+                const title = window.directoryModelCaption({articleCode,dirLabel:name});
                 monthBox.append(folder(title,productRows,table));
               }
             }));
