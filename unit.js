@@ -75,7 +75,7 @@
       repTotals.set(k, cur);
     });
 
-    const map = new Map(), modelsSet = new Set(), rate = window.getRate();
+    const map = new Map(), modelsSet = new Set();
 
     (window.db?.itemSales || []).forEach(s => {
       const r = repMap.get(String(s.repId || s.rId || s.reportId || ''));
@@ -103,7 +103,7 @@
       const share = (rt && rt.rev > 0 && netRev > 0) ? (netRev / rt.rev) : 0;
 
       const uUsd = codeToUsd.get(mod.key) || window.num(s.usd || 0);
-      const cNet = uUsd > 0 ? (qN * uUsd * rate) : (qN > 0 ? window.num(s.cost || 0) : 0);
+      const cNet = uUsd > 0 ? (qN * uUsd * window.getRate(rPer)) : (qN > 0 ? window.num(s.cost || 0) : 0);
 
       const sLog = window.num(s.log || 0);
       const sComm = window.num(s.comm || 0) + window.num(s.ads || 0);

@@ -42,10 +42,6 @@
   const management = document.getElementById('skos-management');
   const links = management.querySelector('.management-links');
   const status = document.getElementById('skos-cloud-status');
-  const publications = document.getElementById('skos-publications');
-  const publicationScroll = publications.querySelector('.publication-scroll');
-  const publicationList = document.getElementById('skos-publication-list');
-  const publicationStatus = document.getElementById('skos-publication-status');
   const cloudLabel = cloud.querySelector('[data-cloud-label]');
   const viewerMode = document.querySelector('.viewer-mode');
   const archiveBar = document.querySelector('.cloud-archive-bar');
@@ -206,9 +202,9 @@
     ownerCloudReady = true;
     window.__skosReadOnly = false;
     document.body.classList.remove('skos-viewer');
-    document.getElementById('usd-rate').readOnly = false;
     if (latest) apply(latest.snapshot, !protectLocal);
     else if (draft) apply(draft, !protectLocal);
+    else window.onPerChange();
     if (!protectLocal && latest) window.flushLocalSave();
     cloud.disabled = false;
     startupActions.hidden = true;
@@ -217,7 +213,6 @@
     versions.textContent = 'Версии и восстановление';
     if (gate.open) gate.close();
     setAppReady(true);
-    showPublications(latest);
     tell(latest ? 'Облако · ' + format(latest.date) + ' · ' + countsText(latest.snapshot) +
       (protectLocal ? '. Локальная копия сохранена отдельно. Публикуйте изменения кнопкой «Облако».' : '') :
       'Сохранённых версий в облаке пока нет. Для первой публикации нажмите «Облако».');
@@ -241,77 +236,6 @@
       })]);
     } finally { clearTimeout(timeout); }
   }
-  const newTimeline = () => ({rows:new Map(),latest:'',cursor:undefined,loading:false,failed:false,refreshHead:false});
-  let timeline = newTimeline();
-
-  function renderPublicationHistory() {
-    const sorted = [...timeline.rows.values()].sort((a,b)=>b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
-    const entries = sorted.map(({id,date})=>{
-      const line = document.createElement('li');
-      const time = document.createElement('time');
-      const label = document.createElement('span');
-      time.dateTime = date;
-      time.textContent = format(date);
-      label.className = id===timeline.latest ? 'badge badge-green' : 'publication-archive';
-      label.textContent = id===timeline.latest ? 'Текущая' : 'Архив';
-      line.append(time,label);
-      return line;
-    });
-    publicationList.replaceChildren(...entries);
-    publicationStatus.textContent = timeline.loading ? 'Загружаем даты публикаций…' :
-      timeline.failed ? 'Облако пока не прислало историю публикаций.' :
-      !entries.length ? 'Публикаций пока нет.' : '';
-    publicationStatus.hidden = !publicationStatus.textContent;
-  }
-
-  async function loadPublicationPage(fromNewest = false) {
-    const loaded = timeline;
-    if (publications.hidden || !firestore.publicationPage) return;
-    if (loaded.loading) {
-      if (fromNewest) loaded.refreshHead = true;
-      return;
-    }
-    const cursor = fromNewest ? undefined : loaded.cursor;
-    if (cursor===null) return;
-    loaded.loading = true;
-    loaded.failed = false;
-    renderPublicationHistory();
-    try {
-      const page = await readCloud(firestore.publicationPage(cursor));
-      if (loaded!==timeline) return;
-      for (const row of page.rows) if (row.date) loaded.rows.set(row.id,row);
-      if (!fromNewest || loaded.cursor===undefined) loaded.cursor = page.cursor;
-    } catch {
-      if (loaded===timeline) loaded.failed = true;
-    } finally {
-      if (loaded===timeline) {
-        loaded.loading = false;
-        renderPublicationHistory();
-        if (loaded.refreshHead) {
-          loaded.refreshHead = false;
-          loadPublicationPage(true);
-        }
-      }
-    }
-  }
-
-  function showPublications(latest) {
-    const published = latest?.id && timeline.latest!==latest.id;
-    if (latest?.id && latest.date) {
-      timeline.latest = latest.id;
-      timeline.rows.set(latest.id,{id:latest.id,date:latest.date});
-    }
-    publications.hidden = false;
-    renderPublicationHistory();
-    if (published) loadPublicationPage(true);
-    else if (timeline.cursor===undefined) loadPublicationPage();
-  }
-
-  publicationScroll.addEventListener('scroll',()=>{
-    const {scrollTop,clientHeight,scrollHeight} = publicationScroll;
-    if (scrollTop>0 && scrollTop+clientHeight>=scrollHeight-40) loadPublicationPage();
-  },{passive:true});
-
   async function request(path, body) {
     try {
       if (path === '/session') return await firestore.session();
@@ -341,7 +265,6 @@
     if (!archived) {
       currentVersion = version.id;
       viewerLatest = {id:version.id,title:version.title,date:version.date,counts};
-      showPublications(viewerLatest);
     }
     archiveDate.textContent = archived ? 'Архив · '+format(version.date) : '';
     archiveBar.hidden = !archived;
@@ -386,7 +309,6 @@
         showViewerVersion(version,false);
       } else {
         tell('Облако · ' + format(latest.date) + ' · ' + viewerLatest.counts);
-        if (timeline.failed && timeline.cursor===undefined) loadPublicationPage();
       }
       if (gate.open) gate.close();
       startupActions.hidden = true;
@@ -444,7 +366,6 @@
       const result = await request('/publish',{snapshot, expected:previousVersion?.id || null});
       saveBaseline(baseline);
       ownerLatest = {...result,snapshot};
-      showPublications(ownerLatest);
       published = true;
       notice = 'База опубликована ' + format(result.date) + ' · ' + countsText(snapshot);
     } catch (error) {
@@ -468,11 +389,7 @@
     updating = true;
     try {
       const latest = await fetchOwnerLatest();
-      if (active !== session) return;
-      if (ownerCloudReady && !forced && latest?.id === ownerLatest?.id) {
-        if (timeline.failed && timeline.cursor===undefined) loadPublicationPage();
-        return;
-      }
+      if (active !== session || (ownerCloudReady && !forced && latest?.id === ownerLatest?.id)) return;
       let draft;
       if (window.__skosReadOnly) {
         try {
@@ -482,10 +399,7 @@
       } else {
         draft = window.skosClone(capture());
         if (!forced && await signature(draft) !== baselineSignature()) {
-          if (active === session) {
-            showPublications(latest);
-            tell('Есть новая версия облака и несохранённые в облаке изменения. Откройте «Справочники → Облако и настройки».');
-          }
+          if (active === session) tell('Есть новая версия облака и несохранённые в облаке изменения. Откройте «Справочники → Облако и настройки».');
           return;
         }
       }
@@ -737,9 +651,7 @@
       role = null;
       ownerLatest = null;
       viewerLatest = viewerArchive = undefined;
-      archiveBar.hidden = viewerMode.hidden = publications.hidden = true;
-      timeline = newTimeline();
-      publicationList.replaceChildren();
+      archiveBar.hidden = viewerMode.hidden = true;
       document.getElementById('skos-versions-dialog')?.close();
       document.getElementById('skos-usage-dialog')?.close();
       protectLocal = false;

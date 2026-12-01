@@ -297,8 +297,7 @@
           if (account.inUse && !account.hasOpening) state.opening[account.id] = account.historical;
         }
         opening = {...state.opening};
-        window.captureStockMonth(month);
-        (window.db.locked ||= {})[month] = true;
+        window.closeAccountingMonth(month);
       }
       window.save(true);
       window.onPerChange();
@@ -317,9 +316,7 @@
     action.onclick = () => {
       if (window.__skosReadOnly || window.db !== db) return;
       if (!window.db.locked?.[month]) return store(true);
-      window.db.locked[month] = false;
-      window.directoryReopen(month);
-      window.reopenStockMonth(month,'finance');
+      window.reopenAccountingMonth(month);
       window.save(true);
       window.onPerChange();
       render();

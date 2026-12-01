@@ -20,7 +20,7 @@
   window.setFolderName = (a, t) => { const m = window.getFolderNames(); m[a] = t; try { localStorage.setItem(window._CFG.FMAP, JSON.stringify(m)); } catch (e) {} };
 
   window.db = {
-    tab: 'dash', mode: 'FULL', rates: { '2026-11': 80 }, locked: {}, initBalances: {},
+    tab: 'dash', mode: 'FULL', rates: {}, locked: {}, initBalances: {},
     orgs: [
       { id: 'o1', name: 'ИП Каримов Артем', bank: 'ВТБ' }, { id: 'o2', name: 'ИП Джуманиязова Мавлюда', bank: 'Альфа-Банк' },
       { id: 'o3', name: 'ИП Джуманиязова Мавлюда', bank: 'Точка' }, { id: 'o4', name: 'ИП Джуманиязова Эльмира', bank: 'Альфа-Банк' },
@@ -191,20 +191,75 @@
     return [...regular,...historic];
   };
 
-  window.getRate = per => { const p = per || window.curPer(); return (p && window.db?.rates && window.num(window.db.rates[p]) > 0) ? window.num(window.db.rates[p]) : (window.num(localStorage.getItem('skos_manual_default_rate')) || 80); };
-  window.setRate = v => { if (window.__skosReadOnly) return; const p = window.curPer(); if (window.db.locked?.[p]) return alert('Месяц закрыт!'); const n = window.num(v); if (n > 0) { if (!window.db.rates) window.db.rates = {}; window.db.rates[p] = n; localStorage.setItem('skos_manual_default_rate', String(n)); window.save(); window.render(); } };
+  const isAccountingMonth = month => /^\d{4}-(0[1-9]|1[0-2])$/.test(month);
+  const defaultRate = 80;
+  const manualRateKey = 'skos_manual_default_rate';
+  const savedMonthRate = month => {
+    const rate = window.num(window.db.rates?.[month]);
+    return rate > 0 ? rate : 0;
+  };
+  const stockClosingRate = month => {
+    const rate = window.num(window.db.erp?.stockClosures?.[month]?.rate);
+    return rate > 0 ? rate : 0;
+  };
+  window.getRate = period => {
+    const month = period || window.curPer();
+    const rate = savedMonthRate(month);
+    if (rate) return rate;
+    if (window.db.locked?.[month]) return stockClosingRate(month) || defaultRate;
+    return window.num(localStorage.getItem(manualRateKey)) || defaultRate;
+  };
+  window.setRate = value => {
+    if (window.__skosReadOnly) return;
+    const month = window.curPer();
+    if (!isAccountingMonth(month)) return window.onPerChange();
+    if (window.db.locked?.[month]) {
+      window.onPerChange();
+      return alert('Курс зафиксирован. Для изменения откройте этот месяц.');
+    }
+    const rate = window.num(value);
+    if (rate > 0) {
+      (window.db.rates ||= {})[month] = rate;
+      localStorage.setItem(manualRateKey, String(rate));
+      window.save();
+    }
+    window.onPerChange();
+  };
+  window.closeAccountingMonth = month => {
+    if (window.__skosReadOnly || !isAccountingMonth(month) || window.db.locked?.[month]) return;
+    (window.db.rates ||= {})[month] = window.getRate(month);
+    window.captureStockMonth(month);
+    (window.db.locked ||= {})[month] = true;
+  };
+  window.reopenAccountingMonth = month => {
+    if (window.__skosReadOnly || !isAccountingMonth(month) || !window.db.locked?.[month]) return;
+    (window.db.rates ||= {})[month] = window.getRate(month);
+    window.db.locked[month] = false;
+    window.directoryReopen?.(month);
+    window.reopenStockMonth(month,'finance');
+  };
   window.onPerChange = () => {
     const period = window.curPer();
+    const hasMonth = isAccountingMonth(period);
+    const hasClosingCenter = Number(period.slice(0,4)) >= 2027;
+    const locked = hasMonth && Boolean(window.db.locked?.[period]);
     const rate = document.getElementById('usd-rate');
+    if (rate) {
+      rate.value = hasMonth ? window.getRate(period) : '';
+      rate.readOnly = window.__skosReadOnly || !hasMonth || locked;
+      const state = !hasMonth ? 'Выберите месяц' : locked
+        ? (savedMonthRate(period) || stockClosingRate(period) ? 'Зафиксирован' : 'Базовый курс') : period;
+      document.getElementById('usd-rate-state').textContent = state;
+      rate.title = state;
+    }
     const button = document.getElementById('lock-btn');
-    if (rate) rate.value = window.getRate(period);
     if (button) {
-      const hasMonth = /^\d{4}-\d{2}$/.test(period);
-      const hasClosingCenter = Number(period.slice(0,4)) >= 2027;
-      const locked = hasMonth && Boolean(window.db.locked?.[period]);
       button.querySelector('span').textContent = hasMonth ? (locked ? 'Месяц закрыт' : 'Месяц открыт') : 'Выберите месяц';
-      button.title = hasMonth ? (hasClosingCenter ? 'Открыть сверку за ' : locked ? 'Открыть период ' : 'Закрыть период ')+period :
-        'Выбрать год и месяц';
+      const nextAction = hasClosingCenter ? 'Сверка месяца' : locked ? 'Открыть период' : 'Закрыть период';
+      const detail = button.querySelector('.month-action-detail');
+      detail.textContent = hasMonth ? nextAction : '';
+      detail.hidden = !hasMonth;
+      button.title = hasMonth ? nextAction + ' · ' + period : 'Выбрать год и месяц';
       if (!hasMonth || hasClosingCenter) button.setAttribute('aria-haspopup','dialog');
       else button.removeAttribute('aria-haspopup');
       button.setAttribute('aria-pressed',String(locked));
@@ -214,15 +269,10 @@
   window.toggleLock = () => {
     if (window.__skosReadOnly) return;
     const period = window.curPer();
-    if (!/^\d{4}-\d{2}$/.test(period)) return openMonthPicker();
+    if (!isAccountingMonth(period)) return openMonthPicker();
     if (Number(period.slice(0,4)) >= 2027) return window.openMonthReconciliation(period);
-    const closed = !window.db.locked?.[period];
-    if (closed) window.captureStockMonth(period);
-    (window.db.locked ||= {})[period] = closed;
-    if (!closed) {
-      window.directoryReopen?.(period);
-      window.reopenStockMonth(period,'finance');
-    }
+    if (window.db.locked?.[period]) window.reopenAccountingMonth(period);
+    else window.closeAccountingMonth(period);
     window.save(true);
     window.onPerChange();
   };
@@ -332,6 +382,12 @@
     if (id === 'set') id = 'dict';
     const wasHelp = window.db.tab==='help';
     window.db.tab = id;
+    const accountActions = document.getElementById('skos-account-actions');
+    const actionSlot = document.getElementById(id==='dash' ? 'skos-summary-actions' : 'skos-topbar-actions');
+    if (accountActions.parentElement!==actionSlot) {
+      document.getElementById('skos-management').open = false;
+      actionSlot.prepend(accountActions);
+    }
     if (wasHelp !== (id==='help')) document.querySelector('.content').scrollTop = 0;
     updateModeControls();
     ['dash', 'abc', 'unit', 'sold', 'rep', 'sku', 'stk', 'finished', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance', 'help'].forEach(t => {
@@ -579,8 +635,9 @@
     ? report.otherExpenses == null ? null : 0
     : report.otherExpenses;
 
+  const expenseMonth = expense => expense.yr+'-'+String(expense.mo).padStart(2,'0');
+
   window.calcPeriodStats = function (yr, mo, orgF, mp = 'ALL') {
-    const rate = window.getRate((yr === 'ALL' ? '2026' : yr) + '-' + (mo === 'ALL' ? '11' : mo));
     const reps = filterMarketplaceReports(window.db.reports || [], yr, mo, orgF, mp);
     let rev = 0, ret = 0, ads = 0, log = 0, com = 0, cogs = 0;
     for (const report of reps) {
@@ -603,7 +660,7 @@
           else { const kvM = kvMap[t.kv] || []; if (mo === 'ALL') taxMonth += window.num(t.amt); else if (kvM.includes(mo)) taxMonth += window.num(t.amt) / 3; }
         }
       });
-      (window.db.expenses || []).forEach(ex => { if ((yr === 'ALL' || String(ex.yr) === String(yr)) && (mo === 'ALL' || String(ex.mo) === String(mo)) && (orgF === 'ALL' || ex.org === orgF)) expRub += ex.cur === 'USD' ? window.num(ex.amt) * rate : window.num(ex.amt); });
+      (window.db.expenses || []).forEach(ex => { if ((yr === 'ALL' || String(ex.yr) === String(yr)) && (mo === 'ALL' || String(ex.mo) === String(mo)) && (orgF === 'ALL' || ex.org === orgF)) expRub += ex.cur === 'USD' ? window.num(ex.amt) * window.getRate(expenseMonth(ex)) : window.num(ex.amt); });
       const e = window.ensureStore();
       const months = mo === 'ALL' ? Array.from({length:12}, (_, index) => String(index + 1).padStart(2, '0')) : [mo];
       depMonth = e.osList.reduce((sum, asset) => {
@@ -618,7 +675,7 @@
       }, 0);
       defectRub = e.defects.filter(d => (orgF === 'ALL' || d.org === orgF) &&
         (yr === 'ALL' || String(d.date).startsWith(yr)) && (mo === 'ALL' || String(d.date).slice(5, 7) === mo))
-        .reduce((s, d) => s + window.num(d.qty) * window.num(d.unitUsd) * rate, 0);
+        .reduce((s, d) => s + window.num(d.qty) * window.num(d.unitUsd) * window.getRate(String(d.date).slice(0,7)), 0);
       if (orgF==='ALL') defectRub += (e.materialDefects || []).filter(row=>
         (yr==='ALL' || row.date?.startsWith(yr)) && (mo==='ALL' || row.date?.slice(5,7)===mo))
         .reduce((sum,row)=>sum + window.num(row.qty)*window.num(row.priceUsd)*window.getRate(row.date?.slice(0,7)),0);
@@ -972,7 +1029,6 @@
     const marketplace = document.getElementById('f-mp').value || 'ALL';
     document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(marketplace);
     const rate = window.getRate(yr + '-' + mo);
-    document.getElementById('h-rate').textContent = rate + ' ₽/$';
     const st = window.calcPeriodStats(yr, mo, orgF, marketplace);
     let pYr = yr, pMo = mo;
     if ((cmp === 'YOY' || mo === 'ALL') && yr !== 'ALL') pYr = String(Number(yr) - 1);
@@ -3059,7 +3115,7 @@
     if (exCat) { const c = exCat.value; exCat.innerHTML = window.getDictOptions(window.directoryRows('dictOpiuArticles',window.directorySelectMonth('ex-cat')), c); const lbl = exCat.parentElement?.querySelector('label'); if (lbl && !lbl.querySelector('button')) lbl.outerHTML = window.withPlusBtn('Статья ОПиУ', 'dictOpiuArticles', 'Статья ОПиУ', 'ex-cat'); }
 
     document.getElementById('tb-tax').innerHTML = (window.db.taxes || []).map(t => `<tr><td>${t.per || (t.yr + ' • ' + t.kv + ' кв.')}</td><td class="bold">${window.esc(window.directoryName('orgs',t.org,t.per || t.yr+'-'+String((Number(t.kv)-1)*3+1).padStart(2,'0')))}</td><td>${window.esc(window.directoryName('dictTaxTypes',t.type,t.per || t.yr+'-'+String((Number(t.kv)-1)*3+1).padStart(2,'0')))}</td><td class="num">${window.fmtR(t.amt)}</td><td class="num bold text-red">${window.fmtR(t.mSum || (t.amt / 3))} / мес.</td><td style="white-space:nowrap"><button class="btn" style="padding:3px 7px" onclick="editTaxRow('${t.id}')">Редактировать</button> <button class="btn btn-danger" onclick="db.taxes=db.taxes.filter(x=>x.id!=='${t.id}');save(true);renderExpTab()">Удалить</button></td></tr>`).join('');
-    document.getElementById('tb-exp').innerHTML = (window.db.expenses || []).map(x => `<tr><td>${x.yr}-${x.mo}</td><td class="bold">${window.esc(window.directoryName('orgs',x.org,x.yr+'-'+x.mo))}</td><td>${window.esc(window.directoryName('dictOpiuArticles',x.cat,x.yr+'-'+x.mo))}</td><td>${window.esc(x.tit)}</td><td class="num">${x.cur === 'USD' ? window.fmtU(x.amt) : window.fmtR(x.amt)}</td><td class="num bold text-red">${window.fmtR(x.cur === 'USD' ? x.amt * rate : x.amt)}</td><td style="white-space:nowrap"><button class="btn" style="padding:3px 7px" onclick="editExpRow('${x.id}')">Редактировать</button> <button class="btn btn-danger" onclick="db.expenses=db.expenses.filter(i=>i.id!=='${x.id}');save(true);renderExpTab()">Удалить</button></td></tr>`).join('');
+    document.getElementById('tb-exp').innerHTML = (window.db.expenses || []).map(x => `<tr><td>${x.yr}-${x.mo}</td><td class="bold">${window.esc(window.directoryName('orgs',x.org,x.yr+'-'+x.mo))}</td><td>${window.esc(window.directoryName('dictOpiuArticles',x.cat,x.yr+'-'+x.mo))}</td><td>${window.esc(x.tit)}</td><td class="num">${x.cur === 'USD' ? window.fmtU(x.amt) : window.fmtR(x.amt)}</td><td class="num bold text-red">${window.fmtR(x.cur === 'USD' ? x.amt * window.getRate(expenseMonth(x)) : x.amt)}</td><td style="white-space:nowrap"><button class="btn" style="padding:3px 7px" onclick="editExpRow('${x.id}')">Редактировать</button> <button class="btn btn-danger" onclick="db.expenses=db.expenses.filter(i=>i.id!=='${x.id}');save(true);renderExpTab()">Удалить</button></td></tr>`).join('');
 
     let box = document.getElementById('p4-exp-box');
     if (!box) { box = document.createElement('div'); box.id = 'p4-exp-box'; sec.appendChild(box); }

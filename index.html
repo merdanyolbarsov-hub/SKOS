@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/png" href="skos-mark.png?v=20261130-5" />
-  <link rel="stylesheet" href="style.css?v=20261201-guide1" />
+  <link rel="stylesheet" href="style.css?v=20261201-summary1" />
 </head>
 <body>
   <noscript>
@@ -71,8 +71,8 @@
       </nav>
     </div>
     <div class="rate-box">
-      <div style="display:flex;justify-content:space-between;font-size:11px;color:#94a3b8"><span>💱 Курс USD (мес.)</span><span style="color:#34d399;font-weight:700">Рыночный</span></div>
-      <div style="display:flex;align-items:center;gap:6px"><input type="number" step="0.1" id="usd-rate" class="rate-input" onchange="setRate(this.value)"><b>₽</b></div>
+      <div class="rate-heading"><label for="usd-rate">Курс USD</label><span id="usd-rate-state"></span></div>
+      <div class="rate-field"><input type="number" step="0.01" min="0.01" id="usd-rate" class="rate-input" onchange="setRate(this.value)"><b>₽</b></div>
     </div>
   </aside>
   <div class="mobile-backdrop" hidden aria-hidden="true"></div>
@@ -84,29 +84,32 @@
         <span class="viewer-mode badge badge-blue" hidden>Только просмотр</span>
       </div>
       <div class="topbar-actions" id="skos-topbar-actions">
-        <button type="button" class="btn month-state" id="lock-btn" data-owner-action aria-pressed="false" onclick="toggleLock()">
-          <svg class="topbar-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path class="lock-open" d="M8 10V7a4 4 0 0 1 8 0"/><path class="lock-closed" d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
-          <span>Месяц открыт</span>
-        </button>
-        <button type="button" class="btn btn-success" id="skos-cloud-button" data-owner-action onclick="syncCloud(true)">
-          <svg class="topbar-icon cloud-idle-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h11a4 4 0 0 0 .4-8 6 6 0 0 0-11.5 1A3.5 3.5 0 0 0 7 18Z"/></svg>
-          <svg class="topbar-icon cloud-saved-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
-          <span data-cloud-label aria-live="polite">Облако</span>
-        </button>
         <button type="button" class="btn" id="nav-help" onclick="tab('help')">
           <svg class="topbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.8m0 3h.01"/></svg> Инструкция
         </button>
-        <details id="skos-management">
-          <summary class="btn"><svg class="topbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg> Управление</summary>
-          <div class="management-panel">
-            <div class="management-modes" role="group" aria-label="Режим просмотра">
-              <button class="btn btn-primary" id="m-full" aria-pressed="true" onclick="setMode('FULL')">Вся компания</button>
-              <button class="btn" id="m-mp" aria-pressed="false" onclick="setMode('MP')">Только МП</button>
+        <div class="account-actions" id="skos-account-actions" role="group" aria-label="Действия с отчётом">
+          <button type="button" class="btn btn-success" id="skos-cloud-button" data-owner-action onclick="syncCloud(true)">
+            <svg class="topbar-icon cloud-idle-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h11a4 4 0 0 0 .4-8 6 6 0 0 0-11.5 1A3.5 3.5 0 0 0 7 18Z"/></svg>
+            <svg class="topbar-icon cloud-saved-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+            <span data-cloud-label aria-live="polite">Облако</span>
+          </button>
+          <button type="button" class="btn month-state" id="lock-btn" data-owner-action aria-pressed="false" onclick="toggleLock()">
+            <svg class="topbar-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path class="lock-open" d="M8 10V7a4 4 0 0 1 8 0"/><path class="lock-closed" d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+            <span>Месяц открыт</span>
+            <small class="month-action-detail" hidden></small>
+          </button>
+          <details id="skos-management">
+            <summary class="btn"><svg class="topbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg> Управление</summary>
+            <div class="management-panel">
+              <div class="management-modes" role="group" aria-label="Режим просмотра">
+                <button class="btn btn-primary" id="m-full" aria-pressed="true" onclick="setMode('FULL')">Вся компания</button>
+                <button class="btn" id="m-mp" aria-pressed="false" onclick="setMode('MP')">Только МП</button>
+              </div>
+              <p id="skos-cloud-status" role="status" hidden></p>
+              <div class="management-links"></div>
             </div>
-            <p id="skos-cloud-status" role="status" hidden></p>
-            <div class="management-links"></div>
-          </div>
-        </details>
+          </details>
+        </div>
       </div>
     </header>
 
@@ -117,11 +120,11 @@
       <section id="tab-help" class="hidden" aria-label="Инструкция SKOS Finance"></section>
       <section id="tab-dash">
         <div class="hero summary-hero">
-          <div>
-            <h1>Прибыль по компании</h1>
-            <p style="font-size:12px;color:#dbeafe">Курс периода: <strong id="h-rate">96.5 ₽/$</strong></p>
+          <div class="summary-brand">
+            <img class="summary-brand-mark" src="skos-mark.png?v=20261130-5" width="54" height="54" alt="">
+            <div><h1>SKOS <span>Finance</span></h1><p>Управленческий отчёт</p></div>
           </div>
-          <button type="button" class="btn summary-stock-link" onclick="tab('finished')">Остатки готовых товаров</button>
+          <div id="skos-summary-actions" class="summary-action-slot"></div>
         </div>
         <div class="filters-box summary-filters" role="group" aria-label="Фильтры сводки">
             <div><label for="f-yr">ГОД</label><select id="f-yr" class="filter-select" onchange="onPerChange()"></select></div>
@@ -138,13 +141,6 @@
           <div class="kpi-card"><div style="font-size:11.5px;color:#64748b;font-weight:600">Запасы компании</div><div class="kpi-val" id="k-frz">0 ₽</div><dl class="kpi-breakdown kpi-sub" id="k-stock-breakdown"></dl></div>
         </div>
 
-        <section class="card publication-history" id="skos-publications" aria-labelledby="skos-publications-title" hidden>
-          <div class="card-header"><h2 class="card-title" id="skos-publications-title">История публикаций</h2></div>
-          <div class="publication-scroll" tabindex="0" aria-label="Даты публикаций">
-            <ol id="skos-publication-list"></ol>
-            <p class="section-hint" id="skos-publication-status" role="status"></p>
-          </div>
-        </section>
         <div class="card" id="director-comparison"></div>
         <details class="card director-checks" id="director-checks"></details>
 
@@ -501,8 +497,8 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261201-guide1"></script>
-  <script src="unit.js?v=20261201-reader1"></script>
+  <script src="app.js?v=20261201-summary1"></script>
+  <script src="unit.js?v=20261201-summary1"></script>
   <script src="directory-folders.js?v=20261201-reader1"></script>
   <script src="production-batches.js?v=20261201-lots1"></script>
   <script src="production-lots.js?v=20261201-reader1"></script>
@@ -510,13 +506,13 @@
   <script src="contractor-reconciliation.js?v=20261201-reader1"></script>
   <script src="financial-reports.js?v=20261201-reader1"></script>
   <script src="journal-folders.js?v=20261201-dir2"></script>
-  <script src="monthly-reconciliation.js?v=20261201-reader1"></script>
+  <script src="monthly-reconciliation.js?v=20261201-summary1"></script>
   <script src="dds-journal.js?v=20261201-reader1"></script>
   <script src="sold-goods.js?v=20261201-reader1"></script>
   <script src="finished-stock-report.js?v=20261201-director1"></script>
   <script src="bank-import.js?v=20261201-dir2"></script>
   <script src="internal-trade.js?v=20261201-dir2"></script>
-  <script src="sheets-transfer-2026.js?v=20261130-4"></script>
+  <script src="sheets-transfer-2026.js?v=20261201-summary1"></script>
   <template id="skos-month-picker-template">
     <dialog class="card month-picker" id="skos-month-picker" aria-labelledby="month-picker-title">
       <h2 id="month-picker-title">Выберите месяц</h2>
@@ -531,11 +527,11 @@
       </form>
     </dialog>
   </template>
-  <script src="guide.js?v=20261201-guide1" defer></script>
+  <script src="guide.js?v=20261201-summary1" defer></script>
   <script src="cloud-config.js" defer></script>
-  <script src="cloud-firestore.js?v=20261201-history1" defer></script>
+  <script src="cloud-firestore.js?v=20261201-summary1" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>
-  <script src="cloud-sync.js?v=20261201-history1" defer></script>
+  <script src="cloud-sync.js?v=20261201-summary1" defer></script>
 </body>
 </html>
 

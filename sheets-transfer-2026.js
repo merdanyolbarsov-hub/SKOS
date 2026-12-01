@@ -96,7 +96,7 @@
       } else if (cents(next.initBalances[id])!==cents(source.opening)) issues.push('Начальный остаток оставлен из SKOS: ' + source.name);
     }
     for (const [month,rate] of Object.entries(data.rates || {})) {
-      if (/^2026-(0[1-9]|1[0-2])$/.test(month) && Number.isFinite(rate) && rate>0 && !(month in next.rates)) next.rates[month]=rate;
+      if (/^2026-(0[1-9]|1[0-2])$/.test(month) && !next.locked?.[month] && Number.isFinite(rate) && rate>0 && !(month in next.rates)) next.rates[month]=rate;
     }
     for (const [key,signature] of Object.entries(operationSets)) {
       const source = (data[key] || []).flatMap(row=>{
