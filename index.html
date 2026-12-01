@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/png" href="skos-mark.png?v=20261130-5" />
-  <link rel="stylesheet" href="style.css?v=20261201-history1" />
+  <link rel="stylesheet" href="style.css?v=20261201-guide1" />
 </head>
 <body>
   <noscript>
@@ -81,7 +81,6 @@
     <header class="topbar">
       <div class="topbar-heading">
         <button type="button" class="btn mobile-menu-toggle" aria-controls="skos-sidebar" aria-expanded="false" aria-label="Открыть меню">☰</button>
-        <div style="font-size:13.5px;font-weight:700" id="crumb">SKOS / Сводка и 5 ИП + 1 ООО</div>
         <span class="viewer-mode badge badge-blue" hidden>Только просмотр</span>
       </div>
       <div class="topbar-actions" id="skos-topbar-actions">
@@ -93,6 +92,9 @@
           <svg class="topbar-icon cloud-idle-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h11a4 4 0 0 0 .4-8 6 6 0 0 0-11.5 1A3.5 3.5 0 0 0 7 18Z"/></svg>
           <svg class="topbar-icon cloud-saved-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
           <span data-cloud-label aria-live="polite">Облако</span>
+        </button>
+        <button type="button" class="btn" id="nav-help" onclick="tab('help')">
+          <svg class="topbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.8m0 3h.01"/></svg> Инструкция
         </button>
         <details id="skos-management">
           <summary class="btn"><svg class="topbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg> Управление</summary>
@@ -112,6 +114,7 @@
       <span data-cloud-archive-date role="status"></span><button type="button" class="btn" data-live-version>К текущей версии</button>
     </div>
     <main class="content">
+      <section id="tab-help" class="hidden" aria-label="Инструкция SKOS Finance"></section>
       <section id="tab-dash">
         <div class="hero summary-hero">
           <div>
@@ -498,7 +501,7 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261201-reader1"></script>
+  <script src="app.js?v=20261201-guide1"></script>
   <script src="unit.js?v=20261201-reader1"></script>
   <script src="directory-folders.js?v=20261201-reader1"></script>
   <script src="production-batches.js?v=20261201-lots1"></script>
@@ -514,6 +517,21 @@
   <script src="bank-import.js?v=20261201-dir2"></script>
   <script src="internal-trade.js?v=20261201-dir2"></script>
   <script src="sheets-transfer-2026.js?v=20261130-4"></script>
+  <template id="skos-month-picker-template">
+    <dialog class="card month-picker" id="skos-month-picker" aria-labelledby="month-picker-title">
+      <h2 id="month-picker-title">Выберите месяц</h2>
+      <p class="section-hint">Период применится к сводке. Состояние месяца можно изменить отдельно.</p>
+      <form>
+        <div class="form-grid">
+          <label>Год<select class="select" name="year" required></select></label>
+          <label>Месяц<select class="select" name="month" required></select></label>
+        </div>
+        <div class="row-actions"><button type="submit" class="btn btn-primary">Применить</button>
+        <button type="button" class="btn" data-month-cancel>Отмена</button></div>
+      </form>
+    </dialog>
+  </template>
+  <script src="guide.js?v=20261201-guide1" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261201-history1" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>

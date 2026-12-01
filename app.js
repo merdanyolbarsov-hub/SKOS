@@ -202,10 +202,11 @@
       const hasMonth = /^\d{4}-\d{2}$/.test(period);
       const hasClosingCenter = Number(period.slice(0,4)) >= 2027;
       const locked = hasMonth && Boolean(window.db.locked?.[period]);
-      button.querySelector('span').textContent = hasMonth ? (locked ? 'Месяц закрыт' : 'Месяц открыт') :
-        hasClosingCenter ? 'Закрытие месяца' : 'Выберите месяц';
-      button.title = hasMonth ? 'Период ' + period : hasClosingCenter ? 'Открыть сверку месяца' : 'Выберите месяц в фильтрах сводки';
-      button.disabled = !hasMonth && !hasClosingCenter;
+      button.querySelector('span').textContent = hasMonth ? (locked ? 'Месяц закрыт' : 'Месяц открыт') : 'Выберите месяц';
+      button.title = hasMonth ? (hasClosingCenter ? 'Открыть сверку за ' : locked ? 'Открыть период ' : 'Закрыть период ')+period :
+        'Выбрать год и месяц';
+      if (!hasMonth || hasClosingCenter) button.setAttribute('aria-haspopup','dialog');
+      else button.removeAttribute('aria-haspopup');
       button.setAttribute('aria-pressed',String(locked));
     }
     window.render();
@@ -213,8 +214,8 @@
   window.toggleLock = () => {
     if (window.__skosReadOnly) return;
     const period = window.curPer();
+    if (!/^\d{4}-\d{2}$/.test(period)) return openMonthPicker();
     if (Number(period.slice(0,4)) >= 2027) return window.openMonthReconciliation(period);
-    if (!/^\d{4}-\d{2}$/.test(period)) return;
     const closed = !window.db.locked?.[period];
     if (closed) window.captureStockMonth(period);
     (window.db.locked ||= {})[period] = closed;
@@ -327,17 +328,13 @@
     r.readAsText(f, 'UTF-8'); ev.target.value = '';
   };
 
-  const CRUMBS = {
-    dash: 'SKOS / Сводка и 5 ИП + 1 ООО', abc: 'SKOS / Двойной ABC-анализ', unit: 'SKOS / Юнит-экономика', sold: 'SKOS / Проданные товары', rep: 'SKOS / Отчёты WB, Ozon и Яндекс Маркет',
-    sku: 'SKOS / Справочники / Товары, ШК и себестоимость', stk: 'SKOS / Запасы, Брак и Фурнитура', finished: 'SKOS / Остатки готовых товаров', dds: 'SKOS / ДДС, Выписки и Кассы',
-    exp: 'SKOS / Расходы, Налоги и ЗПВ', sup: 'SKOS / Контрагенты и Основные средства', trade: 'SKOS / Купля-продажа', opiu: 'SKOS / ОПиУ', balance: 'SKOS / Управленческий баланс', dict: 'SKOS / Единые справочники'
-  };
-
   window.tab = id => {
     if (id === 'set') id = 'dict';
+    const wasHelp = window.db.tab==='help';
     window.db.tab = id;
+    if (wasHelp !== (id==='help')) document.querySelector('.content').scrollTop = 0;
     updateModeControls();
-    ['dash', 'abc', 'unit', 'sold', 'rep', 'sku', 'stk', 'finished', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance'].forEach(t => {
+    ['dash', 'abc', 'unit', 'sold', 'rep', 'sku', 'stk', 'finished', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance', 'help'].forEach(t => {
       document.getElementById(t==='unit' ? 'page-unit' : 'tab-'+t)?.classList.toggle('hidden',t!==id);
       const button = document.getElementById('nav-' + t);
       const selected = t === (id === 'sku' ? 'dict' : id);
@@ -345,8 +342,6 @@
       if (selected) button?.setAttribute('aria-current','page');
       else button?.removeAttribute('aria-current');
     });
-    const c = document.getElementById('crumb');
-    if (c) c.textContent = CRUMBS[id] || 'SKOS Finance';
     window.render();
   };
 
@@ -366,6 +361,36 @@
         } catch {}
       });
     }
+  }
+
+  function openMonthPicker() {
+    if (document.getElementById('skos-month-picker')) return;
+    const template = document.getElementById('skos-month-picker-template');
+    const dialog = template.content.firstElementChild.cloneNode(true);
+    const form = dialog.querySelector('form');
+    const year = document.getElementById('f-yr');
+    const month = document.getElementById('f-mo');
+    const loadOptions = (target,source) => {
+      target.replaceChildren(...[...source.options].filter(option=>option.value!=='ALL').map(option=>option.cloneNode(true)));
+    };
+    loadOptions(form.elements.year,year);
+    loadOptions(form.elements.month,month);
+    const [currentYear,currentMonth] = window.today().split('-');
+    form.elements.year.value = year.value==='ALL' ? currentYear : year.value;
+    form.elements.month.value = month.value==='ALL' ? (form.elements.year.value===currentYear ? currentMonth : '01') : month.value;
+    dialog.querySelector('[data-month-cancel]').onclick = () => dialog.close();
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (window.__skosReadOnly) return dialog.close();
+      year.value = form.elements.year.value;
+      month.value = form.elements.month.value;
+      month.dispatchEvent(new Event('change',{bubbles:true}));
+      dialog.close();
+      window.tab('dash');
+    };
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
   }
 
   window.loadViewFilter = (key, fallback) => {
@@ -400,7 +425,7 @@
       window.ensureStore();
       if (window.fillAllSelects) window.fillAllSelects();
       const act = window.db.tab || 'dash';
-      const map = { dash: 'renderDashTab', abc: 'renderAbcTab', unit: 'renderUnitTab', sold: 'renderSoldGoods', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', finished: 'renderFinishedStockReport', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', trade: 'renderTradeTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab' };
+      const map = { dash: 'renderDashTab', abc: 'renderAbcTab', unit: 'renderUnitTab', sold: 'renderSoldGoods', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', finished: 'renderFinishedStockReport', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', trade: 'renderTradeTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab', help: 'renderSkosGuide' };
       if (map[act] && typeof window[map[act]] === 'function') window[map[act]]();
     });
   };
@@ -3334,7 +3359,7 @@
     ['f-yr', 'up-yr', 'tx-yr', 'ex-yr', 'mn-yr'].forEach(id => { const el = document.getElementById(id); if (!el) return; let h = id === 'f-yr' ? '<option value="ALL">Все года (2020–2050)</option>' : ''; for (let y = 2020; y <= 2050; y++) h += `<option value="${y}"${y === 2026 ? ' selected' : ''}>${y}</option>`; el.innerHTML = h; });
     window.fillAllSelects();
     restoreSummaryFilters();
-    window.tab('dash');
+    window.tab(new URLSearchParams(location.search).get('view')==='help' ? 'help' : 'dash');
     window.onPerChange();
   });
     /* === Финал (Часть 1/2): Google Облако, Бэкап и Шаблон ШК === */
