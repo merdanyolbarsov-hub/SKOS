@@ -1,6 +1,6 @@
 /* === SKOS Finance 3.0 — Точная Юнит-экономика (только чтение из базы сайта) === */
 (function () {
-  window.unitState = { sub: 'WB', org: 'ALL', yr: '2026', mo: 'ALL', model: 'ALL', groupBy: 'MODEL', ...window.loadViewFilter('unit',{}) };
+  window.unitState = { sub: 'WB', org: 'ALL', yr: 'ALL', mo: 'ALL', model: 'ALL', groupBy: 'MODEL', ...window.loadViewFilter('unit',{}) };
   window.unitCalcState = { mp: 'WB', model: '', price: 4500, buyout: 88, commPct: 37, acqPct: 1.5, logTo: 350, logBack: 50, pack: 65, taxPct: 6, drrPct: 5, targetMargin: 30 };
 
   function getModelCode(str) {
@@ -191,7 +191,7 @@
       dirLabel:window.directoryModelCaption(row)}));
     const ym = st.sub === 'YM';
     const byVariant = st.groupBy === 'VARIANT';
-    let yrOpts = '<option value="ALL">Все года</option>';
+    let yrOpts = '<option value="ALL">Все годы</option>';
     for (let y = 2020; y <= 2050; y++) yrOpts += `<option value="${y}"${String(y) === st.yr ? ' selected' : ''}>${y}</option>`;
     const mos = [['ALL', 'Все месяцы'], ['01', 'Январь'], ['02', 'Февраль'], ['03', 'Март'], ['04', 'Апрель'], ['05', 'Май'], ['06', 'Июнь'], ['07', 'Июль'], ['08', 'Август'], ['09', 'Сентябрь'], ['10', 'Октябрь'], ['11', 'Ноябрь'], ['12', 'Декабрь']];
     const moOpts = mos.map(([k, v]) => `<option value="${k}"${k === st.mo ? ' selected' : ''}>${v}</option>`).join('');
@@ -235,7 +235,7 @@
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">${nav}</div>
       <div class="form-grid" data-view-filters style="margin-bottom:10px">
         <div><label>Юрлицо / Аккаунт</label><select class="select" onchange="unitState.org=this.value;saveViewFilter('unit',unitState);renderUnitTab()"><option value="ALL">Все аккаунты</option>${window.getDictOptions(orgs,st.org)}</select></div>
-        <div><label>Год (2020–2050)</label><select class="select" onchange="unitState.yr=this.value;saveViewFilter('unit',unitState);renderUnitTab()">${yrOpts}</select></div>
+        <div><label for="unit-year">Год</label><select id="unit-year" class="select" onchange="unitState.yr=this.value;saveViewFilter('unit',unitState);renderUnitTab()">${yrOpts}</select></div>
         <div><label>Месяц</label><select class="select" onchange="unitState.mo=this.value;saveViewFilter('unit',unitState);renderUnitTab()">${moOpts}</select></div>
         <div style="grid-column:span 2"><label>Модель (${models.length})</label><select class="select" onchange="unitState.model=this.value;saveViewFilter('unit',unitState);renderUnitTab()"><option value="ALL">Все модели</option>${window.getDictOptions(models,st.model)}</select></div>
         <div><label for="unit-group-by">Детализация</label><select id="unit-group-by" class="select" onchange="unitState.groupBy=this.value;saveViewFilter('unit',unitState);renderUnitTab()">

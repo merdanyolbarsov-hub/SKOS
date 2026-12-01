@@ -1244,8 +1244,8 @@
   window.reportPeriodFolders = function (periods, selectedYear, selectedMonth, onSelect) {
     const loaded = new Set(periods.filter(Boolean));
     const years = new Set([...loaded].map(period => period.slice(0, 4)));
+    years.add(String(new Date().getFullYear()));
     if (/^\d{4}$/.test(selectedYear)) years.add(selectedYear);
-    if (!years.size) return null;
     const section = document.createElement('div');
     section.className = 'analysis-periods';
     const label = document.createElement('strong');
@@ -1355,7 +1355,7 @@
 
   function renderAbcReview(root, groups) {
     const limit = 10;
-    const risks = groups.filter(row => !row.unlinked && row.rev > 0 && row.pr / row.rev < 0.1)
+    const risks = groups.filter(row => row.rev > 0 && row.pr / row.rev < 0.1)
       .sort((a,b) => b.rev-a.rev);
     root.innerHTML = `<summary>Товары на проверку · ${risks.length}</summary>
       ${risks.length ? `<p class="section-hint">Маржа ниже 10%. Первые ${Math.min(limit,risks.length)} позиций по чистой выручке.</p>
@@ -1367,6 +1367,25 @@
           </tr>`).join('')}</tbody></table></div>` : '<p class="section-hint">По выбранным фильтрам нет товаров с положительной выручкой и маржой ниже 10%.</p>'}`;
   }
 
+  function renderAbcUnassigned(root, {sq, rq, rev, fee, cog, pr}) {
+    root.hidden = ![sq,rq,rev,fee,cog,pr].some(Boolean);
+    if (root.hidden) {
+      root.open = false;
+      root.replaceChildren();
+      return;
+    }
+    const fmt = window.fmtR;
+    const amounts = [
+      ['Выручка', fmt(rev)], ['Услуги и корректировки', fmt(fee)], ['Себестоимость', fmt(cog)]
+    ];
+    if (sq || rq) amounts.push(['Чистые продажи', (sq - rq).toLocaleString('ru-RU') + ' шт.'],
+      ['Возвраты', rq.toLocaleString('ru-RU') + ' шт.']);
+    root.innerHTML = `<summary><span class="abc-unassigned-title"><span>Операции без привязки к товару</span>
+      <strong class="${pr < 0 ? 'text-red' : 'text-green'}" title="Вклад в маржинальную прибыль">${fmt(pr)}</strong></span></summary>
+      <p class="section-hint">Услуги, корректировки и строки без выбранной папки входят в общий итог раздела.</p>
+      <dl class="abc-unassigned-amounts">${amounts.map(([label, amount]) => `<div><dt>${label}</dt><dd>${amount}</dd></div>`).join('')}</dl>`;
+  }
+
   window.renderAbcTab = window.renderAbc = function () {
     const sec = document.getElementById('tab-abc');
     if (!sec || !window.db) return;
@@ -1375,7 +1394,7 @@
       const fp = document.createElement('div'); fp.id = 'skos-abc-filters';
       fp.style.cssText = 'background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px;margin-bottom:12px;';
       fp.innerHTML = `<div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px">
-        <div><label>Год</label><select id="abc-f-yr" class="select" onchange="renderAbcTab()"><option value="ALL">Все годы</option>${Array.from({ length: 31 }, (_, i) => 2020 + i).map(y => `<option value="${y}">${y}</option>`).join('')}</select></div>
+        <div><label for="abc-f-yr">Год</label><select id="abc-f-yr" class="select" onchange="renderAbcTab()"><option value="ALL">Все годы</option>${Array.from({ length: 31 }, (_, i) => 2020 + i).map(y => `<option value="${y}">${y}</option>`).join('')}</select></div>
         <div><label>Месяц</label><select id="abc-f-mo" class="select" onchange="renderAbcTab()"><option value="ALL">Все месяцы</option>${['Янв','Фев','Мар','Апр','Май','Июн','Июл','Авг','Сен','Окт','Ноя','Дек'].map((m, i) => `<option value="${String(i + 1).padStart(2, '0')}">${m}</option>`).join('')}</select></div>
         <div><label>Юрлицо</label><select id="abc-f-org" class="select" onchange="renderAbcTab()"></select></div>
         <div><label>Маркетплейс</label><select id="abc-f-mp" class="select" onchange="renderAbcTab()"><option value="ALL">Все МП</option><option value="WB">Wildberries</option><option value="OZON">Ozon</option><option value="YM">Яндекс Маркет</option></select></div>
@@ -1405,7 +1424,8 @@
     const skuIdx = window.buildSkuIndex();
     const modelLookup = window.directoryModelLookup();
     const groups = Object.create(null);
-    let tS = 0, tR = 0, tRev = 0, tCog = 0, tFee = 0, tPr = 0;
+    const unassigned = {sq:0,rq:0,rev:0,cog:0,pr:0,fee:0};
+    let tS = 0, tR = 0, tRev = 0, tCog = 0, tPr = 0;
 
     const reportIds = new Set((window.db.reports || []).map(report=>String(report.id)));
     (window.db.itemSales || []).forEach(it => {
@@ -1413,7 +1433,8 @@
       if (reportId && !reportIds.has(String(reportId))) return;
       const marketItem = it.source === 'marketplace-csv' || (it.mp === 'YM' && it.source !== 'sheets-2026');
       const omitted = it.omitFromProducts;
-      const meta = omitted ? {art:'Общие суммы без привязки к товару',modelTitle:'',bc:'',col:'—',siz:'—',usd:0}
+      const unlinked = omitted || !(it.art || it.bc || it.name);
+      const meta = omitted ? {art:'',modelTitle:'',bc:'',col:'—',siz:'—',usd:0}
         : marketItem ? window.resolveImportedMarketplaceItem(skuIdx, it)
         : window.resolveMetaFast(skuIdx, it.bc, it.art, it.name);
       const {color,size} = window.salesVariant(it,meta);
@@ -1428,7 +1449,7 @@
       if (fArt !== 'ALL' && meta.art !== fArt) return;
       if (fCol !== 'ALL' && normalizeMarketVariant(meta.col,'color') !== normalizeMarketVariant(fCol,'color')) return;
       if (fSiz !== 'ALL' && normalizeMarketVariant(meta.siz,'size') !== normalizeMarketVariant(fSiz,'size')) return;
-      const model = omitted ? null : modelLookup(meta.art,fYr!=='ALL' && fMo!=='ALL' ? selectorPeriod : undefined) ||
+      const model = unlinked ? null : modelLookup(meta.art,fYr!=='ALL' && fMo!=='ALL' ? selectorPeriod : undefined) ||
         modelLookup(meta.art,window.reportPeriod(it));
       if (model) meta.modelTitle = model.dirLabel;
 
@@ -1438,23 +1459,27 @@
       const cog = it.source === 'sheets-2026' || (marketItem && (it.hasCost || it.lotCosts?.length))
         ? window.num(it.cogs) : marketItem ? cost : Math.max(0, cost);
       const pr = rev - fee - cog;
-      tS += sq; tR += rq; tRev += rev; tCog += cog; tFee += fee; tPr += pr;
+      tS += sq; tR += rq; tRev += rev; tCog += cog; tPr += pr;
 
-      const unlinked = omitted || !(it.art || it.bc || it.name);
+      if (unlinked) {
+        unassigned.sq += sq; unassigned.rq += rq; unassigned.rev += rev;
+        unassigned.cog += cog; unassigned.pr += pr; unassigned.fee += fee;
+        return;
+      }
+
       const article = model ? model.articleCode : meta.art;
-      let gk = unlinked ? 'Общие суммы без привязки к товару' : meta.art, gTit = unlinked ? 'Общие суммы без привязки к товару'
-        : window.directoryModelCaption({articleCode:article,dirLabel:meta.modelTitle});
-      let gSub = unlinked ? 'Услуги, корректировки и строки без выбранной папки' : article;
-      if (!unlinked && mode === 'COLOR') { gk = meta.art + '||' + meta.col; gTit = `${meta.modelTitle} (${meta.col})`; gSub = [article,meta.col].filter(Boolean).join(' · '); }
-      else if (!unlinked && mode === 'SIZE') { gk = meta.art + '||' + meta.siz; gTit = `${meta.modelTitle} • Разм. ${meta.siz}`; gSub = [article,meta.siz].filter(Boolean).join(' · '); }
-      else if (!unlinked && mode === 'SKU') { gk = meta.bc; gTit = `${meta.modelTitle} (${meta.bc})`; gSub = [article,meta.col,meta.siz].filter(Boolean).join(' · '); }
+      let gk = meta.art, gTit = window.directoryModelCaption({articleCode:article,dirLabel:meta.modelTitle});
+      let gSub = article;
+      if (mode === 'COLOR') { gk = meta.art + '||' + meta.col; gTit = `${meta.modelTitle} (${meta.col})`; gSub = [article,meta.col].filter(Boolean).join(' · '); }
+      else if (mode === 'SIZE') { gk = meta.art + '||' + meta.siz; gTit = `${meta.modelTitle} • Разм. ${meta.siz}`; gSub = [article,meta.siz].filter(Boolean).join(' · '); }
+      else if (mode === 'SKU') { gk = meta.bc; gTit = `${meta.modelTitle} (${meta.bc})`; gSub = [article,meta.col,meta.siz].filter(Boolean).join(' · '); }
 
-      if (!groups[gk]) groups[gk] = {tit:gTit, sub:gSub, unlinked, sq:0, rq:0, rev:0, cog:0, pr:0, fee:0, missingCost:false};
+      if (!groups[gk]) groups[gk] = {tit:gTit, sub:gSub, sq:0, rq:0, rev:0, cog:0, pr:0, fee:0, missingCost:false};
       const g = groups[gk];
       g.sq += sq; g.rq += rq; g.rev += rev; g.cog += cog; g.pr += pr; g.fee += fee;
       g.missingCost ||= Boolean((sq || rq) && !it.hasCost && !(meta.usd > 0) &&
         !(it.source === 'sheets-2026' && Number.isFinite(it.cogs)));
-      if (mode === 'MODEL' && !unlinked) {
+      if (mode === 'MODEL') {
         g.variants ||= new Map();
         const key = JSON.stringify([meta.col, meta.siz]);
         const variant = g.variants.get(key) || {color: meta.col, size: meta.siz, sq: 0, rq: 0, rev: 0, cog: 0, pr: 0};
@@ -1507,9 +1532,10 @@
         }
         window.renderAbcTab();
       });
-      if (folders) sumBox.append(folders);
+      sumBox.append(folders);
     }
 
+    renderAbcUnassigned(document.getElementById('abc-unassigned'), unassigned);
     const review = document.getElementById('abc-review');
     if (review) renderAbcReview(review, list);
     const tbl = document.getElementById('tb-abc')?.closest('table');
@@ -1520,7 +1546,7 @@
       const sh = posP > 0 ? ((Math.max(0, x.pr) / posP) * 100).toFixed(1) : '0.0';
       const nq = x.sq - x.rq;
       return `<tr><td>${badge('По прибыли',byProfit.get(x))} / ${badge('По чистым продажам',bySales.get(x))}</td><td class="bold">${x.variants ? `<button type="button" class="btn" data-view-action data-abc-variant="${index}" aria-expanded="false" aria-controls="abc-variants-${index}" style="max-width:100%;text-align:left">▸ ${window.esc(x.tit)}</button>` : window.esc(x.tit)}</td><td>${window.esc(x.sub)}</td><td class="num bold">${x.sq - x.rq}</td><td class="num text-red">${x.rq}</td><td class="num">${window.fmtR(x.rev)}</td><td class="num">${window.fmtR(x.cog)}</td><td class="num bold ${x.pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(x.pr)}</td><td class="num">${sh}%</td><td class="num">${nq > 0 ? window.fmtR(x.rev / nq) : '0 ₽'}</td><td class="num bold ${x.pr >= 0 ? 'text-green' : 'text-red'}">${nq > 0 ? window.fmtR(x.pr / nq) : '0 ₽'}</td></tr>`;
-    }).join('') : '<tr><td colspan="11" style="text-align:center;padding:16px;color:#94a3b8">Нет данных за выбранный фильтр</td></tr>';
+    }).join('') : '<tr><td colspan="11" style="text-align:center;padding:16px;color:#64748b">За выбранный период нет товаров для рейтинга</td></tr>';
     for (const button of tbody?.querySelectorAll('[data-abc-variant]') || []) {
       button.onclick = () => {
         const index = Number(button.dataset.abcVariant);
@@ -4369,7 +4395,7 @@
         window.saveViewFilter('unit', st);
         window.renderUnitTab();
       });
-      if (navigation) table.parentElement.before(navigation);
+      table.parentElement.before(navigation);
       const periods = new Map();
       for (const row of table.tBodies[0].rows) {
         const per = row.cells[1]?.textContent;

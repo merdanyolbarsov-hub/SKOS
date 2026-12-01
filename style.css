@@ -403,7 +403,20 @@ table tbody tr.journal-collapsed { display: none !important; }
 .director-counts { display: inline-flex; flex-wrap: wrap; gap: 5px; margin: 4px 0 4px 8px; vertical-align: middle; }
 .director-scroll { max-height: 360px; overflow: auto; }
 .director-status { margin-top: 3px; display: block; color: #53657d; }
-#abc-review { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+#abc-review, #abc-unassigned { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.abc-unassigned-title {
+  display: inline-flex;
+  width: calc(100% - 1.5em);
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  vertical-align: middle;
+  gap: 4px 12px;
+}
+.abc-unassigned-title strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.abc-unassigned-amounts { display: flex; flex-wrap: wrap; gap: 10px 24px; padding: 0 0 6px; }
+.abc-unassigned-amounts dt { font-size: 12px; color: var(--muted, #506579); }
+.abc-unassigned-amounts dd { margin-top: 3px; font-weight: 700; font-variant-numeric: tabular-nums; }
 
 
 .topbar-actions .btn { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; }
