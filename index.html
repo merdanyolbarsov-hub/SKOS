@@ -154,12 +154,13 @@
             <div class="card-title">Реестр загруженных отчётов</div>
             <div class="row-actions">
               <span class="badge badge-blue" id="rep-cnt">0 отчётов</span>
+              <button type="button" class="btn btn-danger" data-owner-action onclick="clearMarketplaceReportsSinceJanuary()">Очистить отчёты МП с января 2026</button>
               <button type="button" class="btn" id="market-sheet-details-button" data-owner-action onclick="document.getElementById('market-sheet-details-file').click()">Загрузить детализацию из Google CSV</button>
               <input type="file" id="market-sheet-details-file" accept=".csv,text/csv" hidden onchange="importMarketplaceSheetDetails(event)">
             </div>
           </div>
           <p id="market-sheet-details-status" class="kpi-sub" role="status"></p>
-          <div style="overflow-x:auto"><table><thead><tr><th>Период</th><th>Юрлицо</th><th>МП</th><th class="num">Выручка</th><th class="num">Возвраты</th><th class="num">Реклама</th><th class="num">Логистика</th><th class="num">Комиссия/Усл.</th><th class="num">Себест.</th><th class="num">Прибыль</th><th></th></tr></thead><tbody id="tb-reps"></tbody></table></div>
+          <div style="overflow-x:auto"><table><thead><tr><th>Период</th><th>Юрлицо</th><th>МП</th><th class="num">Выручка</th><th class="num">Возвраты</th><th class="num">Реклама</th><th class="num">Логистика</th><th class="num">Комиссия/Усл.</th><th class="num">Себест.</th><th class="num">Ожидаем к оплате</th><th class="num">Прибыль</th><th></th></tr></thead><tbody id="tb-reps"></tbody></table></div>
         </div>
       </section>
 
@@ -369,6 +370,7 @@
       <div><label>Логистика (₽)</label><input type="number" id="mn-log" class="input" value="0"></div>
       <div><label>Комиссия и услуги (₽)</label><input type="number" id="mn-com" class="input" value="0"></div>
       <div><label>Себестоимость (₽)</label><input type="number" id="mn-cog" class="input" value="0"></div>
+      <div><label for="mn-payout">Ожидаем к оплате (₽)</label><input type="number" step="0.01" id="mn-payout" class="input"></div>
       <div><label>Выкуп (%)</label><input type="number" id="mn-bo" class="input" value="88"></div>
       <div><button type="submit" class="btn btn-primary" style="width:100%">Сохранить</button></div>
     </form>
@@ -473,8 +475,8 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261201-1"></script>
-  <script src="unit.js?v=20261130-1"></script>
+  <script src="app.js?v=20261201-2"></script>
+  <script src="unit.js?v=20261201-1"></script>
   <script src="directory-folders.js?v=20261129-14"></script>
   <script src="production-batches.js?v=20261129-10"></script>
   <script src="inventory-workbook.js?v=20261130-5"></script>
@@ -483,7 +485,7 @@
   <script src="journal-folders.js?v=20261129-10"></script>
   <script src="monthly-reconciliation.js?v=20261130-2"></script>
   <script src="dds-journal.js?v=20261130-5"></script>
-  <script src="sold-goods.js?v=20261130-5"></script>
+  <script src="sold-goods.js?v=20261201-1"></script>
   <script src="bank-import.js?v=20261130-6"></script>
   <script src="internal-trade.js?v=20261130-5"></script>
   <script src="sheets-transfer-2026.js?v=20261130-4"></script>

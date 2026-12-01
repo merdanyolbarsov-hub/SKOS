@@ -34,7 +34,7 @@
       const sold = num(row.sQty), returned = num(row.rQty);
       if (!period || (!sold && !returned)) continue;
       const meta = row.source === 'sheets-2026' ? window.resolveMetaFast(index,row.bc,row.art,row.name)
-        : window.resolveMarketplaceMeta(index,row.bc,row.art,row.name,row.size,row.mp);
+        : window.resolveImportedMarketplaceItem(index,row);
       const folder = row.omitFromProducts ? 'Без привязки к товару' : meta.art || 'Без артикула';
       const {color,size} = window.salesVariant(row,meta);
       const priced = row.source === 'sheets-2026' ? Number.isFinite(row.cogs) : Boolean(row.hasCost || meta.usd > 0);
