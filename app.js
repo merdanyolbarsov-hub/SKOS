@@ -194,6 +194,8 @@
   const isAccountingMonth = month => /^\d{4}-(0[1-9]|1[0-2])$/.test(month);
   const defaultRate = 80;
   const manualRateKey = 'skos_manual_default_rate';
+  const parseManualRate = value => /^(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(value)
+    ? Number(value.replace(',', '.')) : NaN;
   const savedMonthRate = month => {
     const rate = window.num(window.db.rates?.[month]);
     return rate > 0 ? rate : 0;
@@ -209,6 +211,13 @@
     if (window.db.locked?.[month]) return stockClosingRate(month) || defaultRate;
     return window.num(localStorage.getItem(manualRateKey)) || defaultRate;
   };
+  function displayedRate(month) {
+    const text = window.db.rateText?.[month];
+    const rate = window.getRate(month);
+    const saved = savedMonthRate(month);
+    if (saved && typeof text === 'string' && parseManualRate(text) === saved) return text;
+    return String(Number(rate.toFixed(2)));
+  }
   window.setRate = value => {
     if (window.__skosReadOnly) return;
     const month = window.curPer();
@@ -217,11 +226,15 @@
       window.onPerChange();
       return alert('Курс зафиксирован. Для изменения откройте этот месяц.');
     }
-    const rate = window.num(value);
-    if (rate > 0) {
+    const text = String(value).trim();
+    const rate = parseManualRate(text);
+    if (Number.isFinite(rate) && rate > 0 &&
+        (rate !== savedMonthRate(month) || text !== window.db.rateText?.[month])) {
       (window.db.rates ||= {})[month] = rate;
-      localStorage.setItem(manualRateKey, String(rate));
-      window.save();
+      (window.db.rateText ||= {})[month] = text;
+      try { localStorage.setItem(manualRateKey, String(rate)); } catch {}
+      window.saveRateDraft?.(month);
+      window.save(true);
     }
     window.onPerChange();
   };
@@ -245,7 +258,7 @@
     const locked = hasMonth && Boolean(window.db.locked?.[period]);
     const rate = document.getElementById('usd-rate');
     if (rate) {
-      rate.value = hasMonth ? window.getRate(period) : '';
+      rate.value = hasMonth ? displayedRate(period) : '';
       rate.readOnly = window.__skosReadOnly || !hasMonth || locked;
       const state = !hasMonth ? 'Выберите месяц' : locked
         ? (savedMonthRate(period) || stockClosingRate(period) ? 'Зафиксирован' : 'Базовый курс') : period;
@@ -1096,11 +1109,18 @@
     document.getElementById('k-bo-note').hidden = !buyout.boPartial;
     const kp = document.getElementById('k-prof'); kp.textContent = window.fmtR(st.net); kp.className = 'kpi-val ' + (st.net >= 0 ? 'text-green' : 'text-red');
     document.getElementById('k-mar').textContent = 'Маржа ' + (st.rev > 0 ? ((st.net / st.rev) * 100).toFixed(1) : '0.0') + '%';
-    const profitTitle = marketplace === 'ALL' && window.db.mode === 'FULL' ? 'Чистая прибыль' : 'Маржинальная прибыль';
+    const showNetProfit = marketplace === 'ALL' && window.db.mode === 'FULL';
+    const profitTitle = showNetProfit ? 'Чистая прибыль' : 'Маржинальная прибыль';
     document.getElementById('k-profit-title').textContent = profitTitle;
     document.getElementById('market-profit-heading').textContent = profitTitle;
     document.getElementById('k-cmp').textContent = (cmp === 'MOM' && mo !== 'ALL' ? 'К прошл. мес.: ' : 'К прошл. году: ') +
       (diff == null ? '—' : (diff >= 0 ? '+' : '') + diff.toFixed(1) + '%');
+    const netTotal = document.getElementById('k-net-total');
+    netTotal.hidden = !showNetProfit;
+    netTotal.querySelector('span').textContent = st.net < 0 ? 'Убыток после всех расходов' : 'На карман после всех расходов';
+    const netAmount = netTotal.querySelector('strong');
+    netAmount.textContent = kp.textContent;
+    netAmount.className = st.net < 0 ? 'text-red' : 'text-green';
     document.getElementById('k-fee').textContent = formatReportAmount(st.log + st.com);
 
     const stk = window.calcStockStats();
@@ -3457,6 +3477,17 @@
 
   window.addEventListener('DOMContentLoaded', () => {
     window.ensureStore();
+    const rate = document.getElementById('usd-rate');
+    rate.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing || rate.readOnly) return;
+      event.preventDefault();
+      rate.blur();
+    });
+    window.addEventListener('pagehide', () => {
+      if (document.activeElement === rate && !rate.readOnly && rate.value !== displayedRate(window.curPer())) {
+        window.setRate(rate.value);
+      }
+    });
     ['f-yr', 'up-yr', 'tx-yr', 'ex-yr', 'mn-yr'].forEach(id => { const el = document.getElementById(id); if (!el) return; let h = id === 'f-yr' ? '<option value="ALL">Все года (2020–2050)</option>' : ''; for (let y = 2020; y <= 2050; y++) h += `<option value="${y}"${y === 2026 ? ' selected' : ''}>${y}</option>`; el.innerHTML = h; });
     window.fillAllSelects();
     restoreSummaryFilters();
@@ -3604,11 +3635,6 @@
     alert('✅ Начальные остатки на 01.01 сохранены и отправлены в Google Облако!');
   };
 
-  if (window.db && window.db.rates) {
-    Object.keys(window.db.rates).forEach(k => { if (window.num(window.db.rates[k]) > 500) window.db.rates[k] = 80; });
-  }
-  if (window.num(localStorage.getItem('skos_manual_default_rate')) > 500) localStorage.setItem('skos_manual_default_rate', '80');
-  if (document.getElementById('usd-rate') && window.num(document.getElementById('usd-rate').value) > 500) document.getElementById('usd-rate').value = 80;
     /* === Папка «📏 Размерный ряд» в Справочниках + Фильтр размеров в ABC + Очиститель === */
   const _origEnsureSizes = window.ensureStore;
   window.ensureStore = function () {

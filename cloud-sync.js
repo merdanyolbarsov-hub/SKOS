@@ -102,6 +102,54 @@
     const {cloud, tab, ...content} = data;
     return {schema:1,data:content,folderNames};
   }
+
+  const rateDraftKey = () => 'skos_owner_rate_draft:' + user.uid;
+  const monthRate = (data, month) => [data?.rates?.[month] ?? null, data?.rateText?.[month] ?? null];
+  const sameRate = (a,b) => a[0] === b[0] && a[1] === b[1];
+  function readRateDrafts() {
+    try { return JSON.parse(localStorage.getItem(rateDraftKey())) || {}; } catch { return {}; }
+  }
+  function writeRateDrafts(drafts) {
+    try {
+      if (Object.keys(drafts).length) localStorage.setItem(rateDraftKey(),JSON.stringify(drafts));
+      else localStorage.removeItem(rateDraftKey());
+    } catch {}
+  }
+  window.saveRateDraft = month => {
+    if (role !== 'owner' || !ownerCloudReady) return;
+    const drafts = readRateDrafts();
+    const base = monthRate(ownerLatest?.snapshot.data,month);
+    const value = monthRate(window.db,month);
+    if (sameRate(value,base)) delete drafts[month];
+    else drafts[month] = {base,value};
+    writeRateDrafts(drafts);
+  };
+  function restoreRateDrafts() {
+    const drafts = readRateDrafts();
+    const published = ownerLatest?.snapshot.data;
+    let restored = false;
+    for (const [month,{base,value}] of Object.entries(drafts)) {
+      if (window.db.locked?.[month] || !sameRate(base,monthRate(published,month))) {
+        delete drafts[month];
+      } else if (!sameRate(value,monthRate(window.db,month))) {
+        (window.db.rates ||= {})[month] = value[0];
+        (window.db.rateText ||= {})[month] = value[1];
+        restored = true;
+      }
+    }
+    writeRateDrafts(drafts);
+    return restored;
+  }
+  function updatePublishedRateDrafts(data) {
+    const drafts = readRateDrafts();
+    for (const [month,draft] of Object.entries(drafts)) {
+      const published = monthRate(data,month);
+      if (sameRate(draft.value,published)) delete drafts[month];
+      else draft.base = published;
+    }
+    writeRateDrafts(drafts);
+  }
+
   function recordCounts({data}) {
     return [(data.reports || []).length, (data.dds || []).length, (data.skus || []).length];
   }
@@ -206,6 +254,12 @@
     else if (draft) apply(draft, !protectLocal);
     else window.onPerChange();
     if (!protectLocal && latest) window.flushLocalSave();
+    // Keep the cloud baseline separate from unpublished per-month rate edits.
+    const baseline = rememberBaseline(active);
+    if (restoreRateDrafts()) {
+      window.flushLocalSave();
+      window.onPerChange();
+    }
     cloud.disabled = false;
     startupActions.hidden = true;
     logout.hidden = false;
@@ -216,7 +270,7 @@
     tell(latest ? 'Облако · ' + format(latest.date) + ' · ' + countsText(latest.snapshot) +
       (protectLocal ? '. Локальная копия сохранена отдельно. Публикуйте изменения кнопкой «Облако».' : '') :
       'Сохранённых версий в облаке пока нет. Для первой публикации нажмите «Облако».');
-    await rememberBaseline(active);
+    await baseline;
   }
   const setFolderName = window.setFolderName;
   window.setFolderName = (code,name) => {
@@ -366,6 +420,7 @@
       const result = await request('/publish',{snapshot, expected:previousVersion?.id || null});
       saveBaseline(baseline);
       ownerLatest = {...result,snapshot};
+      updatePublishedRateDrafts(snapshot.data);
       published = true;
       notice = 'База опубликована ' + format(result.date) + ' · ' + countsText(snapshot);
     } catch (error) {
@@ -520,6 +575,7 @@
               return;
             }
             if (active !== session || !dialog.open) return;
+            writeRateDrafts({});
             apply(snapshot, !protectLocal);
             window.flushLocalSave();
             tell('Открыта выбранная версия · ' + countsText(snapshot) + '. Для публикации нажмите «Облако».');
