@@ -86,6 +86,19 @@
     ...['internalTrade','payrollOps','contractorOps','inventoryCosts','materials','orders','osList','fgStocks','matIn','defects','taxDebts']
       .map(key => data.erp?.[key])
   ].some(list => Array.isArray(list) && list.length) || Object.values(data.initBalances || {}).some(value => window.num(value) !== 0);
+
+  function canPublishMarketplaceReset(previous, draft) {
+    const reset = window.planMarketplaceReportReset({...previous, locked:draft.locked}, previous.locked);
+    if (reset.remainingReports.length || JSON.stringify(reset.remainingItems) !== JSON.stringify(draft.itemSales)) return false;
+
+    // The full reset also clears these non-marketplace journals. Keep its effects out of this exception.
+    const preservesCounts = (before, after, keys) => keys.every(key =>
+      (after?.[key]?.length || 0) >= (before?.[key]?.length || 0));
+    return preservesCounts(previous, draft, ['dds','expenses','taxes','skus']) &&
+      preservesCounts(previous.erp, draft.erp, ['matIn','orders','fgStocks','defects','materialDefects','contractorOps','payrollOps','taxDebts']) &&
+      Object.entries(previous.initBalances || {}).every(([key,amount]) =>
+        !window.num(amount) || Object.hasOwn(draft.initBalances || {},key));
+  }
   async function signature(payload) {
     const {erp, mode, ...data} = payload.data;
     const {dictSub, stkSub, ...records} = erp || {};
@@ -264,19 +277,29 @@
     cloud.textContent = 'Облако · отправка…';
     cloud.setAttribute('aria-busy','true');
     tell('Публикуем базу. Читатель пока видит предыдущую версию.');
+    const previousVersion = ownerLatest;
+    let published = false;
     let notice;
     try {
       window.flushLocalSave();
       const snapshot = window.skosClone(capture());
-      const previous = ownerLatest?.snapshot;
-      if (previous && ((!snapshot.data.dds.length && previous.data.dds.length) ||
-          (!snapshot.data.reports.length && previous.data.reports.length) || (!hasRecords(snapshot) && hasRecords(previous)))) {
-        throw Object.assign(new Error('Журналы ДДС или отчётов МП опустели. Откройте «Справочники → Облако и настройки», чтобы проверить версии.'), {status:409});
+      const previous = previousVersion?.snapshot;
+      if (previous) {
+        const ddsEmptied = !snapshot.data.dds.length && previous.data.dds.length;
+        const reportsEmptied = !snapshot.data.reports.length && previous.data.reports.length;
+        const databaseEmptied = !hasRecords(snapshot) && hasRecords(previous);
+        const allowedReset = !ddsEmptied && reportsEmptied && canPublishMarketplaceReset(previous.data, snapshot.data);
+        if (ddsEmptied || ((reportsEmptied || databaseEmptied) && !allowedReset)) {
+          const reason = ddsEmptied ? 'В черновике опустел журнал ДДС.' : 'В черновике отсутствуют записи вне очистки открытых отчётов МП.';
+          throw Object.assign(new Error(reason + ' В облаке · ' + countsText(previous) +
+            '. В черновике · ' + countsText(snapshot) + '. Сравните версии в настройках облака.'), {status:409});
+        }
       }
       const baseline = await signature(snapshot);
-      const result = await request('/publish',{snapshot, expected:ownerLatest?.id || null});
+      const result = await request('/publish',{snapshot, expected:previousVersion?.id || null});
       saveBaseline(baseline);
       ownerLatest = {...result,snapshot};
+      published = true;
       notice = 'База опубликована ' + format(result.date) + ' · ' + countsText(snapshot);
     } catch (error) {
       notice = error.status === 409 ? error.message :
@@ -290,6 +313,7 @@
     }
     tell(notice);
     window.showToastProgress(notice, 3500);
+    if (published) window.openSkosVersions(previousVersion);
   };
 
   async function refreshOwner(versionId = '', forced = false) {
@@ -343,44 +367,48 @@
   }
 
   window.reloadSkosCloud = () => refreshOwner('',true);
-  window.openSkosVersions = async () => {
-    if (role !== 'owner' || publishing || updating) return;
+  window.openSkosVersions = async (previousVersion) => {
+    if (role !== 'owner' || publishing || updating || document.getElementById('skos-versions-dialog')?.open) return;
     const active = session;
+    const current = ownerLatest;
+    const known = new Map([current,previousVersion].filter(Boolean).map(version => [version.id,version]));
     try {
-      const [cloudVersions,localDrafts] = await Promise.allSettled([request('/history'), draftStore()]);
-      const versions = cloudVersions.status === 'fulfilled' ? cloudVersions.value : [];
-      const cached = localDrafts.status === 'fulfilled' ? localDrafts.value : [];
-      if (active !== session) return;
-      const local = cached.filter(row => row.id.startsWith(user.uid + ':'));
-      if (protectLocal) {
-        try {
-          const raw = JSON.parse(localStorage.getItem(window._CFG.KEY));
-          if (raw) local.unshift({id:'protected', date:new Date().toISOString(), snapshot:capture(raw,ownedFolders())});
-        } catch {}
-      }
-      if (active !== session) return;
-      if (!versions.length && !local.length) {
-        tell(cloudVersions.status === 'rejected' ? 'Не удалось получить историю облака.' : 'Сохранённых версий пока нет.');
-        return;
-      }
       const dialog = document.createElement('dialog');
+      dialog.id = 'skos-versions-dialog';
       dialog.className = 'card report-column-dialog';
-      dialog.innerHTML = '<h2>Версии базы SKOS</h2><select class="select" aria-label="Версия"></select><p role="status"></p><div class="row-actions"><button type="button" class="btn">Сравнить по записям</button><button type="button" class="btn">Скачать копию</button><button type="button" class="btn btn-primary">Открыть для редактирования</button><button type="button" class="btn">Закрыть</button></div>';
+      dialog.setAttribute('aria-labelledby','skos-versions-title');
+      dialog.innerHTML = '<h2 id="skos-versions-title">Версии базы SKOS</h2><p data-current-version></p><p data-archived-version></p><select class="select" aria-label="Версия"></select><p role="status"></p><div class="row-actions"><button type="button" class="btn">Сравнить по записям</button><button type="button" class="btn">Скачать копию</button><button type="button" class="btn btn-primary">Открыть для редактирования</button><button type="button" class="btn" autofocus>Закрыть</button></div>';
+      const currentInfo = dialog.querySelector('[data-current-version]');
+      const archivedInfo = dialog.querySelector('[data-archived-version]');
+      currentInfo.hidden = !current;
+      archivedInfo.hidden = !previousVersion;
+      if (current) currentInfo.textContent = 'Текущая версия в облаке · ' + format(current.date) + ' · ' + countsText(current.snapshot);
+      if (previousVersion) archivedInfo.textContent = 'Предыдущая версия в архиве · ' + format(previousVersion.date) +
+        ' · ' + countsText(previousVersion.snapshot);
       const select = dialog.querySelector('select');
-      for (const title of versions) {
-        const date = title.slice(7,24).replace(/^(....)(..)(..)(..)(..)(..)(...)$/, '$1-$2-$3T$4:$5:$6.$7Z');
-        select.add(new Option(format(date) + (title===ownerLatest?.id ? ' · опубликована' : ''),title));
-      }
-      for (const row of local) select.add(new Option('Черновик этого браузера · ' + format(row.date),row.id));
+      const added = new Set();
+      const addVersion = title => {
+        if (added.has(title)) return;
+        const date = known.get(title)?.date || title.slice(7,24).replace(/^(....)(..)(..)(..)(..)(..)(...)$/, '$1-$2-$3T$4:$5:$6.$7Z');
+        select.add(new Option(format(date) + (title === current?.id ? ' · текущая' : ' · архив'),title));
+        added.add(title);
+      };
+      for (const title of known.keys()) addVersion(title);
+      const local = [];
       const [inspect, download, restore, close] = dialog.querySelectorAll('button');
       const versionStatus = dialog.querySelector('[role=status]');
+      let acting = false;
+      const updateActions = () => {
+        inspect.disabled = download.disabled = restore.disabled = select.disabled = acting || !select.options.length;
+      };
       close.onclick = () => dialog.close();
       dialog.onclose = () => dialog.remove();
       const act = async action => {
-        inspect.disabled = download.disabled = restore.disabled = select.disabled = true;
+        acting = true;
+        updateActions();
         const title = select.value;
         try {
-          const {snapshot} = local.find(row=>row.id === title) || await request('/version/' + encodeURIComponent(title));
+          const {snapshot} = known.get(title) || local.find(row=>row.id === title) || await request('/version/' + encodeURIComponent(title));
           if (active !== session || !dialog.open) return;
           if (action === 'inspect') {
             versionStatus.textContent = 'Выбранная версия · ' + countsText(snapshot) + ' / Открытая база · ' + countsText(capture());
@@ -401,13 +429,30 @@
             dialog.close();
           }
         } catch { versionStatus.textContent = 'Не удалось открыть выбранную версию.'; }
-        finally { inspect.disabled = download.disabled = restore.disabled = select.disabled = false; }
+        finally { acting = false; updateActions(); }
       };
       inspect.onclick = () => act('inspect');
       download.onclick = () => act('download');
       restore.onclick = () => act('restore');
+      updateActions();
+      if (!select.options.length) versionStatus.textContent = 'Загружаем историю облака…';
       document.body.append(dialog);
       dialog.showModal();
+      const [cloudVersions,localDrafts] = await Promise.allSettled([request('/history'), draftStore()]);
+      if (active !== session || !dialog.open) return;
+      if (cloudVersions.status === 'fulfilled') for (const title of cloudVersions.value) addVersion(title);
+      if (localDrafts.status === 'fulfilled') local.push(...localDrafts.value.filter(row => row.id.startsWith(user.uid + ':')));
+      if (protectLocal) {
+        try {
+          const raw = JSON.parse(localStorage.getItem(window._CFG.KEY));
+          if (raw) local.unshift({id:'protected', date:new Date().toISOString(), snapshot:capture(raw,ownedFolders())});
+        } catch {}
+      }
+      for (const row of local) select.add(new Option('Черновик этого браузера · ' + format(row.date),row.id));
+      updateActions();
+      if (versionStatus.textContent === 'Загружаем историю облака…') versionStatus.textContent = '';
+      if (cloudVersions.status === 'rejected') versionStatus.textContent = 'Не удалось загрузить полный архив облака.';
+      else if (!select.options.length) versionStatus.textContent = 'Сохранённых версий пока нет.';
     } catch { tell('Не удалось получить историю облака.'); }
   };
 

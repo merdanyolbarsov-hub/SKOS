@@ -1922,37 +1922,45 @@
 
   const marketplaceRebuildStart = '2026-01';
 
-  window.clearMarketplaceReportsSinceJanuary = () => {
-    if (window.__skosReadOnly) return;
-    if (readingMpFiles || mpBatch?.files.length) {
-      return alert('Сначала завершите загрузку или очистите открытый черновик CSV.');
-    }
+  window.planMarketplaceReportReset = (data, publishedLocks = {}) => {
     const inScope = row => {
       const period = window.reportPeriod(row);
       return period >= marketplaceRebuildStart && marketplaceNames.has(String(row.mp).toUpperCase());
     };
-    const locked = row => Boolean(window.db.locked?.[window.reportPeriod(row)]);
-    const allReports = window.db.reports || [];
-    const allItems = window.db.itemSales || [];
+    const locked = row => {
+      const period = window.reportPeriod(row);
+      return Boolean(data.locked?.[period] ?? publishedLocks?.[period]);
+    };
+    const allReports = data.reports || [];
+    const allItems = data.itemSales || [];
     const existingIds = new Set(allReports.map(row => row.id).filter(Boolean).map(String));
     const removableReports = allReports.filter(row => inScope(row) && !locked(row));
     const removed = new Set(removableReports);
     const removableIds = new Set(removableReports.map(row => row.id).filter(Boolean).map(String));
     const removeItem = row => {
       const reportId = String(reportItemId(row) || '');
-      return removableIds.has(reportId) || (!existingIds.has(reportId) && inScope(row) && !locked(row));
+      return !locked(row) && (removableIds.has(reportId) || (!existingIds.has(reportId) && inScope(row)));
     };
     const remainingItems = allItems.filter(row => !removeItem(row));
-    const removedItems = allItems.length - remainingItems.length;
+    const remainingReports = allReports.filter(row => !removed.has(row));
     const lockedPeriods = [...new Set(allReports.filter(row => inScope(row) && locked(row)).map(window.reportPeriod))].sort();
+    return {remainingReports, remainingItems, lockedPeriods, removedReports:removableReports.length,
+      removedItems:allItems.length - remainingItems.length};
+  };
+
+  window.clearMarketplaceReportsSinceJanuary = () => {
+    if (window.__skosReadOnly) return;
+    if (readingMpFiles || mpBatch?.files.length) {
+      return alert('Сначала завершите загрузку или очистите открытый черновик CSV.');
+    }
+    const {remainingReports,remainingItems,lockedPeriods,removedReports,removedItems} = window.planMarketplaceReportReset(window.db);
     const closedNotice = lockedPeriods.length ? '\nЗакрытые периоды будут пропущены: ' + lockedPeriods.join(', ') + '.' : '';
-    if (!removableReports.length && !removedItems) {
+    if (!removedReports && !removedItems) {
       return alert('В открытых периодах с января 2026 года нет отчётов МП для очистки.' + closedNotice);
     }
     if (!confirm('Очистить локальный черновик для повторной загрузки с января 2026 года?\n' +
-      'Отчёты WB, Ozon и Яндекс Маркета: ' + removableReports.length + '. Товарные строки: ' + removedItems + '.' +
-      closedNotice + '\nSKOS скачает резервную копию. Опубликуйте новую версию кнопкой «Облако» после повторной загрузки и сверки.')) return;
-    const remainingReports = allReports.filter(row => !removed.has(row));
+      'Отчёты WB, Ozon и Яндекс Маркета: ' + removedReports + '. Товарные строки: ' + removedItems + '.' +
+      closedNotice + '\nSKOS скачает резервную копию. Кнопка «Облако» опубликует текущую базу и сохранит предыдущую версию в архиве.')) return;
     try {
       // Use the normal backup format so the owner can recover with the existing backup importer.
       const backup = new Blob([JSON.stringify(window.db)], {type:'application/json;charset=utf-8'});
