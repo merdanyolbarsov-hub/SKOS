@@ -380,15 +380,20 @@
 
   window.tab = id => {
     if (id === 'set') id = 'dict';
-    const wasHelp = window.db.tab==='help';
+    const previous = window.db.tab;
     window.db.tab = id;
+    if (previous !== id) {
+      const section = document.getElementById(previous === 'unit' ? 'page-unit' : 'tab-' + previous);
+      for (const folder of section?.querySelectorAll('details[open]') || []) folder.open = false;
+      document.dispatchEvent(new Event('skos-section-change'));
+    }
     const accountActions = document.getElementById('skos-account-actions');
     const actionSlot = document.getElementById(id==='dash' ? 'skos-summary-actions' : 'skos-topbar-actions');
     if (accountActions.parentElement!==actionSlot) {
       document.getElementById('skos-management').open = false;
       actionSlot.prepend(accountActions);
     }
-    if (wasHelp !== (id==='help')) document.querySelector('.content').scrollTop = 0;
+    if ((previous === 'help') !== (id === 'help')) document.querySelector('.content').scrollTop = 0;
     updateModeControls();
     ['dash', 'abc', 'unit', 'sold', 'rep', 'sku', 'stk', 'finished', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance', 'help'].forEach(t => {
       document.getElementById(t==='unit' ? 'page-unit' : 'tab-'+t)?.classList.toggle('hidden',t!==id);
@@ -1215,7 +1220,6 @@
       const folder = document.createElement('details');
       const summary = document.createElement('summary');
       summary.textContent = year;
-      folder.open = selectedYear === year || (selectedYear === 'ALL' && year === sortedYears[0]);
       const months = document.createElement('div');
       months.className = 'row-actions';
       months.append(button('Весь год', year, 'ALL'));
@@ -1468,7 +1472,7 @@
     if (tbody) tbody.innerHTML = list.length ? list.map((x, index) => {
       const sh = posP > 0 ? ((Math.max(0, x.pr) / posP) * 100).toFixed(1) : '0.0';
       const nq = x.sq - x.rq;
-      return `<tr><td>${badge('По прибыли',byProfit.get(x))} / ${badge('По чистым продажам',bySales.get(x))}</td><td class="bold">${x.variants ? `<button type="button" class="btn" data-abc-variant="${index}" aria-expanded="false" aria-controls="abc-variants-${index}" style="max-width:100%;text-align:left">▸ ${window.esc(x.tit)}</button>` : window.esc(x.tit)}</td><td>${window.esc(x.sub)}</td><td class="num bold">${x.sq - x.rq}</td><td class="num text-red">${x.rq}</td><td class="num">${window.fmtR(x.rev)}</td><td class="num">${window.fmtR(x.cog)}</td><td class="num bold ${x.pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(x.pr)}</td><td class="num">${sh}%</td><td class="num">${nq > 0 ? window.fmtR(x.rev / nq) : '0 ₽'}</td><td class="num bold ${x.pr >= 0 ? 'text-green' : 'text-red'}">${nq > 0 ? window.fmtR(x.pr / nq) : '0 ₽'}</td></tr>`;
+      return `<tr><td>${badge('По прибыли',byProfit.get(x))} / ${badge('По чистым продажам',bySales.get(x))}</td><td class="bold">${x.variants ? `<button type="button" class="btn" data-view-action data-abc-variant="${index}" aria-expanded="false" aria-controls="abc-variants-${index}" style="max-width:100%;text-align:left">▸ ${window.esc(x.tit)}</button>` : window.esc(x.tit)}</td><td>${window.esc(x.sub)}</td><td class="num bold">${x.sq - x.rq}</td><td class="num text-red">${x.rq}</td><td class="num">${window.fmtR(x.rev)}</td><td class="num">${window.fmtR(x.cog)}</td><td class="num bold ${x.pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(x.pr)}</td><td class="num">${sh}%</td><td class="num">${nq > 0 ? window.fmtR(x.rev / nq) : '0 ₽'}</td><td class="num bold ${x.pr >= 0 ? 'text-green' : 'text-red'}">${nq > 0 ? window.fmtR(x.pr / nq) : '0 ₽'}</td></tr>`;
     }).join('') : '<tr><td colspan="11" style="text-align:center;padding:16px;color:#94a3b8">Нет данных за выбранный фильтр</td></tr>';
     for (const button of tbody?.querySelectorAll('[data-abc-variant]') || []) {
       button.onclick = () => {
@@ -1891,7 +1895,7 @@
     }
     const unresolved=[...review.values()].filter(row=>row.ambiguous || !row.meta.knownFolder || !activeModels.has(row.meta.art));
     const folderOptions=[...activeModels].sort();
-    const productReview=unresolved.length ? `<details open><summary>Проверьте товары без папки (${unresolved.length})</summary>
+    const productReview=unresolved.length ? `<details class="journal-details"><summary>Проверьте товары без папки (${unresolved.length})</summary>
       <p>Выберите существующую папку, задайте артикул новой или оставьте сумму в общих итогах.</p>
       ${unresolved.map(({item,mp},index)=>`<div style="margin:7px 0"><label>${window.esc(mp+' · '+(item.art || item.name || item.bc))}
         <select class="select" data-product-review="${index}">
@@ -1972,7 +1976,7 @@
     const overlappingMarkets = overlaps();
     const summaryComparison = ymHistory.blocked
       ? '<p role="status">У этого свода ЯМ уже есть детализация или за месяц сохранено несколько отчётов. Сначала сверяйте сохранённые отчёты в реестре.</p>'
-      : ymHistory.summary && `<details open><summary>Сверка со сводом Яндекс Маркета</summary>
+      : ymHistory.summary && `<details class="journal-details"><summary>Сверка со сводом Яндекс Маркета</summary>
         <p>CSV добавит детализацию к своду за этот аккаунт и месяц. Суммы в ОПиУ останутся по сохранённому своду. Разница будет видна в ЮЭ.</p>
         <div style="overflow-x:auto"><table><thead><tr><th>Показатель</th><th class="num">Свод</th><th class="num">CSV до привязки товаров</th><th class="num">Разница</th></tr></thead>
         <tbody>${ymReconciliationFields.map(([key,label]) => `<tr><td>${label}</td><td class="num">${window.fmtR(ymHistory.summary[key])}</td><td class="num">${window.fmtR(grp.YM[key])}</td><td class="num">${window.fmtR(grp.YM[key] - window.num(ymHistory.summary[key]))}</td></tr>`).join('')}</tbody></table></div></details>`;
@@ -2068,7 +2072,7 @@
       const names=new Map(folderOptions.map(folder=>[window.normKey(folder),folder]));
       for (const [index,row] of unresolved.entries()) {
         const choice=selectors[index].value;
-        if (!choice) return alert('Выберите действие для каждого товара без папки.');
+        if (!choice) return alert('Откройте «Проверьте товары без папки» и выберите действие для каждого товара.');
         if (choice==='hide') hidden.add(row.key);
         if (choice.startsWith('folder:')) assignments.set(row.key,folderOptions[Number(choice.slice(7))]);
         if (choice==='new') {
@@ -2465,7 +2469,7 @@
         const pBadge = window.fmtU(window.directoryModelCost(k,period) ?? prices[0] ?? 0);
         if (f.reportFolder) return `<details data-sku-folder="${window.esc(f.key)}"><summary>${window.esc(title)}</summary>${modelButton(f.key)}<p>Папка из отчёта. Добавьте реальный ШК через «Добавить ШК», если он есть.</p>${renderReportVariants(f.key)}</details>`;
         const rows = f.items.slice(0, 200).map(s => `<tr class="${!(skuCost(s) > 0) ? 'row-new-sku' : ''}"><td style="font-family:monospace;font-weight:700">${window.esc(s.bc)}</td><td>${window.esc(models.get(k)?.dirLabel || s.name || '—')}${s.arch ? ' <span class="badge badge-amber">В архиве</span>' : ''}</td><td class="num bold">${window.fmtU(skuCost(s))}</td><td class="num" style="color:#64748b">${window.fmtR(skuCost(s) * rate)}</td><td style="text-align:right;white-space:nowrap">${window.__skosReadOnly ? '' : `<button class="btn" style="padding:3px 7px" onclick="openEditSkuModal('${s.id}')">Редактировать</button> <button type="button" class="btn" data-archive-sku="${window.esc(s.bc)}">${s.arch ? 'Восстановить' : 'В архив'}</button> <button class="btn btn-danger" onclick="deleteSingleSku('${s.id}')">Удалить</button>`}</td></tr>`).join('');
-        return `<details data-sku-folder="${window.esc(f.key)}" ${q || expandedFolders.has(f.key) ? 'open' : ''} style="border:1px solid #cbd5e1;border-radius:10px;margin-bottom:8px;background:#fff"><summary style="cursor:pointer;padding:9px 12px;background:#f8fafc;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div style="display:flex;align-items:center;gap:8px"><span>📁</span><b>${window.esc(title)}</b><span class="badge badge-blue">${f.items.length} ШК</span></div><div style="display:flex;align-items:center;gap:6px" onclick="event.preventDefault()"><span class="badge badge-green">${pBadge}</span>${window.__skosReadOnly ? '' : `${models.has(f.key) ? '' : `<button class="btn" style="padding:3px 8px;font-size:11.5px" onclick="openEditFolderModal('${encodeURIComponent(f.key)}')">Редактировать папку</button>`}<button class="btn btn-danger" onclick="deleteWholeFolder('${encodeURIComponent(f.key)}')">Удалить</button>`}</div></summary><div style="padding:8px 12px;overflow-x:auto">${modelButton(f.key)}<table><thead><tr><th>ШК</th><th>Название</th><th class="num">Себест. $</th><th class="num">Себест. ₽</th><th style="text-align:right">Действия</th></tr></thead><tbody>${rows}</tbody></table>${renderReportVariants(f.key)}${ymAliases.has(f.key) ? `<details style="margin-top:8px"><summary>SKU Яндекс Маркета (${ymAliases.get(f.key).length})</summary><p>${window.esc(ymAliases.get(f.key).join(', '))}</p></details>` : ''}</div></details>`;
+        return `<details data-sku-folder="${window.esc(f.key)}" ${expandedFolders.has(f.key) ? 'open' : ''} style="border:1px solid #cbd5e1;border-radius:10px;margin-bottom:8px;background:#fff"><summary style="cursor:pointer;padding:9px 12px;background:#f8fafc;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div style="display:flex;align-items:center;gap:8px"><span class="sku-folder-arrow" aria-hidden="true"></span><b>${window.esc(title)}</b><span class="badge badge-blue">${f.items.length} ШК</span></div><div style="display:flex;align-items:center;gap:6px"><span class="badge badge-green">${pBadge}</span>${window.__skosReadOnly ? '' : `${models.has(f.key) ? '' : `<button class="btn" style="padding:3px 8px;font-size:11.5px" onclick="openEditFolderModal('${encodeURIComponent(f.key)}')">Редактировать папку</button>`}<button class="btn btn-danger" onclick="deleteWholeFolder('${encodeURIComponent(f.key)}')">Удалить</button>`}</div></summary><div style="padding:8px 12px;overflow-x:auto">${modelButton(f.key)}<table><thead><tr><th>ШК</th><th>Название</th><th class="num">Себест. $</th><th class="num">Себест. ₽</th><th style="text-align:right">Действия</th></tr></thead><tbody>${rows}</tbody></table>${renderReportVariants(f.key)}${ymAliases.has(f.key) ? `<details style="margin-top:8px"><summary>SKU Яндекс Маркета (${ymAliases.get(f.key).length})</summary><p>${window.esc(ymAliases.get(f.key).join(', '))}</p></details>` : ''}</div></details>`;
       }).join('') : '<div style="padding:16px;text-align:center;color:#64748b">Ничего не найдено</div>');
     for (const button of wrap.querySelectorAll('[data-sku-model-card]')) {
       button.onclick = () => window.openDirectoryModelCard(button.dataset.skuModelCard,period);
@@ -4271,7 +4275,8 @@
       return {rows:result, articles:[...models.keys()], reportCount:selectedReports.length, summaryOnly, unreconciledSummary};
     };
 
-    const openUnitFolders = new Map();
+    const openUnitFolders = new Set();
+    document.addEventListener('skos-section-change', () => openUnitFolders.clear());
     window.renderUnitTab = function () {
       render.apply(this, arguments);
       if (window.unitState.sub === 'CALC') return;
@@ -4303,13 +4308,16 @@
       const years = new Map();
       const folders = document.createElement('div');
       folders.style.marginTop = '12px';
-      const createFolder = (title, id, open) => {
+      const createFolder = (title, id) => {
         const box = document.createElement('details');
         const heading = document.createElement('summary');
         heading.textContent = title;
-        box.open = openUnitFolders.get(id) ?? open;
+        const key = st.sub + ':' + id;
+        box.open = openUnitFolders.has(key);
         box.addEventListener('toggle', () => {
-          if (box.isConnected) openUnitFolders.set(id, box.open);
+          if (!box.isConnected || window.db.tab !== 'unit') return;
+          if (box.open) openUnitFolders.add(key);
+          else openUnitFolders.delete(key);
         });
         box.style.margin = '6px 0';
         box.append(heading);
@@ -4320,11 +4328,11 @@
       for (const [per, lines] of sortedPeriods) {
         const year = per.slice(0,4);
         if (!years.has(year)) {
-          years.set(year,createFolder(year, 'year:' + year, !years.size));
+          years.set(year,createFolder(year, 'year:' + year));
           years.get(year).className = 'unit-results-year';
           folders.append(years.get(year));
         }
-        const month = createFolder(`${monthLabel.format(new Date(per + '-01T00:00:00Z'))} · ${lines.length}`, per, st.mo !== 'ALL' || per === sortedPeriods[0][0]);
+        const month = createFolder(`${monthLabel.format(new Date(per + '-01T00:00:00Z'))} · ${lines.length}`, per);
         month.className = 'unit-results-month';
         month.dataset.period = per;
         const wrapper = document.createElement('div');

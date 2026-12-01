@@ -10,6 +10,10 @@
   const monthLabel = period => monthNames.format(new Date(period + '-01T00:00:00Z'));
   const toOption = (value, text) => `<option value="${esc(value)}">${esc(text)}</option>`;
   const monthlyOpen = new Set(), yearlyOpen = new Set();
+  document.addEventListener('skos-section-change', () => {
+    monthlyOpen.clear();
+    yearlyOpen.clear();
+  });
 
   window.renderDdsJournal = () => {
     const root = document.getElementById('skos-dds-journal');
@@ -158,6 +162,7 @@
             }).join('')}</tbody></table></div>`);
         };
         folder.ontoggle = () => {
+          if (!folder.isConnected || window.db.tab !== 'dds') return;
           if (folder.open) {monthlyOpen.add(period);renderRows();}
           else monthlyOpen.delete(period);
         };
@@ -168,7 +173,11 @@
           parent.className = 'journal-details';
           parent.append(document.createElement('summary'));
           parent.open = yearlyOpen.has(year);
-          parent.ontoggle = () => parent.open ? yearlyOpen.add(year) : yearlyOpen.delete(year);
+          parent.ontoggle = () => {
+            if (!parent.isConnected || window.db.tab !== 'dds') return;
+            if (parent.open) yearlyOpen.add(year);
+            else yearlyOpen.delete(year);
+          };
           years.set(year,{parent,count:0});
           wrap.append(parent);
         }

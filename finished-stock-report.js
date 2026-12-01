@@ -445,8 +445,7 @@
       const totals = sumKnown(visible);
       root.querySelector('.finished-totals').innerHTML = [...columns,'Итого, шт.'].map((title,i)=>
         `<div><span>${title}</span><strong>${fmt([...totals,total(totals)][i])}</strong></div>`).join('');
-      const firstCounted = visible.find(model=>model.qty.some(qty=>qty!=null));
-      root.querySelector('[data-stock-models]').innerHTML = visible.map(model=>`<details class="finished-model"${state.model || model===firstCounted?' open':''}>
+      root.querySelector('[data-stock-models]').innerHTML = visible.map(model=>`<details class="finished-model">
         <summary><span>${esc(model.caption)}</span><span class="finished-model-meta">
           ${model.factDate ? 'Сверка '+dateLabel(model.factDate)+' · ' : ''}${total(model.qty)==null ? 'Нет полного остатка' : fmt(total(model.qty))+' шт.'}</span></summary>
         ${model.review ? '<p class="section-hint">Перемещения или списания требуют сверки разбивки по вариантам.</p>' : ''}

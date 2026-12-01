@@ -143,7 +143,6 @@
       root.querySelector('[data-sold-review-count]').textContent = '(' + quantity.format(flagged.length) + ')';
       const rows = review.checked ? flagged : matched;
       const metric = quantitySorts[sort.value]?.[1];
-      const expand = (terms.length || review.checked || values.folder) && rows.length <= 120;
       const out = root.querySelector('[data-sold-history]');
       const total = aggregate(rows), qty = value => quantity.format(value);
       root.querySelector('[data-sold-totals]').innerHTML = rows.length ? `<div class="sold-totals">
@@ -170,9 +169,8 @@
         const summary = document.createElement('summary');
         summary.textContent = title + ' · ' + qty(aggregate(items).sold-aggregate(items).returned) + ' шт. после возвратов';
         details.append(summary);
-        if (expand) { details.open = true; render(details,items); }
-        else details.ontoggle = () => {
-          if (details.open && details.children.length === 1) render(details,items);
+        details.ontoggle = () => {
+          if (details.isConnected && details.open && details.children.length === 1) render(details,items);
         };
         return details;
       };

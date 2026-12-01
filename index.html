@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/png" href="skos-mark.png?v=20261130-5" />
-  <link rel="stylesheet" href="style.css?v=20261201-summary1" />
+  <link rel="stylesheet" href="style.css?v=20261201-folders1" />
 </head>
 <body>
   <noscript>
@@ -172,7 +172,7 @@
             <div><div class="card-title">🏆 Двойной ABC-анализ (по Прибыли и по Продажам)</div><div style="font-size:11.5px;color:#64748b">Первая буква — по прибыли, вторая — по чистым продажам в штуках</div></div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label style="font-size:12px">Порядок <select id="abc-sort" class="select" onchange="renderAbcTab()"><option value="profit">По прибыли</option><option value="quantity">По продажам</option><option value="name">По названию / размеру</option></select></label><span style="font-size:12px;font-weight:700">Группировка:</span><select id="abc-mode" class="select" style="width:auto" onchange="renderAbcTab()"><option value="MODEL">По папкам / артикулам</option><option value="COLOR">По цветам</option><option value="SIZE">По размерам</option><option value="SKU">Детально по ШК / SKU</option></select></div>
           </div>
-          <details id="abc-review" class="director-checks" open></details>
+          <details id="abc-review" class="director-checks"></details>
           <div style="overflow-x:auto"><table><thead><tr><th>Прибыль / Продажи</th><th>Товар / Группа</th><th>Детали</th><th class="num">Чист. шт</th><th class="num">Возвр. шт</th><th class="num">Выручка</th><th class="num">Себест.</th><th class="num">Прибыль</th><th class="num">Доля приб.</th></tr></thead><tbody id="tb-abc"></tbody></table></div>
         </div>
       </section>
@@ -485,7 +485,7 @@
       const fixCss = document.createElement('style');
       fixCss.textContent = `
         #skos-gsheet-url, #skos-gsheet-btn { display: none !important; }
-        #tab-sku > .card:first-child > div:nth-child(3) { display: none !important; }
+        #skos-catalog-sheets-import + .card-header { display: none !important; }
       `;
       document.head.appendChild(fixCss);
 
@@ -497,7 +497,7 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261201-summary1"></script>
+  <script src="app.js?v=20261201-folders1"></script>
   <script src="unit.js?v=20261201-summary1"></script>
   <script src="directory-folders.js?v=20261201-reader1"></script>
   <script src="production-batches.js?v=20261201-lots1"></script>
@@ -505,11 +505,11 @@
   <script src="inventory-workbook.js?v=20261201-reader1"></script>
   <script src="contractor-reconciliation.js?v=20261201-reader1"></script>
   <script src="financial-reports.js?v=20261201-reader1"></script>
-  <script src="journal-folders.js?v=20261201-dir2"></script>
-  <script src="monthly-reconciliation.js?v=20261201-summary1"></script>
-  <script src="dds-journal.js?v=20261201-reader1"></script>
-  <script src="sold-goods.js?v=20261201-reader1"></script>
-  <script src="finished-stock-report.js?v=20261201-director1"></script>
+  <script src="journal-folders.js?v=20261201-folders1"></script>
+  <script src="monthly-reconciliation.js?v=20261201-folders1"></script>
+  <script src="dds-journal.js?v=20261201-folders1"></script>
+  <script src="sold-goods.js?v=20261201-folders1"></script>
+  <script src="finished-stock-report.js?v=20261201-folders1"></script>
   <script src="bank-import.js?v=20261201-dir2"></script>
   <script src="internal-trade.js?v=20261201-dir2"></script>
   <script src="sheets-transfer-2026.js?v=20261201-summary1"></script>
@@ -527,7 +527,7 @@
       </form>
     </dialog>
   </template>
-  <script src="guide.js?v=20261201-summary1" defer></script>
+  <script src="guide.js?v=20261201-folders1" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261201-summary1" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>

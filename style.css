@@ -127,7 +127,10 @@ tbody tr:hover > td { background-color: #f6f9fd; }
 .btn-amber:hover { background: #a75708; border-color: #a75708; }
 .btn:disabled { cursor: wait; }
 :is(button, input, select, summary, a):focus-visible { outline: 2px solid #407deb; outline-offset: 2px; }
+details > summary { cursor: pointer; }
 details[open] > summary { color: #1d4a9a; }
+.sku-folder-arrow::before { content: '▸'; }
+details[open] > summary .sku-folder-arrow::before { content: '▾'; }
 #skos-cloud-button:disabled:not([hidden]) { opacity: .76; }
 
 .company-assets:not([hidden]) {

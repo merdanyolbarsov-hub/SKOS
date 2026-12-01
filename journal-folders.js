@@ -1,5 +1,6 @@
 (() => {
   const expanded = new Map();
+  document.addEventListener('skos-section-change', () => expanded.clear());
   const cell = (row, index) => row.cells[index]?.textContent.trim();
   const month = value => value?.match(/^\d{4}-\d{1,2}/)?.[0] || 'Без периода';
   const byMonth = index => row => month(cell(row, index));
@@ -192,7 +193,7 @@
       const root = document.getElementById('page-unit');
       for (const year of root?.querySelectorAll('.unit-results-year') || []) {
         for (const period of year.querySelectorAll('.unit-results-month')) {
-          groupTable(period.querySelector('table'), 'unit:' + period.dataset.period, byName(2));
+          groupTable(period.querySelector('table'), 'unit:' + window.unitState.sub + ':' + period.dataset.period, byName(2));
         }
       }
     });

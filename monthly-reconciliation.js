@@ -151,8 +151,8 @@
       const market = marketChecks(month);
       const inventory = window.stockMonthState(month);
       body.innerHTML = `
-        <details class="reconciliation-block" ${openingRows.some(row => row.needsOpening && !row.hasOpening) ? 'open' : ''}>
-          <summary>Входящие остатки на 1 января 2027</summary>
+        <details class="reconciliation-block">
+          <summary>Входящие остатки на 1 января 2027 <span data-opening-status></span></summary>
           <p>${readOnly ? 'Опубликованные остатки по выпискам и кассовому журналу.' : 'Введите остатки по выпискам и кассовому журналу. После сохранения они станут началом расчёта с 2027 года.'}</p>
           ${!readOnly && !openingAllowed ? '<p>Для уточнения входящих остатков сначала откройте закрытые месяцы начиная с 2027 года.</p>' : ''}
           <fieldset ${readOnly || locked || !openingAllowed ? 'disabled' : ''}>
@@ -185,7 +185,7 @@
             <p>Сравните чистую выручку и расходы площадки (комиссия, логистика, продвижение). Штуки сверяются по детализации.</p>
             ${market.map((row,index) => {
               const hasQuantity = row.hasQuantity && !row.missing;
-              return `<details class="reconciliation-market" data-market="${index}" data-group-key="${esc(row.key)}" ${index === 0 ? 'open' : ''}><summary>${esc(row.title)} <span data-market-status></span></summary>
+              return `<details class="reconciliation-market" data-market="${index}" data-group-key="${esc(row.key)}"><summary>${esc(row.title)} <span data-market-status></span></summary>
                 <div class="reconciliation-table"><table><thead><tr><th>Показатель</th><th class="num">В SKOS</th><th>По отчёту МП</th><th>Разница · SKOS минус отчёт</th></tr></thead>
                 <tbody>${fields.filter(([name]) => hasQuantity || name === 'revenue' || name === 'fees')
                   .map(([name,label]) => {
@@ -234,6 +234,7 @@
       const market = marketChecks(month);
       const draft = currentDraft();
       let missing = checks.filter(row => row.inUse && row.needsOpening && !row.hasOpening).length;
+      body.querySelector('[data-opening-status]').textContent = missing ? '· Требуется сверка' : '';
       let differences = 0;
       const cashRows = new Map([...body.querySelectorAll('[data-cash-row]')].map(row => [row.dataset.cashRow,row]));
       const display = (statusCell, result) => {
