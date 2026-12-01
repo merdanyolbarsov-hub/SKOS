@@ -7,7 +7,7 @@
   const tabs = [
     ['sum','Свод'], ['mat','Материалы и остатки'], ['inc','Приход материалов'],
     ['ord','Заказы в пошив'], ['mov','Списание / НЗП'],
-    ['fg','Готовый товар и брак'], ['rawdef','Брак материалов'], ['cost','Себестоимость'], ['close','Закрытие месяца']
+    ['fg','Готовый товар и брак'], ['lots','Партии'], ['rawdef','Брак материалов'], ['cost','Себестоимость'], ['close','Закрытие месяца']
   ];
   let month = window.loadViewFilter('stockMonth',''), year = window.loadViewFilter('stockYear',''), edited = '';
   let costModel = window.loadViewFilter('stockCostModel','');
@@ -193,17 +193,21 @@
 
   function renderFinishedBatches(store) {
     const batches=finishedBatches(store).sort((a,b)=>b.date.localeCompare(a.date));
+    const locations = window.productionLotBalances(store);
     const editable=!window.__skosReadOnly;
     const counted = new Map();
     for (const row of store.fgStocks) if (row.month>(counted.get(row.product) || '')) counted.set(row.product,row.month);
     return `<h3 style="margin:16px 0 8px">Готовая продукция из пошива</h3>
-      <p class="section-hint">Уточняйте остатки отдельных партий, пока по модели нет более позднего месячного остатка.</p>
-      ${table(['Дата выпуска','Модель','Выпущено, шт.','Остаток, шт.','Склад выпуска','Себестоимость за шт., USD','Стоимость остатка, USD',...(editable?['Действия']:[])],batches.map(batch=>{
+      <p><button class="btn" type="button" onclick="p4StkSub('lots')">Перемещение партий</button></p>
+      ${table(['Дата выпуска','Модель','Выпущено, шт.','Остаток, шт.','Где находится','Себестоимость за шт., USD','Стоимость остатка, USD',...(editable?['Действия']:[])],batches.map(batch=>{
         const cost=(batch.materialUsd+batch.serviceUsd)/batch.qty;
-        const left=window.productionBatchRemainder(batch);
-        const row=cells([batch.date,batch.product,quantity(batch.qty),quantity(left),'ТМ',money(cost),money(cost*left)]);
+        const balance = locations.get(batch.id);
+        const left = balance ? balance.tm+balance.way+balance.ru : window.productionBatchRemainder(batch);
+        const place = balance ? 'ТМ '+quantity(balance.tm)+' · В пути '+quantity(balance.way)+' · РФ '+quantity(balance.ru) : 'ТМ';
+        const row=cells([batch.date,batch.product,quantity(batch.qty),quantity(left),place,money(cost),money(cost*left)]);
         const month = counted.get(batch.product);
-        const action = month && period(batch.date)<=month ? 'Учтено в остатках за ' + esc(month) :
+        const action = balance ? '<button class="btn" type="button" onclick="p4StkSub(\'lots\')">Движения партии</button>' :
+          month && period(batch.date)<=month ? 'Учтено в остатках за ' + esc(month) :
           `<button class="btn" type="button" onclick="editProductionRemainder(${batch.orderIndex},${batch.batchIndex})">Уточнить остаток</button>`;
         return editable?row.replace('</tr>',`<td>${action}</td></tr>`):row;
       }))}`;
@@ -265,16 +269,17 @@
     const target = document.getElementById('tab-stk');
     if (!target) return;
     const store = window.ensureStore(), sub = store.stkSub || 'sum';
-    if (['mov','cost','rawdef','close'].includes(sub)) {
+    if (['mov','cost','rawdef','close','lots'].includes(sub)) {
+      const views = {mov:renderMovements,cost:renderCosts,rawdef:renderMaterialDefects,close:renderStockClosing,lots:window.renderProductionLots};
       target.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">🏭 Запасы, Брак и Фурнитура</div></div>
         <div data-stock-tabs style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px"></div>
-        ${sub==='mov'?renderMovements(store):sub==='cost'?renderCosts(store):sub==='close'?renderStockClosing():renderMaterialDefects(store)}</div>`;
+        ${views[sub](store)}</div>`;
     } else {
       renderExisting.apply(this,arguments);
       target.querySelector('.card-header + div')?.setAttribute('data-stock-tabs','');
       if (sub==='fg') {
         target.querySelector('#sf-m')?.closest('.form-grid')?.insertAdjacentHTML('beforebegin',
-          '<h3>Фактический остаток на конец месяца</h3><p class="section-hint">Распределите изделия по трём местам: склад РФ, склад ТМ и в пути в РФ. После приёмки перенесите количество из «В пути» на склад РФ. Последний остаток по модели учитывается в балансе вместе с партиями, выпущенными позже.</p>');
+          '<h3>Фактический остаток на конец месяца</h3><p class="section-hint">Введите общее количество по складу РФ, складу ТМ и товарам в пути. Перемещения отслеживаемых изделий записываются во вкладке «Партии». Для них используется фактическая себестоимость, для остатка без партии — цена из этой формы.</p>');
         target.firstElementChild?.insertAdjacentHTML('beforeend', renderFinishedBatches(store));
         for (const [modelId, dateId, priceId] of [['sf-p', 'sf-m', 'sf-u'], ['sd-p', 'sd-d', 'sd-u']]) {
           const model = target.querySelector('#' + modelId);
@@ -369,6 +374,10 @@
       edited='';
       window.p4StkSub(button.dataset.inventoryTab);
     };
+    target.querySelector('[data-production-sales]')?.addEventListener('click',()=>window.tab('rep'));
+    for (const button of target.querySelectorAll('[data-undo-lot-move]')) {
+      button.onclick = () => window.undoProductionMove(Number(button.dataset.order),Number(button.dataset.batch),button.dataset.undoLotMove);
+    }
     const closing = target.querySelector('[data-stock-close-month]');
     if (closing) closing.onchange = () => {
       if (!validMonth(closing.value)) return;

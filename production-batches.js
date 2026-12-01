@@ -52,7 +52,7 @@
   };
 
   function inventoryAvailability(date,store) {
-    const rows = new Map(window.calcStockStats(date).matRows.map(row=>[row.name,{...row,available:Math.max(0,row.qty)}]));
+    const rows = new Map(window.calcStockStats(date,true).matRows.map(row=>[row.name,{...row,available:Math.max(0,row.qty)}]));
     // Dated adjustments must leave enough material for issues already posted later.
     const future = new Set();
     for (const order of store.orders) {
@@ -61,7 +61,7 @@
     }
     for (const defect of store.materialDefects || []) if (defect.date>date) future.add(defect.date);
     for (const at of future) {
-      for (const row of window.calcStockStats(at).matRows) {
+      for (const row of window.calcStockStats(at,true).matRows) {
         const current = rows.get(row.name);
         current.available = Math.max(0,Math.min(current.available,row.qty));
       }
@@ -240,7 +240,7 @@
   window.editProductionRemainder = (orderIndex,batchIndex) => {
     if (window.__skosReadOnly) return;
     const batch=window.ensureStore().orders[orderIndex]?.production?.releases[batchIndex];
-    if (!batch) return;
+    if (!batch || batch.tracking) return;
     window.editJournalRecord('Уточнить остаток партии',[
       ['date','Дата сверки',window.today(),'date'],
       ['qty','Фактический остаток на складе, шт.',window.productionBatchRemainder(batch),'number']
@@ -424,7 +424,7 @@
         production.issues.push({date,qty,materials,materialUsd:materials.reduce((sum,row)=>sum+row.usedQty*row.priceUsd,0)});
       } else {
         const materialUsd=production.autoAllocate ? materialCostForBatch(production,qty,date) : current.wipUsd*qty/limit;
-        production.releases.push({date,qty,materialUsd,serviceUsd:serviceUsd*qty});
+        production.releases.push({id:crypto.randomUUID(),date,qty,materialUsd,serviceUsd:serviceUsd*qty});
         if (current.ready+qty===num(order.qty)) {
           order.status='DONE';
           order.doneDate=date;

@@ -32,6 +32,7 @@
     if (!root) return;
     const index = window.buildSkuIndex();
     const modelLookup = window.directoryModelLookup();
+    const matchesLot = window.marketplaceRowsWithLots();
     const reports = new Map((window.db.reports || []).map(report=>[String(report.id),report]));
     const list = [];
     for (const row of window.db.itemSales || []) {
@@ -46,14 +47,17 @@
       const folder = row.omitFromProducts ? 'Без привязки к товару' : meta.art || 'Без артикула';
       const {color,size} = window.salesVariant(row,meta);
       const priced = row.source === 'sheets-2026' ? Number.isFinite(row.cogs) : Boolean(row.hasCost || meta.usd > 0);
-      const rub = !priced ? 0 : row.source === 'sheets-2026' || row.hasCost ? num(row.cogs) :
-        meta.usd * (sold-returned) * window.getRate(period);
+      const rub = row.source === 'sheets-2026' || row.hasCost || row.lotCosts?.length ? num(row.cogs) :
+        priced ? meta.usd * (sold-returned) * window.getRate(period) : 0;
       const linked = !row.omitFromProducts && (row.folderArt || meta.knownFolder || index.byArt.has(window.normKey(folder)));
+      const lotQty = (row.lotCosts || []).reduce((sum,entry)=>sum+entry.qty,0);
       const issues = [
         !linked && 'Товар без привязки',
         !color && 'Цвет отсутствует',
         !size && 'Размер отсутствует',
-        !priced && 'Себестоимость отсутствует'
+        !priced && 'Себестоимость отсутствует',
+        report?.source!=='sheets-2026' && matchesLot(row) && lotQty<sold+returned &&
+          'Без привязки к партии: '+quantity.format(sold+returned-lotQty)+' шт.'
       ].filter(Boolean);
       const model = !row.omitFromProducts && modelLookup(meta.art,period);
       const name = row.omitFromProducts ? folder : model?.dirLabel || meta.modelTitle || row.name || folder;
@@ -61,7 +65,7 @@
       const match = searchKey([folder,articleCode,name,row.art,row.name,row.bc].filter(Boolean).join(' '));
       list.push({period,org:row.org || '',mp:row.mp || '',folder,name,articleCode,match,
         barcode:row.bc || '',color:row.omitFromProducts ? '' : color,size:row.omitFromProducts ? '' : size,
-        sold,returned,rub,priced,issues,source:report?.sources?.map(source=>source.name).filter(Boolean) || []});
+        sold,returned,rub,priced,issues,lotQty,source:report?.sources?.map(source=>source.name).filter(Boolean) || []});
     }
     const unique = values => [...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru',{numeric:true}));
     const saveKey = 'sold-good-filters';
@@ -193,6 +197,7 @@
           .map(([,subset])=>({subset,total:aggregate(subset)}));
         if (metric) variants.sort((a,b)=>metric(b.total)-metric(a.total));
         const showIssueColumn = items.some(row=>row.issues.length);
+        const showLotColumn = items.some(row=>row.lotQty);
         const body = variants.map(({subset,total})=>{
           const row = subset[0], net = total.sold - total.returned;
           const issues = [...new Set(subset.flatMap(item=>item.issues))];
@@ -203,13 +208,14 @@
             <td class="num">${qty(total.sold)}</td><td class="num">${qty(total.returned)}</td><td class="num">${qty(net)}</td>
             <td class="num">${formatCost(total.rub,total.unknown)}</td>
             <td class="num">${!total.unknown && net > 0 ? costRub(total.rub / net) : '—'}</td>
+            ${showLotColumn ? `<td class="num">${qty(subset.reduce((sum,item)=>sum+item.lotQty,0))}</td>` : ''}
             ${showIssueColumn ? `<td>${esc(issues.join(' · '))}${issues.length && sources.length ? `<details>
               <summary>Файлы отчёта (${sources.length})</summary>${sources.map(file=>`<div>${esc(file)}</div>`).join('')}</details>` : ''}</td>` : ''}</tr>`;
         }).join('');
         target.insertAdjacentHTML('beforeend',`<div class="bank-review-table"><table><thead><tr>
           <th>Аккаунт</th><th>Маркетплейс</th><th>Цвет</th><th>Размер</th><th>ШК</th>
           <th>Продано, шт.</th><th>Возврат, шт.</th><th>Итого, шт.</th><th>Себестоимость, ₽</th>
-          <th>Себестоимость за шт.</th>${showIssueColumn ? '<th>Проверка</th>' : ''}
+          <th>Себестоимость за шт.</th>${showLotColumn ? '<th>Продажи и возвраты по партиям, шт.</th>' : ''}${showIssueColumn ? '<th>Проверка</th>' : ''}
         </tr></thead><tbody>${body}</tbody></table></div>`);
       }
     }

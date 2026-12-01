@@ -13,7 +13,7 @@
       ${window.__skosReadOnly?'':'<button type="button" class="btn" onclick="tab(\'exp\')">Расходы и налоги</button>'}</div>
       <div class="form-grid" data-opiu-filters style="margin-bottom:12px"></div>
       <p style="margin-bottom:12px">Режим: ${window.db.mode==='FULL'?'Вся компания':'Только маркетплейсы'}.
-      Выдача сырья и выпуск партий отражаются в запасах. В ОПиУ попадают себестоимость проданного и списанный брак.</p>
+      Связанные продажи учитываются по себестоимости партии, остальные — по себестоимости модели. В ОПиУ также попадает списанный брак.</p>
       ${window.getOpiuRows(totals)}</div>${opiuChart(year,month,org)}`;
     const filters = target.querySelector('[data-opiu-filters]');
     selections.forEach((select,i)=>{
