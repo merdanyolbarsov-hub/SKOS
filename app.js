@@ -704,8 +704,16 @@
   }
 
   const marketplaceDetailFields = ['storage', 'penalties', 'advertising', 'commission', 'otherExpenses', 'expectedPayout'];
+  const expenseBreakdownFields = ['commission', 'storage', 'penalties', 'otherExpenses'];
+  const marketplacePointLabels = new Map([
+    ['WB', 'Удержано баллов WB'],
+    ['OZON', 'Баллы Ozon за скидки'],
+    ['YM', 'Баллы Маркета и Плюса']
+  ]);
 
   const payoutFormat = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB'});
+  const reportAmountFormat = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
+  const formatReportAmount = amount => reportAmountFormat.format(Math.abs(amount) < 0.005 ? 0 : amount) + ' ₽';
 
   function summarizeReportAmount(reports, getValue, format = window.fmtR) {
     let total = 0, count = 0;
@@ -729,6 +737,12 @@
   function summarizeAdvertising(reports) {
     const amount = summarizeReportAmount(reports, readAdvertising);
     amount.partial ||= reports.some(report => isHistoricalWb(report) && report.otherExpenses == null);
+    return amount;
+  }
+
+  function summarizeReportDetail(reports, field, read = report => report[field]) {
+    const amount = summarizeReportAmount(reports, read, formatReportAmount);
+    if (amount.text !== '—') amount.partial ||= reports.some(report => report.partialDetails?.includes(field));
     return amount;
   }
 
@@ -1004,20 +1018,33 @@
       advertising.text === '—' && reports.length ? 'Реклама отдельно не указана в отчётах.' : '';
     adNote.hidden = !adNote.textContent;
 
-    const commission = summarizeReportAmount(reports, report => report.commission);
-    const storage = summarizeReportAmount(reports, report => report.storage);
-    const other = summarizeReportAmount(reports.filter(report => report.mp === 'WB'), readOtherMarketplaceExpenses);
-    const showOther = marketplace === 'WB' || (marketplace === 'ALL' && reports.some(report => report.mp === 'WB'));
-    const bundled = reports.length && commission.text === '—' && storage.text === '—';
+    const commission = summarizeReportDetail(reports, 'commission');
+    const storage = summarizeReportDetail(reports, 'storage');
+    const penalties = summarizeReportDetail(reports, 'penalties');
+    const other = summarizeReportDetail(reports, 'otherExpenses', readOtherMarketplaceExpenses);
+    const expenseDetails = [commission, storage, penalties, other];
+    const bundled = reports.length && expenseDetails.every(amount => amount.text === '—');
+    const points = [...marketplacePointLabels].flatMap(([key, label]) => {
+      const selected = reports.filter(report => report.mp === key);
+      if (marketplace !== key && !selected.length) return [];
+      return [[label, summarizeReportDetail(selected, 'marketplacePoints')]];
+    });
     write('k-fee-breakdown', [
-      [bundled ? 'Комиссия и услуги' : 'Комиссия', bundled ? fmtR(stats.com) : withPartialMarker(commission)],
-      ['Логистика', fmtR(stats.log)],
+      [bundled ? 'Комиссия и услуги' : 'Комиссия', bundled ? formatReportAmount(stats.com) : withPartialMarker(commission)],
+      ['Логистика', formatReportAmount(stats.log)],
       ['Хранение', withPartialMarker(storage)],
-      ...(showOther ? [['Прочие расходы WB', withPartialMarker(other)]] : [])
+      ['Штрафы', withPartialMarker(penalties)],
+      ['Прочие расходы', withPartialMarker(other)]
     ]);
+    write('k-fee-points', points.map(([label, amount]) => [label, withPartialMarker(amount)]));
+    document.getElementById('k-fee-points').hidden = !points.length;
     const feeNote = document.getElementById('k-fee-note');
-    feeNote.textContent = [commission.partial || storage.partial || (showOther && other.partial) ? '* По отчётам с детализацией.' : '',
-      commission.text === '—' || storage.text === '—' || (showOther && other.text === '—') ? 'Прочерк — нет отдельной суммы.' : ''].filter(Boolean).join(' ');
+    const amounts = [...expenseDetails, ...points.map(([, amount]) => amount)];
+    feeNote.textContent = [
+      amounts.some(amount => amount.partial) ? '* По отчётам с детализацией.' : '',
+      amounts.some(amount => amount.text === '—') ? 'Прочерк — нет отдельной суммы.' : '',
+      points.some(([, amount]) => amount.text !== '—') ? 'Баллы показаны справочно.' : ''
+    ].filter(Boolean).join(' ');
     feeNote.hidden = !reports.length || !feeNote.textContent;
 
     write('k-stock-breakdown', [
@@ -1074,7 +1101,7 @@
     document.getElementById('market-profit-heading').textContent = profitTitle;
     document.getElementById('k-cmp').textContent = (cmp === 'MOM' && mo !== 'ALL' ? 'К прошл. мес.: ' : 'К прошл. году: ') +
       (diff == null ? '—' : (diff >= 0 ? '+' : '') + diff.toFixed(1) + '%');
-    document.getElementById('k-fee').textContent = window.fmtR(st.log + st.com);
+    document.getElementById('k-fee').textContent = formatReportAmount(st.log + st.com);
 
     const stk = window.calcStockStats();
     document.getElementById('k-frz').textContent = window.fmtR(stk.totalUsd * rate);
@@ -1962,14 +1989,12 @@
             '<option value="add">Добавить в справочник</option>'}
           ${variantOptions.get(field).map(row=>`<option value="${window.esc('existing:'+row.name)}">${window.esc(row.dirLabel)}</option>`).join('')}
         </select></label></div>`).join('')}</details>` : '';
-    const ymTotals = (grp.YM?.items || []).reduce((total,item)=>{
-      if (item.sQty) {
-        total.gross += item.rev;
-        total.points += item.ymPoints || 0;
-        total.cash += item.ymCash || 0;
-      }
-      return total;
-    },{gross:0,points:0,cash:0});
+    const ymItemFiles = mpBatch.files.filter(file => file.unitType === 'items');
+    const ymGross = ymItemFiles.reduce((sum, file) => sum + file.rev + file.ret, 0);
+    const ymPoints = summarizeReportAmount(ymItemFiles, file => file.marketplacePoints, formatReportAmount);
+    const ymCash = summarizeReportAmount(ymItemFiles, file => file.ymCash, formatReportAmount);
+    const ymAmountsComparable = ymItemFiles.every(file => file.marketplacePoints != null && file.ymCash != null);
+    const ymDifference = ymItemFiles.reduce((sum, file) => sum + window.num(file.marketplacePoints) + window.num(file.ymCash), 0) - ymGross;
     const ymHistory = grp.YM ? ymSummaryForDraft() : {summary:null, blocked:false};
     const overlaps = () => Object.keys(grp).filter(mp => !(mp === 'YM' && ymSummaryForDraft().summary) &&
       reportsForPeriod(mpBatch.org, mp, mpBatch.yr, mpBatch.mo).length);
@@ -1985,7 +2010,7 @@
       const files = mpBatch.files.filter(file => file.mp === group.mp);
       const fields = [['advertising','Реклама'],['log','Логистика'],['storage','Хранение'],['penalties','Штрафы'],
         ['commission','Комиссия'],['otherExpenses','Прочие начисления и удержания'],
-        ['marketplacePoints',group.mp === 'YM' ? 'Баллы по доставленным товарам' : 'Баллы за скидки с учётом возвратов'],
+        ['marketplacePoints',group.mp === 'YM' ? 'Баллы по доставленным товарам' : marketplacePointLabels.get(group.mp)],
         ['expectedPayout','Расчёт к перечислению по CSV']];
       const values = fields.map(([field,label]) => {
         const relevant = files.filter(file => field === 'marketplacePoints' ? file.unitType !== 'services' : file.unitType !== 'items');
@@ -2009,9 +2034,10 @@
     box.classList.remove('hidden');
     box.innerHTML = `<div style="font-weight:700;margin-bottom:8px">📝 Черновик (${mpBatch.files.length} ф.) • ${window.esc(window.directoryName('orgs',mpBatch.org,reportMonth))} • ${mpBatch.mo}.${mpBatch.yr}</div>` +
       Object.values(grp).map(g => `<div style="padding:8px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:6px;font-size:12px"><b>${g.mp}</b> (${g.cnt} ф.): Выручка <b>${window.fmtR(g.rev)}</b> | Возвраты <b class="text-red">${window.fmtR(g.ret)}</b> | Услуги МП <b>${window.fmtR(g.com + g.log + g.ads)}</b> | Себест. <b>${window.fmtR(g.cogs)}</b></div>`).join('') +
-      (grp.YM ? `<p>Баллы за скидки Маркета и Плюса по доставленным строкам: ${window.fmtR(ymTotals.points)}. Цена продажи по доставленным: ${window.fmtR(ymTotals.gross)}.
-        Денежные платежи по CSV: ${window.fmtR(ymTotals.cash)}.
-        ${Math.abs(ymTotals.gross-ymTotals.cash-ymTotals.points)<0.01 ? 'Суммы сходятся. Баллы отдельно в выручку не прибавляются.' :
+      (ymItemFiles.length ? `<p>Цена доставленных товаров — ${formatReportAmount(ymGross)}. Денежные платежи — ${withPartialMarker(ymCash)}.
+        Баллы Маркета и Плюса — ${withPartialMarker(ymPoints)}.
+        ${!ymAmountsComparable ? 'Для сверки нужны суммы платежей и баллов из всех файлов с товарами.' :
+          Math.abs(ymDifference)<0.01 ? 'Цена совпадает с суммой платежей и баллов.' :
           'Цена, деньги и баллы расходятся. Сверьте компенсации и статусы со сводом Маркета.'}</p>` : '') +
       draftDetails + productReview + variantReviewHtml +
       (summaryComparison || '') +
@@ -2194,19 +2220,31 @@
       Object.values(grp).forEach(g => {
         const summary = g.mp === 'YM' ? currentHistory.summary : null;
         const reportId = summary?.id || 'r_' + Date.now() + '_' + g.mp;
-        const files = mpBatch.files.filter(file => file.mp === g.mp && file.unitType !== 'items');
-        const detail = Object.fromEntries(marketplaceDetailFields
-          .map(field => [field, files.length && files.every(file => file[field] != null)
-            ? files.reduce((sum, file) => sum + file[field], 0) : null]));
-        const pointFiles = mpBatch.files.filter(file => file.mp === g.mp && file.unitType !== 'services');
-        const marketplacePoints = pointFiles.length && pointFiles.every(file => file.marketplacePoints != null)
-          ? pointFiles.reduce((sum,file) => sum + file.marketplacePoints, 0) : null;
+        const files = mpBatch.files.filter(file => file.mp === g.mp);
+        const partialDetails = [];
+        const detail = Object.fromEntries([...marketplaceDetailFields, 'marketplacePoints'].map(field => {
+          const points = field === 'marketplacePoints';
+          const relevant = files.filter(file => file.unitType !== (points ? 'services' : 'items'));
+          const known = relevant.filter(file => file[field] != null);
+          if (!known.length) return [field, null];
+          if (known.length < relevant.length) {
+            if (!points && !expenseBreakdownFields.includes(field)) return [field, null];
+            partialDetails.push(field);
+          }
+          return [field, known.reduce((sum, file) => sum + file[field], 0)];
+        }));
         const bo = g.sQty > 0 ? Math.max(0, 100 * (g.sQty - g.rQty) / g.sQty) : null;
         if (summary) {
           summary.sources = [...(summary.sources || []), ...g.sources];
-          if (summary.marketplacePoints == null && marketplacePoints != null) summary.marketplacePoints = marketplacePoints;
+          const matchingExpenses = ['com', 'log', 'ads'].every(field => Math.abs(window.num(summary[field]) - g[field]) < 0.005);
+          for (const field of ['marketplacePoints', ...(matchingExpenses ? expenseBreakdownFields : [])]) {
+            if (summary[field] != null || detail[field] == null) continue;
+            summary[field] = detail[field];
+            if (partialDetails.includes(field)) (summary.partialDetails ||= []).push(field);
+          }
         } else {
-          window.db.reports.unshift({ id: reportId, per: mpBatch.yr + '-' + mpBatch.mo, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, rev: g.rev, ret: g.ret, ads: g.ads, log: g.log, com: g.com, cogs: g.cogs, sQty:g.sQty, rQty:g.rQty, bo, sources: g.sources, marketplacePoints, ...detail });
+          window.db.reports.unshift({ id: reportId, per: mpBatch.yr + '-' + mpBatch.mo, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, rev: g.rev, ret: g.ret, ads: g.ads, log: g.log, com: g.com, cogs: g.cogs, sQty:g.sQty, rQty:g.rQty, bo, sources: g.sources, ...detail,
+            ...(partialDetails.length ? {partialDetails} : {}) });
         }
         const stored = [...aggregateMarketplaceItems(g.items)].map(item=>({
           ...item,repId:reportId,org:mpBatch.org,mp:g.mp,yr:mpBatch.yr,mo:mpBatch.mo,per:mpBatch.yr+'-'+mpBatch.mo
@@ -2310,6 +2348,9 @@
         values[field] = raw ? Number(raw) : null;
       }
       if (values.cogs!=null && window.productionReportLinks().get(String(id))) return 'Себестоимость связана с партиями.';
+      if (report.partialDetails) {
+        report.partialDetails = report.partialDetails.filter(field => !(field in values) || values[field] === report[field]);
+      }
       Object.assign(report, values);
       window.save(true);
       window.renderRepTab();
@@ -3674,6 +3715,7 @@
     'цвет': ['цвет товара', 'цвет продавца', 'расцветка', 'color'],
     'размер': ['размер товара', 'размер производителя', 'размер продавца', 'размер wb', 'российский размер', 'size']
   };
+  const penaltyColumnAliases = ['штраф', 'сумма штрафов', 'штрафы и неустойки', 'штрафы за нарушения', 'неустойки', 'сумма неустойки'];
 
   const reportColumns = {
     WB: {
@@ -3690,7 +3732,7 @@
         'название': ['наименование товара'],
         'услуги по доставке товара': ['логистика', 'стоимость логистики'],
         'возмещение издержек по перемещению': [],
-        'общая сумма штрафов': ['сумма штрафов'],
+        'общая сумма штрафов': ['штрафы', ...penaltyColumnAliases],
         'удержания': ['прочие удержания'],
         'описание операции': ['виды доставок, штрафов и корректировок вв', 'виды логистики, штрафов и доплат'],
         'компенсация скидки по программе лояльности': [],
@@ -3730,7 +3772,7 @@
       optional: {
         ...productVariantColumns,
         'название товара': ['наименование товара'],
-        'id магазинов': ['id магазина'], 'сумма баллов': ['баллы за скидки'],
+        'id магазинов': ['id магазина'], 'сумма баллов': ['баллы за скидки', 'баллы маркета и плюса', 'сумма баллов за скидки'],
         'дата доставки заказа': ['дата доставки'], 'статус изменен': ['дата изменения статуса'],
         'дата возврата': ['дата возврата товара']
       }
@@ -3750,7 +3792,7 @@
         'ожидаем к оплате': ['сумма к перечислению продавцу', 'к перечислению продавцу', 'сумма к выплате продавцу'],
         'размещение товаров на витрине': ['комиссия за размещение'],
         'вознаграждение за продажу товара': [],
-        'штрафы': ['сумма штрафов', 'штраф']
+        'штрафы': penaltyColumnAliases
       }
     }
   };
@@ -3861,12 +3903,14 @@
       'разовое изменение срока перечисления денежных средств'].some(field => columns.has(field)))) out.otherExpenses = 0;
     if (ozon || (wb && columns.has('вознаграждение вайлдберриз вв без ндс') && columns.has('ндс с вознаграждения вайлдберриз')) ||
       (ym && (columns.has('размещение товаров на витрине') || columns.has('вознаграждение за продажу товара')))) out.commission = 0;
-    if (ozon || (ymItems && columns.has('сумма баллов'))) out.marketplacePoints = 0;
+    if (ozon || (wb && columns.has('сумма баллов удержанных по программе лояльности')) ||
+      (ymItems && columns.has('сумма баллов'))) out.marketplacePoints = 0;
     if (ozon) out.sourceTotal = 0;
     if (ozon || (wb && columns.has('услуги по доставке товара')) ||
       (ym && columns.has('ожидаем к оплате'))) out.expectedPayout = 0;
     if (ymItems) out.orderVariants = [];
     const ymCashColumns = ymItems ? headers.flatMap((label, i) => /^сумма платежа(?: руб)?$/.test(normalizeReportHeading(label)) ? [i] : []) : [];
+    if (ymCashColumns.length) out.ymCash = 0;
     const rowOccurrences = new Map();
     const detailColumns = new Set(['цвет','описание операции','компенсация скидки по программе лояльности',
       'стоимость участия в программе лояльности','сумма баллов удержанных по программе лояльности',
@@ -3922,13 +3966,14 @@
         log = amount('услуги по доставке товара');
         storage = amount('хранение');
         penalties = amount('общая сумма штрафов');
+        marketplacePoints = amount('сумма баллов удержанных по программе лояльности');
         const withheld = amount('удержания');
         const isAdvertising = /продвижен|реклам|(?:wb|вб)\s*промо/i.test(reason + ' ' + value('описание операции'));
         advertising = amount('реклама') || (isAdvertising ? withheld : 0);
         if (isAdvertising && withheld && out.advertising == null) out.advertising = 0;
         ads = advertising;
         otherExpenses = (isAdvertising ? 0 : withheld) + amount('прочие расходы') +
-          amount('стоимость участия в программе лояльности') + amount('сумма баллов удержанных по программе лояльности') +
+          amount('стоимость участия в программе лояльности') + marketplacePoints +
           amount('разовое изменение срока перечисления денежных средств') - amount('компенсация скидки по программе лояльности');
         const productPayout = sign * Math.abs(amount('к перечислению продавцу'));
         const serviceCosts = storage + penalties + amount('услуга по обработке товара') + otherExpenses;
@@ -4020,6 +4065,7 @@
       if (out.otherExpenses != null) out.otherExpenses += otherExpenses;
       if (out.commission != null) out.commission += commission;
       if (out.marketplacePoints != null) out.marketplacePoints += marketplacePoints;
+      if (out.ymCash != null) out.ymCash += ymCash;
       if (out.sourceTotal != null) out.sourceTotal += sourceTotal;
       if (out.expectedPayout != null) out.expectedPayout += payout;
       out.items.push({bc, art, name, size, color, source: 'marketplace-csv', sQty: sold, rQty: returned, rev, fee: log + com + ads, log, com, ads, cogs, hasCost: !!(meta && meta.usd > 0), orderKey, importKey,
