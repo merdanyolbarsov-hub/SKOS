@@ -577,7 +577,7 @@
       <p role="status">Измеряем черновик и считаем опубликованные версии…</p>
       <div data-cloud-usage></div>
       <p class="section-hint">Лимит хранения Firestore на бесплатном тарифе Spark — 1 ГиБ на проект.
-        <a href="https://firebase.google.com/docs/firestore/quotas#free_quota" target="_blank" rel="noopener">Квоты Firestore</a></p>
+        <a href="https://firebase.google.com/docs/firestore/quotas#free-quota" target="_blank" rel="noopener">Квоты Firestore</a></p>
       <button type="button" class="btn">Закрыть</button>`;
     dialog.querySelector('button').onclick = () => dialog.close();
     dialog.onclose = () => dialog.remove();
