@@ -1,6 +1,6 @@
 /* === SKOS Finance 3.0 — Точная Юнит-экономика (только чтение из базы сайта) === */
 (function () {
-  window.unitState = { sub: 'WB', org: 'ALL', yr: '2026', mo: 'ALL', model: 'ALL', ...window.loadViewFilter('unit',{}) };
+  window.unitState = { sub: 'WB', org: 'ALL', yr: '2026', mo: 'ALL', model: 'ALL', groupBy: 'MODEL', ...window.loadViewFilter('unit',{}) };
   window.unitCalcState = { mp: 'WB', model: '', price: 4500, buyout: 88, commPct: 37, acqPct: 1.5, logTo: 350, logBack: 50, pack: 65, taxPct: 6, drrPct: 5, targetMargin: 30 };
 
   function hidePages(keepId) {
@@ -228,6 +228,7 @@
 
     const { rows, models, reportCount, summaryOnly, unreconciledSummary } = window.buildUnitRows(st.sub);
     const ym = st.sub === 'YM';
+    const byVariant = st.groupBy === 'VARIANT';
     const orgNames = [...new Set((window.db?.orgs || []).map(o => o.name))];
     let yrOpts = '<option value="ALL">Все года</option>';
     for (let y = 2020; y <= 2050; y++) yrOpts += `<option value="${y}"${String(y) === st.yr ? ' selected' : ''}>${y}</option>`;
@@ -252,7 +253,8 @@
       const showQuantity = r.qS > 0 || r.qR > 0;
       const showEach = showQuantity && r.netQty > 0;
       return `<tr>
-      <td>${window.esc(r.org)}</td><td>${window.esc(r.per)}</td><td class="bold">${window.esc(r.title)}</td>
+      <td>${window.esc(r.org)}</td><td>${window.esc(r.per)}</td><td class="bold">${window.esc(byVariant && r.article && r.article !== r.title ? r.article + ' — ' + r.title : r.title)}</td>
+      ${byVariant ? `<td>${window.esc(r.color || '—')}</td><td>${window.esc(r.size || '—')}</td>` : ''}
       <td class="num">${quantity(showQuantity, r.qS)}</td><td class="num text-red">${quantity(showQuantity, r.qR)}</td><td class="num bold">${quantity(showQuantity, r.netQty)}</td>
       <td class="num bold text-green">${quantity(r.qS > 0, fmtPct(r.buyoutPct))}</td><td class="num">${quantity(r.qS > 0, fmtPct(r.retPct))}</td>
       <td class="num bold">${window.fmtR(r.netRev)}</td><td class="num bold" style="background:#f8fafc">${quantity(showEach, window.fmtR(r.avgCheck))}</td>
@@ -260,27 +262,32 @@
       <td class="num">${window.fmtR(r.log)} (${r.logPct.toFixed(0)}%)</td><td class="num" style="background:#f8fafc">${quantity(showEach, window.fmtR(r.logUnit))}</td>
       <td class="num">${window.fmtR(r.comm)} (${r.commPct.toFixed(0)}%)</td><td class="num" style="background:#f8fafc">${quantity(showEach, window.fmtR(r.commUnit))}</td>
       <td class="num">${window.fmtR(r.ads)}</td>
+      ${byVariant ? `<td class="num">${showEach ? window.fmtR(r.adsUnit) : '—'}</td>` : ''}
       <td class="num bold ${r.margin >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(r.margin)}</td>
       <td class="num bold ${r.margUnit >= 0 ? 'text-green' : 'text-red'}" style="background:#f0fdf4">${quantity(showEach, window.fmtR(r.margUnit))}</td>
       <td class="num"><span class="badge ${r.rentPct >= 25 ? 'badge-green' : (r.rentPct >= 10 ? 'badge-amber' : 'badge-red')}">${r.rentPct.toFixed(1)}%</span></td>
     </tr>`;
     }).join('');
 
-    sec.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">🧮 Юнит-экономика SKOS (${st.sub}) — По папкам-моделям</div></div>
+    sec.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">🧮 Юнит-экономика SKOS (${st.sub}) — ${byVariant ? 'По цветам и размерам' : 'По папкам-моделям'}</div></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">${nav}</div>
       <div class="form-grid" style="margin-bottom:10px">
         <div><label>Юрлицо / Аккаунт</label><select class="select" onchange="unitState.org=this.value;saveViewFilter('unit',unitState);renderUnitTab()"><option value="ALL">Все (5 ИП + ООО)</option>${orgNames.map(n => `<option value="${window.esc(n)}"${n === st.org ? ' selected' : ''}>${window.esc(n)}</option>`).join('')}</select></div>
         <div><label>Год (2020–2050)</label><select class="select" onchange="unitState.yr=this.value;saveViewFilter('unit',unitState);renderUnitTab()">${yrOpts}</select></div>
         <div><label>Месяц</label><select class="select" onchange="unitState.mo=this.value;saveViewFilter('unit',unitState);renderUnitTab()">${moOpts}</select></div>
         <div style="grid-column:span 2"><label>Папка-модель (${models.length} шт.)</label><select class="select" onchange="unitState.model=this.value;saveViewFilter('unit',unitState);renderUnitTab()"><option value="ALL">— Все папки-модели —</option>${models.map(m => `<option value="${window.esc(m)}"${m === st.model ? ' selected' : ''}>${window.esc(m)}</option>`).join('')}</select></div>
+        <div><label for="unit-group-by">Детализация</label><select id="unit-group-by" class="select" onchange="unitState.groupBy=this.value;saveViewFilter('unit',unitState);renderUnitTab()">
+          <option value="MODEL" ${byVariant ? '' : 'selected'}>По моделям</option><option value="VARIANT" ${byVariant ? 'selected' : ''}>Артикул, цвет и размер</option>
+        </select></div>
       </div>
       ${ym && rows.length && (summaryOnly || !showTotalQuantity) ? '<p role="status" class="kpi-sub">Нет детализации по товарам для части или всех выбранных отчётов. Общие суммы показаны по сводам. Количество и показатели на штуку доступны в строках с детализацией.</p>' : ''}
+      ${byVariant ? '<p class="section-hint">Суммы на штуку рассчитаны по продажам за вычетом возвратов. Расходы без привязки показаны отдельной строкой.</p>' : ''}
       ${unreconciledSummary ? '<p role="status" class="kpi-sub">Суммы детализации расходятся со сводом. Разница показана в общих суммах без привязки к товару. Показатели на штуку доступны по товарам.</p>' : ''}
       <div style="overflow-x:auto"><table style="font-size:11.5px;white-space:nowrap">
         <thead>
-          <tr><th>Аккаунт</th><th>Период</th><th>Папка-модель</th><th class="num">Прод</th><th class="num">Возвр</th><th class="num">Чист</th><th class="num">Выкуп %</th><th class="num">%возв</th><th class="num">Выручка ₽</th><th class="num" style="background:#eef2ff">Ср.чек/шт</th><th class="num">Себест ₽</th><th class="num" style="background:#eef2ff">Себ/шт</th><th class="num">Логист ₽</th><th class="num" style="background:#eef2ff">Лог/шт</th><th class="num">Комиссия и услуги</th><th class="num" style="background:#eef2ff">Ком/шт</th><th class="num">Продвижение ₽</th><th class="num">Маржа ₽</th><th class="num" style="background:#dcfce7">Маржа/шт</th><th class="num">Рентаб</th></tr>
-          <tr style="background:#f1f5f9;font-weight:800"><td colspan="3">${totalLabel}</td><td class="num">${quantity(showTotalQuantity, tot.qS)}</td><td class="num text-red">${quantity(showTotalQuantity, tot.qR)}</td><td class="num">${quantity(showTotalQuantity, tot.qN)}</td><td class="num text-green">${quantity(showTotalPercent, fmtPct(tBuy))}</td><td class="num">${quantity(showTotalPercent, fmtPct(tRet))}</td><td class="num">${window.fmtR(tot.rN)}</td><td class="num">${quantity(showTotalEach, window.fmtR(tAvg))}</td><td class="num">${window.fmtR(tot.cN)} (${tCostP.toFixed(0)}%)</td><td class="num">${quantity(showTotalEach, window.fmtR(tCostU))}</td><td class="num">${window.fmtR(tot.l)} (${tLogP.toFixed(0)}%)</td><td class="num">${quantity(showTotalEach, window.fmtR(tLogU))}</td><td class="num">${window.fmtR(tot.cm)} (${tCommP.toFixed(0)}%)</td><td class="num">${quantity(showTotalEach, window.fmtR(tCommU))}</td><td class="num">${window.fmtR(tot.ad)}</td><td class="num ${tot.m >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(tot.m)}</td><td class="num ${tMargU >= 0 ? 'text-green' : 'text-red'}">${quantity(showTotalEach, window.fmtR(tMargU))}</td><td class="num">${tRent.toFixed(1)}%</td></tr>
-        </thead><tbody>${trs || `<tr><td colspan="20">Нет данных за выбранный период</td></tr>`}</tbody>
+          <tr><th>Аккаунт</th><th>Период</th><th>Папка-модель</th>${byVariant ? '<th>Цвет</th><th>Размер</th>' : ''}<th class="num">Прод</th><th class="num">Возвр</th><th class="num">Чист</th><th class="num">Выкуп %</th><th class="num">%возв</th><th class="num">Выручка ₽</th><th class="num" style="background:#eef2ff">Ср.чек/шт</th><th class="num">Себест ₽</th><th class="num" style="background:#eef2ff">Себ/шт</th><th class="num">Логист ₽</th><th class="num" style="background:#eef2ff">Лог/шт</th><th class="num">Комиссия и услуги</th><th class="num" style="background:#eef2ff">Ком/шт</th><th class="num">Продвижение ₽</th>${byVariant ? '<th class="num">Продвижение/шт</th>' : ''}<th class="num">Маржа ₽</th><th class="num" style="background:#dcfce7">Маржа/шт</th><th class="num">Рентаб</th></tr>
+          <tr style="background:#f1f5f9;font-weight:800"><td colspan="${byVariant ? 5 : 3}">${totalLabel}</td><td class="num">${quantity(showTotalQuantity, tot.qS)}</td><td class="num text-red">${quantity(showTotalQuantity, tot.qR)}</td><td class="num">${quantity(showTotalQuantity, tot.qN)}</td><td class="num text-green">${quantity(showTotalPercent, fmtPct(tBuy))}</td><td class="num">${quantity(showTotalPercent, fmtPct(tRet))}</td><td class="num">${window.fmtR(tot.rN)}</td><td class="num">${quantity(showTotalEach, window.fmtR(tAvg))}</td><td class="num">${window.fmtR(tot.cN)} (${tCostP.toFixed(0)}%)</td><td class="num">${quantity(showTotalEach, window.fmtR(tCostU))}</td><td class="num">${window.fmtR(tot.l)} (${tLogP.toFixed(0)}%)</td><td class="num">${quantity(showTotalEach, window.fmtR(tLogU))}</td><td class="num">${window.fmtR(tot.cm)} (${tCommP.toFixed(0)}%)</td><td class="num">${quantity(showTotalEach, window.fmtR(tCommU))}</td><td class="num">${window.fmtR(tot.ad)}</td>${byVariant ? `<td class="num">${showTotalEach ? window.fmtR(tot.ad/tot.qN) : '—'}</td>` : ''}<td class="num ${tot.m >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(tot.m)}</td><td class="num ${tMargU >= 0 ? 'text-green' : 'text-red'}">${quantity(showTotalEach, window.fmtR(tMargU))}</td><td class="num">${tRent.toFixed(1)}%</td></tr>
+        </thead><tbody>${trs || `<tr><td colspan="${byVariant ? 23 : 20}">Нет данных за выбранный период</td></tr>`}</tbody>
       </table></div></div>`;
   };
 

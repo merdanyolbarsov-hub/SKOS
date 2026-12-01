@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/png" href="skos-mark.png?v=20261130-5" />
-  <link rel="stylesheet" href="style.css?v=20261130-12" />
+  <link rel="stylesheet" href="style.css?v=20261201-1" />
 </head>
 <body>
   <noscript>
@@ -94,6 +94,9 @@
           <div class="kpi-card"><div style="font-size:11.5px;color:#64748b;font-weight:600">Запасы компании</div><div class="kpi-val" id="k-frz">0 ₽</div><dl class="kpi-breakdown kpi-sub" id="k-stock-breakdown"></dl></div>
         </div>
 
+        <div class="card" id="director-comparison"></div>
+        <details class="card director-checks" id="director-checks"></details>
+
         <div class="card">
           <div class="card-header"><div class="card-title">Разрез по юрлицам</div><button class="btn btn-primary" onclick="tab('rep')">📥 Загрузить отчёт МП</button></div>
           <div style="overflow-x:auto"><table><thead><tr><th>Юрлицо (ИП / ООО)</th><th class="num">Выручка</th><th class="num">Возвраты</th><th class="num">Услуги и рекл. МП</th><th class="num">Себестоимость</th><th class="num">Налоги (1/3 кв.)</th><th class="num">Расходы юрлица</th><th id="market-profit-heading" class="num">Чистая прибыль</th><th class="num">Остаток в банках</th></tr></thead><tbody id="tb-orgs"></tbody></table></div>
@@ -122,6 +125,7 @@
             <div><div class="card-title">🏆 Двойной ABC-анализ (по Прибыли и по Продажам)</div><div style="font-size:11.5px;color:#64748b">Первая буква — по прибыли, вторая — по чистым продажам в штуках</div></div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label style="font-size:12px">Порядок <select id="abc-sort" class="select" onchange="renderAbcTab()"><option value="profit">По прибыли</option><option value="quantity">По продажам</option><option value="name">По названию / размеру</option></select></label><span style="font-size:12px;font-weight:700">Группировка:</span><select id="abc-mode" class="select" style="width:auto" onchange="renderAbcTab()"><option value="MODEL">По папкам / артикулам</option><option value="COLOR">По цветам</option><option value="SIZE">По размерам</option><option value="SKU">Детально по ШК / SKU</option></select></div>
           </div>
+          <details id="abc-review" class="director-checks" open></details>
           <div style="overflow-x:auto"><table><thead><tr><th>Прибыль / Продажи</th><th>Товар / Группа</th><th>Детали</th><th class="num">Чист. шт</th><th class="num">Возвр. шт</th><th class="num">Выручка</th><th class="num">Себест.</th><th class="num">Прибыль</th><th class="num">Доля приб.</th></tr></thead><tbody id="tb-abc"></tbody></table></div>
         </div>
       </section>
@@ -475,8 +479,8 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261201-3"></script>
-  <script src="unit.js?v=20261201-1"></script>
+  <script src="app.js?v=20261201-4"></script>
+  <script src="unit.js?v=20261201-2"></script>
   <script src="directory-folders.js?v=20261129-14"></script>
   <script src="production-batches.js?v=20261129-10"></script>
   <script src="inventory-workbook.js?v=20261130-5"></script>
