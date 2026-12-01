@@ -148,6 +148,7 @@
       const cash = cashChecks(month, opening);
       const openingRows = cash.filter(row => row.needsOpening || row.hasOpening);
       const market = marketChecks(month);
+      const inventory = window.stockMonthState(month);
       body.innerHTML = `
         <details class="reconciliation-block" ${openingRows.some(row => row.needsOpening && !row.hasOpening) ? 'open' : ''}>
           <summary>Входящие остатки на 1 января 2027</summary>
@@ -161,6 +162,13 @@
               '<tr><td colspan="3">Нет входящих остатков из предыдущих лет.</td></tr>'}</tbody>
           </table></div></fieldset>
         </details>
+        <div class="reconciliation-block">
+          <h3>Запасы на конец месяца</h3>
+          <p>Сырьё ${format(inventory.rawUsd,'USD')} · В производстве ${format(inventory.wipUsd,'USD')} ·
+            Готовая продукция ${format(inventory.fgUsd,'USD')}.</p>
+          <p>${inventory.closedAt ? 'Остатки зафиксированы.' :
+            'Остатки будут зафиксированы при закрытии. Количество по местам можно сверить в разделе «Запасы → Закрытие месяца».'}</p>
+        </div>
         <fieldset ${locked ? 'disabled' : ''}>
           <div class="reconciliation-block">
             <h3>ДДС</h3><p>Сравните остаток на конец месяца с выпиской или кассовым журналом.</p>
@@ -285,6 +293,7 @@
           if (account.inUse && !account.hasOpening) state.opening[account.id] = account.historical;
         }
         opening = {...state.opening};
+        window.captureStockMonth(month);
         (window.db.locked ||= {})[month] = true;
       }
       window.save(true);
@@ -306,6 +315,7 @@
       if (!window.db.locked?.[month]) return store(true);
       window.db.locked[month] = false;
       window.directoryReopen(month);
+      window.reopenStockMonth(month,'finance');
       window.save(true);
       window.onPerChange();
       render();

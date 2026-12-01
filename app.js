@@ -198,8 +198,13 @@
     if (window.__skosReadOnly) return;
     const period = window.curPer();
     if (Number(period.slice(0,4)) >= 2027) return window.openMonthReconciliation(period);
-    (window.db.locked ||= {})[period] = !window.db.locked[period];
-    if (!window.db.locked[period]) window.directoryReopen?.(period);
+    const closed = !window.db.locked?.[period];
+    if (closed) window.captureStockMonth(period);
+    (window.db.locked ||= {})[period] = closed;
+    if (!closed) {
+      window.directoryReopen?.(period);
+      window.reopenStockMonth(period,'finance');
+    }
     window.save(true);
     window.onPerChange();
   };
@@ -371,11 +376,12 @@
   window.toggleSkosYr = y => { const i = compareYears.indexOf(y); if (i >= 0) { if (compareYears.length > 1) compareYears.splice(i, 1); } else { compareYears.push(y); compareYears.sort(); } window.renderDashTab(); };
   window.addSkosYr = sel => { if (sel.value && !compareYears.includes(sel.value)) { compareYears.push(sel.value); compareYears.sort(); window.renderDashTab(); } sel.value = ''; };
 
-  window.calcStockStats = function () {
+  window.calcStockStats = function (cutoff = '') {
     const e = window.ensureStore(), map = new Map();
+    const included = date => !cutoff || !date || date <= cutoff;
     const monthEnd = new Map();
     for (const stock of e.fgStocks) {
-      if (!stock.product || !stock.month) continue;
+      if (!stock.product || !stock.month || !included(window.stockMonthEnd(stock.month))) continue;
       const prior = monthEnd.get(stock.product);
       if (!prior || stock.month > prior.month) monthEnd.set(stock.product,{month:stock.month,rows:[stock]});
       else if (stock.month === prior.month) prior.rows.push(stock);
@@ -384,10 +390,11 @@
       if (m?.name) map.set(m.name, {
         idx, name: m.name, unit: m.unit || 'шт', cat: m.cat || 'Ткань',
         initialQty: window.num(m.initQty), qty: window.num(m.initQty), usd: window.num(m.initUsd),
-        receivedQty: 0, orderQty: 0, defectQty: 0, plannedQty: 0
+        receivedQty: 0, orderQty: 0, defectQty: 0, plannedQty: 0, queuedQty: 0, minQty: window.num(m.minQty)
       });
     });
     e.matIn.forEach(inc => {
+      if (!included(inc.date)) return;
       const row = map.get(inc.matName);
       if (!row) return;
       const qty = window.num(inc.qty);
@@ -401,9 +408,11 @@
       row.usd -= qty * average;
     };
     for (const order of e.orders) {
+      if (!included(order.date)) continue;
       if (order.production && (!order.production.legacy || order.production.issues.length)) {
-        const issued = window.productionTotals(order.production).issued;
+        const issued = window.productionTotals(order.production,cutoff).issued;
         for (const issue of order.production.issues) {
+          if (!included(issue.date)) continue;
           for (const line of issue.materials) {
             const row = map.get(line.matName);
             if (!row) continue;
@@ -411,6 +420,13 @@
             row.qty -= line.usedQty;
             row.usd -= line.usedQty * line.priceUsd;
           }
+        }
+        if (order.production.autoAllocate) {
+          for (const need of window.productionNeeds(order,cutoff)) {
+            const row = map.get(need.name);
+            if (row) row.queuedQty += need.shortage;
+          }
+          continue;
         }
         for (const line of order.production.recipe || order.lines || []) {
           if (line.service) continue;
@@ -423,38 +439,52 @@
         const row = map.get(line.matName);
         if (!row) continue;
         const qty = window.num(line.usedQty);
-        if (order.status === 'DONE') {
+        if (order.status === 'DONE' && included(order.doneDate)) {
           row.orderQty += qty;
           deduct(row, qty, line.priceUsd);
-        } else if (order.status === 'WIP') row.plannedQty += qty;
+        } else row.plannedQty += qty;
       }
     }
     for (const defect of e.materialDefects || []) {
+      if (!included(defect.date)) continue;
       const row = map.get(defect.material);
       if (!row) continue;
       const qty = window.num(defect.qty);
       row.defectQty += qty;
-      deduct(row, qty);
+      if (Number.isFinite(defect.priceUsd)) {
+        row.qty -= qty;
+        row.usd -= qty * defect.priceUsd;
+      } else deduct(row, qty);
     }
     let rawUsd = 0, wipUsd = 0, fgUsd = 0;
+    const finished = new Map();
+    const finishedRow = product => {
+      if (!finished.has(product)) finished.set(product,{product,ruQty:0,tmQty:0,wayQty:0,usd:0});
+      return finished.get(product);
+    };
     const matRows = Array.from(map.values()).map(m => { if (m.usd > 0) rawUsd += m.usd; m.avg = m.qty > 0 ? m.usd / m.qty : 0; return m; });
     for (const order of e.orders) {
+      if (!included(order.date)) continue;
       if (order.production && (!order.production.legacy || order.production.issues.length)) {
-        const totals = window.productionTotals(order.production);
+        const totals = window.productionTotals(order.production,cutoff);
         wipUsd += totals.wipUsd;
         const coveredMonth = monthEnd.get(order.product)?.month;
-        if (!coveredMonth) fgUsd += totals.finishedUsd;
-        else for (const release of order.production.releases || []) {
-          if (release.date.slice(0,7) > coveredMonth) {
-            fgUsd += (release.materialUsd + release.serviceUsd) * (release.remainingQty ?? release.qty) / release.qty;
-          }
+        for (const release of order.production.releases || []) {
+          if (!included(release.date) || (coveredMonth && release.date.slice(0,7)<=coveredMonth)) continue;
+          const row = finishedRow(order.product);
+          const qty = window.productionBatchRemainder(release,cutoff);
+          row.tmQty += qty;
+          row.usd += (release.materialUsd + release.serviceUsd) * qty / release.qty;
         }
-      } else if (order.status === 'WIP') wipUsd += window.num(order.totalUsd);
+      } else if (order.status === 'WIP' || !included(order.doneDate)) wipUsd += window.num(order.totalUsd);
     }
     for (const {rows} of monthEnd.values()) for (const row of rows) {
-      fgUsd += window.num(row.lockedUsd) || (window.num(row.ruQty) + window.num(row.tmQty) + window.num(row.wayQty)) * window.num(row.unitUsd);
+      const total = finishedRow(row.product);
+      for (const key of ['ruQty','tmQty','wayQty']) total[key] += window.num(row[key]);
+      total.usd += window.num(row.lockedUsd) || (window.num(row.ruQty) + window.num(row.tmQty) + window.num(row.wayQty)) * window.num(row.unitUsd);
     }
-    return { matRows, rawUsd, wipUsd, fgUsd, totalUsd: rawUsd + wipUsd + fgUsd };
+    for (const row of finished.values()) fgUsd += row.usd;
+    return { matRows, finished:[...finished.values()], rawUsd, wipUsd, fgUsd, totalUsd: rawUsd + wipUsd + fgUsd };
   };
 
   const reportItemId = row => row.repId || row.rId || row.reportId;
@@ -553,6 +583,9 @@
       defectRub = e.defects.filter(d => (orgF === 'ALL' || d.org === orgF) &&
         (yr === 'ALL' || String(d.date).startsWith(yr)) && (mo === 'ALL' || String(d.date).slice(5, 7) === mo))
         .reduce((s, d) => s + window.num(d.qty) * window.num(d.unitUsd) * rate, 0);
+      if (orgF==='ALL') defectRub += (e.materialDefects || []).filter(row=>
+        (yr==='ALL' || row.date?.startsWith(yr)) && (mo==='ALL' || row.date?.slice(5,7)===mo))
+        .reduce((sum,row)=>sum + window.num(row.qty)*window.num(row.priceUsd)*window.getRate(row.date?.slice(0,7)),0);
     }
     const net = window.db.mode === 'FULL' ? (mpProf - taxMonth - expRub - depMonth - defectRub) : mpProf;
     return { rev, ret, ads, log, com, mpFee, afterMp, cogs, mpProf, taxMonth, expRub, depMonth, defectRub, net };
@@ -1016,12 +1049,13 @@
     let wf = `<div class="wf-row"><span>1. Чистая выручка маркетплейсов</span><span class="bold">${window.fmtR(st.rev)}</span></div>
       <div class="wf-row"><span>− Комиссия, логистика и услуги</span><span class="text-red">−${window.fmtR(st.com + st.log)}</span></div>
       <div class="wf-row"><span>− Реклама и выкупы</span><span class="text-red">−${window.fmtR(st.ads)}</span></div>
-      <div class="wf-row"><span>− Себестоимость товаров</span><span class="text-red">−${window.fmtR(st.cogs)}</span></div>
+      <div class="wf-row"><span>− Себестоимость проданных товаров</span><span class="text-red">−${window.fmtR(st.cogs)}</span></div>
       <div class="wf-row wf-sub"><span>= Маржинальная прибыль площадок</span><span>${window.fmtR(st.mpProf)}</span></div>`;
     if (window.db.mode === 'FULL') {
       wf += `<div class="wf-row"><span>− Налоги (1/3 кв. / мес.)</span><span class="text-red">−${window.fmtR(st.taxMonth)}</span></div>
         <div class="wf-row"><span>− Операционные расходы</span><span class="text-red">−${window.fmtR(st.expRub)}</span></div>
-        <div class="wf-row"><span>− Амортизация и Брак</span><span class="text-red">−${window.fmtR(st.depMonth + st.defectRub)}</span></div>
+        <div class="wf-row"><span>− Амортизация</span><span class="text-red">−${window.fmtR(st.depMonth)}</span></div>
+        <div class="wf-row"><span>− Списанный брак</span><span class="text-red">−${window.fmtR(st.defectRub)}</span></div>
         <div class="wf-row wf-tot ${st.net < 0 ? 'neg' : ''}"><span>= ЧИСТАЯ ПРИБЫЛЬ КОМПАНИИ</span><span>${window.fmtR(st.net)}</span></div>`;
     }
     return wf;
@@ -2342,7 +2376,14 @@
   window.getDictOptions = (arr, sel) => (arr || []).filter(x => x && !x.arch).map(x => `<option value="${window.esc(x.name)}"${x.name === sel ? ' selected' : ''}>${window.esc(x.dirLabel ?? x.name)}</option>`).join('');
 
   window.p4StkSub = s => { window.ensureStore().stkSub = s; window.save(); window.renderStkTab(); };
-  window.p4DelRow = (key, idx) => { const e = window.ensureStore(); if (key === 'orders' && e.orders[idx]?.production?.issues.length) return alert('Заказ содержит складские движения.');
+  window.p4DelRow = (key, idx) => { const e = window.ensureStore(); if (key === 'orders' && (e.orders[idx]?.production?.issues.length || e.orders[idx]?.production?.releases.length)) return alert('Заказ содержит складские движения.');
+    const entry = e[key]?.[idx];
+    const date = entry?.date || entry?.month;
+    if (['matIn','orders','fgStocks','defects'].includes(key) && date) {
+      const locked = window.stockClosingLock(date);
+      if (locked) return alert('Склад закрыт по ' + locked + '.');
+    }
+    if (key==='matIn' && entry && window.stockReceiptUsed(entry)) return alert('Из этого складского остатка уже выданы материалы в пошив.');
     if (key === 'materials' && e.materials[idx] && (e.matIn.some(r => r.matName === e.materials[idx].name) ||
       e.orders.some(r => r.lines?.some(line => line.matName === e.materials[idx].name)) ||
       e.bom.some(r => r.items?.some(line => line.matName === e.materials[idx].name)) ||
@@ -2360,9 +2401,15 @@
       ['cat', 'Категория', material.cat || 'Ткань', categories],
       ['unit', 'Единица измерения', material.unit || 'шт', units],
       ['initQty', 'Начальный остаток', material.initQty ?? 0, 'number'],
-      ['initUsd', 'Начальная сумма, USD', material.initUsd ?? 0, 'number']
+      ['initUsd', 'Начальная сумма, USD', material.initUsd ?? 0, 'number'],
+      ['minQty', 'Минимальный остаток', material.minQty ?? 0, 'number']
     ], values => {
       if (store.materials[idx] !== material || window.ensureStore() !== store) return 'Запись обновилась. Откройте её снова.';
+      if (![values.initQty,values.initUsd,values.minQty].every(validStockNumber)) return 'Укажите неотрицательные количества и суммы.';
+      if (values.initQty!==window.num(material.initQty) || values.initUsd!==window.num(material.initUsd)) {
+        if (window.stockClosingLock('0000-01')) return 'Входящий остаток относится к закрытому периоду.';
+        if (window.stockReceiptUsed({matName:material.name,date:''})) return 'Из входящего остатка уже выдавались материалы в пошив.';
+      }
       if (store.materials.some(row => row !== material && row.name.toLocaleLowerCase('ru') === values.name.toLocaleLowerCase('ru'))) {
         return 'Материал с таким названием уже существует.';
       }
@@ -2395,14 +2442,27 @@
       ['comment', 'Комментарий', entry.comment || '', 'optional']
     ], values => {
       if (window.ensureStore() !== store || store.matIn[idx] !== entry) return 'Запись обновилась. Откройте её снова.';
+      if (!(values.qty>0) || !Number.isFinite(values.qty) || !validStockNumber(values.priceUsd)) {
+        return 'Укажите положительное количество и неотрицательную цену.';
+      }
+      const changed = values.date!==entry.date || values.qty!==window.num(entry.qty) || values.priceUsd!==window.num(entry.priceUsd);
+      if (changed) {
+        const locked = window.stockClosingLock(entry.date) || window.stockClosingLock(values.date);
+        if (locked) return 'Склад закрыт по ' + locked + '.';
+        const onlyIncrease = values.date===entry.date && values.priceUsd===window.num(entry.priceUsd) && values.qty>window.num(entry.qty);
+        if (!onlyIncrease && window.stockReceiptUsed(entry)) return 'Из этого складского остатка уже выданы материалы в пошив.';
+      }
       Object.assign(entry, values, {totalUsd: values.qty * values.priceUsd});
+      if (changed) window.allocateProductionMaterials(store,entry.date,entry.matName);
       window.save(true);
       window.renderStkTab();
     });
   };
   window.p4EditOrder = index => {
     const order = window.ensureStore().orders[index];
-    if (window.__skosReadOnly || !order || order.production?.issues.length) return;
+    if (window.__skosReadOnly || !order || order.production?.issues.length || order.production?.releases.length) return;
+    const locked = window.stockClosingLock(order.date);
+    if (locked) return alert('Склад закрыт по ' + locked + '.');
     const q = prompt('Количество шт:',order.qty);
     if (q === null) return;
     const qty = window.num(q);
@@ -2415,6 +2475,10 @@
       if (total !== null) order.totalUsd=window.num(total);
     }
     order.qty=qty;
+    if (order.production?.autoAllocate) {
+      order.production.targetQty = qty;
+      window.allocateProductionMaterials(window.ensureStore(),window.today());
+    }
     window.save(true);
     window.renderStkTab();
   };
@@ -2438,6 +2502,8 @@
       ['unitUsd','Цена за изделие, USD',row.unitUsd ?? 0,'number']
     ], values => {
       if (window.ensureStore() !== store || store.fgStocks[index] !== row) return 'Запись обновилась. Откройте её снова.';
+      const locked = window.stockClosingLock(row.month) || window.stockClosingLock(values.month);
+      if (locked) return 'Склад закрыт по ' + locked + '.';
       if (![values.ruQty,values.tmQty,values.wayQty].every(value => Number.isSafeInteger(value) && value >= 0) ||
           !validStockNumber(values.unitUsd)) return 'Количество должно быть целым и неотрицательным. Цена не может быть отрицательной.';
       if (store.fgStocks.some(item => item !== row && item.month === values.month && item.product === values.product) &&
@@ -2460,6 +2526,8 @@
       ['reason','Причина',row.reason || 'Брак']
     ], values => {
       if (window.ensureStore() !== store || store.defects[index] !== row) return 'Запись обновилась. Откройте её снова.';
+      const locked = window.stockClosingLock(row.date) || window.stockClosingLock(values.date);
+      if (locked) return 'Склад закрыт по ' + locked + '.';
       if (!Number.isSafeInteger(values.qty) || values.qty <= 0 || !validStockNumber(values.unitUsd)) {
         return 'Укажите целое положительное количество и неотрицательную цену.';
       }
@@ -2470,7 +2538,26 @@
   };
 
   window.p4MatAdd = () => { if (window.__skosReadOnly) return; const e = window.ensureStore(), nm = document.getElementById('sm-nm').value.trim(); if (!nm) return alert('Введите название!'); if (e.materials.some(item => window.normStr(item.name).toLocaleLowerCase('ru') === nm.toLocaleLowerCase('ru'))) return alert('Материал с таким названием уже существует. Добавьте приход или измените его карточку.'); e.materials.unshift({ name: nm, cat: document.getElementById('sm-cat').value, unit: document.getElementById('sm-un').value, initQty: window.num(document.getElementById('sm-q').value), initUsd: window.num(document.getElementById('sm-u').value) }); window.save(true); window.renderStkTab(); };
-  window.p4MatInAdd = () => { if (window.__skosReadOnly) return; const e = window.ensureStore(), m = document.getElementById('si-m').value, q = window.num(document.getElementById('si-q').value), p = window.num(document.getElementById('si-p').value); if (!m || q <= 0) return alert('Выберите сырьё и кол-во!'); e.matIn.unshift({ date: document.getElementById('si-d').value || window.today(), matName: m, supplier: document.getElementById('si-s').value, qty: q, priceUsd: p, totalUsd: q * p, comment: document.getElementById('si-note')?.value.trim() || '' }); window.save(true); window.renderStkTab(); };
+  window.p4MatInAdd = () => {
+    if (window.__skosReadOnly) return;
+    const store = window.ensureStore();
+    const field = id => document.getElementById(id).value;
+    const date = field('si-d') || window.today();
+    const matName = field('si-m'), qty = Number(field('si-q')), priceUsd = Number(field('si-p'));
+    if (!matName || !(qty>0) || !Number.isFinite(qty) || !validStockNumber(priceUsd)) {
+      return alert('Выберите материал и укажите количество и цену.');
+    }
+    const locked = window.stockClosingLock(date);
+    if (locked) return alert('Склад закрыт по ' + locked + '.');
+    store.matIn.unshift({date,matName,qty,priceUsd,totalUsd:qty*priceUsd,
+      supplier:field('si-s'),comment:field('si-note').trim()});
+    const dates = [...new Set([date,...store.orders.filter(order=>order.status==='WIP' && order.production?.autoAllocate &&
+      order.date>date && order.date<=window.today()).map(order=>order.date)])].sort();
+    const allocated = dates.reduce((sum,at)=>sum + (window.allocateProductionMaterials(store,at,matName).get(matName) || 0),0);
+    window.save(true);
+    window.renderStkTab();
+    if (allocated) window.showToastProgress('Из прихода передано в пошив: ' + window.num(allocated.toFixed(6)),4000);
+  };
   window.p4OrderAdd = () => {
     if (window.__skosReadOnly) return;
     const store = window.ensureStore();
@@ -2478,6 +2565,8 @@
     const qty = window.num(document.getElementById('so-q').value);
     const date = document.getElementById('so-d').value || window.today();
     if (!product || !Number.isSafeInteger(qty) || qty <= 0) return alert('Выберите модель и целое количество!');
+    const locked = window.stockClosingLock(date);
+    if (locked) return alert('Склад закрыт по ' + locked + '.');
     const recipe = window.inventoryCostRecipe(store, product, date);
     if (!recipe.length) return alert('Добавьте состав модели во вкладке «Себестоимость» на дату заказа.');
     const lines = recipe.map(item => ({
@@ -2487,8 +2576,9 @@
     store.orders.unshift({
       date, doneDate: '', status: 'WIP', product, qty, totalUsd,
       comment: document.getElementById('so-c').value.trim(), lines,
-      production: {recipe, issues: [], releases: []}
+      production: {recipe, issues: [], releases: [], autoAllocate:true, targetQty:qty}
     });
+    window.allocateProductionMaterials(store,date);
     window.save(true);
     window.renderStkTab();
   };
@@ -2498,13 +2588,15 @@
     if (order?.status !== 'WIP' || (order.production && (!order.production.legacy || order.production.issues.length || order.production.paused))) return;
     const lines = order.lines?.length ? order.lines : (window.ensureStore().bom.find(card => card.product === order.product)?.items || [])
       .map(item => ({matName:item.matName,usedQty:window.num(item.norm)*window.num(order.qty),priceUsd:window.num(item.priceUsd)}));
-    const available = new Map(window.calcStockStats().matRows.map(row => [row.name, row.qty]));
+    const doneDate = document.getElementById('stock-done-date-' + index)?.value || window.today();
+    const locked = window.stockClosingLock(doneDate);
+    if (locked) return alert('Склад закрыт по ' + locked + '.');
+    const available = new Map(window.calcStockStats(doneDate).matRows.map(row => [row.name, row.qty]));
     for (const line of lines) {
       const left = (available.get(line.matName) ?? 0) - window.num(line.usedQty);
       if (left < -1e-8 || !available.has(line.matName)) return alert('Недостаточно материала на складе: ' + line.matName);
       available.set(line.matName, left);
     }
-    const doneDate = document.getElementById('stock-done-date-' + index)?.value || window.today();
     if (order.date && doneDate < order.date) return alert('Дата завершения должна быть не раньше даты заказа.');
     const question = lines.length ? 'Завершить пошив и списать сырьё по техкарте?' : 'Техкарты нет. Завершить пошив без списания сырья?';
     if (!confirm(question)) return;
@@ -2514,7 +2606,7 @@
     window.save(true);
     window.renderStkTab();
   };
-  window.p4FgAdd = () => {
+  window.p4FgAdd = (returnToClosing = false) => {
     if (window.__skosReadOnly) return;
     const store = window.ensureStore();
     const value = id => document.getElementById(id).value;
@@ -2524,16 +2616,32 @@
     if (!month || !product || ![ruQty,tmQty,wayQty].every(qty=>Number.isSafeInteger(qty) && qty >= 0) || !validStockNumber(unitUsd)) {
       return alert('Выберите месяц и модель. Количество введите целыми числами, цену — от нуля.');
     }
+    const locked = window.stockClosingLock(month);
+    if (locked) return alert('Склад закрыт по ' + locked + '.');
     const matching = store.fgStocks.filter(row=>row.month === month && row.product === product);
     if (matching.length > 1) return alert('У модели несколько старых строк за этот месяц. Уточните их в истории.');
     if (matching.length && !confirm('Обновить сохранённый остаток этой модели за ' + month + '?')) return;
     const next = {month,product,ruQty,tmQty,wayQty,unitUsd,lockedUsd:(ruQty+tmQty+wayQty)*unitUsd};
     if (matching.length) Object.assign(matching[0],next);
     else store.fgStocks.unshift(next);
+    if (returnToClosing) store.stkSub = 'close';
     window.save(true);
     window.renderStkTab();
   };
-  window.p4DefAdd = () => { const e = window.ensureStore(), pr = document.getElementById('sd-p').value, q = window.num(document.getElementById('sd-q').value); if (!pr || q <= 0) return alert('Выберите модель и кол-во!'); e.defects.unshift({ date: document.getElementById('sd-d').value || window.today(), product: pr, qty: q, unitUsd: window.num(document.getElementById('sd-u').value), reason: document.getElementById('sd-r').value.trim() || 'Брак' }); window.save(true); window.renderStkTab(); };
+  window.p4DefAdd = () => {
+    if (window.__skosReadOnly) return;
+    const date = document.getElementById('sd-d').value || window.today();
+    const locked = window.stockClosingLock(date);
+    if (locked) return alert('Склад закрыт по ' + locked + '.');
+    const product = document.getElementById('sd-p').value;
+    const qty = Number(document.getElementById('sd-q').value), unitUsd = Number(document.getElementById('sd-u').value);
+    if (!product || !Number.isSafeInteger(qty) || qty<=0 || !validStockNumber(unitUsd)) {
+      return alert('Выберите модель и укажите количество и стоимость брака.');
+    }
+    window.ensureStore().defects.unshift({date,product,qty,unitUsd,reason:document.getElementById('sd-r').value.trim() || 'Брак'});
+    window.save(true);
+    window.renderStkTab();
+  };
   /* === Часть 10Б-1: Рендер склада (Свод, Материалы, Приход) === */
   window.renderStkTab = function () {
     const sec = document.getElementById('tab-stk'); if (!sec) return;
@@ -2556,21 +2664,31 @@
     }
     /* === Часть 10Б-2: Пошив/Техкарты, ГП и Брак === */
     else if (sub === 'ord') {
-      const oRows = e.orders.map((o, i) => {
+      const orderModels = new Map(window.directoryModels().flatMap(model=>[[model.art,model],[model.name,model]]));
+      const orderRows = e.orders.map((o, i) => {
         const legacy = !o.production || (o.production.legacy && !o.production.issues.length);
-        const editable = !window.__skosReadOnly && !o.production?.issues.length;
+        const editable = !window.__skosReadOnly && !o.production?.issues.length && !o.production?.releases.length;
         const oldFinish = legacy && editable && o.status === 'WIP' && !o.production?.paused
           ? `<input type="date" class="input" id="stock-done-date-${i}" aria-label="Дата завершения" value="${window.esc(window.today())}" style="width:auto">
             <button class="btn btn-success" onclick="p4OrderDone(${i})">✅ Завершить</button>` : '';
-        return `<tr><td>${window.esc(o.date)}</td><td class="bold">${window.esc(o.product)}</td>
+        const model = orderModels.get(o.product);
+        const name = model ? window.directoryModelCaption(model) : o.product;
+        return {date:o.date,ready:o.status==='DONE',html:`<tr><td>${window.esc(o.date)}</td><td class="bold">${window.esc(name)}
+          ${o.comment?'<div class="section-hint">'+window.esc(o.comment)+'</div>':''}</td>
           <td class="num">${o.qty}</td><td class="num">${window.fmtU(o.totalUsd)}</td><td>
           ${o.status==='DONE'?'<span class="badge badge-green">Готово</span>':''}
           ${window.productionActions(o,i)} ${oldFinish}
           ${editable?`<button class="btn" onclick="p4EditOrder(${i})">Редактировать</button>
-          <button class="btn btn-danger" onclick="p4DelRow('orders',${i})">Удалить</button>`:''}</td></tr>`;
-      }).join('');
-      body = `<div class="form-grid" style="margin-bottom:10px"><div><label>Дата заказа</label><input id="so-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Модель', 'models', 'Модель', 'so-p')}<select id="so-p" class="select">${window.getModelsOptions('',formMonth)}</select></div><div><label>Шт</label><input id="so-q" type="number" class="input"></div><div><label>Коммент</label><input id="so-c" class="input"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4OrderAdd()">+ В пошив</button></div></div>
-        <table style="margin-bottom:12px"><thead><tr><th>Дата</th><th>Модель</th><th class="num">Шт</th><th class="num">Сумма $</th><th></th></tr></thead><tbody>${oRows}</tbody></table>
+          <button class="btn btn-danger" onclick="p4DelRow('orders',${i})">Удалить</button>`:''}</td></tr>`};
+      });
+      const active=orderRows.filter(row=>!row.ready).sort((a,b)=>b.date.localeCompare(a.date));
+      const complete=orderRows.filter(row=>row.ready);
+      const orderTable = (rows,heading) => `<div style="overflow:auto"><table><thead><tr><th>${heading}</th><th>Модель</th><th class="num">Заказано, шт.</th><th class="num">План, $</th><th>Ход заказа</th></tr></thead>
+        <tbody>${rows.map(row=>row.html).join('') || '<tr><td colspan="5">Нет заказов.</td></tr>'}</tbody></table></div>`;
+      body = `<h3>Калькулятор материалов и новый заказ</h3>
+        <div class="form-grid" style="margin:10px 0"><div><label>Дата заказа</label><input id="so-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Модель', 'models', 'Модель', 'so-p')}<select id="so-p" class="select">${window.getModelsOptions('',formMonth)}</select></div><div><label>Количество, шт.</label><input id="so-q" type="number" min="1" step="1" class="input"></div><div><label>Фабрика или комментарий</label><input id="so-c" class="input"></div><div><button type="button" class="btn btn-primary" style="width:100%" onclick="p4OrderAdd()">Создать заказ</button></div></div>
+        <h3 style="margin:14px 0 8px">В работе · ${active.length}</h3>${orderTable(active,'Дата заказа')}
+        <details class="journal-details"><summary>Завершённые заказы · ${complete.length}</summary>${orderTable(complete,'Дата')}</details>
         <button type="button" class="btn" onclick="p4StkSub('cost')">Открыть себестоимость модели</button>`;
     } else {
       const fRows = e.fgStocks.map((f, i) => `<tr><td>${window.esc(f.month)}</td><td class="bold">${window.esc(f.product)}</td><td class="num">${f.ruQty}/${f.tmQty}/${f.wayQty}</td><td class="num bold">${window.fmtU(f.lockedUsd)}</td><td class="num" style="white-space:nowrap"><button class="btn" onclick="p4EditFg(${i})">Редактировать</button> <button class="btn btn-danger" onclick="p4DelRow('fgStocks',${i})">Удалить</button></td></tr>`).join('');

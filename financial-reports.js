@@ -1,6 +1,7 @@
 (() => {
   'use strict';
   const num = window.num, rub = window.fmtR, esc = window.esc;
+  let stockPeriod = window.loadViewFilter('balanceStockMonth','');
 
   window.renderOpiuTab = function () {
     const target = document.getElementById('tab-opiu');
@@ -11,7 +12,8 @@
     target.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">Отчёт о прибылях и убытках</div>
       ${window.__skosReadOnly?'':'<button type="button" class="btn" onclick="tab(\'exp\')">Расходы и налоги</button>'}</div>
       <div class="form-grid" data-opiu-filters style="margin-bottom:12px"></div>
-      <p style="margin-bottom:12px">Режим: ${window.db.mode==='FULL'?'Вся компания':'Только маркетплейсы'}. Движение денег — в ДДС.</p>
+      <p style="margin-bottom:12px">Режим: ${window.db.mode==='FULL'?'Вся компания':'Только маркетплейсы'}.
+      Выдача сырья и выпуск партий отражаются в запасах. В ОПиУ попадают себестоимость проданного и списанный брак.</p>
       ${window.getOpiuRows(totals)}</div>${opiuChart(year,month,org)}`;
     const filters = target.querySelector('[data-opiu-filters]');
     selections.forEach((select,i)=>{
@@ -39,7 +41,8 @@
     const cash = Object.entries(window.db.initBalances || {}).reduce((sum,[id,amount])=>sum+toRub(id,amount),0) +
       (window.db.dds || []).reduce((sum,entry)=>sum+toRub(entry.wal,entry.amt),0) +
       [...window.ddsOpeningCorrections()].reduce((sum,[id,amount])=>sum+toRub(id,amount),0);
-    const stock = window.calcStockStats().totalUsd * rate;
+    const inventory = window.calcStockStats();
+    const stock = inventory.totalUsd * rate;
     const fixed = store.osList.reduce((sum,item)=>sum+(item.arch ? 0 : window.fixedAssetAmounts(item).remaining),0);
     const tax = store.taxDebts.reduce((sum,item)=>sum+num(item.debt),0);
     const assets = cash + stock + fixed;
@@ -54,10 +57,32 @@
     target.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">Управленческий баланс</div></div>
       <p style="margin-bottom:12px">Текущие учтённые остатки. Курс ${esc(rate)} ₽ за USD. В баланс входят только перечисленные статьи.</p>
       <table><thead><tr><th>Статья</th><th class="num">Сумма</th></tr></thead><tbody>
-      ${rows.map(([label,value])=>`<tr><td>${esc(label)}</td><td class="num">${rub(value)}</td></tr>`).join('')}
-      </tbody></table></div>${chart('Состав активов', [
+      ${rows.map(([label,value],index)=>`<tr><td>${esc(label)}</td><td class="num">${rub(value)}</td></tr>` +
+        (index===1 ? [['Сырьё',inventory.rawUsd],['Незавершённое производство',inventory.wipUsd],['Готовая продукция',inventory.fgUsd]]
+          .map(([name,usd])=>`<tr><td style="padding-left:24px">${esc(name)}</td><td class="num">${rub(usd*rate)}</td></tr>`).join('') : '')).join('')}
+      </tbody></table></div>
+      <section class="card"><div class="card-header"><h3>Запасы на конец месяца</h3>
+        <label>Месяц <input type="month" class="input" data-balance-stock-month value="${esc(stockPeriod || window.today().slice(0,7))}"></label></div>
+        <div data-balance-stock-results></div></section>${chart('Состав активов', [
         {label:'Деньги',values:[cash]}, {label:'Запасы',values:[stock]}, {label:'Основные средства',values:[fixed]}
       ],['Стоимость'])}`;
+    const input = target.querySelector('[data-balance-stock-month]');
+    const renderStockMonth = () => {
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(input.value)) return;
+      const state = window.stockMonthState(input.value);
+      target.querySelector('[data-balance-stock-results]').innerHTML = `
+        <p>${state.closedAt ? 'Остатки зафиксированы.' : 'Расчёт по внесённым операциям.'} Курс ${esc(state.rate)} ₽ за USD.</p>
+        <table><thead><tr><th>Статья</th><th class="num">USD</th><th class="num">Рубли</th></tr></thead><tbody>
+        ${[['Сырьё',state.rawUsd],['Незавершённое производство',state.wipUsd],['Готовая продукция',state.fgUsd],['Итого запасы',state.totalUsd]]
+          .map(([label,usd])=>`<tr><td>${label}</td><td class="num">${window.fmtU(usd)}</td><td class="num">${rub(usd*state.rate)}</td></tr>`).join('')}
+        </tbody></table>`;
+    };
+    input.onchange = () => {
+      stockPeriod = input.value;
+      window.saveViewFilter('balanceStockMonth',stockPeriod);
+      renderStockMonth();
+    };
+    renderStockMonth();
   };
   function opiuChart(year, month, org) {
     const months = new Intl.DateTimeFormat('ru-RU',{month:'short',timeZone:'UTC'});

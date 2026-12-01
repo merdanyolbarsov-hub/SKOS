@@ -7,10 +7,12 @@
   const tabs = [
     ['sum','Свод'], ['mat','Материалы и остатки'], ['inc','Приход материалов'],
     ['ord','Заказы в пошив'], ['mov','Списание / НЗП'],
-    ['fg','Готовый товар и брак'], ['rawdef','Брак материалов'], ['cost','Себестоимость']
+    ['fg','Готовый товар и брак'], ['rawdef','Брак материалов'], ['cost','Себестоимость'], ['close','Закрытие месяца']
   ];
   let month = window.loadViewFilter('stockMonth',''), year = window.loadViewFilter('stockYear',''), edited = '';
   let costModel = window.loadViewFilter('stockCostModel','');
+  let closingMonth = window.loadViewFilter('stockClosingMonth',''), finishedEdit = null;
+  const validMonth = value => /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
 
   const names = values => [...new Set(values.map(value=>String(value || '').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b, 'ru'));
   const period = date => String(date || '').slice(0,7);
@@ -84,7 +86,7 @@
       if (order.production && (!order.production.legacy || order.production.issues.length)) {
         return order.production.issues.flatMap(issue=>issue.materials.map(line=>({
           date:issue.date,product:order.product,material:line.matName,qty:num(line.usedQty),
-          price:num(line.priceUsd),status:'Выдано в пошив',note:order.comment
+          price:num(line.priceUsd),status:issue.auto ? 'Автовыдача в пошив' : 'Выдано в пошив',note:order.comment
         })));
       }
       return (order.lines || []).map(line=>({
@@ -104,10 +106,12 @@
   function renderBalances() {
     const writable = !window.__skosReadOnly;
     const rows = window.calcStockStats().matRows;
-    return table(['Материал','Категория','Ед.','Начальный','Приход','Списано по заказам','Брак','В пошиве','На руках','Сумма USD',
+    return table(['Материал','Категория','Ед.','Начальный','Приход','Выдано в пошив','Брак','Ждут прихода','План старых заказов','На руках','Сумма USD','Состояние',
       ...(writable ? ['Действия'] : [])], rows.map(row => {
       const content = cells([row.name, row.cat, row.unit,
-        ...[row.initialQty, row.receivedQty, row.orderQty, row.defectQty, row.plannedQty, row.qty].map(quantity), money(row.usd)]);
+        ...[row.initialQty, row.receivedQty, row.orderQty, row.defectQty, row.queuedQty, row.plannedQty, row.qty].map(quantity),
+        money(row.usd),row.queuedQty>0 ? 'Не хватает ' + quantity(row.queuedQty) :
+          row.qty<=0 ? 'Нет в наличии' : row.minQty>0 && row.qty<=row.minQty ? 'Мало' : '']);
       return writable ? content.replace('</tr>', `<td><div class="row-actions">
         <button type="button" class="btn" onclick="p4EditMat(${row.idx})">Редактировать</button>
         <button type="button" class="btn btn-danger" onclick="p4DelRow('materials',${row.idx})">Удалить</button></div></td></tr>`) : content;
@@ -190,14 +194,50 @@
   function renderFinishedBatches(store) {
     const batches=finishedBatches(store).sort((a,b)=>b.date.localeCompare(a.date));
     const editable=!window.__skosReadOnly;
+    const counted = new Map();
+    for (const row of store.fgStocks) if (row.month>(counted.get(row.product) || '')) counted.set(row.product,row.month);
     return `<h3 style="margin:16px 0 8px">Готовая продукция из пошива</h3>
       <p class="section-hint">Уточняйте остатки отдельных партий, пока по модели нет более позднего месячного остатка.</p>
       ${table(['Дата выпуска','Модель','Выпущено, шт.','Остаток, шт.','Склад выпуска','Себестоимость за шт., USD','Стоимость остатка, USD',...(editable?['Действия']:[])],batches.map(batch=>{
         const cost=(batch.materialUsd+batch.serviceUsd)/batch.qty;
-        const left=batch.remainingQty ?? batch.qty;
+        const left=window.productionBatchRemainder(batch);
         const row=cells([batch.date,batch.product,quantity(batch.qty),quantity(left),'ТМ',money(cost),money(cost*left)]);
-        return editable?row.replace('</tr>',`<td><button class="btn" type="button" onclick="editProductionRemainder(${batch.orderIndex},${batch.batchIndex})">Уточнить остаток</button></td></tr>`):row;
+        const month = counted.get(batch.product);
+        const action = month && period(batch.date)<=month ? 'Учтено в остатках за ' + esc(month) :
+          `<button class="btn" type="button" onclick="editProductionRemainder(${batch.orderIndex},${batch.batchIndex})">Уточнить остаток</button>`;
+        return editable?row.replace('</tr>',`<td>${action}</td></tr>`):row;
       }))}`;
+  }
+
+  function renderStockClosing() {
+    if (!validMonth(closingMonth)) closingMonth = window.today().slice(0,7);
+    const snapshot = window.stockMonthState(closingMonth);
+    const locked = Boolean(snapshot.closedAt || window.db.locked?.[closingMonth]);
+    const canEdit = !window.__skosReadOnly && !window.stockClosingLock(closingMonth);
+    const closeAction = canEdit ? '<button type="button" class="btn btn-primary" data-freeze-stock>Зафиксировать остатки</button>' :
+      snapshot.source==='warehouse' && !window.db.locked?.[closingMonth] && !window.__skosReadOnly
+        ? '<button type="button" class="btn" data-unfreeze-stock>Открыть склад за месяц</button>' : '';
+    return `<div class="card-header"><h3>Остатки на конец месяца</h3>
+      <div class="row-actions"><label>Месяц <input class="input" type="month" data-stock-close-month value="${esc(closingMonth)}"></label>
+      ${closeAction}</div></div>
+      <p class="section-hint">${locked ? 'Период закрыт.' : 'Сверьте учётные остатки с фактом. Готовые изделия можно уточнить по каждому месту хранения.'}</p>
+      <div class="kpi-grid">${[['Материалы',snapshot.rawUsd],['Незавершённое производство',snapshot.wipUsd],
+        ['Готовая продукция',snapshot.fgUsd],['Итого запасы',snapshot.totalUsd]].map(([label,value])=>
+          `<div class="kpi-card"><div>${label}</div><div class="kpi-val">${money(value)}</div></div>`).join('')}</div>
+      <h3>Готовая продукция по местам</h3>
+      ${canEdit ? '<p><button type="button" class="btn" data-count-finished>Внести остаток модели</button></p>' : ''}
+      ${table(['Модель','Склад РФ, шт.','Склад ТМ, шт.','В пути, шт.','Стоимость, USD',...(canEdit?['Действия']:[])],
+        snapshot.finished.map(row=>{
+          const output = cells([row.product,quantity(row.ruQty),quantity(row.tmQty),quantity(row.wayQty),money(row.usd)]);
+          return canEdit ? output.replace('</tr>',`<td><button type="button" class="btn" data-count-finished="${esc(row.product)}">Уточнить</button></td></tr>`) : output;
+        }))}
+      <details class="journal-details"><summary>Материалы · ${snapshot.matRows.length}</summary>
+        ${table(['Материал','Ед.','На руках','Не хватает заказам','Стоимость, USD'],snapshot.matRows.map(row=>
+          cells([row.name,row.unit,quantity(row.qty),quantity(row.queuedQty),money(row.usd)])))}</details>
+      <details class="journal-details"><summary>Заказы в работе · ${snapshot.openOrders.length}</summary>
+        ${table(['Модель','Дата заказа','Заказано','Готово','Осталось','В НЗП, USD','Ждём материалы'],snapshot.openOrders.map(row=>
+          cells([row.product,row.date,quantity(row.qty),quantity(row.ready),quantity(row.qty-row.ready),money(row.wipUsd),
+            row.shortages.map(item=>item.name+' '+quantity(item.shortage)).join(', ') || '—'])))}</details>`;
   }
 
   function renderMonthly(store) {
@@ -225,9 +265,10 @@
     const target = document.getElementById('tab-stk');
     if (!target) return;
     const store = window.ensureStore(), sub = store.stkSub || 'sum';
-    if (['mov','cost','rawdef'].includes(sub)) {
+    if (['mov','cost','rawdef','close'].includes(sub)) {
       target.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">🏭 Запасы, Брак и Фурнитура</div></div>
-        <div data-stock-tabs style="display:flex;flex-wrap:wrap;gap:6px"></div>${sub==='mov'?renderMovements(store):sub==='cost'?renderCosts(store):renderMaterialDefects(store)}</div>`;
+        <div data-stock-tabs style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px"></div>
+        ${sub==='mov'?renderMovements(store):sub==='cost'?renderCosts(store):sub==='close'?renderStockClosing():renderMaterialDefects(store)}</div>`;
     } else {
       renderExisting.apply(this,arguments);
       target.querySelector('.card-header + div')?.setAttribute('data-stock-tabs','');
@@ -253,25 +294,69 @@
           model.addEventListener('change', fillPrice);
           date.addEventListener('change', fillPrice);
         }
+        if (finishedEdit) {
+          const {month:period,product} = finishedEdit;
+          finishedEdit = null;
+          const picker = target.querySelector('#sf-m'), models = target.querySelector('#sf-p');
+          picker.value = period;
+          models.innerHTML = window.getModelsOptions(product,period);
+          const fill = () => {
+            if (!validMonth(picker.value)) return;
+            const row = window.stockMonthState(picker.value).finished.find(item=>item.product===models.value);
+            const qty = row ? row.ruQty+row.tmQty+row.wayQty : 0;
+            for (const [id,key] of [['sf-ru','ruQty'],['sf-tm','tmQty'],['sf-way','wayQty']]) {
+              target.querySelector('#'+id).value = row?.[key] ?? 0;
+            }
+            const unit = target.querySelector('#sf-u');
+            if (qty) unit.value = (row.usd/qty).toFixed(8).replace(/\.?0+$/,'');
+          };
+          models.addEventListener('change',fill);
+          if (models.value) fill();
+          const save = target.querySelector('[onclick="p4FgAdd()"]');
+          save.onclick = () => {
+            closingMonth = picker.value;
+            window.saveViewFilter('stockClosingMonth',closingMonth);
+            window.p4FgAdd(true);
+          };
+        }
       }
       if (sub==='sum') target.insertAdjacentHTML('beforeend',renderMonthly(store));
       if (sub === 'mat') target.firstElementChild?.insertAdjacentHTML('beforeend',renderBalances());
+      if (sub === 'inc') target.querySelector('#si-d')?.closest('.form-grid')?.insertAdjacentHTML('afterend',
+        '<p class="section-hint">Приход сначала закрывает нехватку материалов по активным заказам, начиная с самого раннего. Свободный остаток остаётся на складе.</p>');
     }
 
     const orderModel = target.querySelector('#so-p');
     if (sub === 'ord' && orderModel) {
       const date = target.querySelector('#so-d');
       const qty = target.querySelector('#so-q');
-      const preview = document.createElement('p');
-      preview.setAttribute('role', 'status');
+      const preview = document.createElement('div');
+      preview.className = 'reconciliation-block';
+      preview.hidden = true;
       orderModel.closest('.form-grid').after(preview);
       const updatePreview = () => {
-        const recipe = window.inventoryCostRecipe(store, orderModel.value, date.value || window.today());
-        const unitCost = recipe.reduce((sum, item) => sum + item.norm * item.priceUsd, 0);
-        preview.textContent = !orderModel.value ? '' : !recipe.length
-          ? 'Добавьте состав модели во вкладке «Себестоимость».'
-          : 'Плановая себестоимость: ' + money(unitCost) + ' за изделие' +
-            (num(qty.value) > 0 ? ' · ' + money(unitCost * num(qty.value)) + ' за заказ' : '') + '.';
+        preview.hidden = !orderModel.value;
+        if (preview.hidden) return;
+        const at = date.value || window.today();
+        const recipe = window.inventoryCostRecipe(store,orderModel.value,at);
+        const amount = Number(qty.value);
+        if (!recipe.length || !Number.isSafeInteger(amount) || amount<=0) {
+          preview.textContent = recipe.length ? 'Введите количество изделий для расчёта.' :
+            'Добавьте состав модели во вкладке «Себестоимость».';
+          return;
+        }
+        const unitCost = recipe.reduce((sum,item)=>sum+item.norm*item.priceUsd,0);
+        const plan = window.productionMaterialPlan(store,recipe,amount,at);
+        const shortages = plan.filter(row=>row.shortage>1e-8).length;
+        const services = recipe.filter(row=>row.service).reduce((sum,row)=>sum+row.norm*row.priceUsd*amount,0);
+        preview.innerHTML = `<h3>Расчёт на ${quantity(amount)} шт.</h3>
+          <p>Плановая себестоимость <strong>${money(unitCost)} за шт. · ${money(unitCost*amount)} за заказ</strong>
+          ${services ? ' · В том числе услуги фабрики ' + money(services) : ''}</p>
+          ${plan.length ? table(['Материал','Ед.','Нужно','Свободно','Сразу в пошив','Ждём прихода','Останется'],
+            plan.map(row=>cells([row.name,row.unit,quantity(row.need),quantity(row.available),quantity(row.given),
+              row.shortage>1e-8 ? quantity(row.shortage) : '—',
+              quantity(row.left)+(row.minimum>0 && row.left<=row.minimum ? ' · мало' : '')]))) : ''}
+          ${shortages ? '<p class="text-red">Не хватает позиций: '+shortages+'. Заказ можно сохранить. Остаток потребности закроется из следующих приходов.</p>' : ''}`;
       };
       orderModel.addEventListener('change', updatePreview);
       date.addEventListener('change', updatePreview);
@@ -283,6 +368,31 @@
     for (const button of navigation.querySelectorAll('button')) button.onclick=()=>{
       edited='';
       window.p4StkSub(button.dataset.inventoryTab);
+    };
+    const closing = target.querySelector('[data-stock-close-month]');
+    if (closing) closing.onchange = () => {
+      if (!validMonth(closing.value)) return;
+      closingMonth = closing.value;
+      window.saveViewFilter('stockClosingMonth',closingMonth);
+      window.renderStkTab();
+    };
+    target.querySelector('[data-freeze-stock]')?.addEventListener('click',()=>{
+      if (window.__skosReadOnly || window.stockClosingLock(closingMonth)) return;
+      window.captureStockMonth(closingMonth,'warehouse');
+      window.save(true);
+      window.renderStkTab();
+    });
+    target.querySelector('[data-unfreeze-stock]')?.addEventListener('click',()=>{
+      if (window.__skosReadOnly || window.db.locked?.[closingMonth]) return;
+      window.reopenStockMonth(closingMonth,'warehouse');
+      window.save(true);
+      window.renderStkTab();
+    });
+    for (const button of target.querySelectorAll('[data-count-finished]')) button.onclick = () => {
+      if (window.__skosReadOnly || window.stockClosingLock(closingMonth)) return;
+      finishedEdit = {month:closingMonth,product:button.dataset.countFinished};
+      window.p4StkSub('fg');
+      target.querySelector(button.dataset.countFinished ? '#sf-ru' : '#sf-p')?.focus();
     };
     const dateFilter=target.querySelector('[data-stock-month]');
     if (dateFilter) {
@@ -319,17 +429,24 @@
       if (window.__skosReadOnly) return;
       const {date, material, qty: inputQty, reason} = Object.fromEntries(new FormData(defectForm));
       const qty = Number(inputQty);
-      const row = window.calcStockStats().matRows.find(item => item.name === material);
-      if (!date || !reason.trim() || !row || !Number.isFinite(qty) || qty <= 0) return;
-      if (qty > row.qty + 1e-8) return alert('На складе недостаточно материала для списания.');
+      if (!date || !material || !reason.trim() || !Number.isFinite(qty) || qty <= 0) return;
+      const locked = window.stockClosingLock(date);
+      if (locked) return alert('Склад закрыт по ' + locked + '.');
+      const row = window.stockMaterialAvailable(date,material);
+      if (!row || qty > row.available + 1e-8) return alert('На складе недостаточно свободного материала для списания.');
       store.materialDefects ||= [];
-      store.materialDefects.unshift({id:crypto.randomUUID(),date,material,qty,reason:reason.trim()});
+      store.materialDefects.unshift({id:crypto.randomUUID(),date,material,qty,priceUsd:Math.max(0,row.avg),reason:reason.trim()});
       window.save(true);
       window.renderStkTab();
     };
     for (const button of target.querySelectorAll('[data-remove-material-defect]')) button.onclick = () => {
-      if (window.__skosReadOnly || !confirm('Отменить списание и вернуть количество в остаток?')) return;
+      const defect = store.materialDefects.find(row=>row.id===button.dataset.removeMaterialDefect);
+      if (window.__skosReadOnly || !defect) return;
+      const locked = window.stockClosingLock(defect.date);
+      if (locked) return alert('Склад закрыт по ' + locked + '.');
+      if (!confirm('Отменить списание и вернуть количество в остаток?')) return;
       store.materialDefects = store.materialDefects.filter(row => row.id !== button.dataset.removeMaterialDefect);
+      window.allocateProductionMaterials(store,defect.date,defect.material);
       window.save(true);
       window.renderStkTab();
     };
