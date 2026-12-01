@@ -3,54 +3,6 @@
   window.unitState = { sub: 'WB', org: 'ALL', yr: '2026', mo: 'ALL', model: 'ALL', groupBy: 'MODEL', ...window.loadViewFilter('unit',{}) };
   window.unitCalcState = { mp: 'WB', model: '', price: 4500, buyout: 88, commPct: 37, acqPct: 1.5, logTo: 350, logBack: 50, pack: 65, taxPct: 6, drrPct: 5, targetMargin: 30 };
 
-  function hidePages(keepId) {
-    document.querySelectorAll('[id^="tab-"], [id^="page-"], [id^="sec-"], .tab-sec, .page').forEach(el => {
-      const show = el.id === keepId;
-      el.classList.toggle('hidden', !show);
-      el.classList.toggle('active', show);
-      el.style.display = show ? 'block' : 'none';
-    });
-  }
-
-  window.mountUnitNav = function () {
-    const abcBtn = document.getElementById('nav-abc');
-    const abcSec = document.getElementById('tab-abc') || document.getElementById('page-abc') || document.getElementById('sec-abc') || document.querySelector('[id$="-abc"]');
-    if (abcBtn && !document.getElementById('nav-unit')) {
-      const btn = document.createElement('button');
-      btn.id = 'nav-unit'; btn.type = 'button'; btn.className = 'nav-btn';
-      btn.textContent = '🧮 Юнит-экономика (WB / Ozon / ЯМ)';
-      btn.onclick = () => {
-        document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        hidePages('page-unit');
-        const crumb = document.getElementById('crumb');
-        if (crumb) crumb.textContent = 'SKOS / Юнит-экономика';
-        window.renderUnitTab();
-      };
-      abcBtn.insertAdjacentElement('afterend', btn);
-    }
-    if (abcSec && !document.getElementById('page-unit')) {
-      const sec = document.createElement('div');
-      sec.id = 'page-unit';
-      sec.className = abcSec.className;
-      sec.style.display = 'none';
-      abcSec.insertAdjacentElement('afterend', sec);
-    }
-    document.querySelectorAll('.nav-btn:not(#nav-unit)').forEach(b => {
-      if (!b.dataset.uClean) {
-        b.dataset.uClean = '1';
-        b.addEventListener('click', () => {
-          document.getElementById('nav-unit')?.classList.remove('active');
-          const u = document.getElementById('page-unit');
-          if (u) { u.classList.add('hidden'); u.classList.remove('active'); u.style.display = 'none'; }
-          document.querySelectorAll('[id^="tab-"], [id^="page-"], [id^="sec-"], .tab-sec, .page').forEach(el => {
-            if (el.id !== 'page-unit') el.style.removeProperty('display');
-          });
-        }, true);
-      }
-    });
-  };
-
   function getModelCode(str) {
     const up = String(str || '').toUpperCase().replace(/SKOS[\s\-_]+/g, 'SKOS-');
     const m = up.match(/SKOS-([A-ZА-Я]{1,5})/);
@@ -187,7 +139,6 @@
     return { rows, articles: Array.from(modelsSet).sort() };
   };
   window.renderUnitTab = function () {
-    window.mountUnitNav();
     const sec = document.getElementById('page-unit'); if (!sec) return;
     const st = window.unitState, c = window.unitCalcState, rate = window.getRate();
 
@@ -205,7 +156,7 @@
       const marginPct = window.num(c.price) > 0 ? (profit / window.num(c.price)) * 100 : 0;
       const breakEven = fixRub / Math.max(0.05, 1 - varPct), recPrice = fixRub / Math.max(0.05, 1 - varPct - Math.min(0.7, window.num(c.targetMargin) / 100));
       sec.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">🧮 Калькулятор Юнит-экономики SKOS</div></div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">${nav}</div>
-        <div class="form-grid" style="margin-bottom:12px">
+        <div class="form-grid" data-view-filters style="margin-bottom:12px">
           <div style="grid-column:span 2"><label>Папка-модель (Курс: ${rate} ₽/$)</label><select class="select" onchange="unitCalcState.model=this.value;renderUnitTab()"><option value="">— Выберите модель —</option>${window.getDictOptions(modelEntries.map(row=>({...row,name:row.art,
             dirLabel:window.directoryModelCaption(row)})),c.model)}</select></div>
           <div><label>Цена ₽</label><input type="number" class="input" value="${c.price}" onchange="unitCalcState.price=num(this.value);renderUnitTab()"></div>
@@ -282,7 +233,7 @@
 
     sec.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">🧮 Юнит-экономика SKOS (${st.sub}) — ${byVariant ? 'По цветам и размерам' : 'По папкам-моделям'}</div></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">${nav}</div>
-      <div class="form-grid" style="margin-bottom:10px">
+      <div class="form-grid" data-view-filters style="margin-bottom:10px">
         <div><label>Юрлицо / Аккаунт</label><select class="select" onchange="unitState.org=this.value;saveViewFilter('unit',unitState);renderUnitTab()"><option value="ALL">Все аккаунты</option>${window.getDictOptions(orgs,st.org)}</select></div>
         <div><label>Год (2020–2050)</label><select class="select" onchange="unitState.yr=this.value;saveViewFilter('unit',unitState);renderUnitTab()">${yrOpts}</select></div>
         <div><label>Месяц</label><select class="select" onchange="unitState.mo=this.value;saveViewFilter('unit',unitState);renderUnitTab()">${moOpts}</select></div>
@@ -302,19 +253,4 @@
       </table></div></div>`;
   };
 
-  let _cloudTicks = 0;
-  const _cloudWatch = setInterval(() => {
-    window.mountUnitNav();
-    if (window.db && (window.db.reports || []).length > 0) {
-      _cloudTicks++;
-      if (document.getElementById('nav-unit')?.classList.contains('active')) window.renderUnitTab();
-      const svodBtn = document.getElementById('nav-svod');
-      if (svodBtn && svodBtn.classList.contains('active')) {
-        if (typeof window.onPerChange === 'function') window.onPerChange();
-        if (typeof window.render === 'function') window.render();
-      }
-      if (_cloudTicks >= 4) clearInterval(_cloudWatch);
-    }
-  }, 500);
-  window.mountUnitNav();
 })();

@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/png" href="skos-mark.png?v=20261130-5" />
-  <link rel="stylesheet" href="style.css?v=20261201-director1" />
+  <link rel="stylesheet" href="style.css?v=20261201-reader1" />
 </head>
 <body>
   <noscript>
@@ -20,6 +20,22 @@
   <div id="skos-startup" role="status">
     <div><img width="44" height="44" alt="" src="skos-mark.png?v=20261130-5"><h1>SKOS Finance</h1><p data-startup-message>Проверяем доступ…</p><progress aria-label="Загрузка SKOS"></progress></div>
   </div>
+  <svg class="nav-symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="nav-icon-overview" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 16v-4m5 4V8m5 8v-6"/></symbol>
+    <symbol id="nav-icon-abc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v9h9M12 12l-6 6"/></symbol>
+    <symbol id="nav-icon-calculator" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8m-8 5h1m6 0h1m-8 4h1m6 0h1"/></symbol>
+    <symbol id="nav-icon-sold" viewBox="0 0 24 24"><path d="M3 5h2l2 10h11l3-7H6"/><circle cx="9" cy="19" r="1"/><circle cx="17" cy="19" r="1"/></symbol>
+    <symbol id="nav-icon-parcel" viewBox="0 0 24 24"><path d="M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4m-9 4v10m4-16L7 9"/></symbol>
+    <symbol id="nav-icon-trend" viewBox="0 0 24 24"><path d="M4 20V4m0 16h16M8 16l4-5 3 2 5-7m-4 0h4v4"/></symbol>
+    <symbol id="nav-icon-balance" viewBox="0 0 24 24"><path d="M12 3v17m-5 0h10M4 7h16M7 7l-4 8h8zm10 0-4 8h8z"/></symbol>
+    <symbol id="nav-icon-report" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v5h5m-11 4h8m-8 4h8"/></symbol>
+    <symbol id="nav-icon-wallet" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18m-14 5h4"/></symbol>
+    <symbol id="nav-icon-expense" viewBox="0 0 24 24"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zm3 5h6m-6 4h6m-6 4h3"/></symbol>
+    <symbol id="nav-icon-warehouse" viewBox="0 0 24 24"><path d="M3 21V8l9-5 9 5v13zM7 21V10h10v11m-10-7h10m-10 3h10"/></symbol>
+    <symbol id="nav-icon-supplier" viewBox="0 0 24 24"><path d="M3 5h12v12H3zm12 5h4l2 3v4h-6"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
+    <symbol id="nav-icon-trade" viewBox="0 0 24 24"><path d="M4 8h16m-4-4 4 4-4 4M20 16H4m4-4-4 4 4 4"/></symbol>
+    <symbol id="nav-icon-catalog" viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3zM3 10h18"/></symbol>
+  </svg>
   <aside class="sidebar" id="skos-sidebar" aria-label="Разделы SKOS">
     <div>
       <div class="brand">
@@ -30,25 +46,29 @@
         </div>
         <button type="button" class="mobile-drawer-close" aria-label="Закрыть меню">×</button>
       </div>
-      <div class="nav-section">
-        <div class="nav-label">Аналитика</div>
-        <button class="nav-btn active" id="nav-dash" onclick="tab('dash')">📊 Сводка (5 ИП + ООО)</button>
-        <button class="nav-btn" id="nav-sold" onclick="tab('sold')">📦 Проданные товары</button>
-        <button class="nav-btn" id="nav-abc" onclick="tab('abc')">🏆 Двойной ABC-анализ</button>
-        <button class="nav-btn" id="nav-rep" onclick="tab('rep')">📥 Отчёты WB / Ozon / ЯМ</button>
-        <button class="nav-btn" id="nav-sku" onclick="tab('sku')">🏷️ Товары, ШК и Себест.</button>
-        <div class="nav-label">Склад и Производство</div>
-        <button class="nav-btn" id="nav-finished" onclick="tab('finished')">📦 Остатки готовых товаров</button>
-        <button class="nav-btn" id="nav-stk" onclick="tab('stk')">🏭 Запасы, Брак и Фурнитура</button>
-        <div class="nav-label">Финансы и Настройки</div>
-        <button class="nav-btn" id="nav-opiu" onclick="tab('opiu')">📊 ОПиУ</button>
-        <button class="nav-btn" id="nav-balance" onclick="tab('balance')">⚖️ Баланс</button>
-        <button class="nav-btn" id="nav-dds" onclick="tab('dds')">💳 ДДС, Выписки и Кассы</button>
-        <button class="nav-btn" id="nav-exp" onclick="tab('exp')">💸 Расходы и Налоги (КВ/3)</button>
-        <button class="nav-btn" id="nav-sup" onclick="tab('sup')">🤝 Поставщики и ОС</button>
-        <button class="nav-btn" id="nav-dict" onclick="tab('dict')">📚 Справочники</button>
-        <button class="nav-btn" id="nav-trade" onclick="tab('trade')">🧾 Купля-продажа</button>
-      </div>
+      <nav class="nav-section" aria-label="Меню SKOS">
+        <div class="nav-group" role="group" aria-labelledby="nav-group-0">
+          <div class="nav-label" id="nav-group-0">Руководителю</div>
+          <button type="button" class="nav-btn active" id="nav-dash" aria-current="page" onclick="tab('dash')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-overview"/></svg><span>Сводка</span></button>
+          <button type="button" class="nav-btn" id="nav-abc" onclick="tab('abc')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-abc"/></svg><span>Двойной ABC-анализ</span></button>
+          <button type="button" class="nav-btn" id="nav-unit" onclick="tab('unit')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-calculator"/></svg><span>Юнит-экономика</span></button>
+          <button type="button" class="nav-btn" id="nav-sold" onclick="tab('sold')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-sold"/></svg><span>Проданные товары</span></button>
+          <button type="button" class="nav-btn" id="nav-finished" onclick="tab('finished')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-parcel"/></svg><span>Остатки готовых товаров</span></button>
+          <button type="button" class="nav-btn" id="nav-opiu" onclick="tab('opiu')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-trend"/></svg><span>ОПиУ</span></button>
+          <button type="button" class="nav-btn" id="nav-balance" onclick="tab('balance')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-balance"/></svg><span>Баланс</span></button>
+        </div>
+        <div class="nav-group" role="group" aria-labelledby="nav-group-1">
+          <div class="nav-label" id="nav-group-1">Учёт и операции</div>
+          <button type="button" class="nav-btn" id="nav-rep" onclick="tab('rep')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-report"/></svg><span>Отчёты WB / Ozon / ЯМ</span></button>
+          <button type="button" class="nav-btn" id="nav-dds" onclick="tab('dds')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-wallet"/></svg><span>ДДС, выписки и кассы</span></button>
+          <button type="button" class="nav-btn" id="nav-exp" onclick="tab('exp')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-expense"/></svg><span>Расходы и налоги</span></button>
+          <button type="button" class="nav-btn" id="nav-stk" onclick="tab('stk')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-warehouse"/></svg><span>Запасы и производство</span></button>
+          <button type="button" class="nav-btn" id="nav-sup" onclick="tab('sup')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-supplier"/></svg><span>Поставщики и ОС</span></button>
+          <button type="button" class="nav-btn" id="nav-trade" onclick="tab('trade')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-trade"/></svg><span>Купля-продажа</span></button>
+          <button type="button" class="nav-btn" id="nav-dict" onclick="tab('dict')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-catalog"/></svg><span>Справочники</span></button>
+          <button type="button" class="nav-btn" id="nav-sku" onclick="tab('sku')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-catalog"/></svg><span>Товары, ШК и себестоимость</span></button>
+        </div>
+      </nav>
     </div>
     <div class="rate-box">
       <div style="display:flex;justify-content:space-between;font-size:11px;color:#94a3b8"><span>💱 Курс USD (мес.)</span><span style="color:#34d399;font-weight:700">Рыночный</span></div>
@@ -62,6 +82,7 @@
       <div class="topbar-heading">
         <button type="button" class="btn mobile-menu-toggle" aria-controls="skos-sidebar" aria-expanded="false" aria-label="Открыть меню">☰</button>
         <div style="font-size:13.5px;font-weight:700" id="crumb">SKOS / Сводка и 5 ИП + 1 ООО</div>
+        <span class="viewer-mode badge badge-blue" hidden>Только просмотр</span>
       </div>
       <div class="topbar-actions" id="skos-topbar-actions">
         <button type="button" class="btn month-state" id="lock-btn" data-owner-action aria-pressed="false" onclick="toggleLock()">
@@ -87,6 +108,9 @@
       </div>
     </header>
 
+    <div class="cloud-archive-bar" hidden>
+      <span data-cloud-archive-date role="status"></span><button type="button" class="btn" data-live-version>К текущей версии</button>
+    </div>
     <main class="content">
       <section id="tab-dash">
         <div class="hero summary-hero">
@@ -115,7 +139,7 @@
         <details class="card director-checks" id="director-checks"></details>
 
         <div class="card">
-          <div class="card-header"><div class="card-title">Разрез по юрлицам</div><button class="btn btn-primary" onclick="tab('rep')">📥 Загрузить отчёт МП</button></div>
+          <div class="card-header"><div class="card-title">Разрез по юрлицам</div><button class="btn btn-primary" data-owner-action onclick="tab('rep')">📥 Загрузить отчёт МП</button></div>
           <div style="overflow-x:auto"><table><thead><tr><th>Юрлицо (ИП / ООО)</th><th class="num">Выручка</th><th class="num">Возвраты</th><th class="num">Услуги и рекл. МП</th><th class="num">Себестоимость</th><th class="num">Налоги (1/3 кв.)</th><th class="num">Расходы юрлица</th><th id="market-profit-heading" class="num">Чистая прибыль</th><th class="num">Остаток в банках</th></tr></thead><tbody id="tb-orgs"></tbody></table></div>
           <section class="company-assets" id="company-assets" aria-labelledby="company-assets-title">
             <h2 id="company-assets-title">Общие ОС компании</h2>
@@ -128,7 +152,7 @@
         </div>
 
         <div class="card">
-          <div class="card-header"><div class="card-title">🛒 Разрез по маркетплейсам (WB / Ozon / Яндекс Маркет)</div><button class="btn" onclick="openMan()">+ Внести итоги вручную</button></div>
+          <div class="card-header"><div class="card-title">🛒 Разрез по маркетплейсам (WB / Ozon / Яндекс Маркет)</div><button class="btn" data-owner-action onclick="openMan()">+ Внести итоги вручную</button></div>
           <div style="overflow-x:auto"><table><thead><tr><th>Площадка</th><th class="num">Выручка (чист.)</th><th class="num">Возвраты</th><th class="num">Реклама</th><th class="num">Прочие расходы</th><th class="num">Логистика</th><th class="num">Комиссия и усл.</th><th class="num">Себестоимость</th><th class="num">Выкуп %</th><th class="num">Прибыль МП</th></tr></thead><tbody id="tb-mps"></tbody></table></div>
           <p class="kpi-sub">Прочерк — нет отдельной суммы. * Сумма по отчётам с детализацией.</p>
         </div>
@@ -147,13 +171,33 @@
         </div>
       </section>
 
+      <section id="page-unit" class="hidden"></section>
+
       <section id="tab-rep" class="hidden">
         <div class="card">
+          <div class="card-header">
+            <div class="card-title">Реестр загруженных отчётов</div>
+            <div class="row-actions">
+              <button type="button" class="btn" id="report-month-review">Сверка месяца</button>
+              <span class="badge badge-blue" id="rep-cnt">0 отчётов</span>
+            </div>
+          </div>
+          <div class="form-grid" data-view-filters id="report-view-filters">
+            <label>Период<select class="select" id="report-view-period"></select></label>
+            <label>Юрлицо / аккаунт<select class="select" id="report-view-org"></select></label>
+            <label>Маркетплейс<select class="select" id="report-view-market"></select></label>
+          </div>
+          <div style="overflow-x:auto"><table><thead><tr><th>Период</th><th>Юрлицо</th><th>МП</th><th class="num">Выручка</th><th class="num">Возвраты</th><th class="num">Реклама</th><th class="num">Логистика</th><th class="num">Комиссия/Усл.</th><th class="num">Себест.</th><th class="num">Ожидаем к оплате</th><th class="num">Прибыль</th><th></th></tr></thead><tbody id="tb-reps"></tbody></table></div>
+        </div>
+        <div class="card" data-owner-action>
           <div class="card-header">
             <div><div class="card-title">📥 Загрузка отчётов WB, Ozon и Яндекс Маркет (CSV)</div><div style="font-size:11.5px;color:#64748b">Распознаёт отчёты WB, Ozon и ЯМ. Неизвестные столбцы и папки товаров можно сопоставить при загрузке.</div></div>
             <div class="row-actions">
               <button type="button" class="btn" onclick="openMonthReconciliation(document.getElementById('up-yr').value + '-' + document.getElementById('up-mo').value)">Сверка месяца</button>
               <button class="btn" onclick="openMan()">✍️ Внести итоги вручную</button>
+              <button type="button" class="btn btn-danger" data-owner-action onclick="clearMarketplaceReportsSinceJanuary()">Очистить отчёты МП с января 2026</button>
+              <button type="button" class="btn" id="market-sheet-details-button" data-owner-action onclick="document.getElementById('market-sheet-details-file').click()">Загрузить детализацию из Google CSV</button>
+              <input type="file" id="market-sheet-details-file" accept=".csv,text/csv" hidden onchange="importMarketplaceSheetDetails(event)">
             </div>
           </div>
           <div class="form-grid">
@@ -163,25 +207,13 @@
             <div><label>Месяц</label><select id="up-mo" class="select"><option value="01">Янв</option><option value="02">Фев</option><option value="03">Мар</option><option value="04">Апр</option><option value="05">Май</option><option value="06">Июн</option><option value="07">Июл</option><option value="08">Авг</option><option value="09">Сен</option><option value="10">Окт</option><option value="11" selected>Ноя</option><option value="12">Дек</option></select></div>
             <div><label>Файл CSV</label><input type="file" id="rep-file" accept=".csv,.txt" class="input" onchange="onRepFile(event)"></div>
           </div>
+          <p id="market-sheet-details-status" class="kpi-sub" role="status"></p>
           <label><input type="checkbox" id="up-review-columns"> Проверить столбцы при загрузке</label>
           <div id="map-box" class="hidden" style="margin-top:12px;padding:12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px">
             <div style="font-weight:700;font-size:12.5px;margin-bottom:8px">🛠️ Проверка столбцов (если площадка поменяла названия — выберите из файла):</div>
             <div class="form-grid" id="map-fields"></div>
             <div style="margin-top:10px;display:flex;gap:8px"><button class="btn btn-primary" onclick="runRepImport()">✅ Обработать и загрузить</button><button class="btn" onclick="document.getElementById('map-box').classList.add('hidden')">Отмена</button></div>
           </div>
-        </div>
-        <div class="card">
-          <div class="card-header">
-            <div class="card-title">Реестр загруженных отчётов</div>
-            <div class="row-actions">
-              <span class="badge badge-blue" id="rep-cnt">0 отчётов</span>
-              <button type="button" class="btn btn-danger" data-owner-action onclick="clearMarketplaceReportsSinceJanuary()">Очистить отчёты МП с января 2026</button>
-              <button type="button" class="btn" id="market-sheet-details-button" data-owner-action onclick="document.getElementById('market-sheet-details-file').click()">Загрузить детализацию из Google CSV</button>
-              <input type="file" id="market-sheet-details-file" accept=".csv,text/csv" hidden onchange="importMarketplaceSheetDetails(event)">
-            </div>
-          </div>
-          <p id="market-sheet-details-status" class="kpi-sub" role="status"></p>
-          <div style="overflow-x:auto"><table><thead><tr><th>Период</th><th>Юрлицо</th><th>МП</th><th class="num">Выручка</th><th class="num">Возвраты</th><th class="num">Реклама</th><th class="num">Логистика</th><th class="num">Комиссия/Усл.</th><th class="num">Себест.</th><th class="num">Ожидаем к оплате</th><th class="num">Прибыль</th><th></th></tr></thead><tbody id="tb-reps"></tbody></table></div>
         </div>
       </section>
 
@@ -191,7 +223,7 @@
             <div><div class="card-title">🔍 Поиск по ШК / Артикулу + Импорт из Google Таблицы</div></div>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
               <label class="btn btn-success" style="cursor:pointer">📥 Импорт «Свод себестоимости» (CSV)<input type="file" accept=".csv,.txt" style="display:none" onchange="importCostCsv(event)"></label>
-              <button class="btn" onclick="dedupSkus()">🧹 Убрать дубли</button>
+              <button class="btn" data-owner-action onclick="dedupSkus()">🧹 Убрать дубли</button>
             </div>
           </div>
           <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
@@ -299,7 +331,7 @@
         <div class="card">
           <div class="card-header"><div class="card-title">💸 Операционные расходы (Таможня, 1С, Аренда, Сырьё, ФОТ)</div></div>
           <p>Выберите месяц, к которому относится расход в ОПиУ. Платёж отражается в ДДС по фактической дате.</p>
-          <p style="margin:8px 0">Здесь введите начисленный расход для ОПиУ один раз. Оплату из выписки ищите в ДДС. <button type="button" class="btn" onclick="tab('sup')">Расчёты с контрагентами</button></p>
+          <p style="margin:8px 0" data-owner-action>Здесь введите начисленный расход для ОПиУ один раз. Оплату из выписки ищите в ДДС. <button type="button" class="btn" onclick="tab('sup')">Расчёты с контрагентами</button></p>
           <form onsubmit="addExp(event)" class="form-grid">
             <div><label>Юрлицо</label><select id="ex-org" class="select"></select></div>
             <div>
@@ -366,6 +398,7 @@
             <button type="button" class="btn" onclick="openSkosVersions()">Версии и восстановление</button>
             <button type="button" class="btn" onclick="reloadSkosCloud()">Открыть текущую версию из облака</button>
             <button type="button" class="btn" onclick="exportJson()">Бэкап</button>
+            <button type="button" class="btn" onclick="openSkosCloudUsage()">Место в облаке</button>
             <label class="btn" style="cursor:pointer">Загрузить JSON<input type="file" accept=".json" hidden onchange="importJson(event)"></label>
           </div>
         </div>
@@ -458,26 +491,26 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261201-director1"></script>
-  <script src="unit.js?v=20261201-model2"></script>
-  <script src="directory-folders.js?v=20261201-model2"></script>
+  <script src="app.js?v=20261201-reader1"></script>
+  <script src="unit.js?v=20261201-reader1"></script>
+  <script src="directory-folders.js?v=20261201-reader1"></script>
   <script src="production-batches.js?v=20261201-lots1"></script>
-  <script src="production-lots.js?v=20261201-lots1"></script>
-  <script src="inventory-workbook.js?v=20261201-lots1"></script>
-  <script src="contractor-reconciliation.js?v=20261201-dir2"></script>
-  <script src="financial-reports.js?v=20261201-lots1"></script>
+  <script src="production-lots.js?v=20261201-reader1"></script>
+  <script src="inventory-workbook.js?v=20261201-reader1"></script>
+  <script src="contractor-reconciliation.js?v=20261201-reader1"></script>
+  <script src="financial-reports.js?v=20261201-reader1"></script>
   <script src="journal-folders.js?v=20261201-dir2"></script>
-  <script src="monthly-reconciliation.js?v=20261201-stock1"></script>
-  <script src="dds-journal.js?v=20261201-dir2"></script>
-  <script src="sold-goods.js?v=20261201-lots1"></script>
+  <script src="monthly-reconciliation.js?v=20261201-reader1"></script>
+  <script src="dds-journal.js?v=20261201-reader1"></script>
+  <script src="sold-goods.js?v=20261201-reader1"></script>
   <script src="finished-stock-report.js?v=20261201-director1"></script>
   <script src="bank-import.js?v=20261201-dir2"></script>
   <script src="internal-trade.js?v=20261201-dir2"></script>
   <script src="sheets-transfer-2026.js?v=20261130-4"></script>
   <script src="cloud-config.js" defer></script>
-  <script src="cloud-firestore.js?v=20261130-5" defer></script>
-  <script src="mobile-layout.js?v=20261201-director1" defer></script>
-  <script src="cloud-sync.js?v=20261201-director1" defer></script>
+  <script src="cloud-firestore.js?v=20261201-reader1" defer></script>
+  <script src="mobile-layout.js?v=20261201-reader1" defer></script>
+  <script src="cloud-sync.js?v=20261201-reader1" defer></script>
 </body>
 </html>
 

@@ -65,7 +65,7 @@
       });
     target.innerHTML = `<div class="card-header"><div class="card-title">Расчёты с контрагентами</div></div>
       <p>Журнал показывает взаиморасчёты. Расход для ОПиУ вводите в «Расходы и налоги». Фактический платёж отражайте в ДДС один раз.</p>
-      <div class="form-grid" style="margin:12px 0">
+      <div class="form-grid" data-view-filters style="margin:12px 0">
         <label>Контрагент<select class="select" data-filter="party">${options([['ALL','Все контрагенты'],...names],filters.party)}</select></label>
         <label>Год<select class="select" data-filter="year">${options([['ALL','Вся история'],...optionPairs(years)],filters.year)}</select></label>
         <label>Месяц<select class="select" data-filter="month"${selected?'':' disabled'}>${options([['ALL','Весь год'],...months.map((label,i)=>[String(i+1).padStart(2,'0'),label])],filters.month)}</select></label>

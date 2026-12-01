@@ -206,7 +206,7 @@
         const place = balance ? 'ТМ '+quantity(balance.tm)+' · В пути '+quantity(balance.way)+' · РФ '+quantity(balance.ru) : 'ТМ';
         const row=cells([batch.date,batch.product,quantity(batch.qty),quantity(left),place,money(cost),money(cost*left)]);
         const month = counted.get(batch.product);
-        const action = balance ? '<button class="btn" type="button" onclick="p4StkSub(\'lots\')">Движения партии</button>' :
+        const action = balance ? '<button class="btn" type="button" data-view-action onclick="p4StkSub(\'lots\')">Движения партии</button>' :
           month && period(batch.date)<=month ? 'Учтено в остатках за ' + esc(month) :
           `<button class="btn" type="button" onclick="editProductionRemainder(${batch.orderIndex},${batch.batchIndex})">Уточнить остаток</button>`;
         return editable?row.replace('</tr>',`<td>${action}</td></tr>`):row;

@@ -105,7 +105,8 @@
   }
 
   window.openMonthReconciliation = requestedMonth => {
-    if (window.__skosReadOnly || document.getElementById('month-reconciliation')) return;
+    if (document.getElementById('month-reconciliation')) return;
+    const readOnly = window.__skosReadOnly;
     const db = window.db;
     const requested = typeof requestedMonth === 'string' ? requestedMonth.replace(/-ALL$/, '-01') : '';
     let month = window.isReconciliationMonth(requested) ? requested : window.today().slice(0,7);
@@ -117,15 +118,15 @@
     dialog.className = 'reconciliation-dialog';
     dialog.setAttribute('aria-labelledby','reconciliation-title');
     dialog.innerHTML = `
-      <header class="card-header"><h2 id="reconciliation-title">Сверка и закрытие месяца</h2>
+      <header class="card-header"><h2 id="reconciliation-title">${readOnly ? 'Сверка месяца' : 'Сверка и закрытие месяца'}</h2>
         <button type="button" data-dismiss class="btn" aria-label="Закрыть окно">✕</button></header>
       <label class="reconciliation-period">Месяц <input class="input" type="month" min="${firstMonth}" value="${esc(month)}" data-month></label>
       <div data-checks></div>
       <footer class="reconciliation-footer">
         <p data-status role="status" aria-live="polite"></p>
         <div class="row-actions">
-          <button type="button" class="btn" data-save-checks>Сохранить сверку</button>
-          <button type="button" class="btn btn-primary" data-month-action>Закрыть месяц</button>
+          <button type="button" class="btn" data-owner-action data-save-checks>Сохранить сверку</button>
+          <button type="button" class="btn btn-primary" data-owner-action data-month-action>Закрыть месяц</button>
         </div>
       </footer>`;
     const body = dialog.querySelector('[data-checks]');
@@ -152,9 +153,9 @@
       body.innerHTML = `
         <details class="reconciliation-block" ${openingRows.some(row => row.needsOpening && !row.hasOpening) ? 'open' : ''}>
           <summary>Входящие остатки на 1 января 2027</summary>
-          <p>Введите остатки по выпискам и кассовому журналу. После сохранения они станут началом расчёта с 2027 года.</p>
-          ${!openingAllowed ? '<p>Для уточнения входящих остатков сначала откройте закрытые месяцы начиная с 2027 года.</p>' : ''}
-          <fieldset ${locked || !openingAllowed ? 'disabled' : ''}>
+          <p>${readOnly ? 'Опубликованные остатки по выпискам и кассовому журналу.' : 'Введите остатки по выпискам и кассовому журналу. После сохранения они станут началом расчёта с 2027 года.'}</p>
+          ${!readOnly && !openingAllowed ? '<p>Для уточнения входящих остатков сначала откройте закрытые месяцы начиная с 2027 года.</p>' : ''}
+          <fieldset ${readOnly || locked || !openingAllowed ? 'disabled' : ''}>
           <div class="reconciliation-table"><table>
             <thead><tr><th>Счёт / касса</th><th class="num">По журналу 2026</th><th>Подтверждённый остаток</th></tr></thead>
             <tbody>${openingRows.map(row => `<tr><td>${esc(row.name)} · ${esc(row.cur)}</td><td class="num">${format(row.historical,row.cur)}</td>
@@ -169,7 +170,7 @@
           <p>${inventory.closedAt ? 'Остатки зафиксированы.' :
             'Остатки будут зафиксированы при закрытии. Количество по местам можно сверить в разделе «Запасы → Закрытие месяца».'}</p>
         </div>
-        <fieldset ${locked ? 'disabled' : ''}>
+        <fieldset ${readOnly || locked ? 'disabled' : ''}>
           <div class="reconciliation-block">
             <h3>ДДС</h3><p>Сравните остаток на конец месяца с выпиской или кассовым журналом.</p>
             <div class="reconciliation-table"><table>
@@ -198,7 +199,7 @@
               Проверены все аккаунты и площадки. Все отчёты за месяц учтены.</label>
           </div>
         </fieldset>`;
-      if (locked) {
+      if (locked || readOnly) {
         save.hidden = true;
         action.textContent = 'Открыть месяц';
       } else {
@@ -270,10 +271,13 @@
       const invalid = [...body.querySelectorAll('input:enabled')].some(field => !field.validity.valid);
       const ready = !missing && !differences && draft.complete && !invalid;
       action.disabled = !locked && !ready;
-      status.textContent = locked ? 'Месяц закрыт.' : ready ? 'Сверка пройдена. Месяц можно закрыть.' :
-        [missing ? 'Не сверено: ' + missing : '', differences ? 'Расхождений: ' + differences : '',
-          invalid ? 'Проверьте формат значений.' : '',
-          !draft.complete ? 'Подтвердите полноту отчётов МП.' : ''].filter(Boolean).join('. ');
+      if (locked) status.textContent = 'Месяц закрыт.';
+      else if (ready) status.textContent = readOnly ? 'Сверка пройдена. Месяц открыт.' : 'Сверка пройдена. Месяц можно закрыть.';
+      else status.textContent = [
+        missing ? 'Не сверено: '+missing : '', differences ? 'Расхождений: '+differences : '',
+        invalid ? 'Проверьте формат значений.' : '',
+        !draft.complete ? (readOnly ? 'Полнота отчётов МП не подтверждена.' : 'Подтвердите полноту отчётов МП.') : ''
+      ].filter(Boolean).join('. ');
       return ready;
     }
 
@@ -304,11 +308,11 @@
 
     picker.onchange = () => {
       if (!window.isReconciliationMonth(picker.value)) { picker.value = month; return; }
-      collect();
+      if (!readOnly) collect();
       month = picker.value;
       render();
     };
-    body.oninput = () => { collect(); refresh(); };
+    if (!readOnly) body.oninput = () => { collect(); refresh(); };
     save.onclick = () => store(false);
     action.onclick = () => {
       if (window.__skosReadOnly || window.db !== db) return;

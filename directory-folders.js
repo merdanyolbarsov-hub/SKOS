@@ -633,7 +633,7 @@
     dialog.className = 'card report-column-dialog';
     dialog.style.width = 'min(680px, 94vw)';
     dialog.style.margin = 'auto';
-    dialog.innerHTML = `<form><h2>${newModel ? 'Добавить модель' : canEdit ? 'Редактировать модель' : 'Карточка модели'}</h2>
+    dialog.innerHTML = `<form data-view-form><h2>${newModel ? 'Добавить модель' : canEdit ? 'Редактировать модель' : 'Карточка модели'}</h2>
       <p class="section-hint">${row.arch ? 'Модель в архиве.' : window.db.locked?.[period] ? 'Месяц закрыт · ' + esc(period) :
         'Изменения действуют с ' + esc(period) + ' для всех вариантов модели.'}</p>
       <div class="form-grid">
@@ -715,7 +715,7 @@
       <td>${editable(row,index,'title',row.dirLabel)}</td>
       <td>${editable(row,index,'cost',row.cost>0 ? window.fmtU(row.cost) : (canEdit && !row.arch ? 'Указать стоимость' : '—'))}</td>
       <td>${row.arch?'В архиве':'Активно'}</td>
-      <td><button class="btn" data-model-card="${index}">${canEdit && !row.arch ? 'Редактировать' : 'Карточка'}</button>
+      <td><button class="btn" data-view-action data-model-card="${index}">${canEdit && !row.arch ? 'Редактировать' : 'Карточка'}</button>
       ${canEdit ? `<button class="btn" data-model-toggle="${index}">${row.arch?'Восстановить':'В архив'}</button>` : ''}</td></tr>`).join('')}
       <tr data-no-models hidden><td colspan="5">Модели не найдены.</td></tr></tbody></table></div></section>`;
     target.querySelector('[data-account-back]').onclick = () => {openFolderId = ''; window.renderDictTab();};

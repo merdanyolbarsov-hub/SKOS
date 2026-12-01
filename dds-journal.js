@@ -37,7 +37,7 @@
       ...ops.map(entry => entry.date.slice(0,4))])].filter(Boolean).sort().reverse();
     const months = Array.from({length:12}, (_,index) => String(index+1).padStart(2,'0'));
     root.innerHTML = `<div class="card-header"><div class="card-title">Журнал ДДС</div>
-      ${readOnly ? '' : '<button type="button" class="btn" data-open-reconciliation>Сверка месяца</button>'}</div>
+      <button type="button" class="btn" data-open-reconciliation>Сверка месяца</button></div>
       <div class="form-grid" data-view-filters>
         <label>Год<select id="dds-f-yr" class="select">${toOption('ALL','Все годы')}${years.map(y=>toOption(y,y)).join('')}</select></label>
         <label>Месяц<select id="dds-f-mo" class="select">${toOption('ALL','Все месяцы')}${months.map(m=>toOption(m,monthLabel('2026-'+m))).join('')}</select></label>

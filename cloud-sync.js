@@ -43,6 +43,10 @@
   const links = management.querySelector('.management-links');
   const status = document.getElementById('skos-cloud-status');
   const cloudLabel = cloud.querySelector('[data-cloud-label]');
+  const viewerMode = document.querySelector('.viewer-mode');
+  const archiveBar = document.querySelector('.cloud-archive-bar');
+  const archiveDate = archiveBar.querySelector('[data-cloud-archive-date]');
+  const liveVersion = archiveBar.querySelector('[data-live-version]');
   const logout = document.createElement('button');
   const ownedFolders = window.getFolderNames;
   logout.className = 'btn';
@@ -58,7 +62,16 @@
     management.open = false;
     window.openSkosVersions();
   };
-  links.append(versions,logout);
+  const usage = document.createElement('button');
+  usage.className = 'btn';
+  usage.type = 'button';
+  usage.hidden = true;
+  usage.textContent = 'Место в облаке';
+  usage.onclick = () => {
+    management.open = false;
+    window.openSkosCloudUsage();
+  };
+  links.append(versions,usage,logout);
   let savedLabelTimer;
   function cloudPresentation(state = '') {
     clearTimeout(savedLabelTimer);
@@ -68,7 +81,7 @@
   }
   cloud.disabled = true;
 
-  let ownerLatest, ownerCloudReady, protectLocal = false;
+  let ownerLatest, ownerCloudReady, viewerLatest, viewerArchive, viewerRevision = 0, protectLocal = false;
   let user, role, timer, stopWatching, currentVersion, session = 0, updating = false, publishing = false;
   const tell = text => {
     message.textContent = text;
@@ -126,6 +139,11 @@
   function apply(payload, owner) {
     const {cloud, tab, ...data} = window.skosClone(payload.data);
     const selectedTab = window.db.tab;
+    if (role==='viewer' && viewerLatest) {
+      data.mode = window.db.mode;
+      if (!data.erp || typeof data.erp!=='object') data.erp = {};
+      for (const key of ['stkSub','dictSub']) if (window.db.erp?.[key]) data.erp[key] = window.db.erp[key];
+    }
     for (const key of Object.keys(window.db)) delete window.db[key];
     Object.assign(window.db, window.skosClone(defaults), data, {tab:selectedTab});
     const folders = window.skosClone(payload.folderNames || {});
@@ -139,8 +157,7 @@
     window.ensureStore();
     window.fillAllSelects();
     window.onPerChange();
-    if (document.getElementById('nav-unit')?.classList.contains('active')) window.renderUnitTab();
-    else window.tab(window.db.tab || 'dash');
+    window.tab(window.db.tab || 'dash');
   }
   function draftStore(action) {
     return new Promise((resolve,reject) => {
@@ -184,14 +201,16 @@
     ownerLatest = latest;
     ownerCloudReady = true;
     window.__skosReadOnly = false;
-    document.getElementById('ro-css')?.remove();
+    document.body.classList.remove('skos-viewer');
+    document.getElementById('usd-rate').readOnly = false;
     if (latest) apply(latest.snapshot, !protectLocal);
     else if (draft) apply(draft, !protectLocal);
     if (!protectLocal && latest) window.flushLocalSave();
     cloud.disabled = false;
     startupActions.hidden = true;
     logout.hidden = false;
-    versions.hidden = false;
+    versions.hidden = usage.hidden = false;
+    versions.textContent = 'Версии и восстановление';
     if (gate.open) gate.close();
     setAppReady(true);
     tell(latest ? 'Облако · ' + format(latest.date) + ' · ' + countsText(latest.snapshot) +
@@ -239,30 +258,63 @@
   retryCloud.onclick = () => role === 'owner' ? refreshOwner() : refresh();
   exitStartup.onclick = () => logout.click();
 
+  function showViewerVersion(version, archived) {
+    apply(version.snapshot, false);
+    const counts = countsText(version.snapshot);
+    viewerArchive = archived ? {id:version.id,date:version.date} : undefined;
+    if (!archived) {
+      currentVersion = version.id;
+      viewerLatest = {id:version.id,title:version.title,date:version.date,counts};
+    }
+    archiveDate.textContent = archived ? 'Архив · '+format(version.date) : '';
+    archiveBar.hidden = !archived;
+    tell((archived ? 'Архив · ' : 'Облако · ') + format(version.date) + ' · ' + counts);
+  }
+
+  liveVersion.onclick = async () => {
+    if (role!=='viewer' || !viewerArchive) return;
+    const active = session, archive = viewerArchive;
+    liveVersion.disabled = true;
+    try {
+      const latest = await request('/latest');
+      if (!latest) throw new Error();
+      const version = await request('/version/' + encodeURIComponent(latest.title));
+      if (active===session && viewerArchive===archive) {
+        viewerRevision++;
+        showViewerVersion(version,false);
+      }
+    } catch {
+      if (active===session && viewerArchive===archive) archiveDate.textContent =
+        'Архив · '+format(archive.date)+' · Не удалось загрузить текущую версию.';
+    } finally {
+      liveVersion.disabled = false;
+    }
+  };
+
   async function refresh(versionId = '') {
-    if (role !== 'viewer') return;
+    if (role !== 'viewer' || viewerArchive) return;
     if (updating) {
       if (versionId && versionId !== currentVersion) pendingVersion = versionId;
       return;
     }
-    const active = session;
+    const active = session, revision = viewerRevision;
     updating = true;
     try {
       const latest = await request('/latest');
-      if (active !== session) return;
+      if (active !== session || revision!==viewerRevision || viewerArchive) return;
       if (!latest) { showCloudWaiting('Вход выполнен. Владелец ещё не опубликовал базу.'); return; }
       if (latest.id !== currentVersion) {
         const version = await request('/version/' + encodeURIComponent(latest.title));
-        if (active !== session) return;
-        apply(version.snapshot, false);
-        currentVersion = latest.id;
+        if (active !== session || revision!==viewerRevision || viewerArchive) return;
+        showViewerVersion(version,false);
+      } else {
+        tell('Облако · ' + format(latest.date) + ' · ' + viewerLatest.counts);
       }
-      tell('Облако · ' + format(latest.date) + ' · ' + countsText(capture()));
       if (gate.open) gate.close();
       startupActions.hidden = true;
       setAppReady(true);
     } catch (error) {
-      if (active !== session) return;
+      if (active !== session || revision!==viewerRevision || viewerArchive) return;
       if (error.status === 401 || error.status === 403) {
         setAppReady(false);
         tell('Нет доступа к облачной базе.');
@@ -383,38 +435,59 @@
 
   window.reloadSkosCloud = () => refreshOwner('',true);
   window.openSkosVersions = async (previousVersion) => {
-    if (role !== 'owner' || publishing || updating || document.getElementById('skos-versions-dialog')?.open) return;
+    const canManage = role==='owner';
+    if ((!canManage && role!=='viewer') || (canManage && (publishing || updating)) ||
+        document.getElementById('skos-versions-dialog')?.open) return;
     const active = session;
-    const current = ownerLatest;
+    let current = canManage ? ownerLatest : viewerLatest;
     const known = new Map([current,previousVersion].filter(Boolean).map(version => [version.id,version]));
     try {
       const dialog = document.createElement('dialog');
       dialog.id = 'skos-versions-dialog';
-      dialog.className = 'card report-column-dialog';
+      dialog.className = 'card report-column-dialog cloud-dialog';
       dialog.setAttribute('aria-labelledby','skos-versions-title');
-      dialog.innerHTML = '<h2 id="skos-versions-title">Версии базы SKOS</h2><p data-current-version></p><p data-archived-version></p><select class="select" aria-label="Версия"></select><p role="status"></p><div class="row-actions"><button type="button" class="btn">Сравнить по записям</button><button type="button" class="btn">Скачать копию</button><button type="button" class="btn btn-primary">Открыть для редактирования</button><button type="button" class="btn" autofocus>Закрыть</button></div>';
+      dialog.innerHTML = `<h2 id="skos-versions-title">Версии базы SKOS</h2>
+        <p data-current-version></p><p data-archived-version></p>
+        <label>Публикация<select class="select" aria-label="Версия"></select></label><p role="status"></p>
+        <div class="row-actions"><button type="button" class="btn" data-inspect>Сравнить по записям</button>
+        ${canManage ? '<button type="button" class="btn" data-download>Скачать копию</button>' : ''}
+        <button type="button" class="btn btn-primary" data-open-version>${canManage?'Открыть для редактирования':'Открыть для просмотра'}</button>
+        <button type="button" class="btn" data-close autofocus>Закрыть</button></div>`;
       const currentInfo = dialog.querySelector('[data-current-version]');
       const archivedInfo = dialog.querySelector('[data-archived-version]');
-      currentInfo.hidden = !current;
+      function showCurrentInfo() {
+        currentInfo.hidden = !current;
+        if (!current) return;
+        const counts = current.snapshot ? countsText(current.snapshot) : current.counts;
+        currentInfo.textContent = ['Текущая версия в облаке',format(current.date),counts].filter(Boolean).join(' · ');
+      }
+      showCurrentInfo();
       archivedInfo.hidden = !previousVersion;
-      if (current) currentInfo.textContent = 'Текущая версия в облаке · ' + format(current.date) + ' · ' + countsText(current.snapshot);
       if (previousVersion) archivedInfo.textContent = 'Предыдущая версия в архиве · ' + format(previousVersion.date) +
         ' · ' + countsText(previousVersion.snapshot);
       const select = dialog.querySelector('select');
       const added = new Set();
+      const versionLabel = title => {
+        const date = known.get(title)?.date || title.slice(7,24).replace(/^(....)(..)(..)(..)(..)(..)(...)$/, '$1-$2-$3T$4:$5:$6.$7Z');
+        return format(date) + (title===current?.id ? ' · текущая' : ' · архив');
+      };
       const addVersion = title => {
         if (added.has(title)) return;
-        const date = known.get(title)?.date || title.slice(7,24).replace(/^(....)(..)(..)(..)(..)(..)(...)$/, '$1-$2-$3T$4:$5:$6.$7Z');
-        select.add(new Option(format(date) + (title === current?.id ? ' · текущая' : ' · архив'),title));
+        select.add(new Option(versionLabel(title),title));
         added.add(title);
       };
       for (const title of known.keys()) addVersion(title);
       const local = [];
-      const [inspect, download, restore, close] = dialog.querySelectorAll('button');
+      const inspect = dialog.querySelector('[data-inspect]');
+      const download = dialog.querySelector('[data-download]');
+      const open = dialog.querySelector('[data-open-version]');
+      const close = dialog.querySelector('[data-close]');
       const versionStatus = dialog.querySelector('[role=status]');
       let acting = false;
       const updateActions = () => {
-        inspect.disabled = download.disabled = restore.disabled = select.disabled = acting || !select.options.length;
+        for (const control of [inspect,download,open,select]) if (control) {
+          control.disabled = acting || !select.options.length;
+        }
       };
       close.onclick = () => dialog.close();
       dialog.onclose = () => dialog.remove();
@@ -423,12 +496,21 @@
         updateActions();
         const title = select.value;
         try {
-          const {snapshot} = known.get(title) || local.find(row=>row.id === title) || await request('/version/' + encodeURIComponent(title));
+          const existing = known.get(title) || local.find(row=>row.id === title);
+          const version = existing?.snapshot ? existing : await request('/version/' + encodeURIComponent(title));
+          const {snapshot} = version;
           if (active !== session || !dialog.open) return;
           if (action === 'inspect') {
             versionStatus.textContent = 'Выбранная версия · ' + countsText(snapshot) + ' / Открытая база · ' + countsText(capture());
           } else if (action === 'download') {
             window.skosDownload(new Blob([JSON.stringify(snapshot)],{type:'application/json;charset=utf-8'}), 'SKOS-' + title.replace(':','-') + '.json');
+          } else if (!canManage) {
+            const latest = await request('/latest');
+            if (active !== session || !dialog.open) return;
+            if (latest && latest.id!==viewerLatest?.id) viewerLatest = {...latest,counts:''};
+            viewerRevision++;
+            showViewerVersion(version,version.id!==latest?.id);
+            dialog.close();
           } else {
             const current = window.skosClone(capture());
             const key = await signature(current);
@@ -447,17 +529,30 @@
         finally { acting = false; updateActions(); }
       };
       inspect.onclick = () => act('inspect');
-      download.onclick = () => act('download');
-      restore.onclick = () => act('restore');
+      if (download) download.onclick = () => act('download');
+      open.onclick = () => act('open');
       updateActions();
       if (!select.options.length) versionStatus.textContent = 'Загружаем историю облака…';
       document.body.append(dialog);
       dialog.showModal();
-      const [cloudVersions,localDrafts] = await Promise.allSettled([request('/history'), draftStore()]);
+      const [cloudVersions,localDrafts,latest] = await Promise.allSettled([
+        request('/history'), canManage ? draftStore() : Promise.resolve([]), canManage ? Promise.resolve(null) : request('/latest')
+      ]);
       if (active !== session || !dialog.open) return;
+      if (latest.status==='fulfilled' && latest.value && latest.value.id!==current?.id) {
+        current = latest.value;
+        known.set(current.id,current);
+        const selected = select.value;
+        addVersion(current.id);
+        for (const option of select.options) option.textContent = versionLabel(option.value);
+        const currentOption = [...select.options].find(option=>option.value===current.id);
+        select.prepend(currentOption);
+        if (selected) select.value = selected;
+        showCurrentInfo();
+      }
       if (cloudVersions.status === 'fulfilled') for (const title of cloudVersions.value) addVersion(title);
       if (localDrafts.status === 'fulfilled') local.push(...localDrafts.value.filter(row => row.id.startsWith(user.uid + ':')));
-      if (protectLocal) {
+      if (canManage && protectLocal) {
         try {
           const raw = JSON.parse(localStorage.getItem(window._CFG.KEY));
           if (raw) local.unshift({id:'protected', date:new Date().toISOString(), snapshot:capture(raw,ownedFolders())});
@@ -469,6 +564,49 @@
       if (cloudVersions.status === 'rejected') versionStatus.textContent = 'Не удалось загрузить полный архив облака.';
       else if (!select.options.length) versionStatus.textContent = 'Сохранённых версий пока нет.';
     } catch { tell('Не удалось получить историю облака.'); }
+  };
+
+  window.openSkosCloudUsage = async () => {
+    if (role!=='owner' || window.__skosReadOnly || document.getElementById('skos-usage-dialog')) return;
+    const active = session;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'skos-usage-dialog';
+    dialog.className = 'card report-column-dialog cloud-dialog';
+    dialog.setAttribute('aria-labelledby','skos-usage-title');
+    dialog.innerHTML = `<h2 id="skos-usage-title">Место в облаке SKOS</h2>
+      <p role="status">Измеряем черновик и считаем опубликованные версии…</p>
+      <div data-cloud-usage></div>
+      <p class="section-hint">Лимит хранения Firestore на бесплатном тарифе Spark — 1 ГиБ на проект.
+        <a href="https://firebase.google.com/docs/firestore/quotas#free_quota" target="_blank" rel="noopener">Квоты Firestore</a></p>
+      <button type="button" class="btn">Закрыть</button>`;
+    dialog.querySelector('button').onclick = () => dialog.close();
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+    const [size,history] = await Promise.allSettled([window.measureSkosCloudSnapshot(capture()),request('/history')]);
+    if (active!==session || !dialog.open) return;
+    const status = dialog.querySelector('[role=status]');
+    if (size.status==='rejected') {
+      status.textContent = 'Не удалось измерить размер черновика.';
+      return;
+    }
+    const {raw,packed,chunks,maxBytes,maxPackedBytes} = size.value;
+    const number = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
+    const bytes = value => value >= 1024**2 ? number.format(value/(1024**2))+' МиБ' :
+      number.format(value/1024)+' КиБ';
+    const count = history.status==='fulfilled' ? history.value.length : null;
+    const similarCopies = Math.floor(1024**3 / (packed+1024*(chunks+1)));
+    const remaining = count===null ? null : Math.max(0,similarCopies-count);
+    status.textContent = raw>maxBytes || packed>maxPackedBytes ? 'Черновик превышает лимит одной публикации.' :
+      'Черновик укладывается в лимит одной публикации.';
+    dialog.querySelector('[data-cloud-usage]').innerHTML = `
+      <dl class="cloud-usage-values"><div><dt>Черновик без сжатия</dt><dd>${bytes(raw)} из ${bytes(maxBytes)}</dd></div>
+      <div><dt>Размер после сжатия</dt><dd>${bytes(packed)} из ${bytes(maxPackedBytes)}</dd></div>
+      <div><dt>Сохранённых публикаций</dt><dd>${count===null?'Недоступно':number.format(count)}</dd></div></dl>
+      <p>При таком размере в 1 ГиБ ориентировочно помещается ${number.format(similarCopies)} полных версий SKOS.</p>
+      ${remaining!==null ? `<p>Если все версии примерно такого же размера, хватит ещё на ${number.format(remaining)} публикаций.
+        При одном сохранении в день это примерно ${number.format(remaining)} дней.</p>` : ''}
+      <p class="section-hint">Фактическое место зависит от размеров старых версий, индексов и других данных проекта Firebase.</p>`;
   };
 
   async function setup() {
@@ -512,6 +650,10 @@
       pendingVersion = '';
       role = null;
       ownerLatest = null;
+      viewerLatest = viewerArchive = undefined;
+      archiveBar.hidden = viewerMode.hidden = true;
+      document.getElementById('skos-versions-dialog')?.close();
+      document.getElementById('skos-usage-dialog')?.close();
       protectLocal = false;
       updating = false;
       savedSignature = '';
@@ -521,7 +663,7 @@
       currentVersion = '';
       startupActions.hidden = true;
       status.hidden = true;
-      versions.hidden = true;
+      versions.hidden = usage.hidden = true;
       cloudPresentation();
       window.__skosReadOnly = true;
       cloud.disabled = true;
@@ -538,11 +680,15 @@
         if (active !== session) return;
         if (result.role === 'owner' || result.role === 'viewer') {
           role = result.role;
-          if (role === 'viewer') window.applyGuestRestrictions();
+          if (role === 'viewer') {
+            window.applyGuestRestrictions();
+            viewerMode.hidden = versions.hidden = false;
+            versions.textContent = 'История публикаций';
+          }
           const pull = role === 'owner' ? refreshOwner : refresh;
           await pull();
           if (active === session) {
-            timer = setInterval(() => pull(),15000);
+            timer = setInterval(() => pull(),60000);
             stopWatching = firestore.watchLatest?.(id => {
               if (active === session && id && id !== (role === 'owner' ? ownerLatest?.id : currentVersion)) pull(id);
             });

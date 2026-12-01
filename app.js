@@ -239,7 +239,7 @@
     document.getElementById('skos-management').open = false;
     window.render();
   };
-  window.openMan = () => document.getElementById('m-man')?.classList.remove('hidden');
+  window.openMan = () => { if (!window.__skosReadOnly) document.getElementById('m-man')?.classList.remove('hidden'); };
   window.openTransferModal = () => { document.getElementById('m-trf')?.classList.remove('hidden'); if (window.calcTrf) window.calcTrf(); };
   window.closeModals = () => { document.getElementById('m-man')?.classList.add('hidden'); document.getElementById('m-trf')?.classList.add('hidden'); };
 
@@ -328,7 +328,7 @@
   };
 
   const CRUMBS = {
-    dash: 'SKOS / Сводка и 5 ИП + 1 ООО', abc: 'SKOS / Двойной ABC-анализ', sold: 'SKOS / Проданные товары', rep: 'SKOS / Отчёты WB, Ozon и Яндекс Маркет',
+    dash: 'SKOS / Сводка и 5 ИП + 1 ООО', abc: 'SKOS / Двойной ABC-анализ', unit: 'SKOS / Юнит-экономика', sold: 'SKOS / Проданные товары', rep: 'SKOS / Отчёты WB, Ozon и Яндекс Маркет',
     sku: 'SKOS / Справочники / Товары, ШК и себестоимость', stk: 'SKOS / Запасы, Брак и Фурнитура', finished: 'SKOS / Остатки готовых товаров', dds: 'SKOS / ДДС, Выписки и Кассы',
     exp: 'SKOS / Расходы, Налоги и ЗПВ', sup: 'SKOS / Контрагенты и Основные средства', trade: 'SKOS / Купля-продажа', opiu: 'SKOS / ОПиУ', balance: 'SKOS / Управленческий баланс', dict: 'SKOS / Единые справочники'
   };
@@ -337,12 +337,16 @@
     if (id === 'set') id = 'dict';
     window.db.tab = id;
     updateModeControls();
-    ['dash', 'abc', 'sold', 'rep', 'sku', 'stk', 'finished', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance'].forEach(t => {
-      document.getElementById('tab-' + t)?.classList.toggle('hidden', t !== id);
-      document.getElementById('nav-' + t)?.classList.toggle('active', t === (id === 'sku' ? 'dict' : id));
+    ['dash', 'abc', 'unit', 'sold', 'rep', 'sku', 'stk', 'finished', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance'].forEach(t => {
+      document.getElementById(t==='unit' ? 'page-unit' : 'tab-'+t)?.classList.toggle('hidden',t!==id);
+      const button = document.getElementById('nav-' + t);
+      const selected = t === (id === 'sku' ? 'dict' : id);
+      button?.classList.toggle('active',selected);
+      if (selected) button?.setAttribute('aria-current','page');
+      else button?.removeAttribute('aria-current');
     });
     const c = document.getElementById('crumb');
-    if (c) c.textContent = (CRUMBS[id] || 'SKOS Finance') + (window.__skosReadOnly ? ' [👁️ ТОЛЬКО ПРОСМОТР]' : '');
+    if (c) c.textContent = CRUMBS[id] || 'SKOS Finance';
     window.render();
   };
 
@@ -396,7 +400,7 @@
       window.ensureStore();
       if (window.fillAllSelects) window.fillAllSelects();
       const act = window.db.tab || 'dash';
-      const map = { dash: 'renderDashTab', abc: 'renderAbcTab', sold: 'renderSoldGoods', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', finished: 'renderFinishedStockReport', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', trade: 'renderTradeTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab' };
+      const map = { dash: 'renderDashTab', abc: 'renderAbcTab', unit: 'renderUnitTab', sold: 'renderSoldGoods', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', finished: 'renderFinishedStockReport', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', trade: 'renderTradeTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab' };
       if (map[act] && typeof window[map[act]] === 'function') window[map[act]]();
     });
   };
@@ -2241,6 +2245,7 @@
     if (!draft || document.getElementById('skos-report-upload')) return;
     const panel = document.createElement('div');
     panel.id = 'skos-report-upload';
+    panel.setAttribute('data-owner-action','');
     panel.style.cssText = 'display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:14px;margin:10px 0;border:2px dashed #93c5fd;border-radius:10px;background:#f8faff';
     panel.innerHTML = '<div><strong>Перетащи сюда CSV-отчёты</strong><div style="font-size:12px;margin-top:4px">Один аккаунт и месяц. Для Яндекс Маркета можно выбрать оба CSV сразу.</div></div><button type="button" class="btn btn-primary">Выбрать CSV</button><input type="file" accept=".csv,text/csv" multiple hidden>';
     const input = panel.querySelector('input');
@@ -2266,14 +2271,51 @@
 
   window.renderRepTab = () => {
     if (!window.__skosReadOnly) mountReportUpload();
-    const reps = window.db.reports || [], cnt = document.getElementById('rep-cnt'), tb = document.getElementById('tb-reps');
-    if (cnt) cnt.textContent = reps.length + ' отчётов';
+    const reports = window.db.reports || [];
+    const states = [
+      ['period','Все периоды',reports.map(report=>window.reportPeriod(report)),value=>value],
+      ['org','Все аккаунты',reports.map(report=>report.org),value=>window.directoryName('orgs',value)],
+      ['market','Все площадки',reports.map(report=>report.mp),value=>({WB:'Wildberries',OZON:'Ozon',YM:'Яндекс Маркет'})[value] || value]
+    ];
+    const filters = {};
+    for (const [key,label,values,title] of states) {
+      const select = document.getElementById('report-view-'+key);
+      const previous = window.loadViewFilter(select.id,'');
+      const options = [...new Set(values.filter(Boolean))].sort((a,b)=>key==='period' ? b.localeCompare(a) : title(a).localeCompare(title(b),'ru'));
+      select.replaceChildren(new Option(label,''),...options.map(value=>new Option(title(value),value)));
+      if (options.includes(previous)) select.value = previous;
+      filters[key] = select.value;
+      select.onchange = () => {
+        window.saveViewFilter(select.id,select.value);
+        window.renderRepTab();
+      };
+    }
+    document.getElementById('report-month-review').onclick = () =>
+      window.openMonthReconciliation(filters.period || document.getElementById('up-yr').value+'-'+document.getElementById('up-mo').value);
+    const reps = reports.filter(report=>(!filters.period || filters.period===window.reportPeriod(report)) &&
+      (!filters.org || filters.org===report.org) && (!filters.market || filters.market===report.mp));
+    const cnt = document.getElementById('rep-cnt'), tb = document.getElementById('tb-reps');
+    if (cnt) cnt.textContent = reps.length+(reps.length===reports.length?' отчётов':' из '+reports.length);
     const lotReports = window.hasProductionLots() ? window.productionReportLinks() : new Map();
-    if (tb) tb.innerHTML = reps.length ? reps.map(r => { const p = window.num(r.rev) - window.num(r.ads) - window.num(r.log) - window.num(r.com) - window.num(r.cogs); return `<tr><td>${r.yr}-${r.mo}</td><td class="bold">${window.esc(window.directoryName('orgs',r.org,window.reportPeriod(r)))}</td><td><span class="badge badge-blue">${window.esc(r.mp)}</span></td><td class="num">${window.fmtR(r.rev)}</td><td class="num text-red">${window.fmtR(r.ret)}</td><td class="num">${window.fmtR(r.ads)}</td><td class="num">${window.fmtR(r.log)}</td><td class="num">${window.fmtR(r.com)}</td><td class="num">${window.fmtR(r.cogs)}</td><td class="num">${r.expectedPayout == null ? '—' : payoutFormat.format(r.expectedPayout)}</td><td class="num bold ${p >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(p)}</td><td style="white-space:nowrap"><button class="btn" style="padding:3px 7px" onclick="editReportRow('${r.id}')">Редактировать</button>
-        ${r.source!=='sheets-2026' && lotReports.has(String(r.id)) ? `<button class="btn" type="button" data-production-report="${window.esc(r.id)}">Партии продаж</button>` : ''}
-        <button class="btn btn-danger" onclick="deleteReport('${r.id}')">Удалить</button></td></tr>`; }).join('') : '<tr><td colspan="12" style="text-align:center;color:#94a3b8;padding:16px">Отчётов пока нет</td></tr>';
-    for (const button of tb?.querySelectorAll('[data-production-report]') || []) {
-      button.onclick = () => window.openProductionReportLink(button.dataset.productionReport);
+    const {esc, fmtR, num} = window;
+    if (tb) tb.innerHTML = reps.length ? reps.map(report => {
+      const period = window.reportPeriod(report);
+      const profit = num(report.rev)-num(report.ads)-num(report.log)-num(report.com)-num(report.cogs);
+      const lotAction = report.source!=='sheets-2026' && lotReports.has(String(report.id))
+        ? `<button class="btn" type="button" data-view-action data-production-report="${esc(report.id)}">Партии продаж</button>` : '';
+      return `<tr><td>${esc(period)}</td><td class="bold">${esc(window.directoryName('orgs',report.org,period))}</td>
+        <td><span class="badge badge-blue">${esc(report.mp)}</span></td><td class="num">${fmtR(report.rev)}</td>
+        <td class="num text-red">${fmtR(report.ret)}</td><td class="num">${fmtR(report.ads)}</td><td class="num">${fmtR(report.log)}</td>
+        <td class="num">${fmtR(report.com)}</td><td class="num">${fmtR(report.cogs)}</td>
+        <td class="num">${report.expectedPayout==null ? '—' : payoutFormat.format(report.expectedPayout)}</td>
+        <td class="num bold ${profit>=0?'text-green':'text-red'}">${fmtR(profit)}</td><td style="white-space:nowrap">
+        <button class="btn" type="button" data-owner-action data-edit-report="${esc(report.id)}">Редактировать</button>
+        ${lotAction}<button class="btn btn-danger" type="button" data-owner-action data-delete-report="${esc(report.id)}">Удалить</button></td></tr>`;
+    }).join('') : '<tr><td colspan="12" style="text-align:center;padding:16px">Нет отчётов по выбранным фильтрам</td></tr>';
+    for (const [attribute,action] of [
+      ['production-report',window.openProductionReportLink],['edit-report',window.editReportRow],['delete-report',window.deleteReport]
+    ]) for (const button of tb?.querySelectorAll('[data-'+attribute+']') || []) {
+      button.onclick = () => action(button.getAttribute('data-'+attribute));
     }
   };
   /* === Часть 9А: Каталог товаров по 32 папкам и поиск === */
@@ -3032,7 +3074,7 @@
       <p>Остаток ведётся в валюте сотрудника. Эквивалент показан по курсу сводки: ${window.esc(rate)} ₽ за 1 USD.</p>
       <table style="margin-bottom:10px"><thead><tr><th>Сотрудник</th><th>Должность</th><th class="num">Долг 01.01</th><th class="num">Остаток</th><th>Кто должен</th></tr></thead><tbody>${zpRows}</tbody></table>
       <h3>История зарплаты</h3>
-      <div class="form-grid" style="margin:8px 0"><label>Сотрудник<select class="select" data-payroll-employee>
+      <div class="form-grid" data-view-filters style="margin:8px 0"><label>Сотрудник<select class="select" data-payroll-employee>
         <option value="">Все сотрудники</option>${window.getDictOptions(stAct)}
       </select></label><label>Месяц<input type="month" class="input" data-payroll-month></label></div>
       <table><thead><tr><th>Дата</th><th>Сотрудник</th><th>Операция</th><th class="num">Сумма</th><th></th></tr></thead><tbody data-payroll-rows></tbody></table>
@@ -3281,7 +3323,11 @@
   };
 
 
-  window.applyGuestRestrictions = () => { window.__skosReadOnly = true; if (!document.getElementById('ro-css')) { const st = document.createElement('style'); st.id = 'ro-css'; st.textContent = 'input[type="file"],.btn-danger,.btn-success,form:not([data-skos-login]),[data-owner-action],td .btn{display:none!important}.form-grid:not([data-view-filters]):has(input:not([type="checkbox"])){display:none!important}'; document.head.appendChild(st); } };
+  window.applyGuestRestrictions = () => {
+    window.__skosReadOnly = true;
+    document.getElementById('usd-rate').readOnly = true;
+    document.body.classList.add('skos-viewer');
+  };
 
   window.addEventListener('DOMContentLoaded', () => {
     window.ensureStore();

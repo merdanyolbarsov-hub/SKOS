@@ -2,6 +2,7 @@
   'use strict';
   const chunkSize = 640 * 1024;
   const maxBytes = 8 * 1024 * 1024;
+  const maxPackedBytes = 6 * 1024 * 1024;
   const versionPattern = /^SKOS_V_\d{17}_[a-f0-9]{8}$/;
   const required = ['orgs', 'skus', 'reports', 'itemSales', 'dds'];
 
@@ -27,8 +28,16 @@
     return decompress ? gunzipSync(bytes) : gzipSync(bytes);
   }
 
+  const snapshotBlob = value => new Blob([JSON.stringify(validate(value))]);
+  window.measureSkosCloudSnapshot = async value => {
+    const source = snapshotBlob(value);
+    const packed = await gzipBytes(source);
+    const chunks = Math.ceil(packed.length / chunkSize);
+    return {raw:source.size,packed:packed.length,chunks,maxBytes,maxPackedBytes};
+  };
+
   async function compress(value) {
-    const source = new Blob([JSON.stringify(validate(value))]);
+    const source = snapshotBlob(value);
     if (source.size > maxBytes) throw Object.assign(new Error('Снимок слишком велик.'), {status:413});
     return gzipBytes(source);
   }
@@ -86,7 +95,7 @@
         const date = new Date().toISOString();
         const title = 'SKOS_V_' + date.replace(/\D/g, '') + '_' + crypto.randomUUID().slice(0, 8);
         const chunks = Math.ceil(packed.length / chunkSize);
-        if (packed.length > 6 * 1024 * 1024) throw Object.assign(new Error('Снимок слишком велик.'), {status:413});
+        if (packed.length > maxPackedBytes) throw Object.assign(new Error('Снимок слишком велик.'), {status:413});
         await sdk.runTransaction(db, async transaction => {
           const current = await transaction.get(pointer);
           const latestTitle = current.exists() ? current.data().title : null;

@@ -81,7 +81,7 @@
     root.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">Проданные товары</div></div>
       <p class="section-hint">Журнал заполняется из отчётов маркетплейсов. Данные по моделям, цветам и размерам доступны там, где отчёт содержит товарные строки.</p>
       <div class="form-grid" data-view-filters></div>
-      <div class="form-grid" style="margin-top:10px">
+      <div class="form-grid" data-view-filters style="margin-top:10px">
         <label>Поиск<input class="input" type="search" data-sold-search placeholder="Артикул, название или штрихкод"></label>
         <label>Сортировка<select class="select" data-sold-sort><option value="">По артикулу</option>
           ${Object.entries(quantitySorts).map(([key,[label]])=>`<option value="${key}">${label}</option>`).join('')}</select></label>

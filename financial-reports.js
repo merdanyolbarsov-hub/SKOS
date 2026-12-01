@@ -10,7 +10,7 @@
     const [year,month,org] = selections.map(select=>select.value || 'ALL');
     const totals = window.calcPeriodStats(year, month, org);
     target.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">Отчёт о прибылях и убытках</div>
-      ${window.__skosReadOnly?'':'<button type="button" class="btn" onclick="tab(\'exp\')">Расходы и налоги</button>'}</div>
+      <button type="button" class="btn" onclick="tab('exp')">Расходы и налоги</button></div>
       <div class="form-grid" data-opiu-filters style="margin-bottom:12px"></div>
       <p style="margin-bottom:12px">Режим: ${window.db.mode==='FULL'?'Вся компания':'Только маркетплейсы'}.
       Связанные продажи учитываются по себестоимости партии, остальные — по себестоимости модели. В ОПиУ также попадает списанный брак.</p>

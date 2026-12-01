@@ -458,16 +458,16 @@
     dialog.style.margin = 'auto';
     dialog.innerHTML = `<h2>Себестоимость продаж по партиям</h2>
       <p>${esc(report.mp)} · ${esc(report.org)} · ${esc(reportPeriod(report))}</p>
-      <form><div class="form-grid">
+      <form data-view-form><div class="form-grid" data-view-filters>
       <label>Строка отчёта<select name="line" class="select"></select></label>
-      <label>Операция<select name="kind" class="select"><option value="sale">Списать продажу со склада РФ</option>
+      <label data-owner-action>Операция<select name="kind" class="select"><option value="sale">Списать продажу со склада РФ</option>
         <option value="return">Принять возврат на склад РФ</option></select></label>
-      <label>Дата складской операции<input name="date" class="input" type="date" required></label>
-      <label>Партия или исходная продажа<select name="lot" class="select" required></select></label>
-      <label>Количество, шт.<input name="qty" class="input" type="number" step="1" min="1" required></label>
+      <label data-owner-action>Дата складской операции<input name="date" class="input" type="date" required></label>
+      <label data-owner-action>Партия или исходная продажа<select name="lot" class="select" required></select></label>
+      <label data-owner-action>Количество, шт.<input name="qty" class="input" type="number" step="1" min="1" required></label>
       </div><p data-lot-link-info class="section-hint"></p><p role="status"></p>
-      <div class="row-actions"><button type="submit" class="btn btn-primary">Записать</button>
-        <button type="button" class="btn" data-auto-link>Автосписание по отчёту</button>
+      <div class="row-actions"><button type="submit" class="btn btn-primary" data-owner-action>Записать</button>
+        <button type="button" class="btn" data-owner-action data-auto-link>Автосписание по отчёту</button>
         <button type="button" class="btn" data-close>Закрыть</button></div></form>
       <div data-lot-link-history></div>`;
     const form = dialog.querySelector('form'), fields = form.elements;
@@ -477,7 +477,7 @@
     const info = form.querySelector('[data-lot-link-info]');
     const history = dialog.querySelector('[data-lot-link-history]');
     const match = matchingLots(store);
-    const rows = reportRows(report).filter(row=>match(row).length || row.lotCosts?.length);
+    const rows = reportRows(report).filter(row=>row.lotCosts?.length || (!window.__skosReadOnly && match(row).length));
     const locked = () => window.__skosReadOnly || window.db.locked?.[reportPeriod(report)] || Boolean(window.stockClosingLock(reportPeriod(report)));
     let options = [];
     function updateRows() {
@@ -519,6 +519,11 @@
     }
     function refresh() {
       const row = rows[Number(fields.line.value)];
+      if (window.__skosReadOnly) {
+        info.textContent = row ? 'Подтверждённые складские операции по строке.' : 'В этой версии нет привязок к партиям.';
+        renderHistory(row);
+        return;
+      }
       const kind = fields.kind.value;
       const date = fields.date.value;
       const ledger = postings();
