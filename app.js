@@ -93,7 +93,8 @@
     if (!index.has(key)) index.set(key, { first: item, count: 0, costs: new Set() });
     const group = index.get(key);
     group.count++;
-    group.costs.add(window.num(item.usd));
+    const cost = window.num(item.usd);
+    if (cost > 0) group.costs.add(cost);
   }
 
   // Мгновенный индекс 11 000+ ШК в памяти (Map)
@@ -1157,7 +1158,7 @@
       knownFolder: Boolean(variant || knownModel || Object.hasOwn(idx.reportFolders || {},art)),
       modelTitle: idx.fNames[art] || variant?.name || knownModel?.name || (Object.hasOwn(idx.reportFolders || {},art) ? idx.reportFolders[art] : '') || name || art,
       usd: variant ? window.num(variant.usd) || commonCost(modelCandidates)
-        : commonCost(savedFolder ? modelCandidates : candidates || modelCandidates),
+        : commonCost(!savedFolder && candidates?.costs.size ? candidates : modelCandidates),
       col: color ? color[0].toUpperCase() + color.slice(1) : variantColor || '—',
       siz: size ? size.replace('–', '-') : marketVariantValue(variant?.siz) || '—'
     };
