@@ -100,6 +100,8 @@
   window.buildSkuIndex = function () {
     const byExact = new Map(), byClean = new Map(), byArt = new Map();
     const byYmVariant = new Map(), byYmModel = new Map();
+    const reportFolders = window.db.erp?.reportProductFolders || {};
+    const byReportFolder = new Map(Object.keys(reportFolders).map(art => [ymSkuKey(art),art]));
     const fNames = window.getFolderNames();
     (window.db.skus || []).forEach(s => {
       if (!s) return;
@@ -133,7 +135,7 @@
     }
     return {byExact,byClean,byArt,fNames,byYmVariant,byYmModel,byName,
       ymLinks:window.db.erp?.ymArticleLinks || {}, marketLinks:window.db.erp?.marketArticleLinks || {},
-      reportFolders:window.db.erp?.reportProductFolders || {}};
+      reportFolders, byReportFolder};
   };
   /* === Часть 3/10: Сохранение, Облако Supabase, Кнопка «+» и Быстрый рендер === */
   window.cleanSkus = function () {
@@ -857,29 +859,47 @@
     return section;
   };
 
+  function normalizeMarketVariant(value, field) {
+    const normalized = window.normStr(value).toLocaleLowerCase('ru').replace(/ё/g, 'е')
+      .replace(/[–—]/g, '-').replace(/\s+/g, ' ');
+    return field === 'size' && /^[хмлxsml0-9 -]+$/.test(normalized)
+      ? normalized.replace(/[хмл]/g, letter => ({х:'x', м:'m', л:'l'})[letter]) : normalized;
+  }
+
+  const marketVariantValue = value => {
+    const text = window.normStr(value);
+    return /^(?:[-—–]|0|базовый|не указан|нет размера)$/i.test(text) ? '' : text;
+  };
+
   window.resolveMarketplaceMeta = function (idx, bc, sellerSku, name, reportedSize = '', marketplace = '') {
     const sku = window.normStr(sellerSku);
     const barcode = window.normStr(bc);
     const cleanBarcode = window.normKey(barcode).replace(/^0+/, '').replace(/^ozn/, '');
     const exactBarcode = idx.byExact.get(barcode) || idx.byClean.get(cleanBarcode) || idx.byExact.get(sku);
 
-    const parts = sku.match(/^(SKOS-[A-ZА-Я0-9]+)(?:\s+|_)(.+)$/i);
+    const knownFolders = idx.byYmModel;
+    const knownArticle = key => knownFolders.get(ymSkuKey(key))?.first?.art ||
+      idx.byReportFolder?.get(ymSkuKey(key));
+    const direct = knownArticle(sku);
+    const parts = direct ? null : sku.match(/^(SKOS-[A-ZА-Я0-9]+)(?:\s+|_)(.+)$/i);
+    const glued = !direct && !parts ? sku.match(/^(SKOS-[A-Z0-9]+)(?=[а-яё])/iu)?.[1] : '';
+    const prefix = glued && knownArticle(glued) ? glued : '';
+    const inputModel = direct || parts?.[1] || prefix || sku;
     const explicitFolder = idx.marketLinks?.[marketProductKey(marketplace,barcode,sku,name)];
     const oldYmFolder = marketplace === 'YM' && Object.hasOwn(idx.ymLinks || {},ymSkuKey(sku)) ? idx.ymLinks[ymSkuKey(sku)]?.article : '';
-    const prefix = !parts && marketplace === 'YM' && !idx.byYmModel.has(ymSkuKey(sku))
-      ? sku.match(/^(SKOS-[A-Z0-9]+)(?=[а-яё])/iu)?.[1] : '';
-    const inputModel = parts?.[1] || prefix || sku;
     const nameMatches = idx.byName?.get(window.normStr(name).toLocaleLowerCase('ru'));
     const nameFolder = nameMatches?.size === 1 ? nameMatches.values().next().value : '';
     const savedFolder = explicitFolder || oldYmFolder;
-    const model = savedFolder || (idx.byYmModel.has(ymSkuKey(inputModel)) ? inputModel : nameFolder || inputModel);
+    const model = savedFolder || knownArticle(inputModel) || (!sku ? nameFolder : '') || inputModel;
     const suffix = parts?.[2] || (prefix ? sku.slice(prefix.length) : '');
     const sizeMatch = suffix.match(/(XXXL|XXL|XXS|XL|XS|[2-5]XL|[SMLХМ]|\d{2}(?:[-–]\d{2})?)$/i);
-    const size = reportedSize && reportedSize !== '0' && reportedSize !== '—' ? reportedSize : sizeMatch?.[1] || '';
+    const size = marketVariantValue(reportedSize) || sizeMatch?.[1] || '';
     const rawColor = sizeMatch ? suffix.slice(0, sizeMatch.index).trim() : suffix;
-    const color = rawColor.replace(/^ч[её]рные брюки$/i, 'чёрный');
+    const color = rawColor.replace(/\s+(?:брюки|джинсы|костюм|футболка|шорты|толстовка|худи)$/i, '')
+      .replace(/^ч[её]рные$/i, 'чёрный').replace(/^серые$/i, 'серый').replace(/^белые$/i, 'белый')
+      .replace(/^синие$/i, 'синий').replace(/^бежевые$/i, 'бежевый');
     const candidates = idx.byYmVariant.get(ymSkuKey(sku)) ||
-      (parts && color && size ? idx.byYmVariant.get(ymSkuKey(model + color + size)) : null);
+      ((parts || prefix) && color && size ? idx.byYmVariant.get(ymSkuKey(model + color + size)) : null);
     const candidate = exactBarcode || (candidates?.count === 1 ? candidates.first : null);
     const variant = !savedFolder || ymSkuKey(candidate?.art) === ymSkuKey(savedFolder) ? candidate : null;
     const modelCandidates = idx.byYmModel.get(ymSkuKey(variant?.art || model));
@@ -894,8 +914,8 @@
       modelTitle: idx.fNames[art] || variant?.name || knownModel?.name || (Object.hasOwn(idx.reportFolders || {},art) ? idx.reportFolders[art] : '') || name || art,
       usd: variant ? window.num(variant.usd) || commonCost(modelCandidates)
         : commonCost(savedFolder ? modelCandidates : candidates || modelCandidates),
-      col: variantColor || (color ? color[0].toUpperCase() + color.slice(1) : '—'),
-      siz: variant?.siz && variant.siz !== '—' ? variant.siz : (size || '—').replace('–', '-')
+      col: color ? color[0].toUpperCase() + color.slice(1) : variantColor || '—',
+      siz: size ? size.replace('–', '-') : marketVariantValue(variant?.siz) || '—'
     };
   };
 
@@ -1121,14 +1141,7 @@
     out.push(cur.trim()); return out;
   }
 
-  function planMarketplaceSheetDetails(text, data) {
-    const labels = {
-      mp: 'Маркетплейс', org: 'Аккаунт', start: 'Дата начала отчета', end: 'Дата окончания отчета', month: 'Месяц',
-      rev: 'Выручка в ценах до СПП (для ОПиУ)', compensation: 'Компенсации и доплаты',
-      ret: 'Сумма возвратов в ценах до СПП', log: 'Логистика маркетплейса',
-      storage: 'Хранение (размещение)', penalties: 'Штрафы маркетплейсов', advertising: 'Продвижение на маркетплейсе',
-      commission: 'Комиссия МП факт', otherExpenses: 'Прочие расходы', expectedPayout: 'Ожидаем к оплате'
-    };
+  function splitCsvRecords(text) {
     const records = [];
     let record = '', quoted = false;
     for (const line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
@@ -1140,6 +1153,18 @@
       }
     }
     if (quoted) throw new Error('В CSV не закрыты кавычки.');
+    return records;
+  }
+
+  function planMarketplaceSheetDetails(text, data) {
+    const labels = {
+      mp: 'Маркетплейс', org: 'Аккаунт', start: 'Дата начала отчета', end: 'Дата окончания отчета', month: 'Месяц',
+      rev: 'Выручка в ценах до СПП (для ОПиУ)', compensation: 'Компенсации и доплаты',
+      ret: 'Сумма возвратов в ценах до СПП', log: 'Логистика маркетплейса',
+      storage: 'Хранение (размещение)', penalties: 'Штрафы маркетплейсов', advertising: 'Продвижение на маркетплейсе',
+      commission: 'Комиссия МП факт', otherExpenses: 'Прочие расходы', expectedPayout: 'Ожидаем к оплате'
+    };
+    const records = splitCsvRecords(text);
     const fields = Object.keys(labels);
     let header = -1, delimiter, indices;
     for (const [index, line] of records.slice(0, 8).entries()) {
@@ -1384,7 +1409,7 @@
           ? [...matches.values()].map(entry=>window.resolveMarketplaceMeta(catalog,'',entry.art,entry.name,'','YM')) : [];
         const shared = matchedModels.length && matchedModels.every(meta=>meta.knownFolder && meta.art===matchedModels[0].art)
           ? matchedModels[0] : null;
-        g.items.push(linked ? {...item,art:linked.art,name:linked.name} :
+        g.items.push(linked ? {...item,art:linked.art,name:linked.name,color:linked.color,size:linked.size} :
           shared ? {...item,art:shared.art,name:shared.modelTitle} : {...item});
       }
     });
@@ -1412,35 +1437,15 @@
           ${folderOptions.map((folder,i)=>`<option value="folder:${i}">${window.esc(folder)}</option>`).join('')}
         </select></label><label data-new-product="${index}" hidden>Артикул новой папки
         <input class="input" value="${window.esc(item.art || '')}"></label></div>`).join('')}</details>` : '';
-    const normalizeVariant = value => window.normStr(value).toLocaleLowerCase('ru').replace(/ё/g,'е')
-      .replace(/[хм]/g,letter=>letter==='х'?'x':'m').replace(/–/g,'-');
-    const variantFields = [['color','Цвет','dictColors'],['size','Размер','dictSizes']];
+    const variantFields = [['color','dictColors'],['size','dictSizes']];
     const variantKey = (mp,item,meta) => JSON.stringify([marketProductKey(mp,item.bc,item.art,item.name),
-      normalizeVariant(item.color || meta.col),normalizeVariant(item.size || meta.siz)]);
-    const sourceValue = (item,meta,field) => {
-      const value = String(field === 'color' ? item.color || meta.col : item.size || meta.siz).trim();
-      return value && !['—','Базовый','0'].includes(value) ? value : '';
-    };
-    const listFor = directory => window.directoryRows(directory).filter(row=>row.name && !row.arch).map(row=>row.name);
-    const knownVariants = new Map(variantFields.map(([field,,directory]) => [field,new Map(listFor(directory).map(value=>[normalizeVariant(value),value]))]));
-    const variants = new Map(), variantRules = window.db.erp?.marketVariantLinks || {};
-    for (const group of Object.values(grp)) for (const item of group.items) {
-      if (!(item.sQty || item.rQty) || !(item.bc || item.art || item.name)) continue;
-      const meta = window.resolveMarketplaceMeta(catalog,item.bc,item.art,item.name,item.size,group.mp);
-      const key = variantKey(group.mp,item,meta);
-      if (variants.has(key)) continue;
-      const pending = variantFields.flatMap(([field,label,directory]) => {
-        const reported = sourceValue(item,meta,field);
-        return reported && !knownVariants.get(field).has(normalizeVariant(reported)) &&
-          !Object.hasOwn(variantRules[key] || {},field) ? [{field,label,directory,reported}] : [];
-      });
-      if (pending.length) variants.set(key,{item,mp:group.mp,pending});
-    }
-    const variantInputs = [...variants].flatMap(([key,{item,mp,pending}]) => pending.map(field=>({key,item,mp,...field})));
-    const variantReview = variantInputs.length ? `<details open class="journal-details"><summary>Цвета и размеры на проверку · ${variantInputs.length}</summary>
-      <p class="section-hint">Для значений, которых нет в справочнике, выберите существующее значение или внесите своё через кнопку «Справочник».</p>
-      ${variantInputs.map(({item,mp,label,reported},i)=>`<div class="row-actions"><label>${window.esc(mp+' · '+(item.art || item.name || item.bc)+' · '+label+' из отчёта «'+reported+'»')}
-        <select class="select" data-variant="${i}"></select></label><button class="btn" type="button" data-variant-directory="${i}">Справочник</button></div>`).join('')}</details>` : '';
+      window.normStr(item.color || meta.col).toLocaleLowerCase('ru').replace(/ё/g,'е').replace(/[хм]/g,c=>c==='х'?'x':'m').replace(/–/g,'-'),
+      window.normStr(item.size || meta.siz).toLocaleLowerCase('ru').replace(/ё/g,'е').replace(/[хм]/g,c=>c==='х'?'x':'m').replace(/–/g,'-')]);
+    const variantRules = window.db.erp?.marketVariantLinks || {};
+    const canonicalVariants = new Map(variantFields.map(([field,directory]) => [field, new Map(
+      window.directoryRows(directory).filter(row => row.name && !row.arch)
+        .map(row => [normalizeMarketVariant(row.name, field), row.name])
+    )]));
     const ymTotals = (grp.YM?.items || []).reduce((total,item)=>{
       if (item.sQty) {
         total.gross += item.rev;
@@ -1459,6 +1464,29 @@
         <p>CSV добавит детализацию к своду за этот аккаунт и месяц. Суммы в ОПиУ останутся по сохранённому своду. Разница будет видна в ЮЭ.</p>
         <div style="overflow-x:auto"><table><thead><tr><th>Показатель</th><th class="num">Свод</th><th class="num">CSV до привязки товаров</th><th class="num">Разница</th></tr></thead>
         <tbody>${ymReconciliationFields.map(([key,label]) => `<tr><td>${label}</td><td class="num">${window.fmtR(ymHistory.summary[key])}</td><td class="num">${window.fmtR(grp.YM[key])}</td><td class="num">${window.fmtR(grp.YM[key] - window.num(ymHistory.summary[key]))}</td></tr>`).join('')}</tbody></table></div></details>`;
+    const draftMoney = new Intl.NumberFormat('ru-RU', {style:'currency',currency:'RUB',minimumFractionDigits:2});
+    const draftDetails = Object.values(grp).map(group => {
+      const files = mpBatch.files.filter(file => file.mp === group.mp);
+      const fields = [['advertising','Реклама'],['log','Логистика'],['storage','Хранение'],['penalties','Штрафы'],
+        ['commission','Комиссия'],['otherExpenses','Прочие начисления и удержания'],
+        ['marketplacePoints',group.mp === 'YM' ? 'Баллы по доставленным товарам' : 'Баллы за скидки с учётом возвратов'],
+        ['expectedPayout','Расчёт к перечислению по CSV']];
+      const values = fields.map(([field,label]) => {
+        const relevant = files.filter(file => field === 'marketplacePoints' ? file.unitType !== 'services' : file.unitType !== 'items');
+        const known = relevant.filter(file => file[field] != null);
+        const total = known.reduce((sum,file) => sum + window.num(file[field]),0);
+        return [label, known.length ? draftMoney.format(total) + (known.length < relevant.length ? ' *' : '') : '—'];
+      });
+      const reference = files.every(file => file.sourceTotal != null)
+        ? files.reduce((sum,file) => sum + file.sourceTotal,0) : null;
+      const net = group.rev - group.log - group.com - group.ads;
+      return `<details class="journal-details"><summary>Сверка начислений · ${window.esc(group.mp)}</summary>
+        <dl class="kpi-breakdown kpi-sub">${values.map(([label, amount]) =>
+          `<div><dt>${label}</dt><dd>${amount}</dd></div>`).join('')}
+          <div><dt>После расходов площадки, до себестоимости</dt><dd>${draftMoney.format(net)}</dd></div>
+          ${reference == null ? '' : `<div><dt>Итог начислений CSV</dt><dd>${draftMoney.format(reference)}</dd></div>`}
+        </dl></details>`;
+    }).join('');
     const unknownCosts = Object.values(grp).flatMap(group => [...new Set(group.items
       .filter(item => item.source === 'marketplace-csv' && (item.sQty || item.rQty) && !item.hasCost)
       .map(item => item.art || item.bc))].map(sku => group.mp + ': ' + sku));
@@ -1469,7 +1497,7 @@
         Денежные платежи по CSV: ${window.fmtR(ymTotals.cash)}.
         ${Math.abs(ymTotals.gross-ymTotals.cash-ymTotals.points)<0.01 ? 'Суммы сходятся. Баллы отдельно в выручку не прибавляются.' :
           'Цена, деньги и баллы расходятся. Сверьте компенсации и статусы со сводом Маркета.'}</p>` : '') +
-      productReview + variantReview +
+      draftDetails + productReview +
       (summaryComparison || '') +
       (overlappingMarkets.length ? `<p role="status">В этом месяце уже есть записи для ${overlappingMarkets.join(', ')}. Проверьте периоды и ручные итоги перед сохранением.</p>` : '') +
       (unknownCosts.length ? `<p role="status">Себестоимость не определена для товаров (${unknownCosts.length}): ${window.esc(unknownCosts.slice(0, 8).join(', '))}. Проверьте справочник перед сохранением.</p>` : '') +
@@ -1497,25 +1525,6 @@
       input.oninput = remember;
       field.hidden = select.value !== 'new';
     });
-    function setVariantOptions(select, field) {
-      const saved = select.value;
-      select.replaceChildren(new Option('Выберите из справочника',''),new Option('Оставить без значения','__unknown'));
-      for (const option of listFor(field.directory)) select.add(new Option(option,option));
-      if ([...select.options].some(option=>option.value === saved)) select.value = saved;
-    }
-    const variantSelects = [...box.querySelectorAll('[data-variant]')];
-    for (const [i,select] of variantSelects.entries()) {
-      const variant = variantInputs[i];
-      setVariantOptions(select,variant);
-      box.querySelector(`[data-variant-directory="${i}"]`).onclick = () => {
-        const previous = new Set(document.querySelectorAll('dialog'));
-        window.openQuickDirectory(variant.directory,variant.label);
-        const dialog = [...document.querySelectorAll('dialog')].find(element=>!previous.has(element));
-        dialog?.addEventListener('close',() => {
-          for (const [i,select] of variantSelects.entries()) setVariantOptions(select,variantInputs[i]);
-        },{once:true});
-      };
-    }
     document.getElementById('btn-ok-mp').onclick = () => {
       if (readingMpFiles || !mpBatch || missingMarketFile) return;
       if (window.db.locked?.[mpBatch.yr + '-' + mpBatch.mo]) return alert('Месяц закрыт!');
@@ -1533,14 +1542,6 @@
           '. Подтвердите, что новые файлы не дублируют сохранённые операции и ручные итоги.')) return;
       if (window.__skosReadOnly) return;
       const assignments=new Map(), additions=new Map(), hidden=new Set();
-      const reviewedVariants = new Map(Object.entries(variantRules));
-      const currentVariants = new Map(variantFields.map(([field,,directory]) => [field,
-        new Map(listFor(directory).map(value=>[normalizeVariant(value),value]))]));
-      for (const [i,field] of variantInputs.entries()) {
-        const value = variantSelects[i].value;
-        if (!value) return alert('Выберите значение в справочнике для «'+field.reported+'» или оставьте поле без значения.');
-        reviewedVariants.set(field.key,{...reviewedVariants.get(field.key),[field.field]:value==='__unknown'?'':value});
-      }
       for (const row of review.values()) {
         if (row.meta.knownFolder && !row.ambiguous) assignments.set(row.key,row.meta.art);
       }
@@ -1562,7 +1563,6 @@
       }
       const store=window.ensureStore();
       if (additions.size) store.reportProductFolders=Object.fromEntries([...Object.entries(store.reportProductFolders || {}),...additions]);
-      if (variantInputs.length) store.marketVariantLinks = Object.fromEntries(reviewedVariants);
       if (assignments.size) store.marketArticleLinks=Object.fromEntries([...Object.entries(store.marketArticleLinks || {}),...assignments]);
       const index=window.buildSkuIndex();
       const reviewedKeys=new Set(unresolved.map(row=>row.key));
@@ -1574,20 +1574,21 @@
           if (hidden.has(key)) item.omitFromProducts=true;
           const art=assignments.get(key);
           const original=window.resolveMarketplaceMeta(catalog,item.bc,item.art,item.name,item.size,group.mp);
-          const prepared=reviewedVariants.get(variantKey(group.mp,item,original));
+          const prepared=variantRules[variantKey(group.mp,item,original)];
           const meta=window.resolveMarketplaceMeta(index,item.bc,item.art,item.name,item.size,group.mp);
           if (item.sQty || item.rQty) {
             for (const [field] of variantFields) {
-              const source = sourceValue(item,original,field);
-              const canonical = currentVariants.get(field).get(normalizeVariant(source));
+              const source = marketVariantValue(item[field]) || marketVariantValue(field === 'color' ? original.col : original.siz);
+              const canonical = canonicalVariants.get(field).get(normalizeMarketVariant(source, field));
               item[field] = prepared?.[field] ?? canonical ?? source;
             }
             item.variantReviewed = true;
           }
           if (!art) continue;
+          item.folderArt = art;
           const bc=window.normStr(item.bc);
-          if (group.mp==='WB' && /^\d{8,14}$/.test(bc) && !barcodes.has(bc)) {
-            window.db.skus.push({bc,art,name:meta.modelTitle,col:item.color || '—',siz:item.size || '—',usd:meta.usd,isNew:!meta.usd});
+          if (group.mp==='WB' && (item.sQty || item.rQty) && /^\d{8,14}$/.test(bc) && !barcodes.has(bc)) {
+            window.db.skus.push({id:'sku-mp-'+bc,bc,art,name:meta.modelTitle,col:item.color || '—',siz:item.size || '—',usd:meta.usd,isNew:!meta.usd});
             barcodes.add(bc);
           }
           if (meta.usd>0 && (!item.hasCost || reviewedKeys.has(key))) {
@@ -1605,11 +1606,15 @@
         const detail = Object.fromEntries(marketplaceDetailFields
           .map(field => [field, files.length && files.every(file => file[field] != null)
             ? files.reduce((sum, file) => sum + file[field], 0) : null]));
+        const pointFiles = mpBatch.files.filter(file => file.mp === g.mp && file.unitType !== 'services');
+        const marketplacePoints = pointFiles.length && pointFiles.every(file => file.marketplacePoints != null)
+          ? pointFiles.reduce((sum,file) => sum + file.marketplacePoints, 0) : null;
         const bo = g.sQty > 0 ? Math.max(0, 100 * (g.sQty - g.rQty) / g.sQty) : null;
         if (summary) {
           summary.sources = [...(summary.sources || []), ...g.sources];
+          if (summary.marketplacePoints == null && marketplacePoints != null) summary.marketplacePoints = marketplacePoints;
         } else {
-          window.db.reports.unshift({ id: reportId, per: mpBatch.yr + '-' + mpBatch.mo, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, rev: g.rev, ret: g.ret, ads: g.ads, log: g.log, com: g.com, cogs: g.cogs, sQty:g.sQty, rQty:g.rQty, bo, sources: g.sources, ...detail });
+          window.db.reports.unshift({ id: reportId, per: mpBatch.yr + '-' + mpBatch.mo, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, rev: g.rev, ret: g.ret, ads: g.ads, log: g.log, com: g.com, cogs: g.cogs, sQty:g.sQty, rQty:g.rQty, bo, sources: g.sources, marketplacePoints, ...detail });
         }
         g.items.forEach(it => window.db.itemSales.push({ ...it, repId: reportId, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, per: mpBatch.yr + '-' + mpBatch.mo }));
       });
@@ -1721,6 +1726,22 @@
         folders[art]={key:art,title,items:[],reportFolder:true};
       }
     }
+    const variantsByFolder = new Map();
+    for (const item of window.db.itemSales || []) {
+      if (!item.folderArt || !folders[item.folderArt] || item.omitFromProducts || !(item.sQty || item.rQty)) continue;
+      const color = marketVariantValue(item.color), size = marketVariantValue(item.size);
+      if (!color && !size) continue;
+      const variants = variantsByFolder.get(item.folderArt) || new Map();
+      const key = JSON.stringify([normalizeMarketVariant(color,'color'),normalizeMarketVariant(size,'size')]);
+      if (!variants.has(key)) variants.set(key, {color,size});
+      variantsByFolder.set(item.folderArt,variants);
+    }
+    const renderReportVariants = article => {
+      const variants = [...(variantsByFolder.get(article)?.values() || [])];
+      return variants.length ? `<details class="journal-details"><summary>Цвета и размеры из отчётов (${variants.length})</summary>
+        <table><thead><tr><th>Цвет</th><th>Размер</th></tr></thead><tbody>${variants.map(({color,size}) =>
+          `<tr><td>${window.esc(color || '—')}</td><td>${window.esc(size || '—')}</td></tr>`).join('')}</tbody></table></details>` : '';
+    };
     const keys = Object.keys(folders).filter(k=>folders[k].items.length || folders[k].reportFolder).sort();
     const totalShown = keys.reduce((a, k) => a + folders[k].items.length, 0);
     const newCnt = (window.db.skus || []).filter(s => !(s.usd > 0)).length;
@@ -1731,9 +1752,9 @@
     wrap.innerHTML = `<div class="card-header"><div class="card-title">📂 Каталог по папкам (${keys.length} папок • ${totalShown} ШК)</div>${window.__skosReadOnly ? '' : '<button type="button" class="btn btn-primary" onclick="openAddSingleSkuModal()">+ Добавить ШК</button>'}</div>` +
       (keys.length ? keys.map(k => {
         const f = folders[k], prices = f.items.map(x => window.num(x.usd)).filter(x => x > 0), pBadge = prices.length ? window.fmtU(prices[0]) : '0,00 $';
-        if (f.reportFolder) return `<details data-sku-folder="${window.esc(f.key)}"><summary>${window.esc(f.key)} — ${window.esc(f.title)}</summary><p>Папка из отчёта. Добавьте реальный ШК через «Добавить ШК», если он есть.</p></details>`;
+        if (f.reportFolder) return `<details data-sku-folder="${window.esc(f.key)}"><summary>${window.esc(f.key)} — ${window.esc(f.title)}</summary><p>Папка из отчёта. Добавьте реальный ШК через «Добавить ШК», если он есть.</p>${renderReportVariants(f.key)}</details>`;
         const rows = f.items.slice(0, 200).map(s => `<tr class="${!(s.usd > 0) ? 'row-new-sku' : ''}"><td style="font-family:monospace;font-weight:700">${window.esc(s.bc)}</td><td>${window.esc(s.name || '—')}${s.arch ? ' <span class="badge badge-amber">В архиве</span>' : ''}</td><td class="num bold">${window.fmtU(s.usd)}</td><td class="num" style="color:#64748b">${window.fmtR(s.usd * rate)}</td><td style="text-align:right;white-space:nowrap">${window.__skosReadOnly ? '' : `<button class="btn" style="padding:3px 7px" onclick="openEditSkuModal('${s.id}')">Редактировать</button> <button type="button" class="btn" data-archive-sku="${window.esc(s.bc)}">${s.arch ? 'Восстановить' : 'В архив'}</button> <button class="btn btn-danger" onclick="deleteSingleSku('${s.id}')">Удалить</button>`}</td></tr>`).join('');
-        return `<details data-sku-folder="${window.esc(f.key)}" ${q || expandedFolders.has(f.key) ? 'open' : ''} style="border:1px solid #cbd5e1;border-radius:10px;margin-bottom:8px;background:#fff"><summary style="cursor:pointer;padding:9px 12px;background:#f8fafc;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div style="display:flex;align-items:center;gap:8px"><span>📁</span><b>${window.esc(f.key)}</b><span style="color:#475569">— ${window.esc(f.title)}</span><span class="badge badge-blue">${f.items.length} ШК</span></div><div style="display:flex;align-items:center;gap:6px" onclick="event.preventDefault()"><span class="badge badge-green">${pBadge}</span>${window.__skosReadOnly ? '' : `<button class="btn" style="padding:3px 8px;font-size:11.5px" onclick="openEditFolderModal('${encodeURIComponent(f.key)}')">Редактировать папку</button><button class="btn btn-danger" onclick="deleteWholeFolder('${encodeURIComponent(f.key)}')">Удалить</button>`}</div></summary><div style="padding:8px 12px;overflow-x:auto"><table><thead><tr><th>ШК</th><th>Название</th><th class="num">Себест. $</th><th class="num">Себест. ₽</th><th style="text-align:right">Действия</th></tr></thead><tbody>${rows}</tbody></table>${ymAliases.has(f.key) ? `<details style="margin-top:8px"><summary>SKU Яндекс Маркета (${ymAliases.get(f.key).length})</summary><p>${window.esc(ymAliases.get(f.key).join(', '))}</p></details>` : ''}</div></details>`;
+        return `<details data-sku-folder="${window.esc(f.key)}" ${q || expandedFolders.has(f.key) ? 'open' : ''} style="border:1px solid #cbd5e1;border-radius:10px;margin-bottom:8px;background:#fff"><summary style="cursor:pointer;padding:9px 12px;background:#f8fafc;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div style="display:flex;align-items:center;gap:8px"><span>📁</span><b>${window.esc(f.key)}</b><span style="color:#475569">— ${window.esc(f.title)}</span><span class="badge badge-blue">${f.items.length} ШК</span></div><div style="display:flex;align-items:center;gap:6px" onclick="event.preventDefault()"><span class="badge badge-green">${pBadge}</span>${window.__skosReadOnly ? '' : `<button class="btn" style="padding:3px 8px;font-size:11.5px" onclick="openEditFolderModal('${encodeURIComponent(f.key)}')">Редактировать папку</button><button class="btn btn-danger" onclick="deleteWholeFolder('${encodeURIComponent(f.key)}')">Удалить</button>`}</div></summary><div style="padding:8px 12px;overflow-x:auto"><table><thead><tr><th>ШК</th><th>Название</th><th class="num">Себест. $</th><th class="num">Себест. ₽</th><th style="text-align:right">Действия</th></tr></thead><tbody>${rows}</tbody></table>${renderReportVariants(f.key)}${ymAliases.has(f.key) ? `<details style="margin-top:8px"><summary>SKU Яндекс Маркета (${ymAliases.get(f.key).length})</summary><p>${window.esc(ymAliases.get(f.key).join(', '))}</p></details>` : ''}</div></details>`;
       }).join('') : '<div style="padding:16px;text-align:center;color:#64748b">Ничего не найдено</div>');
     for (const button of wrap.querySelectorAll('[data-archive-sku]')) button.onclick = () => {
       if (window.__skosReadOnly) return;
@@ -2878,6 +2899,11 @@
 
   /* === Блок 3/3: Оба отчёта Яндекс Маркета + Тихое Облако без всплывающих окон === */
 
+  const productVariantColumns = {
+    'цвет': ['цвет товара', 'цвет продавца', 'расцветка', 'color'],
+    'размер': ['размер товара', 'размер производителя', 'размер продавца', 'размер wb', 'российский размер', 'size']
+  };
+
   const reportColumns = {
     WB: {
       required: {
@@ -2887,14 +2913,22 @@
         'к перечислению продавцу': ['сумма к перечислению продавцу', 'к выплате продавцу']
       },
       optional: {
+        ...productVariantColumns,
         'артикул поставщика': ['артикул продавца', 'ваш артикул'],
         'баркод': ['штрихкод', 'штрих-код', 'штрих код'],
         'название': ['наименование товара'],
-        'размер': ['размер товара'],
         'услуги по доставке товара': ['логистика', 'стоимость логистики'],
         'возмещение издержек по перемещению': [],
         'общая сумма штрафов': ['сумма штрафов'],
-        'удержания': [], 'реклама': ['расходы на рекламу', 'продвижение'], 'прочие расходы': ['прочие расходы маркетплейса'], 'хранение': ['стоимость хранения'],
+        'удержания': ['прочие удержания'],
+        'описание операции': ['виды доставок, штрафов и корректировок вв', 'виды логистики, штрафов и доплат'],
+        'компенсация скидки по программе лояльности': [],
+        'стоимость участия в программе лояльности': [],
+        'сумма баллов удержанных по программе лояльности': ['сумма удержанная за начисленные баллы программы лояльности'],
+        'разовое изменение срока перечисления денежных средств': [],
+        'вознаграждение вайлдберриз вв без ндс': [],
+        'ндс с вознаграждения вайлдберриз': [],
+        'реклама': ['расходы на рекламу', 'продвижение'], 'прочие расходы': ['прочие расходы маркетплейса'], 'хранение': ['стоимость хранения'],
         'услуга по обработке товара': [], 'srid': ['s rid']
       }
     },
@@ -2906,7 +2940,8 @@
         'количество': ['кол-во', 'количество товара']
       },
       optional: {
-        'артикул': ['артикул продавца', 'ваш артикул'],
+        ...productVariantColumns,
+        'артикул': ['артикул продавца', 'ваш артикул', 'offer id', 'offerid'],
         'sku': ['ozon sku', 'sku ozon'],
         'название товара': ['наименование товара'], 'id начисления': ['идентификатор начисления']
       }
@@ -2920,6 +2955,7 @@
         'номер заказа': ['id заказа']
       },
       optional: {
+        ...productVariantColumns,
         'название товара': ['наименование товара'],
         'id магазинов': ['id магазина'], 'сумма баллов': ['баллы за скидки']
       }
@@ -2935,7 +2971,10 @@
         'id магазинов': ['id магазина'], 'доставка покупателю': [],
         'доставка (средняя миля)': [], 'экспресс-доставка': [],
         'доставка из-за рубежа': [], 'буст продаж': [],
-        'хранение': ['стоимость хранения', 'хранение товаров'], 'штрафы': ['сумма штрафов', 'штраф']
+        'хранение': ['стоимость хранения', 'хранение товаров', 'хранение невыкупов и возвратов'],
+        'размещение товаров на витрине': ['комиссия за размещение'],
+        'вознаграждение за продажу товара': [],
+        'штрафы': ['сумма штрафов', 'штраф']
       }
     }
   };
@@ -2945,26 +2984,33 @@
 
   function detectReportColumns(lines, selectedMP) {
     let best;
+    const saved = window.loadViewFilter('mp_report_columns', {});
     const options = Object.entries(reportColumns);
     for (const [lineIndex, line] of lines.slice(0, 40).entries()) {
-      const candidates = [';', '\t', ','].map(sep => ({sep, raw: splitCsvLine(line, sep)}));
-      const {sep, raw} = candidates.sort((a, b) => b.raw.length - a.raw.length)[0];
-      if (raw.length < 3) continue;
-      const headers = raw.map(normalizeReportHeading);
-      for (const [type, schema] of options) {
-        const fields = {...schema.required, ...schema.optional};
-        const columns = new Map();
-        for (const [field, aliases] of Object.entries(fields)) {
-          const labels = [field, ...aliases].map(normalizeReportHeading);
-          const exact = headers.flatMap((header, i) => labels.includes(header) ? [i] : []);
-          const matches = exact.length ? exact : headers.flatMap((header, i) =>
-            labels.some(label => label.length >= 8 && header.startsWith(label + ' ')) ? [i] : []);
-          if (matches.length === 1) columns.set(field, matches[0]);
+      for (const sep of [';', '\t', ',']) {
+        const raw = splitCsvLine(line, sep);
+        if (raw.length < 3) continue;
+        const headers = raw.map(normalizeReportHeading);
+        for (const [type, schema] of options) {
+          const columns = new Map(), used = new Set();
+          const fields = {...schema.required, ...schema.optional};
+          for (const [field, aliases] of Object.entries(fields)) {
+            const labels = [field, ...aliases].map(normalizeReportHeading);
+            const remembered = saved[type]?.[field];
+            const byMemory = remembered ? headers.flatMap((header,i) => header === remembered ? [i] : []) : [];
+            const exact = headers.flatMap((header, i) => labels.includes(header) ? [i] : []);
+            const matches = byMemory.length === 1 ? byMemory : exact.length ? exact : headers.flatMap((header, i) =>
+              labels.some(label => label.length >= 8 && header.startsWith(label + ' ')) ? [i] : []);
+            if (matches.length === 1 && !used.has(matches[0])) {
+              columns.set(field, matches[0]);
+              used.add(matches[0]);
+            }
+          }
+          const missing = Object.keys(schema.required).filter(field => !columns.has(field));
+          const found = Object.keys(schema.required).length - missing.length;
+          const score = found * 100 + columns.size + (type.startsWith(selectedMP) ? 2 : 0);
+          if (!best || score > best.score) best = {lineIndex, sep, raw, type, schema, columns, missing, score, found};
         }
-        const missing = Object.keys(schema.required).filter(field => !columns.has(field));
-        const found = Object.keys(schema.required).length - missing.length;
-        const score = found * 10 + columns.size + (type.startsWith(selectedMP) ? 2 : 0);
-        if (!best || score > best.score) best = {lineIndex, sep, raw, type, schema, columns, missing, score, found};
       }
     }
     return best;
@@ -2998,6 +3044,14 @@
       };
       dialog.onclose = () => {
         dialog.remove();
+        if (dialog.returnValue === 'apply' && mapping) {
+          const saved = window.loadViewFilter('mp_report_columns', {});
+          // Keep the accepted spelling for the next export, independent of column order.
+          const overrides = [...mapping].filter(([field,index]) => columns.get(field) !== index);
+          if (overrides.length) window.saveViewFilter('mp_report_columns', {...saved,[type]:{
+            ...saved[type], ...Object.fromEntries(overrides.map(([field,index]) => [field,normalizeReportHeading(raw[index])]))
+          }});
+        }
         resolve(dialog.returnValue === 'apply' ? mapping : null);
       };
       document.body.append(dialog);
@@ -3009,7 +3063,7 @@
     buffer ||= await file.arrayBuffer();
     let text = new TextDecoder('utf-8').decode(buffer);
     if (text.includes('\uFFFD')) text = new TextDecoder('windows-1251').decode(buffer);
-    const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+    const lines = splitCsvRecords(text);
     const layout = detectReportColumns(lines, document.getElementById('up-mp')?.value || 'WB');
     if (!layout) throw new Error('Не найдена строка с заголовками CSV.');
     const reviewColumns = document.getElementById('up-review-columns')?.checked;
@@ -3026,18 +3080,24 @@
     if (columns.has('хранение') || ozon) out.storage = 0;
     if (columns.has(wb ? 'общая сумма штрафов' : 'штрафы') || ozon) out.penalties = 0;
     if (columns.has(wb ? 'реклама' : 'буст продаж') || ozon) out.advertising = 0;
-    if (wb && columns.has('прочие расходы')) out.otherExpenses = 0;
+    if (ozon || ym || (wb && ['прочие расходы','удержания','компенсация скидки по программе лояльности',
+      'стоимость участия в программе лояльности','сумма баллов удержанных по программе лояльности',
+      'разовое изменение срока перечисления денежных средств'].some(field => columns.has(field)))) out.otherExpenses = 0;
+    if (ozon || (wb && columns.has('вознаграждение вайлдберриз вв без ндс') && columns.has('ндс с вознаграждения вайлдберриз')) ||
+      (ym && (columns.has('размещение товаров на витрине') || columns.has('вознаграждение за продажу товара')))) out.commission = 0;
+    if (ozon || (ymItems && columns.has('сумма баллов'))) out.marketplacePoints = 0;
+    if (ozon) out.sourceTotal = 0;
+    if (wb && columns.has('услуги по доставке товара')) out.expectedPayout = 0;
     if (ymItems) out.orderVariants = [];
     const ymCashColumns = ymItems ? headers.flatMap((label, i) => /^сумма платежа(?: руб)?$/.test(normalizeReportHeading(label)) ? [i] : []) : [];
-    const variantColumn = labels => {
-      const indices = headers.flatMap((header,index) => labels.includes(normalizeReportHeading(header)) ? [index] : []);
-      return indices.length === 1 ? indices[0] : -1;
-    };
-    const colorColumn = variantColumn(['цвет','цвет товара','расцветка','color']);
-    const alternateSizeColumn = variantColumn(['размер','размер товара','размер производителя','размер продавца','size']);
     const rowOccurrences = new Map();
-    const mappedFields = new Map([...columns]
-      .filter(([field]) => field !== 'реклама' && field !== 'прочие расходы' && !(ym && (field === 'хранение' || field === 'штрафы')))
+    const detailColumns = new Set(['цвет','описание операции','компенсация скидки по программе лояльности',
+      'стоимость участия в программе лояльности','сумма баллов удержанных по программе лояльности',
+      'разовое изменение срока перечисления денежных средств','вознаграждение вайлдберриз вв без ндс','ндс с вознаграждения вайлдберриз',
+      'реклама','прочие расходы','размещение товаров на витрине','вознаграждение за продажу товара']);
+    if (!wb) detailColumns.add('размер');
+    if (ym) for (const field of ['хранение','штрафы']) detailColumns.add(field);
+    const mappedFields = new Map([...columns].filter(([field]) => !detailColumns.has(field))
       .map(([field, index]) => [index, field]));
     const canonicalColumns = headers.map((header, index) => ({
       field: mappedFields.get(index) || normalizeReportHeading(header), index
@@ -3049,21 +3109,29 @@
       return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') + ':' + occurrence;
     };
     let duplicates = 0;
-    for (const line of lines.slice(lineIndex + 1)) {
+    for (const [offset,line] of lines.slice(lineIndex + 1).entries()) {
       if (!line.trim()) continue;
       const row = splitCsvLine(line, sep);
       const value = field => (row[columns.get(field)] || '').trim();
-      const amount = prefix => window.num(value(prefix).replace(/\s/g, ''));
+      const amount = field => {
+        const raw = value(field).replace(/[\s₽]/g, '').replace(/(?:руб\.?|RUB)$/i, '');
+        if (!raw || /^[-—–]$/.test(raw)) return 0;
+        const numeric = raw.replace(',', '.').replace(/^−/, '-');
+        if (!/^[+-]?\d+(?:\.\d+)?$/.test(numeric) || !Number.isFinite(Number(numeric))) {
+          throw new Error('Проверьте сумму в столбце «' + field + '», строка ' + (lineIndex + 2 + offset) + '.');
+        }
+        return Number(numeric);
+      };
       let ymPoints = 0, ymCash = 0;
-      const color = (row[colorColumn] || '').trim();
-      const size = (row[columns.get('размер') ?? alternateSizeColumn] || '').trim();
+      const color = marketVariantValue(value('цвет'));
+      const size = marketVariantValue(value('размер'));
       let art = '', bc = '', name = '', sold = 0, returned = 0, rev = 0, refunds = 0, log = 0, com = 0, ads = 0;
-      let storage = 0, penalties = 0, advertising = 0, otherExpenses = 0;
+      let storage = 0, penalties = 0, advertising = 0, otherExpenses = 0, commission = 0, marketplacePoints = 0, sourceTotal = 0, payout = 0;
       if (wb) {
         const reason = value('обоснование для оплаты').toLowerCase();
         if (!reason) continue;
         art = value('артикул поставщика');
-        bc = value('баркод');
+        bc = marketVariantValue(value('баркод'));
         name = value('название');
         const qty = Math.abs(amount('кол-во'));
         const sign = reason === 'продажа' ? 1 : reason === 'возврат' ? -1 : 0;
@@ -3071,13 +3139,23 @@
         returned = sign < 0 ? qty : 0;
         rev = sign * Math.abs(amount('вайлдберриз реализовал'));
         refunds = sign < 0 ? -rev : 0;
-        log = amount('услуги по доставке товара') + amount('возмещение издержек по перемещению');
+        // WB deducts partner services already reflected in the product payout separately from the delivery column.
+        log = amount('услуги по доставке товара');
         storage = amount('хранение');
         penalties = amount('общая сумма штрафов');
-        advertising = amount('реклама');
-        otherExpenses = amount('прочие расходы');
-        ads = penalties + amount('удержания');
-        com = sign * (Math.abs(amount('вайлдберриз реализовал')) - Math.abs(amount('к перечислению продавцу'))) + amount('хранение') + amount('услуга по обработке товара');
+        const withheld = amount('удержания');
+        const isAdvertising = /продвижен|реклам|(?:wb|вб)\s*промо/i.test(reason + ' ' + value('описание операции'));
+        advertising = amount('реклама') || (isAdvertising ? withheld : 0);
+        if (isAdvertising && withheld && out.advertising == null) out.advertising = 0;
+        ads = advertising;
+        otherExpenses = (isAdvertising ? 0 : withheld) + amount('прочие расходы') +
+          amount('стоимость участия в программе лояльности') + amount('сумма баллов удержанных по программе лояльности') +
+          amount('разовое изменение срока перечисления денежных средств') - amount('компенсация скидки по программе лояльности');
+        const productPayout = sign * Math.abs(amount('к перечислению продавцу'));
+        const serviceCosts = storage + penalties + amount('услуга по обработке товара') + otherExpenses;
+        commission = sign * (amount('вознаграждение вайлдберриз вв без ндс') + amount('ндс с вознаграждения вайлдберриз'));
+        com = rev - productPayout + serviceCosts;
+        payout = productPayout - serviceCosts - log - ads;
       } else if (ozon) {
         const group = value('группа услуг').toLowerCase();
         const kind = value('тип начисления').toLowerCase();
@@ -3088,18 +3166,26 @@
         name = value('название товара');
         const qty = Math.abs(amount('количество'));
         const total = amount('сумма итого');
+        sourceTotal = total;
         if (group === 'продажи' || group === 'возвраты') {
           rev = total;
-          sold = kind === 'выручка' ? qty : 0;
-          returned = kind === 'возврат выручки' ? qty : 0;
+          sold = group === 'продажи' && /^(?:выручка|сумма реализации)$/.test(kind) ? qty : 0;
+          returned = group === 'возвраты' && /^(?:возврат выручки|возврат суммы реализации)$/.test(kind) ? qty : 0;
           refunds = group === 'возвраты' ? -total : 0;
-        } else if (group.includes('продвиж') || group.includes('реклам')) ads = -total;
-        else if (group.includes('доставк') || /доставк|логистик|обработка возвратов|drop-off/.test(kind)) log = -total;
-        else com = -total;
-        const description = group + ' ' + kind;
-        if (/хранени|размещени[ея] товар/.test(description)) storage = -total;
-        if (/штраф|неустойк/.test(description)) penalties = -total;
-        if (ads && !storage && !penalties) advertising = ads;
+          if (/баллы за скидки/.test(kind)) marketplacePoints = total;
+        } else if (/продвиж|реклам/.test(group) || /продвиж|реклам|оплата за (?:клик|показ|заказ)|трафарет/.test(kind)) {
+          ads = advertising = -total;
+        } else if (/хранени|размещени.*(?:товар|склад)/.test(kind)) {
+          com = storage = -total;
+        } else if (/штраф|неустойк|превышение индекса ошибок/.test(kind)) {
+          com = penalties = -total;
+        } else if (/доставк/.test(group) || /доставк|логистик|обработка возвратов|drop-off/.test(kind)) {
+          log = -total;
+        } else if (/вознаграждени/.test(kind)) {
+          com = commission = -total;
+        } else {
+          com = otherExpenses = -total;
+        }
       } else if (ymItems) {
         const status = value('статус товара').toLowerCase();
         art = value('ваш sku');
@@ -3112,7 +3198,7 @@
         rev = (sold - returned) * price;
         refunds = returned * price;
         if (sold) {
-          ymPoints = amount('сумма баллов');
+          marketplacePoints = ymPoints = amount('сумма баллов');
           ymCash = ymCashColumns.reduce((sum,i)=>sum + window.num((row[i] || '').replace(/\s/g,'')),0);
         }
       } else {
@@ -3124,9 +3210,11 @@
         storage = amount('хранение');
         penalties = amount('штрафы');
         com = amount('все услуги маркета за заказы') - log - ads;
+        commission = amount('размещение товаров на витрине') + amount('вознаграждение за продажу товара');
+        otherExpenses = com - commission - storage - penalties;
       }
       const orderKey = (ym || ymItems) ? value('id магазинов') + '/' + value('номер заказа') : '';
-      if (ymItems) out.orderVariants.push({orderKey, art, name});
+      if (ymItems) out.orderVariants.push({orderKey, art, name, color, size});
       if (!(sold || returned || rev || log || com || ads || storage || penalties || advertising || otherExpenses)) continue;
       const operation = wb ? value('srid') : ozon ? value('id начисления') : orderKey;
       let importKey = '';
@@ -3146,7 +3234,11 @@
       if (out.penalties != null) out.penalties += penalties;
       if (out.advertising != null) out.advertising += advertising;
       if (out.otherExpenses != null) out.otherExpenses += otherExpenses;
-      out.items.push({bc, art, name, size, color, source: 'marketplace-csv', sQty: sold, rQty: returned, rev, fee: log + com + ads, log, com, ads, cogs, hasCost: !!(meta && meta.usd > 0), orderKey, importKey, ...(ymItems ? {ymPoints,ymCash} : {})});
+      if (out.commission != null) out.commission += commission;
+      if (out.marketplacePoints != null) out.marketplacePoints += marketplacePoints;
+      if (out.sourceTotal != null) out.sourceTotal += sourceTotal;
+      if (out.expectedPayout != null) out.expectedPayout += payout;
+      out.items.push({bc, art, name, size, color, source: 'marketplace-csv', sQty: sold, rQty: returned, rev, fee: log + com + ads, log, com, ads, cogs, hasCost: !!(meta && meta.usd > 0), orderKey, importKey, ...(ozon ? {marketplacePoints} : {}), ...(ymItems ? {ymPoints,ymCash} : {})});
     }
     out.duplicates = duplicates;
     return out;
