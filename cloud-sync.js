@@ -39,18 +39,33 @@
   const form = gate.querySelector('form');
   const login = form.querySelector('button');
   const cloud = document.getElementById('skos-cloud-button');
-  const status = document.createElement('p');
-  status.id = 'skos-cloud-status';
-  status.setAttribute('role','status');
-  status.hidden = true;
-  cloud.closest('.topbar').after(status);
+  const management = document.getElementById('skos-management');
+  const links = management.querySelector('.management-links');
+  const status = document.getElementById('skos-cloud-status');
+  const cloudLabel = cloud.querySelector('[data-cloud-label]');
   const logout = document.createElement('button');
   const ownedFolders = window.getFolderNames;
   logout.className = 'btn';
   logout.type = 'button';
   logout.hidden = true;
-  cloud.before(logout);
   logout.textContent = 'Выйти';
+  const versions = document.createElement('button');
+  versions.className = 'btn';
+  versions.type = 'button';
+  versions.hidden = true;
+  versions.textContent = 'Версии и восстановление';
+  versions.onclick = () => {
+    management.open = false;
+    window.openSkosVersions();
+  };
+  links.append(versions,logout);
+  let savedLabelTimer;
+  function cloudPresentation(state = '') {
+    clearTimeout(savedLabelTimer);
+    cloud.dataset.state = state;
+    cloudLabel.textContent = ({saving:'Сохраняем…',saved:'Сохранено'})[state] || 'Облако';
+    if (state==='saved') savedLabelTimer = setTimeout(cloudPresentation,4500);
+  }
   cloud.disabled = true;
 
   let ownerLatest, ownerCloudReady, protectLocal = false;
@@ -176,6 +191,7 @@
     cloud.disabled = false;
     startupActions.hidden = true;
     logout.hidden = false;
+    versions.hidden = false;
     if (gate.open) gate.close();
     setAppReady(true);
     tell(latest ? 'Облако · ' + format(latest.date) + ' · ' + countsText(latest.snapshot) +
@@ -273,8 +289,7 @@
     }
     publishing = true;
     cloud.disabled = true;
-    const label = cloud.textContent;
-    cloud.textContent = 'Облако · отправка…';
+    cloudPresentation('saving');
     cloud.setAttribute('aria-busy','true');
     tell('Публикуем базу. Читатель пока видит предыдущую версию.');
     const previousVersion = ownerLatest;
@@ -307,7 +322,7 @@
         error.status === 403 ? 'Облако отклонило публикацию. Проверьте вход владельца.' : 'Облако не подтвердило публикацию. Черновик сохранён в браузере.';
     } finally {
       publishing = false;
-      cloud.textContent = label;
+      cloudPresentation(published ? 'saved' : '');
       cloud.removeAttribute('aria-busy');
       cloud.disabled = role !== 'owner' || window.__skosReadOnly;
     }
@@ -506,6 +521,8 @@
       currentVersion = '';
       startupActions.hidden = true;
       status.hidden = true;
+      versions.hidden = true;
+      cloudPresentation();
       window.__skosReadOnly = true;
       cloud.disabled = true;
       setAppReady(false);

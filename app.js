@@ -193,11 +193,28 @@
 
   window.getRate = per => { const p = per || window.curPer(); return (p && window.db?.rates && window.num(window.db.rates[p]) > 0) ? window.num(window.db.rates[p]) : (window.num(localStorage.getItem('skos_manual_default_rate')) || 80); };
   window.setRate = v => { if (window.__skosReadOnly) return; const p = window.curPer(); if (window.db.locked?.[p]) return alert('Месяц закрыт!'); const n = window.num(v); if (n > 0) { if (!window.db.rates) window.db.rates = {}; window.db.rates[p] = n; localStorage.setItem('skos_manual_default_rate', String(n)); window.save(); window.render(); } };
-  window.onPerChange = () => { const p = window.curPer(); const r = document.getElementById('usd-rate'), b = document.getElementById('lock-btn'); if (r) r.value = window.getRate(p); if (b) b.textContent = window.db.locked?.[p] ? '🔒 Закрыт' : '🔓 Открыт'; window.render(); };
+  window.onPerChange = () => {
+    const period = window.curPer();
+    const rate = document.getElementById('usd-rate');
+    const button = document.getElementById('lock-btn');
+    if (rate) rate.value = window.getRate(period);
+    if (button) {
+      const hasMonth = /^\d{4}-\d{2}$/.test(period);
+      const hasClosingCenter = Number(period.slice(0,4)) >= 2027;
+      const locked = hasMonth && Boolean(window.db.locked?.[period]);
+      button.querySelector('span').textContent = hasMonth ? (locked ? 'Месяц закрыт' : 'Месяц открыт') :
+        hasClosingCenter ? 'Закрытие месяца' : 'Выберите месяц';
+      button.title = hasMonth ? 'Период ' + period : hasClosingCenter ? 'Открыть сверку месяца' : 'Выберите месяц в фильтрах сводки';
+      button.disabled = !hasMonth && !hasClosingCenter;
+      button.setAttribute('aria-pressed',String(locked));
+    }
+    window.render();
+  };
   window.toggleLock = () => {
     if (window.__skosReadOnly) return;
     const period = window.curPer();
     if (Number(period.slice(0,4)) >= 2027) return window.openMonthReconciliation(period);
+    if (!/^\d{4}-\d{2}$/.test(period)) return;
     const closed = !window.db.locked?.[period];
     if (closed) window.captureStockMonth(period);
     (window.db.locked ||= {})[period] = closed;
@@ -208,7 +225,20 @@
     window.save(true);
     window.onPerChange();
   };
-  window.setMode = m => { window.db.mode = m; document.getElementById('m-full').className = m === 'FULL' ? 'btn btn-primary' : 'btn'; document.getElementById('m-mp').className = m === 'MP' ? 'btn btn-primary' : 'btn'; window.render(); };
+  function updateModeControls() {
+    for (const [mode,id] of [['FULL','m-full'],['MP','m-mp']]) {
+      const active = (window.db.mode || 'FULL') === mode;
+      const button = document.getElementById(id);
+      button.classList.toggle('btn-primary',active);
+      button.setAttribute('aria-pressed',String(active));
+    }
+  }
+  window.setMode = mode => {
+    window.db.mode = mode;
+    updateModeControls();
+    document.getElementById('skos-management').open = false;
+    window.render();
+  };
   window.openMan = () => document.getElementById('m-man')?.classList.remove('hidden');
   window.openTransferModal = () => { document.getElementById('m-trf')?.classList.remove('hidden'); if (window.calcTrf) window.calcTrf(); };
   window.closeModals = () => { document.getElementById('m-man')?.classList.add('hidden'); document.getElementById('m-trf')?.classList.add('hidden'); };
@@ -299,14 +329,15 @@
 
   const CRUMBS = {
     dash: 'SKOS / Сводка и 5 ИП + 1 ООО', abc: 'SKOS / Двойной ABC-анализ', sold: 'SKOS / Проданные товары', rep: 'SKOS / Отчёты WB, Ozon и Яндекс Маркет',
-    sku: 'SKOS / Справочники / Товары, ШК и себестоимость', stk: 'SKOS / Запасы, Брак и Фурнитура', dds: 'SKOS / ДДС, Выписки и Кассы',
+    sku: 'SKOS / Справочники / Товары, ШК и себестоимость', stk: 'SKOS / Запасы, Брак и Фурнитура', finished: 'SKOS / Остатки готовых товаров', dds: 'SKOS / ДДС, Выписки и Кассы',
     exp: 'SKOS / Расходы, Налоги и ЗПВ', sup: 'SKOS / Контрагенты и Основные средства', trade: 'SKOS / Купля-продажа', opiu: 'SKOS / ОПиУ', balance: 'SKOS / Управленческий баланс', dict: 'SKOS / Единые справочники'
   };
 
   window.tab = id => {
     if (id === 'set') id = 'dict';
     window.db.tab = id;
-    ['dash', 'abc', 'sold', 'rep', 'sku', 'stk', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance'].forEach(t => {
+    updateModeControls();
+    ['dash', 'abc', 'sold', 'rep', 'sku', 'stk', 'finished', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance'].forEach(t => {
       document.getElementById('tab-' + t)?.classList.toggle('hidden', t !== id);
       document.getElementById('nav-' + t)?.classList.toggle('active', t === (id === 'sku' ? 'dict' : id));
     });
@@ -365,7 +396,7 @@
       window.ensureStore();
       if (window.fillAllSelects) window.fillAllSelects();
       const act = window.db.tab || 'dash';
-      const map = { dash: 'renderDashTab', abc: 'renderAbcTab', sold: 'renderSoldGoods', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', trade: 'renderTradeTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab' };
+      const map = { dash: 'renderDashTab', abc: 'renderAbcTab', sold: 'renderSoldGoods', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', finished: 'renderFinishedStockReport', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', trade: 'renderTradeTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab' };
       if (map[act] && typeof window[map[act]] === 'function') window[map[act]]();
     });
   };
@@ -1684,6 +1715,8 @@
     const hash = btoa(String.fromCharCode(...bytes));
     return occurrence === '1' ? hash : hash + ':' + occurrence;
   }
+
+  window.readSkosCsv = (text, delimiter) => splitCsvRecords(text).map(record=>splitCsvLine(record,delimiter));
 
   function aggregateMarketplaceItems(items) {
     const groups = new Map();

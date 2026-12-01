@@ -6,8 +6,7 @@
   const menu = document.querySelector('.mobile-menu-toggle');
   const close = document.querySelector('.mobile-drawer-close');
   const backdrop = document.querySelector('.mobile-backdrop');
-  const actions = document.querySelector('.mobile-actions-toggle');
-  const topbar = actions.closest('.topbar');
+  const management = document.getElementById('skos-management');
   const content = document.querySelector('.content');
   let opened = false;
 
@@ -24,20 +23,24 @@
 
   menu.onclick = () => setMenu(!opened,true);
   close.onclick = backdrop.onclick = () => setMenu(false,true);
-  function setActions(expanded) {
-    actions.setAttribute('aria-expanded',String(expanded));
-    topbar.classList.toggle('mobile-actions-open',expanded);
-  }
-  actions.onclick = () => setActions(actions.getAttribute('aria-expanded') !== 'true');
+  document.addEventListener('click',event => {
+    if (management.open && !management.contains(event.target)) management.open = false;
+  });
 
   sidebar.addEventListener('click',event => {
     if (!mobile.matches || !event.target.closest('.nav-btn')) return;
     setMenu(false,true);
-    setActions(false);
+    management.open = false;
     content.scrollTop = 0;
   });
 
   document.addEventListener('keydown',event => {
+    if (event.key === 'Escape' && management.open) {
+      event.preventDefault();
+      management.open = false;
+      management.querySelector('summary').focus();
+      return;
+    }
     if (!opened) return;
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -58,6 +61,6 @@
 
   mobile.addEventListener('change', () => {
     setMenu(false);
-    setActions(false);
+    management.open = false;
   });
 })();

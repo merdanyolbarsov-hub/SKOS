@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/png" href="skos-mark.png?v=20261130-5" />
-  <link rel="stylesheet" href="style.css?v=20261201-1" />
+  <link rel="stylesheet" href="style.css?v=20261201-director1" />
 </head>
 <body>
   <noscript>
@@ -38,6 +38,7 @@
         <button class="nav-btn" id="nav-rep" onclick="tab('rep')">📥 Отчёты WB / Ozon / ЯМ</button>
         <button class="nav-btn" id="nav-sku" onclick="tab('sku')">🏷️ Товары, ШК и Себест.</button>
         <div class="nav-label">Склад и Производство</div>
+        <button class="nav-btn" id="nav-finished" onclick="tab('finished')">📦 Остатки готовых товаров</button>
         <button class="nav-btn" id="nav-stk" onclick="tab('stk')">🏭 Запасы, Брак и Фурнитура</button>
         <div class="nav-label">Финансы и Настройки</div>
         <button class="nav-btn" id="nav-opiu" onclick="tab('opiu')">📊 ОПиУ</button>
@@ -61,30 +62,46 @@
       <div class="topbar-heading">
         <button type="button" class="btn mobile-menu-toggle" aria-controls="skos-sidebar" aria-expanded="false" aria-label="Открыть меню">☰</button>
         <div style="font-size:13.5px;font-weight:700" id="crumb">SKOS / Сводка и 5 ИП + 1 ООО</div>
-        <button type="button" class="btn mobile-actions-toggle" aria-controls="skos-topbar-actions" aria-expanded="false">Действия</button>
       </div>
       <div class="topbar-actions" id="skos-topbar-actions">
-        <button class="btn btn-primary" id="m-full" onclick="setMode('FULL')">🏢 Вся компания</button>
-        <button class="btn" id="m-mp" onclick="setMode('MP')">🛒 Только МП</button>
-        <button class="btn btn-amber" id="lock-btn" data-owner-action onclick="toggleLock()">🔓 Открыт</button>
-        <button class="btn btn-success" id="skos-cloud-button" data-owner-action onclick="syncCloud(true)">☁️ Облако</button>
+        <button type="button" class="btn month-state" id="lock-btn" data-owner-action aria-pressed="false" onclick="toggleLock()">
+          <svg class="topbar-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path class="lock-open" d="M8 10V7a4 4 0 0 1 8 0"/><path class="lock-closed" d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+          <span>Месяц открыт</span>
+        </button>
+        <button type="button" class="btn btn-success" id="skos-cloud-button" data-owner-action onclick="syncCloud(true)">
+          <svg class="topbar-icon cloud-idle-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h11a4 4 0 0 0 .4-8 6 6 0 0 0-11.5 1A3.5 3.5 0 0 0 7 18Z"/></svg>
+          <svg class="topbar-icon cloud-saved-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+          <span data-cloud-label aria-live="polite">Облако</span>
+        </button>
+        <details id="skos-management">
+          <summary class="btn"><svg class="topbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg> Управление</summary>
+          <div class="management-panel">
+            <div class="management-modes" role="group" aria-label="Режим просмотра">
+              <button class="btn btn-primary" id="m-full" aria-pressed="true" onclick="setMode('FULL')">Вся компания</button>
+              <button class="btn" id="m-mp" aria-pressed="false" onclick="setMode('MP')">Только МП</button>
+            </div>
+            <p id="skos-cloud-status" role="status" hidden></p>
+            <div class="management-links"></div>
+          </div>
+        </details>
       </div>
     </header>
 
     <main class="content">
       <section id="tab-dash">
-        <div class="hero">
+        <div class="hero summary-hero">
           <div>
             <h1>Прибыль по компании</h1>
             <p style="font-size:12px;color:#dbeafe">Курс периода: <strong id="h-rate">96.5 ₽/$</strong></p>
           </div>
-          <div class="filters-box">
-            <div><label for="f-yr" style="display:block;font-size:10px;color:#bfdbfe">ГОД</label><select id="f-yr" class="filter-select" onchange="onPerChange()"></select></div>
-            <div><label for="f-mo" style="display:block;font-size:10px;color:#bfdbfe">МЕСЯЦ</label><select id="f-mo" class="filter-select" onchange="onPerChange()"><option value="ALL">Весь год</option><option value="01">Янв</option><option value="02">Фев</option><option value="03">Мар</option><option value="04">Апр</option><option value="05">Май</option><option value="06">Июн</option><option value="07">Июл</option><option value="08">Авг</option><option value="09">Сен</option><option value="10">Окт</option><option value="11" selected>Ноя</option><option value="12">Дек</option></select></div>
-            <div><label for="f-cmp" style="display:block;font-size:10px;color:#bfdbfe">СРАВНИТЬ</label><select id="f-cmp" class="filter-select" onchange="render()"><option value="MOM">К прошл. мес.</option><option value="YOY">К прошл. году</option></select></div>
-            <div><label for="f-org" style="display:block;font-size:10px;color:#bfdbfe">АККАУНТ / ЮРЛИЦО</label><select id="f-org" class="filter-select" onchange="render()"></select></div>
-            <div><label for="f-mp" style="display:block;font-size:10px;color:#bfdbfe">МАРКЕТПЛЕЙС</label><div class="summary-marketplace"><span id="summary-marketplace-icon" aria-hidden="true"></span><select id="f-mp" class="filter-select" onchange="render()"><option value="ALL">Все площадки</option><option value="WB">Wildberries</option><option value="OZON">Ozon</option><option value="YM">Яндекс Маркет</option></select></div></div>
-          </div>
+          <button type="button" class="btn summary-stock-link" onclick="tab('finished')">Остатки готовых товаров</button>
+        </div>
+        <div class="filters-box summary-filters" role="group" aria-label="Фильтры сводки">
+            <div><label for="f-yr">ГОД</label><select id="f-yr" class="filter-select" onchange="onPerChange()"></select></div>
+            <div><label for="f-mo">МЕСЯЦ</label><select id="f-mo" class="filter-select" onchange="onPerChange()"><option value="ALL">Весь год</option><option value="01">Янв</option><option value="02">Фев</option><option value="03">Мар</option><option value="04">Апр</option><option value="05">Май</option><option value="06">Июн</option><option value="07">Июл</option><option value="08">Авг</option><option value="09">Сен</option><option value="10">Окт</option><option value="11" selected>Ноя</option><option value="12">Дек</option></select></div>
+            <div><label for="f-cmp">СРАВНИТЬ</label><select id="f-cmp" class="filter-select" onchange="render()"><option value="MOM">К прошл. мес.</option><option value="YOY">К прошл. году</option></select></div>
+            <div><label for="f-org">АККАУНТ / ЮРЛИЦО</label><select id="f-org" class="filter-select" onchange="render()"></select></div>
+            <div><label for="f-mp">МАРКЕТПЛЕЙС</label><div class="summary-marketplace"><span id="summary-marketplace-icon" aria-hidden="true"></span><select id="f-mp" class="filter-select" onchange="render()"><option value="ALL">Все площадки</option><option value="WB">Wildberries</option><option value="OZON">Ozon</option><option value="YM">Яндекс Маркет</option></select></div></div>
         </div>
         <div class="kpi-grid">
           <div class="kpi-card"><div style="font-size:11.5px;color:#64748b;font-weight:600;display:flex;justify-content:space-between"><span>Чистая выручка</span><span class="badge badge-blue" id="k-bo" title="По учтённым продажам и возвратам в штуках">Выкуп —</span></div><div class="kpi-val" id="k-rev">0 ₽</div><dl class="kpi-breakdown kpi-sub" id="k-rev-breakdown"></dl><div class="kpi-sub" id="k-payout-note" hidden></div><div class="kpi-sub" id="k-bo-note" hidden>Выкуп по отчётам с детализацией</div></div>
@@ -198,6 +215,8 @@
           <div style="overflow-x:auto;margin-top:12px"><table><thead><tr><th>Товар</th><th>Артикул / SKU</th><th>Цвет</th><th>Размер</th><th>ШК</th><th>Источник</th><th class="num" style="background:#ecfdf5">Себест. ($)</th><th class="num" style="background:#eff6ff">Себест. (₽)</th><th>Для модели</th><th></th></tr></thead><tbody id="tb-skus"></tbody></table></div>
         </div>
       </section>
+      <section id="tab-finished" class="hidden"></section>
+
       <section id="tab-stk" class="hidden">
         <div class="card">
           <div class="card-header"><div class="card-title">🧵 Конструктор аксессуаров и фурнитуры (добавить / убрать для модели)</div></div>
@@ -439,7 +458,7 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261201-lots1"></script>
+  <script src="app.js?v=20261201-director1"></script>
   <script src="unit.js?v=20261201-model2"></script>
   <script src="directory-folders.js?v=20261201-model2"></script>
   <script src="production-batches.js?v=20261201-lots1"></script>
@@ -451,13 +470,14 @@
   <script src="monthly-reconciliation.js?v=20261201-stock1"></script>
   <script src="dds-journal.js?v=20261201-dir2"></script>
   <script src="sold-goods.js?v=20261201-lots1"></script>
+  <script src="finished-stock-report.js?v=20261201-director1"></script>
   <script src="bank-import.js?v=20261201-dir2"></script>
   <script src="internal-trade.js?v=20261201-dir2"></script>
   <script src="sheets-transfer-2026.js?v=20261130-4"></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261130-5" defer></script>
-  <script src="mobile-layout.js?v=20261130-4" defer></script>
-  <script src="cloud-sync.js?v=20261201-1" defer></script>
+  <script src="mobile-layout.js?v=20261201-director1" defer></script>
+  <script src="cloud-sync.js?v=20261201-director1" defer></script>
 </body>
 </html>
 
