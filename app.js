@@ -598,6 +598,97 @@
 
   const withPartialMarker = value => value.text + (value.partial ? ' *' : '');
 
+  function marketplacePayoutBalance(reports, visibleReports, dds, organizations, today) {
+    const normalize = value => String(value || '').trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ');
+    const cents = value => {
+      const amount = window.num(value);
+      return Math.sign(amount) * Math.round((Math.abs(amount) + Number.EPSILON * Math.abs(amount)) * 100);
+    };
+    const accountKey = (org, mp) => JSON.stringify([normalize(org), String(mp).toUpperCase()]);
+    const categories = new Map([
+      ['поступление от вб','WB'], ['поступление от wildberries','WB'], ['поступление от вайлдберриз','WB'],
+      ['поступление от озон','OZON'], ['поступление от ozon','OZON'],
+      ['поступление от ям','YM'], ['поступление от яндекс маркета','YM'], ['поступление от яндекс маркет','YM']
+    ]);
+    const wallets = new Map(organizations.filter(org => !org.directoryOnly).map(org => [String(org.id), org.name]));
+    const selected = new Set(visibleReports);
+    const groups = new Map();
+    const result = {paid:0, remaining:0, adjusted:false, partial:false};
+    const currentPeriod = today.slice(0,7);
+    const monthFor = (group, period) => {
+      if (!group.has(period)) group.set(period, {
+        expected:0, incoming:0, remaining:0, paid:0, adjustment:0, selected:false, missing:false
+      });
+      return group.get(period);
+    };
+    for (const report of reports) {
+      const period = window.reportPeriod(report);
+      const known = report.expectedPayout != null && String(report.expectedPayout).trim() !== '';
+      if (!period || !report.org || !report.mp) {
+        if (known && selected.has(report)) {
+          result.remaining += Math.max(0,cents(report.expectedPayout));
+          result.partial = true;
+        }
+        continue;
+      }
+      const key = accountKey(report.org, report.mp);
+      if (!groups.has(key)) groups.set(key, new Map());
+      const month = monthFor(groups.get(key), period);
+      month.expected += known ? cents(report.expectedPayout) : 0;
+      month.missing ||= !known;
+      month.selected ||= selected.has(report);
+    }
+    for (const row of dds) {
+      const date = window.ddsDateKey(row.date);
+      const org = wallets.get(String(row.wal));
+      const mp = categories.get(normalize(row.cat));
+      if (!org || !mp || !date || date > today || (row.cur && row.cur !== 'RUB')) continue;
+      const amount = cents(row.amt);
+      const group = groups.get(accountKey(org, mp));
+      if (group && amount > 0) monthFor(group, date.slice(0, 7)).incoming += amount;
+    }
+    for (const group of groups.values()) {
+      if (![...group.values()].some(month => month.selected)) continue;
+      const months = [...group.entries()].sort(([a],[b]) => a.localeCompare(b));
+      const open = [];
+      let cursor = 0, credit = 0;
+      const settle = (amount, field) => {
+        while (amount > 0 && cursor < open.length) {
+          const month = open[cursor];
+          const applied = Math.min(month.remaining, amount);
+          month.remaining -= applied;
+          month[field] += applied;
+          amount -= applied;
+          if (!month.remaining) cursor++;
+        }
+        return amount;
+      };
+      for (const [period, month] of months) {
+        if (period > currentPeriod) {
+          month.remaining = Math.max(0,month.expected);
+          continue;
+        }
+        if (month.expected < 0) {
+          credit += settle(-month.expected, 'adjustment');
+        } else {
+          month.adjustment = Math.min(credit, month.expected);
+          credit -= month.adjustment;
+          month.remaining = month.expected - month.adjustment;
+          if (month.remaining) open.push(month);
+        }
+        settle(month.incoming, 'paid');
+      }
+      result.partial ||= months.some(([period,month]) => month.missing && period <= currentPeriod);
+      for (const [, month] of months) {
+        if (!month.selected) continue;
+        result.paid += month.paid;
+        result.remaining += month.remaining;
+        result.adjusted ||= Boolean(month.adjustment || month.expected < 0);
+      }
+    }
+    return result;
+  }
+
   function renderSummaryBreakdowns(stats, reports, stock, rate, marketplace) {
     const {fmtR, fmtU, num} = window;
     const write = (id, rows) => {
@@ -605,14 +696,33 @@
         `<div><dt>${market ? marketplaceLabel(market, label) : window.esc(label)}</dt><dd>${window.esc(value)}</dd></div>`).join('');
     };
     const payout = summarizeReportAmount(reports, report => report.expectedPayout, payoutFormat.format);
+    const payoutRows = [];
+    let payoutHelp = '';
+    if (payout.text !== '—') {
+      const balance = marketplacePayoutBalance(window.db.reports || [], reports, window.db.dds || [],
+        window.db.orgs || [], window.today());
+      const partial = payout.partial || balance.partial;
+      payoutRows.push(
+        ['Начислено к выплате', withPartialMarker(payout)],
+        ['Зачтено из ДДС', withPartialMarker({text:payoutFormat.format(balance.paid / 100), partial})],
+        ['Ожидаем к оплате', withPartialMarker({text:payoutFormat.format(balance.remaining / 100), partial})]
+      );
+      payoutHelp = [
+        'По ДДС сначала закрываются ранние начисления аккаунта и площадки.',
+        partial ? '* Расчёт по доступным данным.' : '',
+        balance.adjusted ? 'Учтены удержания из отрицательных начислений.' : ''
+      ].filter(Boolean).join(' ');
+    } else {
+      payoutRows.push(['Ожидаем к оплате', '—']);
+      if (reports.length) payoutHelp = 'Ожидаемая оплата в отчётах не указана.';
+    }
     write('k-rev-breakdown', [
       ['До возвратов', fmtR(stats.rev + stats.ret)], ['Возвраты', fmtR(stats.ret)],
-      ['Ожидаем к оплате', withPartialMarker(payout)]
+      ...payoutRows
     ]);
     const payoutNote = document.getElementById('k-payout-note');
-    payoutNote.textContent = payout.partial ? '* Ожидаемая оплата по отчётам с этой суммой.' :
-      payout.text === '—' && reports.length ? 'Ожидаемая оплата в отчётах не указана.' : '';
-    payoutNote.hidden = !payoutNote.textContent;
+    payoutNote.textContent = payoutHelp;
+    payoutNote.hidden = !payoutHelp;
     const profit = [['Себестоимость', fmtR(stats.cogs)]];
     if (window.db.mode === 'FULL' && marketplace === 'ALL') {
       profit.push(['Налоги', fmtR(stats.taxMonth)], ['Операционные расходы', fmtR(stats.expRub)],
