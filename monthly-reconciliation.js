@@ -58,7 +58,7 @@
   };
 
   function cashChecks(month, opening) {
-    const accounts = new Map([...window.getBankWallets(), ...window.getCashWallets()].map(account => [account.id,account]));
+    const accounts = new Map(window.directoryWallets(month).map(account => [account.id,account]));
     const amounts = ledger(month);
     for (const id of amounts.keys()) {
       if (!accounts.has(id)) accounts.set(id,{id,name:id,cur:'RUB',arch:true});
@@ -82,7 +82,7 @@
     for (const report of reports) {
       const key = JSON.stringify([report.org,report.mp]);
       if (!groups.has(key)) groups.set(key,{
-        key, title:(markets[report.mp] || report.mp) + ' · ' + report.org,
+        key, title:(markets[report.mp] || report.mp) + ' · ' + window.directoryName('orgs',report.org,month),
         revenue:0, fees:0, sold:0, returned:0, hasQuantity:false, missing:false
       });
       const group = groups.get(key);
@@ -305,6 +305,7 @@
       if (window.__skosReadOnly || window.db !== db) return;
       if (!window.db.locked?.[month]) return store(true);
       window.db.locked[month] = false;
+      window.directoryReopen(month);
       window.save(true);
       window.onPerChange();
       render();

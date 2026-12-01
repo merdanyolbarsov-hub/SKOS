@@ -1,77 +1,233 @@
 (() => {
   const renderRecords = window.renderDictTab;
   const norm = value => String(value || '').trim().toLocaleLowerCase('ru');
+  const validMonth = value => /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+  const monthOf = value => String(value || '').slice(0,7);
+  window.directoryMonth = value => {
+    const month = monthOf(value || window.curPer());
+    return validMonth(month) ? month : monthOf(window.today());
+  };
+  let editingMonth = '';
+  window.directoryEditingMonth = () => editingMonth || window.directoryMonth();
+
+  function stateAt(record, base, period, field) {
+    const history = record[field];
+    if (window.db.locked?.[period] && history?.closed?.[period]) return history.closed[period];
+    const state = {...base, ...history?.initial};
+    for (const month of Object.keys(history?.changes || {}).sort()) {
+      if (month > period) break;
+      Object.assign(state, history.changes[month]);
+    }
+    return state;
+  }
+
+  window.directoryCanChange = period => !window.__skosReadOnly && validMonth(period) && !window.db.locked?.[period];
+  function changeState(record, base, period, changes, field = 'directoryHistory') {
+    if (!window.directoryCanChange(period)) return false;
+    const history = record[field] ||= {initial:base,changes:{},closed:{}};
+    for (const [month, locked] of Object.entries(window.db.locked || {})) {
+      if (locked && month >= period && !history.closed[month]) history.closed[month] = stateAt(record,base,month,field);
+    }
+    history.changes[period] = {...history.changes[period],...changes};
+    return true;
+  }
+
+  const rowBase = row => ({label:row.name,arch:Boolean(row.arch),exists:true});
+  window.directoryRecordView = (row, date) => {
+    const state = stateAt(row,rowBase(row),window.directoryMonth(date),'directoryHistory');
+    return {...row, ...state.details, dirLabel:state.label, arch:state.arch, dirExists:state.exists};
+  };
+  window.updateDirectoryRecord = (row, period, changes, isNew = false) =>
+    changeState(row,{...rowBase(row),exists:!isNew},period,changes);
+
+  window.directoryReopen = period => {
+    const store = window.ensureStore();
+    const rows = [...window.db.orgs, ...window.db.cashWallets, ...window.db.ddsCats,
+      ...Object.values(store).filter(Array.isArray).flat(), ...Object.values(store.directoryModels || {})];
+    for (const row of rows) {
+      if (row?.directoryHistory?.closed) delete row.directoryHistory.closed[period];
+      if (row?.bankHistory?.closed) delete row.bankHistory.closed[period];
+      if (row?.folderHistory?.closed) delete row.folderHistory.closed[period];
+    }
+  };
+
   function records(store, folder) {
-    return folder.key === 'ddsCats' ? window.db.ddsCats : store[folder.key] || [];
+    if (folder.key === 'ddsCats' || folder.key === 'cashWallets') return window.db[folder.key] || [];
+    return store[folder.key] || [];
   }
   const groups = [
     ['dds','ddsCats','Статьи ДДС'], ['opiu','dictOpiuArticles','Статьи ОПиУ'],
     ['ctrs','contractors','Контрагенты'], ['staff','staffList','Сотрудники'],
     ['taxes','dictTaxTypes','Виды налогов'], ['cats','dictMatCats','Категории сырья'],
     ['units','dictUnits','Единицы измерения'], ['sups','dictSuppliers','Поставщики'],
-    ['sizes','dictSizes','Размерный ряд'], ['colors','dictColors','Цвета']
+    ['sizes','dictSizes','Размерный ряд'], ['colors','dictColors','Цвета'],
+    ['cash','cashWallets','Кассы ДДС'], ['materials','materials','Материалы и услуги'],
+    ['tradeParties','tradeParties','Контрагенты купли-продажи']
   ];
 
   const destinations = new Map([
     ['', 'Только справочник'],
+    ['orgs', 'Сводка и учёт → Юрлицо'],
     ['banks', 'Справочники → Банковские счета ДДС → Банк'],
     ['ddsCats', 'ДДС → Статья'],
     ['dictOpiuArticles', 'Расходы → Статья ОПиУ'],
     ['contractors', 'Поставщики и ОС → Контрагент'],
+    ['tradeParties', 'Купля-продажа → Контрагент'],
     ['staffList', 'Зарплатная ведомость → Сотрудник'],
     ['dictTaxTypes', 'Налоги → Вид налога'],
     ['dictMatCats', 'Запасы → Категория сырья'],
     ['stockInputs', 'Запасы → Материалы / услуги'],
     ['dictUnits', 'Запасы → Единица измерения'],
     ['dictSuppliers', 'Запасы → Поставщик'],
+    ['models', 'Запасы и производство → Модель'],
     ['dictSizes', 'Товары → Размер'],
     ['dictColors', 'Товары → Цвет']
   ]);
-  window.directoryPurpose = folder => typeof folder.usage === 'string'
+  const originalPurpose = folder => typeof folder.usage === 'string'
     ? (destinations.has(folder.usage) ? folder.usage : '')
     : (/банк|расч[её]тн[а-яё]*\s+сч[её]т/i.test(folder.title || '') ? 'banks' : '');
+  const folderState = (folder, period) => stateAt(folder,{
+    label:folder.title, usage:originalPurpose(folder), arch:false, exists:true
+  },period,'folderHistory');
+  window.directoryPurpose = (folder, date) => folderState(folder,window.directoryMonth(date)).usage;
+  window.directoryFolderActive = (folder,date) => {
+    const state = folderState(folder,window.directoryMonth(date));
+    return state.exists && !state.arch && !window.db.erp?.dictFolderSettings?.[folder.id]?.removed;
+  };
 
-  window.directoryRows = key => {
+  const legalState = (row, period) => stateAt(row,{
+    label:row.name, exists:true,
+    arch:Boolean(row.archived && (!row.closedYear || Number(period.slice(0,4)) > row.closedYear))
+  },period,'directoryHistory');
+  const bankBase = row => ({label:row.bank, arch:Boolean(row.walletArchived), exists:true});
+  const bankState = (row, period) => stateAt(row,bankBase(row),period,'bankHistory');
+  window.getBankWallets = date => {
+    const period = window.directoryMonth(date);
+    return (window.db.orgs || []).filter(row => !row.directoryOnly).map(row => {
+      const bank = bankState(row,period);
+      const org = legalState(row,period);
+      return {id:row.id,name:org.label + ' (' + bank.label + ')',cur:'RUB',
+        arch:bank.arch || !bank.exists || org.arch || !org.exists};
+    });
+  };
+  const cashWallets = window.getCashWallets;
+  window.getCashWallets = date => cashWallets().map(row => {
+    const view = window.directoryRecordView(row,date);
+    return {...view,name:view.dirLabel,arch:view.arch || !view.dirExists};
+  });
+  window.directoryWallets = date => [...window.getBankWallets(date), ...window.getCashWallets(date)];
+  window.directoryWallet = (id,date) => window.directoryWallets(date).find(wallet => wallet.id === id);
+
+  window.directoryRows = (key, date) => {
+    const period = window.directoryMonth(date);
     const store = window.ensureStore();
-    const base = key === 'ddsCats' ? window.db.ddsCats : store[key];
+    const base = key === 'orgs' ? (window.db.orgs || []).map(row => {
+      const state = legalState(row,period);
+      return {...row,dirLabel:state.label,arch:state.arch,dirExists:state.exists};
+    }) : records(store,{key});
     const entries = new Map();
     function add(row, group) {
       const name = norm(row?.name);
-      if (!name || (entries.has(name) && (!entries.get(name).arch || row.arch))) return;
+      if (!name || !row.dirExists || (entries.has(name) && (!entries.get(name).arch || row.arch))) return;
       entries.set(name, group && key === 'ddsCats' && !row.grp ? {...row,grp:group} : row);
     }
-    for (const row of Array.isArray(base) ? base : []) add(row);
+    for (const row of Array.isArray(base) ? base : []) {
+      add(key === 'orgs' ? row : window.directoryRecordView(row,period));
+    }
     for (const folder of store.customDictFolders) {
-      if (store.dictFolderSettings?.[folder.id]?.removed || window.directoryPurpose(folder) !== key || !Array.isArray(store[folder.key])) continue;
-      for (const row of store[folder.key]) add(row, folder.title);
+      const state = folderState(folder,period);
+      if (!window.directoryFolderActive(folder,period) || state.usage !== key) continue;
+      for (const row of records(store,folder)) add(window.directoryRecordView(row,period),state.label);
     }
     return [...entries.values()];
   };
+  window.directoryName = (key, value, date) =>
+    window.directoryRows(key,date).find(row => norm(row.name) === norm(value))?.dirLabel ?? value;
+
+  window.directoryModels = (date,includeLater = false) => {
+    const store = window.ensureStore();
+    const named = window.getFolderNames();
+    const articles = new Map(Object.entries(store.reportProductFolders || {}));
+    for (const {art,name} of window.db.skus || []) if (art && !articles.has(art)) articles.set(art,name || art);
+    for (const [art,title] of Object.entries(named)) if (title) articles.set(art,title);
+    const known = new Set(articles.values());
+    for (const row of [...store.bom, ...(store.inventoryCosts || [])]) {
+      if (row.product && !known.has(row.product) && !articles.has(row.product)) articles.set(row.product,row.product);
+    }
+    return [...articles].map(([art,name]) => {
+      const meta = Object.hasOwn(store.directoryModels || {},art) ? store.directoryModels[art] : {name};
+      return {...window.directoryRecordView(meta,date),art,name};
+    }).filter(row=>includeLater || row.dirExists);
+  };
+  window.directoryModelOptions = (date,selected) => {
+    const models = new Map(window.directoryModels(date).filter(row=>!row.arch).map(row=>[row.name,row]));
+    for (const row of window.directoryRows('models',date)) if (!row.arch && !models.has(row.name)) models.set(row.name,row);
+    return window.getDictOptions([...models.values()].sort((a,b)=>a.dirLabel.localeCompare(b.dirLabel,'ru')),selected);
+  };
+  window.directoryModelLabel = (article, name, date) => {
+    const models = window.db.erp?.directoryModels;
+    const history = models && Object.hasOwn(models,article) && models[article];
+    return history ? window.directoryRecordView(history,date).dirLabel : name;
+  };
+
+  window.directorySelectMonth = id => {
+    const value = key => document.getElementById(key)?.value;
+    const pair = prefix => value(prefix + '-yr') + '-' + value(prefix + '-mo');
+    const prefix = String(id || '').split('-')[0];
+    const dates = {'d':'d-date', tr:'tr-date', zp:'zp-d', si:'si-d', so:'so-d', sf:'sf-m', sd:'sd-d'};
+    if (id === 'stock-cost-product') return window.directoryMonth(document.querySelector('#stock-cost-form [name=date]')?.value);
+    if (dates[prefix]) return window.directoryMonth(value(dates[prefix]));
+    if (id === 'dds-wal' || prefix === 'dds') return window.directoryMonth(pair('dds-f'));
+    if (prefix === 'tx') {
+      const month = (Number(value('tx-kv')) - 1) * 3 + 1;
+      return window.directoryMonth(value('tx-yr') + '-' + String(month).padStart(2,'0'));
+    }
+    if (['up','mn','ex','f'].includes(prefix)) return window.directoryMonth(pair(prefix));
+    return window.directoryMonth();
+  };
+
+  document.addEventListener('change', event => {
+    const id = event.target.id;
+    if (/^(?:(?:f|up|mn|ex|dds-f)-(?:yr|mo)|tx-(?:yr|kv)|d-date|tr-date)$/.test(id)) window.fillAllSelects();
+    const references = {
+      'si-d':[['materials','si-m'],['dictSuppliers','si-s']],
+      'so-d':[['models','so-p']],
+      'sf-m':[['models','sf-p']],
+      'sd-d':[['models','sd-p']]
+    };
+    for (const [key,select] of references[id] || []) window.refreshQuickSelect(key,select);
+  });
 
   let openFolderId = '';
-  function sections(store) {
+  function sections(store, period) {
     const settings = store.dictFolderSettings || {};
     return [
       {id:'sku', label:'Товары, ШК и себестоимость',count:(window.db.skus || []).length},
+      {id:'skos-models',label:'Модели товаров',accountFolder:'model',
+        count:window.directoryModels(period).filter(row=>!row.arch).length},
       {id:'skos-legal-entities', key:'orgs', label:'Юрлица', accountFolder:'legal',
-        count: new Set((window.db.orgs || []).map(row => row.name)).size},
+        count: window.directoryRows('orgs',period).filter(row=>!row.arch).length},
       {id:'skos-dds-bank-accounts', key:'banks', label:'Банковские счета ДДС', accountFolder:'bank',
-        count: window.getBankWallets().filter(row => !row.arch).length},
+        count: window.getBankWallets(period).filter(row => !row.arch).length},
       ...groups.map(([id,key,label])=>({id,key,label})),
-      ...(store.customDictFolders || []).map(folder=>({
-        id:folder.id,key:folder.key,label:String(folder.title || '').replace(/^📁\s*/u,''),custom:folder
-      }))
+      ...(store.customDictFolders || []).flatMap(folder=>{
+        const state = folderState(folder,period);
+        return state.exists ? [{id:folder.id,key:folder.key,
+          label:String(state.label || '').replace(/^📁\s*/u,''),custom:folder,arch:state.arch}] : [];
+      })
     ].map(folder => ({...folder, ...settings[folder.id]}));
   }
 
   function saveFolders() {
     window.save(true);
+    window.fillAllSelects();
     window.renderDictTab();
   }
 
   function editFolder(store, folder) {
-    if (window.__skosReadOnly) return;
-    const duplicate = name => sections(store).some(item => item.id !== folder?.id && norm(item.label) === norm(name));
+    const period = window.directoryEditingMonth();
+    if (!window.directoryCanChange(period)) return;
+    const duplicate = name => sections(store,period).some(item => item.id !== folder?.id && norm(item.label) === norm(name));
     const dialog = document.createElement('dialog');
     dialog.style.cssText = 'width:min(520px,92vw);margin:auto;padding:20px;border:1px solid #cbd5e1;border-radius:14px';
     dialog.innerHTML = '<form><h3>Настройки папки</h3><label>Название<input class="input" name="name" required></label><label>Где показывать записи<select class="select" name="usage"></select></label><p role="status" style="color:#b91c1c"></p><div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px"><button type="button" class="btn">Отмена</button><button type="submit" class="btn btn-primary">Сохранить</button></div></form>';
@@ -82,27 +238,34 @@
     nameField.value = folder?.label || '';
     if (folder && !folder.custom) {
       if (folder.key === 'orgs') usageField.add(new Option('Учёт → Юрлицо', 'orgs'));
+      if (folder.key === 'cashWallets') usageField.add(new Option('ДДС → Касса', 'cashWallets'));
+      if (folder.key === 'materials') usageField.add(new Option('Запасы → Материал', 'materials'));
       if (folder.id === 'sku') usageField.add(new Option('Товары → Каталог', 'sku'));
-      usageField.value = folder.key || 'sku';
+      usageField.value = folder.key || (folder.id === 'skos-models' ? 'models' : 'sku');
       usageField.disabled = true;
     } else {
-      usageField.value = folder ? window.directoryPurpose(folder.custom) : '';
+      usageField.value = folder ? window.directoryPurpose(folder.custom,period) : '';
     }
     form.querySelector('button[type=button]').onclick = () => dialog.close();
     dialog.onclose = () => dialog.remove();
     form.onsubmit = event => {
       event.preventDefault();
+      if (!window.directoryCanChange(period) || store !== window.ensureStore()) return;
       const name = nameField.value.trim(), usage = usageField.value;
       if (!name || duplicate(name)) {
         form.querySelector('[role=status]').textContent = 'Укажите уникальное название папки.';
         return;
       }
-      if (folder?.custom) Object.assign(folder.custom, {title:name,usage});
+      if (folder?.custom) changeState(folder.custom,{
+        label:folder.custom.title,usage:originalPurpose(folder.custom),arch:false,exists:true
+      },period,{label:name,usage},'folderHistory');
       else if (folder) folderSettings(store, folder).label = name;
       else {
         const id = 'cust_' + crypto.randomUUID();
         store[id] = [];
-        store.customDictFolders.push({id,key:id,title:name,usage});
+        const custom = {id,key:id,title:name,usage};
+        changeState(custom,{label:name,usage,arch:false,exists:false},period,{exists:true},'folderHistory');
+        store.customDictFolders.push(custom);
         openFolderId = id;
       }
       dialog.close();
@@ -117,33 +280,33 @@
     return store.dictFolderSettings[folder.id] ||= {};
   }
 
-  function removeFolder(store, folder) {
-    if (window.__skosReadOnly) return;
-    if (!confirm('Удалить папку «' + folder.label + '» из списка? Её можно будет восстановить вместе с записями.')) return;
-    const settings = folderSettings(store, folder);
-    settings.hidden = true;
-    settings.removed = true;
-    saveFolders();
+  function archiveFolder(folder, archive) {
+    const period = window.directoryEditingMonth();
+    const custom = folder.custom;
+    if (changeState(custom,{label:custom.title,usage:originalPurpose(custom),arch:false,exists:true},
+      period,{arch:archive},'folderHistory')) saveFolders();
   }
 
-  function renderFolders(target, store, all, readOnly) {
+  function renderFolders(target, store, all, period) {
     const esc = window.esc;
-    const visible = all.filter(folder => !folder.hidden);
-    const hidden = all.filter(folder => folder.hidden);
+    const canEdit = window.directoryCanChange(period);
+    const visible = all.filter(folder => !folder.hidden && !folder.arch);
+    const hidden = all.filter(folder => folder.hidden || folder.arch);
     target.innerHTML = `<section class="card"><div class="card-header"><div class="card-title">Справочники SKOS</div>
-      ${readOnly ? '' : '<button type="button" class="btn btn-primary" id="skos-add-folder">+ Новая папка</button>'}</div>
+      ${canEdit ? '<button type="button" class="btn btn-primary" id="skos-add-folder">+ Новая папка</button>' : ''}</div>
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));gap:10px">
         ${visible.map(folder => `<div style="border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;padding:10px">
-          <button type="button" class="btn" data-open-folder="${esc(folder.id)}" style="width:100%;text-align:left;white-space:normal;min-height:46px">📁 ${esc(folder.label)} (${folder.count ?? records(store,folder).filter(row=>!row.arch).length})</button>
-          ${readOnly ? '' : `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
+          <button type="button" class="btn" data-open-folder="${esc(folder.id)}" style="width:100%;text-align:left;white-space:normal;min-height:46px">📁 ${esc(folder.label)} (${folder.count ?? records(store,folder)
+            .map(row=>window.directoryRecordView(row,period)).filter(row=>row.dirExists&&!row.arch).length})</button>
+          ${canEdit ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
             <button type="button" class="btn" data-rename-folder="${esc(folder.id)}">Настроить</button>
-            <button type="button" class="btn btn-danger" data-remove-folder="${esc(folder.id)}">Удалить</button>
-          </div>`}
+            ${folder.custom ? `<button type="button" class="btn" data-archive-folder="${esc(folder.id)}">В архив</button>` : ''}
+          </div>` : ''}
         </div>`).join('')}
-        ${readOnly ? '' : '<div style="border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;padding:10px"><button type="button" class="btn" data-open-settings style="width:100%;text-align:left;white-space:normal;min-height:46px">⚙️ Облако и настройки</button></div>'}
+        ${window.__skosReadOnly ? '' : '<div style="border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;padding:10px"><button type="button" class="btn" data-open-settings style="width:100%;text-align:left;white-space:normal;min-height:46px">⚙️ Облако и настройки</button></div>'}
       </div>
-      ${!readOnly && hidden.length ? `<details style="margin-top:12px"><summary>Удалённые папки (${hidden.length})</summary>
-        ${hidden.map(folder => `<div style="margin-top:8px">${esc(folder.label)} <button type="button" class="btn" data-restore-folder="${esc(folder.id)}">Восстановить</button></div>`).join('')}
+      ${hidden.length ? `<details style="margin-top:12px"><summary>Архив папок (${hidden.length})</summary>
+        ${hidden.map(folder => `<div style="margin-top:8px">${esc(folder.label)} ${canEdit ? `<button type="button" class="btn" data-restore-folder="${esc(folder.id)}">Восстановить</button>` : ''}</div>`).join('')}
       </details>` : ''}</section>`;
     const byId = new Map(all.map(folder => [folder.id,folder]));
     for (const button of target.querySelectorAll('[data-open-folder]')) button.onclick = () => {
@@ -151,142 +314,212 @@
       if (id === 'sku') window.tab('sku');
       else { openFolderId = id; window.renderDictTab(); }
     };
-    if (readOnly) return;
-    target.querySelector('[data-open-settings]').onclick = () => {
+    const settingsButton = target.querySelector('[data-open-settings]');
+    if (settingsButton) settingsButton.onclick = () => {
       openFolderId = 'skos-cloud-settings';
       window.renderDictTab();
     };
+    if (!canEdit) return;
     target.querySelector('#skos-add-folder').onclick = () => editFolder(store);
     for (const button of target.querySelectorAll('[data-rename-folder]')) button.onclick = () => editFolder(store, byId.get(button.dataset.renameFolder));
-    for (const button of target.querySelectorAll('[data-remove-folder]')) button.onclick = () => removeFolder(store, byId.get(button.dataset.removeFolder));
+    for (const button of target.querySelectorAll('[data-archive-folder]')) button.onclick = () => archiveFolder(byId.get(button.dataset.archiveFolder),true);
     for (const button of target.querySelectorAll('[data-restore-folder]')) button.onclick = () => {
-      const settings = folderSettings(store, byId.get(button.dataset.restoreFolder));
+      const folder = byId.get(button.dataset.restoreFolder);
+      if (folder.arch) return archiveFolder(folder,false);
+      const settings = folderSettings(store, folder);
       settings.hidden = false;
       delete settings.removed;
       saveFolders();
     };
   }
 
-  function renderAccountFolder(target, folder) {
+  function renderAccountFolder(target, folder, period) {
     const esc = window.esc;
     const legal = folder.accountFolder === 'legal';
-    const orgRows = window.db.orgs || [];
-    const legalGroups = new Map();
+    const orgRows = window.db.orgs;
+    const groups = new Map();
     for (const row of orgRows) {
-      if (!legalGroups.has(row.name)) legalGroups.set(row.name, []);
-      legalGroups.get(row.name).push(row);
+      if (!groups.has(row.name)) groups.set(row.name, []);
+      groups.get(row.name).push(row);
     }
-    const names = [...legalGroups.keys()].sort((a,b) => a.localeCompare(b,'ru'));
-    const bankRows = orgRows.filter(row => !row.directoryOnly);
-    const writable = !window.__skosReadOnly;
+    const canEdit = window.directoryCanChange(period);
+    const rows = (legal ? [...groups.values()].map(group => ({
+      group, state:legalState(group[0],period)
+    })) : orgRows.filter(row=>!row.directoryOnly).map(row => ({
+      row, state:bankState(row,period)
+    }))).filter(({state})=>state.exists);
+    const organizations = window.directoryRows('orgs',period).filter(row=>!row.arch);
     const save = () => {
-      window.save(true);
-      window.fillAllSelects();
       document.getElementById('skos-init-bal-box')?.remove();
-      window.renderDictTab();
+      saveFolders();
     };
-    const actions = (index, archived) => writable ? `<td class="row-actions">
-      ${legal ? '' : `<button type="button" class="btn" data-bank-edit="${index}">Редактировать</button>`}
-      <button type="button" class="btn" data-account-toggle="${index}">${archived ? 'Восстановить' : 'В архив'}</button></td>` : '';
-    const rows = legal ? names.map((name,index) => {
-      const accounts = legalGroups.get(name);
-      const archived = accounts.every(row => row.archived);
-      return `<tr><td>${esc(name)}</td><td>${accounts.filter(row => !row.directoryOnly && !row.walletArchived).length}</td>
-        <td>${archived ? 'В архиве' : 'Активно'}</td>${actions(index,archived)}</tr>`;
-    }) : bankRows.map((row,index) =>
-      `<tr><td>${esc(row.name)}</td><td>${esc(row.bank)}</td><td>${row.walletArchived ? 'В архиве' : 'Активно'}</td>
-        ${actions(index,row.walletArchived)}</tr>`);
+    const label = legal ? 'Юрлицо' : 'Банк / счёт';
     target.innerHTML = `<button type="button" class="btn" data-account-back style="margin-bottom:12px">← Все папки</button>
       <section class="card"><div class="card-header"><div class="card-title">${esc(folder.label)}</div>
-      ${writable ? `<button type="button" class="btn btn-primary" data-account-add>${legal ? 'Добавить юрлицо' : 'Добавить счёт'}</button>` : ''}
-      </div><div style="overflow-x:auto"><table><thead><tr><th>Юрлицо</th><th>${legal ? 'Счетов' : 'Банк / счёт'}</th><th>Статус</th>
-      ${writable ? '<th>Действия</th>' : ''}</tr></thead><tbody>${rows.join('') || '<tr><td colspan="4">Нет записей.</td></tr>'}</tbody></table></div></section>`;
+      ${canEdit ? `<button type="button" class="btn btn-primary" data-account-add>${legal ? 'Добавить юрлицо' : 'Добавить счёт'}</button>` : ''}
+      </div><div style="overflow-x:auto"><table><thead><tr>${legal ? '' : '<th>Юрлицо</th>'}
+      <th>${label}</th><th>Статус</th>${canEdit ? '<th>Действия</th>' : ''}</tr></thead>
+      <tbody>${rows.map(({row,state},index) => `<tr>${legal ? '' : `<td>${esc(legalState(row,period).label)}</td>`}
+        <td>${esc(state.label)}</td><td>${state.arch ? 'В архиве' : 'Активно'}</td>
+        ${canEdit ? `<td><button type="button" class="btn" data-account-edit="${index}">Редактировать</button>
+        <button type="button" class="btn" data-account-toggle="${index}">${state.arch ? 'Восстановить' : 'В архив'}</button></td>` : ''}
+        </tr>`).join('') || '<tr><td colspan="4">Нет записей.</td></tr>'}</tbody></table></div></section>`;
     target.querySelector('[data-account-back]').onclick = () => {openFolderId = ''; window.renderDictTab();};
-    if (!writable) return;
-    const editBank = row => {
-      if (!names.length) return alert('Сначала добавьте юрлицо в справочнике.');
+    if (!canEdit) return;
+
+    const editLegal = entry => {
+      window.editJournalRecord(entry ? 'Редактировать юрлицо' : 'Добавить юрлицо',
+        [['name','Название ИП / ООО',entry?.state.label || '']], ({name}) => {
+        if (!window.directoryCanChange(period) || orgRows !== window.db.orgs) return 'Откройте форму в актуальном открытом месяце.';
+        if (orgRows.some(row=>row.name!==entry?.group[0].name && norm(row.name)===norm(name)) ||
+          window.directoryRows('orgs',period).some(row=>row.name!==entry?.group[0].name && norm(row.dirLabel)===norm(name))) {
+          return 'Юрлицо с таким названием уже существует.';
+        }
+        if (entry) {
+          for (const row of entry.group) window.updateDirectoryRecord(row,period,{label:name});
+        } else {
+          const row = {id:'o_' + crypto.randomUUID(),name,directoryOnly:true};
+          window.updateDirectoryRecord(row,period,{exists:true},true);
+          orgRows.push(row);
+        }
+        save();
+      });
+    };
+
+    const editBank = entry => {
+      const row = entry?.row;
+      if (!row && !organizations.length) return alert('Сначала добавьте юрлицо в справочнике.');
       const dialog = document.createElement('dialog');
       dialog.className = 'card report-column-dialog';
       dialog.innerHTML = `<form><h2>${row ? 'Редактировать банковский счёт' : 'Добавить банковский счёт'}</h2>
-        <label>Юрлицо<select name="org" class="select" required>${names.map(name=>`<option>${esc(name)}</option>`).join('')}</select></label>
+        <label>Юрлицо<select name="org" class="select" required></select></label>
         <label>Банк / счёт<input name="bank" class="input" required list="skos-directory-bank-names"></label>
         <datalist id="skos-directory-bank-names"></datalist><p role="status"></p>
         <div class="row-actions"><button class="btn btn-primary" type="submit">Сохранить</button>
         <button class="btn" type="button">Отмена</button></div></form>`;
       const form = dialog.querySelector('form');
-      const suggestions = [...new Set([
-        ...window.directoryRows('banks').filter(item=>!item.arch).map(item=>item.name),
-        ...bankRows.filter(item=>!item.walletArchived).map(item=>item.bank)
-      ].filter(Boolean))];
-      dialog.querySelector('datalist').append(...suggestions.map(name=>new Option(name,name)));
+      for (const org of organizations) form.elements.org.add(new Option(org.dirLabel,org.name));
+      const suggestions = new Set([
+        ...window.directoryRows('banks',period).filter(item=>!item.arch).map(item=>item.dirLabel),
+        ...orgRows.filter(item=>!item.directoryOnly).map(item=>bankState(item,period))
+          .filter(state=>state.exists&&!state.arch).map(state=>state.label)
+      ].filter(Boolean));
+      dialog.querySelector('datalist').append(...[...suggestions].map(name=>new Option(name,name)));
       if (row) {
-        form.elements.org.value = row.name;
+        form.elements.org.replaceChildren(new Option(legalState(row,period).label,row.name));
         form.elements.org.disabled = true;
-        form.elements.bank.value = row.bank;
+        form.elements.bank.value = entry.state.label;
       }
       form.querySelector('[type=button]').onclick = () => dialog.close();
       dialog.onclose = () => dialog.remove();
       form.onsubmit = event => {
         event.preventDefault();
-        if (window.__skosReadOnly || orgRows !== window.db.orgs || (row && !orgRows.includes(row))) return;
+        if (!window.directoryCanChange(period) || orgRows !== window.db.orgs || (row && !orgRows.includes(row))) return;
         const name = form.elements.org.value, bank = form.elements.bank.value.trim();
-        if (!bank || orgRows.some(item=>item !== row && !item.directoryOnly && item.name === name && norm(item.bank) === norm(bank))) {
+        if (!bank || orgRows.some(item=>item !== row && !item.directoryOnly && item.name === name &&
+          norm(bankState(item,period).label) === norm(bank))) {
           form.querySelector('[role=status]').textContent = 'Введите уникальное название счёта для выбранного юрлица.';
           return;
         }
-        if (row) row.bank = bank;
-        else orgRows.push({id:'o_' + crypto.randomUUID(), name, bank});
+        if (row) changeState(row,bankBase(row),period,{label:bank},'bankHistory');
+        else {
+          const account = {id:'o_' + crypto.randomUUID(),name,bank};
+          const org = window.directoryRows('orgs',period).find(candidate=>candidate.name===name && !candidate.arch);
+          if (!org) return;
+          if (org.directoryHistory) account.directoryHistory = window.skosClone(org.directoryHistory);
+          changeState(account,{...bankBase(account),exists:false},period,{exists:true},'bankHistory');
+          orgRows.push(account);
+        }
         dialog.close();
         save();
       };
       document.body.append(dialog);
       dialog.showModal();
     };
-    target.querySelector('[data-account-add]').onclick = () => {
-      if (!legal) return editBank();
-      window.editJournalRecord('Добавить юрлицо', [['name','Название ИП / ООО','']], ({name}) => {
-        if (orgRows !== window.db.orgs) return 'Список обновился. Откройте форму снова.';
-        if (orgRows.some(row => norm(row.name) === norm(name))) return 'Юрлицо с таким названием уже существует.';
-        orgRows.push({id:'o_' + crypto.randomUUID(), name, directoryOnly:true});
-        save();
-      });
-    };
-    for (const button of target.querySelectorAll('[data-bank-edit]')) {
-      button.onclick = () => editBank(bankRows[Number(button.dataset.bankEdit)]);
+    const edit = legal ? editLegal : editBank;
+    target.querySelector('[data-account-add]').onclick = () => edit();
+    for (const button of target.querySelectorAll('[data-account-edit]')) {
+      button.onclick = () => edit(rows[Number(button.dataset.accountEdit)]);
     }
     for (const button of target.querySelectorAll('[data-account-toggle]')) {
       button.onclick = () => {
-        if (window.__skosReadOnly || orgRows !== window.db.orgs) return;
-        const index = Number(button.dataset.accountToggle);
-        if (!legal) {
-          const row = bankRows[index];
-          row.walletArchived = !row.walletArchived;
-          save();
-          return;
-        }
-        const rows = legalGroups.get(names[index]);
-        if (rows.every(row => row.archived)) {
-          for (const row of rows) { row.archived = false; delete row.closedYear; }
-          save();
-          return;
-        }
-        window.editJournalRecord('В архив · ' + names[index], [
-          ['closedYear','Год закрытия',Number(window.today().slice(0,4)),'number']
-        ], ({closedYear}) => {
-          if (orgRows !== window.db.orgs) return 'Список обновился. Откройте форму снова.';
-          if (!Number.isInteger(closedYear) || closedYear < 1900 || closedYear > 2200) return 'Введите год закрытия.';
-          for (const row of rows) { row.archived = true; row.closedYear = closedYear; }
-          save();
-        });
+        if (!window.directoryCanChange(period) || orgRows !== window.db.orgs) return;
+        const {row,group,state} = rows[Number(button.dataset.accountToggle)];
+        if (legal) {
+          for (const member of group) window.updateDirectoryRecord(member,period,{arch:!state.arch});
+        } else changeState(row,bankBase(row),period,{arch:!state.arch},'bankHistory');
+        save();
       };
     }
   }
+
+  function mountPeriod(target, period) {
+    const header = document.createElement('div');
+    header.className = 'row-actions';
+    header.style.marginBottom = '12px';
+    header.innerHTML = `<label>Месяц справочника <input type="month" class="input" value="${period}"></label>
+      <span>${window.db.locked?.[period] ? 'Месяц закрыт' : ''}</span>`;
+    const input = header.querySelector('input');
+    input.onchange = () => {
+      if (!validMonth(input.value)) { input.value = period; return; }
+      editingMonth = input.value;
+      window.renderDictTab();
+    };
+    target.prepend(header);
+  }
+
+  function renderModelFolder(target, folder, period) {
+    const esc = window.esc;
+    const store = window.ensureStore();
+    const rows = window.directoryModels(period);
+    const canEdit = window.directoryCanChange(period);
+    target.innerHTML = `<button class="btn" data-account-back>← Все папки</button>
+      <section class="card"><div class="card-header"><h2 class="card-title">${esc(folder.label)}</h2>
+      ${canEdit ? '<button type="button" class="btn btn-primary" data-model-add>Добавить модель</button>' : ''}</div>
+      <div style="overflow-x:auto"><table><thead><tr><th>Артикул</th><th>Название</th><th>Статус</th>${canEdit?'<th>Действия</th>':''}</tr></thead>
+      <tbody>${rows.map((row,index)=>`<tr><td>${esc(row.art)}</td><td>${esc(row.dirLabel)}</td><td>${row.arch?'В архиве':'Активно'}</td>
+      ${canEdit ? `<td><button class="btn" data-model-edit="${index}">Редактировать</button>
+      <button class="btn" data-model-toggle="${index}">${row.arch?'Восстановить':'В архив'}</button></td>` : ''}</tr>`).join('')}</tbody></table></div></section>`;
+    target.querySelector('[data-account-back]').onclick = () => {openFolderId = ''; window.renderDictTab();};
+    if (!canEdit) return;
+    const save = (row, patch, isNew) => {
+      const state = Object.hasOwn(store.directoryModels || {},row.art) ? store.directoryModels[row.art] : {name:row.name};
+      if (!window.updateDirectoryRecord(state,period,patch,isNew)) return;
+      store.directoryModels = {...store.directoryModels,[row.art]:state};
+      saveFolders();
+    };
+    const edit = row => {
+      const fields = row ? [] : [['art','Артикул','']];
+      fields.push(['name','Название',row?.dirLabel || '']);
+      window.editJournalRecord(row?'Редактировать модель':'Добавить модель',fields,({art,name}) => {
+        if (!window.directoryCanChange(period) || store !== window.ensureStore()) return 'Откройте актуальный открытый месяц.';
+        if (row) return save(row,{label:name},false);
+        if (Object.hasOwn(store.reportProductFolders || {},art) || (window.db.skus || []).some(sku=>norm(sku.art)===norm(art)) ||
+          window.directoryModels(period).some(model=>norm(model.art)===norm(art))) return 'Артикул уже есть в справочнике.';
+        store.reportProductFolders = {...store.reportProductFolders,[art]:name};
+        save({art,name},{exists:true},true);
+      });
+    };
+    target.querySelector('[data-model-add]').onclick = () => edit();
+    for (const button of target.querySelectorAll('[data-model-edit]')) button.onclick = () => edit(rows[Number(button.dataset.modelEdit)]);
+    for (const button of target.querySelectorAll('[data-model-toggle]')) button.onclick = () => {
+      const row = rows[Number(button.dataset.modelToggle)];
+      if (row && store === window.ensureStore()) save(row,{arch:!row.arch},false);
+    };
+  }
+
+  window.openDirectoryFolder = (id,date) => {
+    if (date) editingMonth = window.directoryMonth(date);
+    openFolderId = id;
+    window.tab('dict');
+  };
 
   window.renderDictTab = function () {
     const target = document.getElementById('tab-dict');
     if (!target) return;
     const store = window.ensureStore();
-    const all = sections(store);
+    const period = window.directoryEditingMonth();
+    const all = sections(store,period);
     if (openFolderId === 'skos-cloud-settings' && !window.__skosReadOnly) {
       const template = document.getElementById('skos-settings-template');
       target.replaceChildren(template.content.cloneNode(true));
@@ -298,15 +531,18 @@
       };
       return;
     }
-    const current = all.find(folder => folder.id === openFolderId && !folder.hidden);
+    const current = all.find(folder => folder.id === openFolderId && !folder.hidden && !folder.arch);
     if (!current) {
       openFolderId = '';
-      renderFolders(target, store, all, window.__skosReadOnly);
+      renderFolders(target, store, all, period);
+      mountPeriod(target,period);
       return;
     }
 
     if (current.accountFolder) {
-      renderAccountFolder(target, current);
+      if (current.accountFolder === 'model') renderModelFolder(target,current,period);
+      else renderAccountFolder(target, current, period);
+      mountPeriod(target,period);
       return;
     }
     const previousSection = store.dictSub;
@@ -328,7 +564,7 @@
     };
     target.firstElementChild.replaceWith(back);
     if (current.custom) {
-      const usage = window.directoryPurpose(current.custom);
+      const usage = window.directoryPurpose(current.custom,period);
       const note = document.createElement('p');
       note.textContent = 'Используется в: ' + (destinations.get(usage) || destinations.get(''));
       target.querySelector('.card-header')?.after(note);
@@ -337,5 +573,6 @@
     if (title) title.textContent = current.label;
     const addRecord = target.querySelector('#skos-dir-add');
     if (addRecord) addRecord.textContent = '+ Добавить запись';
+    mountPeriod(target,period);
   };
 })();

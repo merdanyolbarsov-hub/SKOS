@@ -41,12 +41,14 @@
 
   window.renderContractorReconciliation = function (target) {
     const store = window.ensureStore();
-    const parties = window.directoryRows('contractors');
+    const referenceMonth = filters.year + '-' + filters.month;
+    const parties = window.directoryRows('contractors',referenceMonth);
+    const activeParties = date => window.directoryRows('contractors',date).filter(row=>!row.arch);
     const years = [...new Set([...Array.from({length:31}, (_, index)=>String(2020+index)),window.today().slice(0,4),...store.contractorOps.map(o=>String(o.date).slice(0,4))])]
       .filter(year=>/^\d{4}$/.test(year)).sort().reverse();
-    const names = [...new Set([...parties.map(p=>p.name),...store.contractorOps.map(o=>o.ctr)])].filter(Boolean).sort();
+    const names = parties.filter(row=>!row.arch).map(row=>[row.name,row.dirLabel]);
     if (!years.includes(filters.year)) filters.year='ALL';
-    if (!names.includes(filters.party)) filters.party='ALL';
+    if (!names.some(([name])=>name===filters.party)) filters.party='ALL';
     const inParty = item => filters.party==='ALL' || item===filters.party;
     const selected = filters.year!=='ALL';
     const start = selected ? filters.year+'-'+(filters.month==='ALL'?'01':filters.month)+'-01' : '';
@@ -57,13 +59,14 @@
     const balances = summarize(parties.filter(p=>inParty(p.name)),store.contractorOps.filter(o=>inParty(o.ctr)),start,end)
       .map(item=>{
         const endBalance = Math.round((item.opening + item.accrued - item.paid)*100)/100;
-        return row([item.party,...[item.opening,item.accrued,item.paid,Math.abs(endBalance)].map(value=>amount(value,item.cur)),
+        return row([parties.find(p=>p.name===item.party)?.dirLabel || item.party,
+          ...[item.opening,item.accrued,item.paid,Math.abs(endBalance)].map(value=>amount(value,item.cur)),
           endBalance>0?'Мы должны':endBalance<0?'Аванс / сальдо в нашу пользу':'Расчёты закрыты']);
       });
     target.innerHTML = `<div class="card-header"><div class="card-title">Расчёты с контрагентами</div></div>
       <p>Журнал показывает взаиморасчёты. Расход для ОПиУ вводите в «Расходы и налоги». Фактический платёж отражайте в ДДС один раз.</p>
       <div class="form-grid" style="margin:12px 0">
-        <label>Контрагент<select class="select" data-filter="party">${options([['ALL','Все контрагенты'],...optionPairs(names)],filters.party)}</select></label>
+        <label>Контрагент<select class="select" data-filter="party">${options([['ALL','Все контрагенты'],...names],filters.party)}</select></label>
         <label>Год<select class="select" data-filter="year">${options([['ALL','Вся история'],...optionPairs(years)],filters.year)}</select></label>
         <label>Месяц<select class="select" data-filter="month"${selected?'':' disabled'}>${options([['ALL','Весь год'],...months.map((label,i)=>[String(i+1).padStart(2,'0'),label])],filters.month)}</select></label>
       </div>
@@ -71,7 +74,8 @@
       <p style="margin:8px 0">Сальдо на начало включает стартовую сумму из справочника и операции до выбранного периода. Валюты показаны отдельно.</p>
       ${write?`<form class="form-grid" style="margin:12px 0">
         <label>Дата операции<input class="input" type="date" name="date" value="${esc(window.today())}" required></label>
-        <label>Контрагент<select class="select" name="party" required>${options([['','Выберите'],...optionPairs([...new Set(parties.filter(p=>!p.arch).map(p=>p.name))])],filters.party)}</select></label>
+        <label>Контрагент<select class="select" name="party" required>${options([['','Выберите'],
+          ...activeParties(window.today()).map(row=>[row.name,row.dirLabel])],filters.party)}</select></label>
         <label>Операция<select class="select" name="kind">${options(optionPairs(Object.values(labels)),labels.accrual)}</select></label>
         <label>Сумма<input class="input" type="number" name="amt" min="0.01" step="0.01" required></label>
         <label>Услуга с<input class="input" type="month" name="serviceFrom"></label>
@@ -82,7 +86,7 @@
       </form>`:''}
       <h3 style="margin:12px 0 8px">Операции за выбранный период</h3>
       ${table(['Дата','Контрагент','Операция','Сумма','Период услуги','Комментарий',...(write?['Действия']:[])],history.map(({op,index})=>
-        row([op.date,op.ctr,op.kind,amount(num(op.amt),currency(op.cur)),
+        row([op.date,window.directoryName('contractors',op.ctr,op.date),op.kind,amount(num(op.amt),currency(op.cur)),
           [op.serviceFrom,op.serviceTo!==op.serviceFrom?op.serviceTo:''].filter(Boolean).join(' — ') || '—',op.note || ''],
           write?`<td><button class="btn" type="button" data-edit="${index}">Редактировать</button>
             <button class="btn btn-danger" type="button" data-remove="${index}">Удалить</button></td>`:''))) }`;
@@ -97,13 +101,21 @@
 
     const form = target.querySelector('form');
     let editing = null;
+    form.elements.date.onchange = () => {
+      if (editing) return;
+      const select = form.elements.party;
+      select.innerHTML = options([['','Выберите'],...activeParties(form.elements.date.value)
+        .map(row=>[row.name,row.dirLabel])],select.value);
+    };
     const cancel = form.querySelector('[data-cancel-edit]');
     cancel.onclick = () => window.renderContractorReconciliation(target);
     for (const button of target.querySelectorAll('[data-edit]')) button.onclick = () => {
       if (window.__skosReadOnly) return;
       editing = store.contractorOps[Number(button.dataset.edit)];
       const select = form.elements.party;
-      if (![...select.options].some(option=>option.value===editing.ctr)) select.add(new Option(editing.ctr,editing.ctr));
+      if (![...select.options].some(option=>option.value===editing.ctr)) {
+        select.add(new Option(window.directoryName('contractors',editing.ctr,editing.date),editing.ctr));
+      }
       const values = {...editing,party:editing.ctr};
       for (const field of ['party','kind','date','amt','serviceFrom','serviceTo','note']) form.elements[field].value=values[field] ?? '';
       select.disabled=true;
@@ -122,7 +134,7 @@
       if (window.__skosReadOnly) return;
       const data = Object.fromEntries(new FormData(form));
       const ctr = editing?.ctr || data.party;
-      const party = parties.find(item=>item.name===ctr && !item.arch);
+      const party = activeParties(data.date).find(item=>item.name===ctr);
       if (!editing && !party) return;
       const amt = Number(data.amt);
       if (!Number.isFinite(amt) || amt<=0 || !data.date || !Object.values(labels).includes(data.kind)) return;

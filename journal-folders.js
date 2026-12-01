@@ -81,14 +81,24 @@
     const grid = document.createElement('div');
     grid.className = 'form-grid';
     const controls = [];
+    const dynamicOptions = [];
+    const setOptions = (input, entries, selected, original) => {
+      const choices = new Map(entries.map(entry=>Array.isArray(entry) ? entry : [entry,entry]));
+      if (original && !choices.has(original)) choices.set(original,original);
+      input.replaceChildren(new Option('Выберите',''),
+        ...[...choices].filter(([value])=>value).map(([value,label])=>new Option(label,value)));
+      input.value = choices.has(selected) ? selected : '';
+    };
     for (const [name, label, value, type] of fields) {
       const field = document.createElement('label');
       field.textContent = label;
-      const options = Array.isArray(type);
+      const dynamic = typeof type === 'function';
+      const options = dynamic || Array.isArray(type);
       const input = document.createElement(options ? 'select' : 'input');
       input.className = options ? 'select' : 'input';
       input.name = name;
-      if (options) {
+      if (dynamic) dynamicOptions.push({input,getRows:type,original:value});
+      else if (options) {
         for (const item of new Set([value, ...type])) input.add(new Option(item, item));
       } else {
         input.type = !type || type === 'optional' ? 'text' : type;
@@ -99,6 +109,20 @@
       field.append(input);
       grid.append(field);
       controls.push(input);
+    }
+    const date = controls.find(input=>input.type === 'date');
+    const updateOptions = () => {
+      for (const {input,getRows,original} of dynamicOptions) {
+        const retain = date?.value === date?.defaultValue ? original : '';
+        setOptions(input,getRows(date?.value),input.value || retain,retain);
+      }
+    };
+    if (dynamicOptions.length) {
+      if (date) {
+        date.defaultValue = date.value;
+        date.addEventListener('change',updateOptions);
+      }
+      updateOptions();
     }
     const status = document.createElement('p');
     status.setAttribute('role', 'alert');

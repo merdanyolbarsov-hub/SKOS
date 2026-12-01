@@ -162,9 +162,7 @@
     const definite = inspected.filter(item => item.repeated || (item.exact && !item.ambiguous));
     const uncertain = inspected.filter(item => item.ambiguous);
     const fresh = inspected.filter(item => !item.exact && !item.ambiguous && !item.repeated);
-    const categories = new Set(window.directoryRows('ddsCats').filter(row=>!row.arch).map(row=>row.name));
     const activeRows = [...uncertain,...fresh].sort((a,b) => a.row.date.localeCompare(b.row.date));
-    const cash = window.getCashWallets().find(item => item.id === 'c1' && item.cur === 'RUB' && !item.arch);
     const grossIn = records.reduce((sum,row)=>sum+Math.max(0,cents(row.amt)),0) / 100;
     const grossOut = records.reduce((sum,row)=>sum+Math.max(0,-cents(row.amt)),0) / 100;
     const firstDate = range ? range[0] : records.reduce((earliest,row)=>row.date < earliest ? row.date : earliest, records[0].date);
@@ -197,6 +195,8 @@
     const controls = [], matchedCash = new Set();
     for (const item of activeRows) {
       const {row,ambiguous,exact} = item;
+      const categories = new Set(window.directoryRows('ddsCats',row.date).filter(entry=>!entry.arch).map(entry=>entry.name));
+      const cash = window.getCashWallets(row.date).find(entry => entry.id === 'c1' && entry.cur === 'RUB' && !entry.arch);
       const withdrawal = wallet.cur === 'RUB' && row.amt < 0 && /выдача наличных|снятие наличных|получение наличных.*банкомат/.test(text(row.note));
       const suggestion = suggest(row,categories);
       const hasCashEntry = withdrawal && cash && original.find(item => !matchedCash.has(item) && item.wal === cash.id && date(item.date) === row.date &&
@@ -215,7 +215,7 @@
         <option value="skip">Отложить строку</option>
         </select></label>
         ${hasCashEntry ? '<small>Поступление с этой датой и суммой уже есть в главной кассе.</small>' : ''}
-        <label data-category>Статья ДДС<select class="select" data-article><option value="">Выберите статью</option>${window.buildDdsCatOptions(suggestion)}</select></label>
+        <label data-category>Статья ДДС<select class="select" data-article><option value="">Выберите статью</option>${window.buildDdsCatOptions(suggestion,row.date)}</select></label>
         <label data-remember><input type="checkbox" ${row.counterparty && row.note ? '' : 'disabled'}> Запомнить статью для похожих платежей</label>
         </td>`;
       const action = line.querySelector('[data-action]'), article = line.querySelector('[data-article]');
@@ -226,7 +226,7 @@
         const classify = action.value === 'add' && !exact;
         if (action.value !== priorAction) {
           const target = matching && ambiguous ? ambiguous.cat : suggestion;
-          article.innerHTML = '<option value="">Выберите статью</option>' + window.buildDdsCatOptions(target);
+          article.innerHTML = '<option value="">Выберите статью</option>' + window.buildDdsCatOptions(target,row.date,matching);
           priorAction = action.value;
         }
         line.querySelector('[data-category]').hidden = !classify && !matching;
@@ -236,7 +236,7 @@
       };
       action.onchange = refresh;
       refresh();
-      controls.push({...item,action,article,remember:remember.querySelector('input')});
+      controls.push({...item,action,article,cash,remember:remember.querySelector('input')});
     }
     showBalance();
     function showBalance() {
@@ -261,9 +261,9 @@
       window.openQuickDirectory('ddsCats','Статьи ДДС');
       const nested = [...document.querySelectorAll('dialog')].find(element=>!previous.has(element));
       nested?.addEventListener('close',() => {
-        for (const {article} of controls) {
+        for (const {article,row,action} of controls) {
           const saved = article.value;
-          article.innerHTML = '<option value="">Выберите статью</option>' + window.buildDdsCatOptions(saved);
+          article.innerHTML = '<option value="">Выберите статью</option>' + window.buildDdsCatOptions(saved,row.date,action.value.startsWith('match'));
           if ([...article.options].some(option=>option.value === saved)) article.value = saved;
         }
       },{once:true});
@@ -293,12 +293,12 @@
       }
       const batch = 'b_' + crypto.randomUUID();
       const clear = [];
-      function addCash(row,id,parent) {
+      function addCash(row,id,parent,cash) {
         additions.push({id:id+'_c',wal:cash.id,date:row.date,amt:-row.amt,cat:incoming,note:'Снятие со счёта ' + wallet.name,
           source:'bank-cash',batchId:batch,bankParentId:parent});
       }
       for (const [index,item] of controls.entries()) {
-        const {row,action,article,ambiguous,exact,remember} = item;
+        const {row,action,article,cash,ambiguous,exact,remember} = item;
         if (action.value === 'skip') continue;
         const lock = window.ddsClosingLock(row.date);
         if (lock) { message.textContent = 'Запись относится к закрытому месяцу ' + lock + '.'; return; }
@@ -322,13 +322,16 @@
             for (const old of original) if (old.bankParentId === exact.id || old.id === exact.id + '_c') removed.add(old);
             clear.push(doc(row) || row.date);
           }
-          if (action.value === 'match-cash') addCash(row,id,ambiguous.id);
+          if (action.value === 'match-cash') addCash(row,id,ambiguous.id,cash);
           continue;
         }
         const cat = action.value === 'cash' ? outgoing : article.value;
         if (!cat) { message.textContent = 'Выберите статью для документа ' + (doc(row) || row.date) + '.'; return; }
+        if (window.directoryWallet(wallet.id,row.date)?.arch) {
+          message.textContent = 'Счёт в архиве на дату ' + row.date + '.'; return;
+        }
         additions.push({...row,id,cat,batchId:batch,source:'bank-csv'});
-        if (action.value === 'cash') addCash(row,id,id);
+        if (action.value === 'cash') addCash(row,id,id,cash);
         else if (remember.checked) rules.push({wallet:row.wal,party:text(row.counterparty),purpose:matchPurpose(row.note),sign:Math.sign(row.amt),article:cat});
       }
       if (clear.length && !confirm('Убрать ' + clear.length + ' повторных записей выписки и связанные с ними кассовые строки этого импорта?')) return;
@@ -364,8 +367,8 @@
     if (!file) return;
     event.target.value = '';
     const walletId = document.getElementById('dds-wal').value;
-    const wallet = [...window.getBankWallets(),...window.getCashWallets()].find(w=>w.id===walletId && !w.arch);
-    if (!wallet) return alert('Выберите действующий счёт для выписки.');
+    const wallet = window.directoryWallet(walletId,window.directorySelectMonth('dds-wal'));
+    if (!wallet || wallet.arch) return alert('Выберите действующий счёт для выписки.');
     try {
       const source = await file.arrayBuffer();
       if (window.__skosReadOnly) return;

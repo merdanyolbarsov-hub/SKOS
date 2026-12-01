@@ -188,14 +188,14 @@
     window.mountUnitNav();
     const sec = document.getElementById('page-unit'); if (!sec) return;
     const st = window.unitState, c = window.unitCalcState, rate = window.getRate();
-    const { codeToTitle, codeToUsd } = buildFolderDict();
 
     const nav = [['WB', '🟣 UNIT ВБ (факт)'], ['OZON', '🔵 UNIT Ozon (факт)'], ['YM', '🟡 UNIT ЯМ (факт)'], ['CALC', '🧮 Калькулятор цены (план)']]
       .map(([k, t]) => `<button type="button" class="btn ${st.sub === k ? 'btn-primary' : ''}" style="display:inline-flex;align-items:center" onclick="unitState.sub='${k}';unitState.model='ALL';saveViewFilter('unit',unitState);renderUnitTab()">${t}</button>`).join('');
 
     if (st.sub === 'CALC') {
-      const modelEntries = Array.from(codeToTitle.entries()).sort((a, b) => String(a).localeCompare(String(b)));
-      const usd = codeToUsd.get(c.model) || 0;
+      const modelEntries = window.directoryModels().filter(row=>!row.arch);
+      if (!modelEntries.some(row=>row.art===c.model)) c.model = '';
+      const usd = c.model ? window.resolveMarketplaceMeta(window.buildSkuIndex(),'',c.model,'').usd : 0;
       const costRub = usd * rate, bRate = Math.max(0.1, Math.min(1, window.num(c.buyout) / 100));
       const realLog = (window.num(c.logTo) + (1 - bRate) * window.num(c.logBack)) / bRate;
       const varPct = (window.num(c.commPct) + window.num(c.acqPct) + window.num(c.taxPct) + window.num(c.drrPct)) / 100;
@@ -204,7 +204,8 @@
       const breakEven = fixRub / Math.max(0.05, 1 - varPct), recPrice = fixRub / Math.max(0.05, 1 - varPct - Math.min(0.7, window.num(c.targetMargin) / 100));
       sec.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">🧮 Калькулятор Юнит-экономики SKOS</div></div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">${nav}</div>
         <div class="form-grid" style="margin-bottom:12px">
-          <div style="grid-column:span 2"><label>Папка-модель (Курс: ${rate} ₽/$)</label><select class="select" onchange="unitCalcState.model=this.value;renderUnitTab()"><option value="">— Выберите модель —</option>${modelEntries.map(([k, t]) => `<option value="${window.esc(k)}"${k === c.model ? ' selected' : ''}>${window.esc(t)}</option>`).join('')}</select></div>
+          <div style="grid-column:span 2"><label>Папка-модель (Курс: ${rate} ₽/$)</label><select class="select" onchange="unitCalcState.model=this.value;renderUnitTab()"><option value="">— Выберите модель —</option>${window.getDictOptions(modelEntries.map(row=>({...row,name:row.art,
+            dirLabel:row.dirLabel===row.art ? row.art : row.art+' · '+row.dirLabel})),c.model)}</select></div>
           <div><label>Цена ₽</label><input type="number" class="input" value="${c.price}" onchange="unitCalcState.price=num(this.value);renderUnitTab()"></div>
           <div><label>% Выкупа</label><input type="number" class="input" value="${c.buyout}" onchange="unitCalcState.buyout=num(this.value);renderUnitTab()"></div>
           <div><label>Комиссия %</label><input type="number" step="0.1" class="input" value="${c.commPct}" onchange="unitCalcState.commPct=num(this.value);renderUnitTab()"></div>
@@ -226,10 +227,16 @@
       return;
     }
 
-    const { rows, models, reportCount, summaryOnly, unreconciledSummary } = window.buildUnitRows(st.sub);
+    const period = st.yr + '-' + st.mo;
+    const orgs = window.directoryRows('orgs',period).filter(row=>!row.arch);
+    if (st.org !== 'ALL' && !orgs.some(row=>row.name===st.org)) st.org = 'ALL';
+    const active = window.directoryModels(period).filter(row=>!row.arch);
+    const modelNames = new Set(active.flatMap(row=>[row.name,row.dirLabel]));
+    if (st.model !== 'ALL' && !modelNames.has(st.model)) st.model = 'ALL';
+    const { rows, models: actualModels, reportCount, summaryOnly, unreconciledSummary } = window.buildUnitRows(st.sub);
+    const models = actualModels.filter(name=>modelNames.has(name));
     const ym = st.sub === 'YM';
     const byVariant = st.groupBy === 'VARIANT';
-    const orgNames = [...new Set((window.db?.orgs || []).map(o => o.name))];
     let yrOpts = '<option value="ALL">Все года</option>';
     for (let y = 2020; y <= 2050; y++) yrOpts += `<option value="${y}"${String(y) === st.yr ? ' selected' : ''}>${y}</option>`;
     const mos = [['ALL', 'Все месяцы'], ['01', 'Январь'], ['02', 'Февраль'], ['03', 'Март'], ['04', 'Апрель'], ['05', 'Май'], ['06', 'Июнь'], ['07', 'Июль'], ['08', 'Август'], ['09', 'Сентябрь'], ['10', 'Октябрь'], ['11', 'Ноябрь'], ['12', 'Декабрь']];
@@ -253,8 +260,8 @@
       const showQuantity = r.qS > 0 || r.qR > 0;
       const showEach = showQuantity && r.netQty > 0;
       return `<tr>
-      <td>${window.esc(r.org)}</td><td>${window.esc(r.per)}</td><td class="bold">${window.esc(byVariant && r.article && r.article !== r.title ? r.article + ' — ' + r.title : r.title)}</td>
-      ${byVariant ? `<td>${window.esc(r.color || '—')}</td><td>${window.esc(r.size || '—')}</td>` : ''}
+      <td>${window.esc(window.directoryName('orgs',r.org,r.per))}</td><td>${window.esc(r.per)}</td><td class="bold">${window.esc(byVariant && r.article && r.article !== r.title ? r.article + ' — ' + r.title : r.title)}</td>
+      ${byVariant ? `<td>${window.esc(window.directoryName('dictColors',r.color,r.per) || '—')}</td><td>${window.esc(window.directoryName('dictSizes',r.size,r.per) || '—')}</td>` : ''}
       <td class="num">${quantity(showQuantity, r.qS)}</td><td class="num text-red">${quantity(showQuantity, r.qR)}</td><td class="num bold">${quantity(showQuantity, r.netQty)}</td>
       <td class="num bold text-green">${quantity(r.qS > 0, fmtPct(r.buyoutPct))}</td><td class="num">${quantity(r.qS > 0, fmtPct(r.retPct))}</td>
       <td class="num bold">${window.fmtR(r.netRev)}</td><td class="num bold" style="background:#f8fafc">${quantity(showEach, window.fmtR(r.avgCheck))}</td>
@@ -272,7 +279,7 @@
     sec.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">🧮 Юнит-экономика SKOS (${st.sub}) — ${byVariant ? 'По цветам и размерам' : 'По папкам-моделям'}</div></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">${nav}</div>
       <div class="form-grid" style="margin-bottom:10px">
-        <div><label>Юрлицо / Аккаунт</label><select class="select" onchange="unitState.org=this.value;saveViewFilter('unit',unitState);renderUnitTab()"><option value="ALL">Все (5 ИП + ООО)</option>${orgNames.map(n => `<option value="${window.esc(n)}"${n === st.org ? ' selected' : ''}>${window.esc(n)}</option>`).join('')}</select></div>
+        <div><label>Юрлицо / Аккаунт</label><select class="select" onchange="unitState.org=this.value;saveViewFilter('unit',unitState);renderUnitTab()"><option value="ALL">Все аккаунты</option>${window.getDictOptions(orgs,st.org)}</select></div>
         <div><label>Год (2020–2050)</label><select class="select" onchange="unitState.yr=this.value;saveViewFilter('unit',unitState);renderUnitTab()">${yrOpts}</select></div>
         <div><label>Месяц</label><select class="select" onchange="unitState.mo=this.value;saveViewFilter('unit',unitState);renderUnitTab()">${moOpts}</select></div>
         <div style="grid-column:span 2"><label>Папка-модель (${models.length} шт.)</label><select class="select" onchange="unitState.model=this.value;saveViewFilter('unit',unitState);renderUnitTab()"><option value="ALL">— Все папки-модели —</option>${models.map(m => `<option value="${window.esc(m)}"${m === st.model ? ' selected' : ''}>${window.esc(m)}</option>`).join('')}</select></div>

@@ -18,9 +18,10 @@
   const cells = values => '<tr>' + values.map(value=>'<td>'+esc(value)+'</td>').join('') + '</tr>';
   const monthField = () => `<label>Месяц <input class="input" type="month" data-stock-month value="${esc(month)}" style="width:auto"></label> <button type="button" class="btn" data-all-months>Все месяцы</button>`;
 
-  function materialNames(store) {
-    return names([...store.materials.map(row=>row.name),
-      ...window.directoryRows('stockInputs').filter(row=>!row.arch).map(row=>row.name)]);
+  function materialChoices(date, includeServices = false) {
+    const keys = includeServices ? ['materials','stockInputs'] : ['materials'];
+    return [...new Map(keys.flatMap(key=>window.directoryRows(key,date)).filter(row=>!row.arch)
+      .map(row=>[row.name,row])).values()].sort((a,b)=>a.dirLabel.localeCompare(b.dirLabel,'ru'));
   }
 
   function isService(store, name) {
@@ -115,8 +116,7 @@
 
   function renderMaterialDefects(store) {
     const writable = !window.__skosReadOnly;
-    const options = window.calcStockStats().matRows.map(row =>
-      `<option value="${esc(row.name)}">${esc(row.name)} · ${quantity(row.qty)} ${esc(row.unit)}</option>`).join('');
+    const options = window.getDictOptions(materialChoices(window.today()));
     return `<h3 style="margin:16px 0 8px">Списание брака сырья и фурнитуры</h3>
       <p>Вносите здесь материал, снятый со складского остатка. Брак готового изделия учитывается во вкладке «Готовый товар и брак».</p>
       ${writable?`<form class="form-grid" data-material-defect style="margin:10px 0">
@@ -132,14 +132,15 @@
   }
 
   function costForm(store, current) {
-    const materialOptions = materialNames(store);
-    if (current?.material && !materialOptions.includes(current.material)) materialOptions.push(current.material);
-    const modelOptions = window.getModelsOptions(current?.product || '');
+    const date = current?.date || window.today();
+    const materialOptions = materialChoices(date,true);
+    if (current?.material && !materialOptions.some(row=>row.name===current.material)) materialOptions.push({name:current.material});
+    const modelOptions = window.getModelsOptions(current?.product || '',date);
     const service = current && (current.service ?? isService(store, current.material));
     return `<form class="form-grid" id="stock-cost-form" style="margin:12px 0">
       <label>Дата<input name="date" type="date" class="input" ${current?.date === '' ? '' : 'required'} value="${esc(current?.date ?? window.today())}"></label>
       <label>Материал / услуга<select name="material" class="select" required><option value="">Выберите</option>
-        ${materialOptions.map(name=>`<option value="${esc(name)}"${name===current?.material?' selected':''}>${esc(name)}</option>`).join('')}</select></label>
+        ${window.getDictOptions(materialOptions,current?.material)}</select></label>
       <div>${window.withPlusBtn('Модель', 'models', 'Модель', 'stock-cost-product')}
         <select id="stock-cost-product" name="product" class="select" required>${modelOptions}</select></div>
       <label>Вид<select name="kind" class="select"><option value="material">Материал</option>
@@ -154,8 +155,9 @@
   function renderCosts(store) {
     const list = costRows(store);
     const selected = list.find(row=>row.id===edited);
-    const models = names(list.map(row=>row.product));
-    if (costModel && !models.includes(costModel)) costModel = '';
+    const modelOptions = window.directoryModelOptions(month,costModel);
+    if (costModel && !window.directoryModels(month).some(row=>!row.arch&&row.name===costModel) &&
+      !window.directoryRows('models',month).some(row=>!row.arch&&row.name===costModel)) costModel = '';
     const rows = list.filter(row=>(!costModel || row.product===costModel) && (!month || period(row.date)===month)).sort((a,b)=>String(b.date || '').localeCompare(String(a.date || '')));
     const groups = new Map();
     const cutoff = month ? month + '-31' : window.today();
@@ -166,7 +168,7 @@
     return `<p style="margin:8px 0">Здесь задаётся состав модели на одно изделие. Новый заказ берёт последнюю норму и цену каждого материала или услуги на дату заказа. Для изменения нормы или цены добавьте строку с новой датой либо исправьте существующую.</p>
       <div class="row-actions" style="margin:10px 0">${monthField()}
         <label>Модель <select class="select" data-stock-cost-model>
-          <option value="">Все модели</option>${models.map(model=>`<option value="${esc(model)}"${model===costModel?' selected':''}>${esc(model)}</option>`).join('')}
+          <option value="">Все модели</option>${modelOptions}
         </select></label></div>
       ${writable?costForm(store, selected):''}
       ${table(['Месяц','Дата','Норма','Цена USD','Итого USD','Материал / услуга','Товар','Комментарий',
@@ -301,11 +303,17 @@
       const suggestions=document.createElement('datalist');
       suggestions.id='stock-material-suggestions';
       const registered = new Set(store.materials.map(row=>row.name.toLocaleLowerCase('ru')));
-      suggestions.append(...materialNames(store).filter(name=>!registered.has(name.toLocaleLowerCase('ru'))).map(name=>new Option(name,name)));
+      suggestions.append(...materialChoices(window.today(),true).filter(row=>!registered.has(row.name.toLocaleLowerCase('ru')))
+        .map(row=>new Option(row.dirLabel,row.name)));
       newMaterial.after(suggestions);
       newMaterial.setAttribute('list',suggestions.id);
     }
     const defectForm = target.querySelector('[data-material-defect]');
+    if (defectForm) defectForm.elements.date.onchange = () => {
+      const select = defectForm.elements.material;
+      select.innerHTML = '<option value="">Выберите</option>' +
+        window.getDictOptions(materialChoices(defectForm.elements.date.value),select.value);
+    };
     if (defectForm) defectForm.onsubmit = event => {
       event.preventDefault();
       if (window.__skosReadOnly) return;
@@ -327,6 +335,12 @@
     };
     const form=target.querySelector('#stock-cost-form');
     if (!form || window.__skosReadOnly) return;
+    form.elements.date.onchange = () => {
+      const date = form.elements.date.value;
+      const {product,material} = form.elements;
+      product.innerHTML = window.getModelsOptions(product.value,date);
+      material.innerHTML = '<option value="">Выберите</option>' + window.getDictOptions(materialChoices(date,true),material.value);
+    };
     const save=()=>{edited='';window.save(true);window.renderStkTab();};
     form.elements.material.onchange = () => {
       form.elements.kind.value = isService(store, form.elements.material.value) ? 'service' : 'material';

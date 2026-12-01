@@ -13,18 +13,20 @@
     const store = window.ensureStore();
     const entries = store.internalTrade || [];
     const writable = !window.__skosReadOnly;
-    const officialNames = [
-      ...window.directoryRows('contractors').filter(row=>!row.arch).map(row=>row.name),
-      ...(window.db.orgs || []).filter(row=>!row.archived).map(row=>row.name)
-    ];
     const nameKey = name => String(name).toLocaleLowerCase('ru').replace(/[«»"\s]+/g,'');
-    const knownNames = new Map(officialNames.filter(Boolean).map(name=>[nameKey(name),name]));
-    for (const row of entries) if (row.party && !knownNames.has(nameKey(row.party))) knownNames.set(nameKey(row.party),row.party);
+    const parties = date => [...new Map(['contractors','orgs','tradeParties']
+      .flatMap(key=>window.directoryRows(key,date)).filter(row=>!row.arch)
+      .map(row=>[nameKey(row.name),row])).values()];
+    const partyLabel = (name,date) => parties(date).find(row=>nameKey(row.name)===nameKey(name))?.dirLabel ||
+      ['tradeParties','contractors','orgs'].map(key=>window.directoryName(key,name,date)).find(label=>label!==name) || name;
+    const saved = window.loadViewFilter('internalTrade',{party:'',year:defaultYear()});
+    const selectorDate = saved.year ? saved.year + '-' + window.today().slice(5,7) : undefined;
+    const knownNames = new Map(parties(selectorDate).map(row=>[nameKey(row.name),row.name]));
     const names = [...knownNames.values()].sort((a,b)=>a.localeCompare(b,'ru'));
     const years = [...new Set([defaultYear(),...Array.from({length:31},(_,i)=>String(i+2020)),...entries.map(row=>row.date.slice(0,4))])].sort().reverse();
     const selectOptions = values => values.map(value=>`<option>${esc(value)}</option>`).join('');
     container.innerHTML = `<div class="form-grid" data-view-filters>
-      <label>Контрагент<select class="select" data-trade-party><option value="">Все контрагенты</option>${selectOptions(names)}</select></label>
+      <label>Контрагент<select class="select" data-trade-party><option value="">Все контрагенты</option>${names.map(name=>`<option value="${esc(name)}">${esc(partyLabel(name,selectorDate))}</option>`).join('')}</select></label>
       <label>Год<select class="select" data-trade-year><option value="">Вся история</option>${selectOptions(years)}</select></label>
       ${writable ? '<button type="button" class="btn btn-primary" data-trade-add>Добавить операцию</button>' : ''}
       </div><div data-trade-summary></div>
@@ -33,7 +35,7 @@
       </div><div data-trade-history></div>`;
     const party = container.querySelector('[data-trade-party]');
     const year = container.querySelector('[data-trade-year]');
-    const filters = window.loadViewFilter('internalTrade',{party:'',year:defaultYear()});
+    const filters = saved;
     party.value = names.includes(filters.party) ? filters.party : '';
     year.value = years.includes(filters.year) ? filters.year : '';
     let historyKind = historyKinds.has(filters.kind) ? filters.kind : '';
@@ -41,7 +43,11 @@
       window.saveViewFilter('internalTrade',{party:party.value,year:year.value,kind:historyKind});
       draw();
     };
-    party.onchange = year.onchange = refresh;
+    party.onchange = refresh;
+    year.onchange = () => {
+      window.saveViewFilter('internalTrade',{party:party.value,year:year.value,kind:historyKind});
+      window.renderTradeTab();
+    };
     const kindButtons = container.querySelectorAll('[data-trade-kind]');
     for (const button of kindButtons) button.onclick = () => {
       historyKind = button.dataset.tradeKind;
@@ -76,7 +82,7 @@
           const balance = Math.round((due - t.paid)*100)/100;
           const status = balance<0 ? 'Переплата' : balance===0 ? 'Закрыто' : t.paid>0 ? 'Частично оплачено' : 'К оплате';
           const color = balance<0 ? 'blue' : balance===0 ? 'green' : 'amber';
-          return `<tr><td>${esc(name)}</td><td class="num">${rub(t.opening)}</td><td class="num">${rub(due)}</td>
+          return `<tr><td>${esc(partyLabel(name,selectorDate))}</td><td class="num">${rub(t.opening)}</td><td class="num">${rub(due)}</td>
             <td class="num">${rub(t.paid)}</td><td class="num bold">${rub(balance)}</td>
             <td><span class="badge badge-${color}">${status}</span></td></tr>`;
         }).join('')}</tbody></table></div>` : '<p>Нет остатков за выбранный период.</p>';
@@ -100,7 +106,7 @@
         byYear.get(year).push(`<details class="journal-details"><summary>${esc(month)} · ${rows.length} операций</summary>
         <div style="overflow-x:auto"><table><thead><tr><th>Дата</th><th>Контрагент</th><th>Операция</th>
         <th class="num">Сумма</th><th>Комментарий</th>${writable ? '<th>Действия</th>' : ''}</tr></thead>
-        <tbody>${rows.map(({row,index})=>`<tr><td>${esc(row.date)}</td><td>${esc(row.party)}</td>
+        <tbody>${rows.map(({row,index})=>`<tr><td>${esc(row.date)}</td><td>${esc(partyLabel(row.party,row.date))}</td>
           <td>${esc(kinds.get(row.kind))}</td><td class="num">${rub(row.amt)}</td><td>${esc(row.note || '')}</td>
           ${writable ? `<td><button type="button" class="btn" data-trade-edit="${index}">Редактировать</button>
           <button type="button" class="btn btn-danger" data-trade-remove="${index}">Удалить</button></td>` : ''}</tr>`).join('')}
@@ -124,9 +130,9 @@
 
     function edit(row) {
       if (window.__skosReadOnly) return;
-      if (!row && !names.length) return alert('Добавьте контрагента или юрлицо в «Справочниках».');
+      if (!row && !parties(window.today()).length) return alert('Добавьте контрагента или юрлицо в «Справочниках».');
       window.editJournalRecord(row ? 'Редактировать внутреннюю операцию' : 'Добавить внутреннюю операцию', [
-        ['party','Контрагент',row?.party || party.value || '',names],
+        ['party','Контрагент',row?.party || '',date=>parties(date).map(item=>[item.name,item.dirLabel])],
         ['date','Дата',row?.date || window.today(),'date'],
         ['kind','Операция',kinds.get(row?.kind || historyKind || 'sale'),[...kinds.values()]],
         ['amt','Сумма, ₽',row?.amt ?? '', 'number'],
@@ -137,8 +143,9 @@
         if (!kind || !values.date || !Number.isFinite(values.amt) || values.amt === 0 || (kind !== 'opening' && values.amt < 0)) {
           return 'Введите сумму. Для входящей переплаты используйте отрицательную сумму.';
         }
-        const existing = names.find(name=>name.toLocaleLowerCase('ru')===values.party.toLocaleLowerCase('ru'));
-        const next = {...values,kind,party:existing || values.party};
+        if ((!row || row.date.slice(0,7)!==values.date.slice(0,7) || row.party!==values.party) &&
+          !parties(values.date).some(item=>item.name===values.party)) return 'Выберите контрагента из справочника на дату операции.';
+        const next = {...values,kind};
         if (row) Object.assign(row,next);
         else (store.internalTrade ||= []).unshift({id:crypto.randomUUID(),...next});
         window.save(true);

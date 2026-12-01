@@ -198,6 +198,7 @@
     const period = window.curPer();
     if (Number(period.slice(0,4)) >= 2027) return window.openMonthReconciliation(period);
     (window.db.locked ||= {})[period] = !window.db.locked[period];
+    if (!window.db.locked[period]) window.directoryReopen?.(period);
     window.save(true);
     window.onPerChange();
   };
@@ -210,13 +211,14 @@
     const select = document.getElementById(selectId);
     if (!select) return;
     const prev = selected ?? select.value;
-    if (type === 'models') select.innerHTML = window.getModelsOptions(prev);
-    else if (type === 'ddsCats') select.innerHTML = window.buildDdsCatOptions();
+    const period = window.directorySelectMonth(selectId);
+    if (type === 'models') select.innerHTML = window.getModelsOptions(prev,period);
+    else if (type === 'ddsCats') select.innerHTML = window.buildDdsCatOptions(prev,period);
     else if (type === 'orgs') {
-      select.replaceChildren(...window.db.orgs.map(row => new Option(row.name, row.name)));
+      select.replaceChildren(...window.directoryRows('orgs',period).filter(row=>!row.arch).map(row=>new Option(row.dirLabel,row.name)));
     } else {
       const placeholder = [...select.options].find(option => option.value === '')?.cloneNode(true);
-      select.innerHTML = window.getDictOptions(window.directoryRows(type), prev);
+      select.innerHTML = window.getDictOptions(window.directoryRows(type,period), prev);
       if (placeholder) select.prepend(placeholder);
     }
     if ([...select.options].some(option => option.value === prev)) select.value = prev;
@@ -229,21 +231,21 @@
       window.openQuickDirectory(type, title, selectId);
       return;
     }
+    const period = window.directorySelectMonth(selectId);
+    if (!window.directoryCanChange(period)) return;
+    if (type === 'orgs') return window.openDirectoryFolder('skos-legal-entities',period);
     const fields = [['name', 'Название', '']];
-    if (type === 'orgs') fields.push(['bank', 'Банк / счёт', 'Расчётный счёт']);
     if (type === 'models') fields.push(['art', 'Артикул папки', '']);
     if (type === 'materials') {
-      const opts = key => window.directoryRows(key).filter(row => !row.arch).map(row => row.name);
+      const opts = key => window.directoryRows(key,period).filter(row => !row.arch).map(row => row.name);
       fields.push(['cat', 'Категория', opts('dictMatCats')[0] || 'Ткань', opts('dictMatCats')],
         ['unit', 'Единица измерения', 'шт', opts('dictUnits')]);
     }
     window.editJournalRecord('Добавить · ' + title, fields, values => {
-      const {name, bank, art, cat, unit} = values;
+      if (!window.directoryCanChange(period)) return 'Выбранный месяц закрыт.';
+      const {name, art, cat, unit} = values;
       const same = (a, b) => window.normStr(a).toLocaleLowerCase('ru') === window.normStr(b).toLocaleLowerCase('ru');
-      if (type === 'orgs') {
-        if (window.db.orgs.some(row => same(row.name, name))) return 'Организация с таким названием уже существует.';
-        window.db.orgs.push({id: 'o_' + crypto.randomUUID(), name, bank});
-      } else if (type === 'models') {
+      if (type === 'models') {
         if (Object.keys(window.getFolderNames()).some(key => same(key, art)) ||
             (window.db.skus || []).some(row => same(row.art, art) || same(row.bc, art))) {
           return 'Этот артикул уже есть в каталоге.';
@@ -254,10 +256,11 @@
       } else {
         const materials = window.ensureStore().materials;
         if (materials.some(row => same(row.name, name))) return 'Материал с таким названием уже существует.';
-        materials.unshift({name, cat, unit, initQty: 0, initUsd: 0});
+        const row = {name,cat,unit,initQty:0,initUsd:0};
+        window.updateDirectoryRecord(row,period,{exists:true},true);
+        materials.unshift(row);
       }
       window.save(true);
-      if (type === 'orgs') window.fillAllSelects();
       window.refreshQuickSelect(type, selectId, name);
     });
   };
@@ -728,10 +731,8 @@
       if (period <= today) periods.add(period);
     }
     const markets = marketplace === 'ALL' ? [...marketplaceNames.keys()] : [marketplace];
-    const orgs = window.db.orgs || [];
     for (const period of periods) {
-      const names = org !== 'ALL' ? [org] : [...new Set(orgs.filter(account =>
-        !account.closedYear || Number(account.closedYear) >= Number(period.slice(0,4))).map(account => account.name))];
+      const names = org !== 'ALL' ? [org] : window.directoryRows('orgs',period).filter(row=>!row.arch).map(row=>row.name);
       for (const name of names) for (const mp of markets) addGroup(period,name,mp);
     }
 
@@ -766,7 +767,7 @@
       </summary>
       <div class="director-table director-scroll"><table><thead><tr><th>Месяц</th><th>Аккаунт</th><th>Площадка</th><th>Статус</th><th></th></tr></thead>
       <tbody>${rows.sort((a,b) => b.period.localeCompare(a.period) || a.name.localeCompare(b.name,'ru') || a.mp.localeCompare(b.mp))
-        .map(row => `<tr><td>${esc(row.period)}</td><td>${esc(row.name)}</td><td>${marketplaceLabel(row.mp)}</td>
+        .map(row => `<tr><td>${esc(row.period)}</td><td>${esc(window.directoryName('orgs',row.name,row.period))}</td><td>${marketplaceLabel(row.mp)}</td>
           <td><strong>${statusLabels[row.status]}</strong>${row.notes && row.notes !== statusLabels[row.status] ? `<small class="director-status">${esc(row.notes)}</small>` : ''}</td>
           <td>${row.status === 'review' && !window.__skosReadOnly ? `<button class="btn" type="button" data-director-check="${esc(row.key)}">Сверить</button>` : ''}</td></tr>`).join('') ||
           '<tr><td colspan="5">Нет аккаунтов для выбранных фильтров</td></tr>'}</tbody></table></div>`;
@@ -958,13 +959,13 @@
         /* === Часть 6А: Таблицы ИП/МП и Каскад прибыли === */
     const initB = window.db.initBalances || {};
     const openingCorrections = yr === 'ALL' || Number(yr) >= 2027 ? window.ddsOpeningCorrections() : new Map();
-    const yNum = yr === 'ALL' ? 2026 : parseInt(yr, 10);
-    const visNames = [...new Set((window.db.orgs || []).filter(o => !o.closedYear || o.closedYear >= yNum).map(o => o.name))];
+    const directoryOrgs = window.directoryRows('orgs',yr + '-' + mo);
+    const visNames = directoryOrgs.filter(row=>!row.arch).map(row=>row.name);
     document.getElementById('tb-orgs').innerHTML = (orgF === 'ALL' ? visNames : [orgF]).map(on => {
       const os = window.calcPeriodStats(yr, mo, on, marketplace);
       const bIds = window.db.orgs.filter(o => o.name === on).map(o => o.id);
       const bBal = bIds.reduce((s, id) => s + window.num(initB[id]) + (openingCorrections.get(id) || 0), 0) + (window.db.dds || []).filter(d => bIds.includes(d.wal)).reduce((s, d) => s + window.num(d.amt), 0);
-      return `<tr><td class="bold">${window.esc(on)}</td><td class="num bold">${window.fmtR(os.rev)}</td><td class="num text-red">${window.fmtR(os.ret)}</td><td class="num">${window.fmtR(os.mpFee)}</td><td class="num">${window.fmtR(os.cogs)}</td><td class="num">${marketplace === 'ALL' ? window.fmtR(os.taxMonth) : '—'}</td><td class="num">${marketplace === 'ALL' ? window.fmtR(os.expRub) : '—'}</td><td class="num bold ${os.net >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(os.net)}</td><td class="num bold">${window.fmtR(bBal)}</td></tr>`;
+      return `<tr><td class="bold">${window.esc(directoryOrgs.find(row=>row.name===on)?.dirLabel || on)}</td><td class="num bold">${window.fmtR(os.rev)}</td><td class="num text-red">${window.fmtR(os.ret)}</td><td class="num">${window.fmtR(os.mpFee)}</td><td class="num">${window.fmtR(os.cogs)}</td><td class="num">${marketplace === 'ALL' ? window.fmtR(os.taxMonth) : '—'}</td><td class="num">${marketplace === 'ALL' ? window.fmtR(os.expRub) : '—'}</td><td class="num bold ${os.net >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(os.net)}</td><td class="num bold">${window.fmtR(bBal)}</td></tr>`;
     }).join('');
 
     const assetsBlock = document.getElementById('company-assets');
@@ -1115,6 +1116,8 @@
     const text = window.normStr(value);
     return /^(?:[-—–]|0|базовый|не указан|нет размера)$/i.test(text) ? '' : text;
   };
+  window.normalizeMarketVariant = normalizeMarketVariant;
+  window.marketVariantValue = marketVariantValue;
 
   window.resolveMarketplaceMeta = function (idx, bc, sellerSku, name, reportedSize = '', marketplace = '') {
     const sku = window.normStr(sellerSku);
@@ -1204,14 +1207,23 @@
       header.insertAdjacentElement('afterend', fp);
     }
     /* === Часть 7Б: Расчёт и таблица Двойного ABC-анализа === */
-    const orgSel = document.getElementById('abc-f-org');
-    if (orgSel) { const c = orgSel.value || 'ALL'; orgSel.innerHTML = '<option value="ALL">Все юрлица</option>' + [...new Set((window.db.orgs || []).map(o => o.name))].map(n => `<option value="${window.esc(n)}">${window.esc(n)}</option>`).join(''); orgSel.value = c; }
-
-    const fYr = document.getElementById('abc-f-yr')?.value || 'ALL', fMo = document.getElementById('abc-f-mo')?.value || 'ALL', fOrg = document.getElementById('abc-f-org')?.value || 'ALL', fMp = document.getElementById('abc-f-mp')?.value || 'ALL';
+    const fYr = document.getElementById('abc-f-yr')?.value || 'ALL', fMo = document.getElementById('abc-f-mo')?.value || 'ALL';
+    const selectorPeriod = fYr + '-' + fMo;
+    const setFilter = (id, label, rows) => {
+      const select = document.getElementById(id);
+      if (!select) return;
+      const selected = select.value || 'ALL';
+      select.innerHTML = `<option value="ALL">${label}</option>` + window.getDictOptions(rows,selected);
+    };
+    setFilter('abc-f-org','Все юрлица',window.directoryRows('orgs',selectorPeriod));
+    setFilter('abc-f-col','Все цвета',window.directoryRows('dictColors',selectorPeriod));
+    setFilter('abc-f-siz','Все размеры',window.directoryRows('dictSizes',selectorPeriod));
+    setFilter('abc-f-art','Все артикулы',window.directoryModels(selectorPeriod).map(row=>({...row,name:row.art,dirLabel:row.art})));
+    const fOrg = document.getElementById('abc-f-org')?.value || 'ALL', fMp = document.getElementById('abc-f-mp')?.value || 'ALL';
     const fArt = document.getElementById('abc-f-art')?.value || 'ALL', fCol = document.getElementById('abc-f-col')?.value || 'ALL', fSiz = (document.getElementById('abc-f-siz')?.value || 'ALL').trim().toUpperCase().replace(/[ХМ]/g, c => c === 'Х' ? 'X' : 'M'), mode = document.getElementById('abc-mode')?.value || 'MODEL';
 
     const skuIdx = window.buildSkuIndex();
-    const groups = Object.create(null), artsSet = new Set(), colsSet = new Set(), sizsSet = new Set();
+    const groups = Object.create(null);
     let tS = 0, tR = 0, tRev = 0, tCog = 0, tFee = 0, tPr = 0;
 
     const reportIds = new Set((window.db.reports || []).map(report=>String(report.id)));
@@ -1226,9 +1238,6 @@
       const {color,size} = window.salesVariant(it,meta);
       meta.col = color || '—';
       meta.siz = size || '—';
-      if (meta.art) artsSet.add(meta.art);
-      if (meta.col && meta.col !== '—') colsSet.add(meta.col);
-      if (meta.siz && meta.siz !== '—') sizsSet.add(meta.siz);
 
       const [year,month]=window.reportPeriod(it).split('-');
       if (fYr !== 'ALL' && year !== fYr) return;
@@ -1236,8 +1245,9 @@
       if (fOrg !== 'ALL' && String(it.org) !== fOrg) return;
       if (fMp !== 'ALL' && String(it.mp) !== fMp) return;
       if (fArt !== 'ALL' && meta.art !== fArt) return;
-      if (fCol !== 'ALL' && meta.col !== fCol) return;
-      if (fSiz !== 'ALL' && meta.siz !== fSiz) return;
+      if (fCol !== 'ALL' && normalizeMarketVariant(meta.col,'color') !== normalizeMarketVariant(fCol,'color')) return;
+      if (fSiz !== 'ALL' && normalizeMarketVariant(meta.siz,'size') !== normalizeMarketVariant(fSiz,'size')) return;
+      if (!omitted) meta.modelTitle = window.directoryModelLabel(meta.art,meta.modelTitle,window.reportPeriod(it));
 
       const rate = window.getRate(window.reportPeriod(it));
       const sq = window.num(it.sQty), rq = window.num(it.rQty), rev = window.num(it.rev), fee = window.num(it.fee);
@@ -1269,18 +1279,6 @@
       }
     });
 
-    const fillSel = (id, all, set) => { const el = document.getElementById(id); if (!el) return; const p = el.value || 'ALL'; el.innerHTML = `<option value="ALL">${all}</option>` + Array.from(set).sort().map(v => `<option value="${window.esc(v)}">${window.esc(v)}</option>`).join(''); if (set.has(p)) el.value = p; };
-    for (const art of Object.keys(window.db.erp?.reportProductFolders || {})) artsSet.add(art);
-    for (const sku of window.db.skus || []) {
-      if (sku.art) artsSet.add(sku.art);
-    }
-    for (const color of window.directoryRows('dictColors')) {
-      if (color.name && !color.arch) colsSet.add(color.name);
-    }
-    for (const size of window.directoryRows('dictSizes')) {
-      if (size.name && !size.arch) sizsSet.add(size.name);
-    }
-    fillSel('abc-f-art', 'Все артикулы', artsSet); fillSel('abc-f-col', 'Все цвета', colsSet); fillSel('abc-f-siz', 'Все размеры', sizsSet);
     const abcFilters = ['abc-sort','abc-mode','abc-f-yr','abc-f-mo','abc-f-org','abc-f-mp','abc-f-art','abc-f-col','abc-f-siz'];
     if (bindViewFilters(abcFilters.map(id=>document.getElementById(id)))) {
       window.renderAbcTab();
@@ -1711,6 +1709,9 @@
     });
     const marketTypes = new Set(mpBatch.files.filter(f => f.mp === 'YM').map(f => f.unitType).filter(Boolean));
     const missingMarketFile = marketTypes.size === 1;
+    const reportMonth = mpBatch.yr + '-' + mpBatch.mo;
+    const offeredModels = window.directoryModels(reportMonth,true).filter(model=>!model.arch);
+    const activeModels = new Set(offeredModels.map(model=>model.art));
     const review = new Map();
     for (const group of Object.values(grp)) {
       for (const item of group.items) {
@@ -1722,15 +1723,15 @@
         else if (!previous) review.set(key,{key,item,meta,mp:group.mp});
       }
     }
-    const unresolved=[...review.values()].filter(row=>row.ambiguous || !row.meta.knownFolder);
-    const folderOptions=[...new Set([...Object.keys(catalog.reportFolders),...(window.db.skus || []).map(item=>item.art)].filter(Boolean))].sort();
+    const unresolved=[...review.values()].filter(row=>row.ambiguous || !row.meta.knownFolder || !activeModels.has(row.meta.art));
+    const folderOptions=[...activeModels].sort();
     const productReview=unresolved.length ? `<details open><summary>Проверьте товары без папки (${unresolved.length})</summary>
       <p>Выберите существующую папку, задайте артикул новой или оставьте сумму в общих итогах.</p>
       ${unresolved.map(({item,mp},index)=>`<div style="margin:7px 0"><label>${window.esc(mp+' · '+(item.art || item.name || item.bc))}
         <select class="select" data-product-review="${index}">
           <option value="">— Выберите действие —</option><option value="new">Создать папку</option>
           <option value="keep">Оставить отдельно</option><option value="hide">Убрать из списка товаров</option>
-          ${folderOptions.map((folder,i)=>`<option value="folder:${i}">${window.esc(folder)}</option>`).join('')}
+          ${folderOptions.map((folder,i)=>`<option value="folder:${i}">${window.esc(window.directoryModelLabel(folder,folder,reportMonth))}</option>`).join('')}
         </select></label><label data-new-product="${index}" hidden>Артикул новой папки
         <input class="input" value="${window.esc(item.art || '')}"></label></div>`).join('')}</details>` : '';
     const variantFields = [['color','dictColors'],['size','dictSizes']];
@@ -1739,7 +1740,7 @@
       window.normStr(item.size || meta.siz).toLocaleLowerCase('ru').replace(/ё/g,'е').replace(/[хм]/g,c=>c==='х'?'x':'m').replace(/–/g,'-')]);
     const variantRules = window.db.erp?.marketVariantLinks || {};
     const canonicalVariants = new Map(variantFields.map(([field,directory]) => [field, new Map(
-      window.directoryRows(directory).filter(row => row.name && !row.arch)
+      window.directoryRows(directory,reportMonth).filter(row => row.name && !row.arch)
         .map(row => [normalizeMarketVariant(row.name, field), row.name])
     )]));
     const ymTotals = (grp.YM?.items || []).reduce((total,item)=>{
@@ -1787,7 +1788,7 @@
       .filter(item => item.source === 'marketplace-csv' && (item.sQty || item.rQty) && !item.hasCost)
       .map(item => item.art || item.bc))].map(sku => group.mp + ': ' + sku));
     box.classList.remove('hidden');
-    box.innerHTML = `<div style="font-weight:700;margin-bottom:8px">📝 Черновик (${mpBatch.files.length} ф.) • ${window.esc(mpBatch.org)} • ${mpBatch.mo}.${mpBatch.yr}</div>` +
+    box.innerHTML = `<div style="font-weight:700;margin-bottom:8px">📝 Черновик (${mpBatch.files.length} ф.) • ${window.esc(window.directoryName('orgs',mpBatch.org,reportMonth))} • ${mpBatch.mo}.${mpBatch.yr}</div>` +
       Object.values(grp).map(g => `<div style="padding:8px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:6px;font-size:12px"><b>${g.mp}</b> (${g.cnt} ф.): Выручка <b>${window.fmtR(g.rev)}</b> | Возвраты <b class="text-red">${window.fmtR(g.ret)}</b> | Услуги МП <b>${window.fmtR(g.com + g.log + g.ads)}</b> | Себест. <b>${window.fmtR(g.cogs)}</b></div>`).join('') +
       (grp.YM ? `<p>Баллы за скидки Маркета и Плюса по доставленным строкам: ${window.fmtR(ymTotals.points)}. Цена продажи по доставленным: ${window.fmtR(ymTotals.gross)}.
         Денежные платежи по CSV: ${window.fmtR(ymTotals.cash)}.
@@ -1839,7 +1840,7 @@
       if (window.__skosReadOnly) return;
       const assignments=new Map(), additions=new Map(), hidden=new Set();
       for (const row of review.values()) {
-        if (row.meta.knownFolder && !row.ambiguous) assignments.set(row.key,row.meta.art);
+        if (row.meta.knownFolder && !row.ambiguous && activeModels.has(row.meta.art)) assignments.set(row.key,row.meta.art);
       }
       const names=new Map(folderOptions.map(folder=>[window.normKey(folder),folder]));
       for (const [index,row] of unresolved.entries()) {
@@ -1851,6 +1852,8 @@
           const art=window.normStr(newFolderFields[index].querySelector('input').value);
           if (!art) return alert('Укажите артикул новой папки.');
           const key=window.normKey(art);
+          if (!names.has(key) && (Object.keys(catalog.reportFolders).some(name=>window.normKey(name)===key) ||
+            catalog.byArt.has(key))) return alert('Артикул уже есть в справочнике. Проверьте архив за выбранный месяц.');
           const folder=names.get(key) || art;
           if (!names.has(key)) additions.set(folder,row.item.name || folder);
           names.set(key,folder);
@@ -1858,12 +1861,36 @@
         }
       }
       const store=window.ensureStore();
-      if (additions.size) store.reportProductFolders=Object.fromEntries([...Object.entries(store.reportProductFolders || {}),...additions]);
+      const assignedModels = new Set(assignments.values());
+      const currentModels = window.directoryModels(reportMonth,true).filter(model=>!model.arch);
+      const usableModels = new Set(currentModels.map(model=>model.art));
+      if ([...assignedModels].some(art=>!usableModels.has(art) && !additions.has(art))) {
+        window.renderMpDraft();
+        return alert('Справочник моделей изменился. Проверьте папки товаров перед сохранением.');
+      }
+      for (const model of currentModels) {
+        if (!model.dirExists && assignedModels.has(model.art)) {
+          window.updateDirectoryRecord(store.directoryModels[model.art],reportMonth,{exists:true});
+        }
+      }
+      if (additions.size) {
+        store.reportProductFolders = Object.fromEntries([...Object.entries(store.reportProductFolders || {}),...additions]);
+        for (const [art,name] of additions) {
+          const row = {name};
+          window.updateDirectoryRecord(row,reportMonth,{exists:true},true);
+          store.directoryModels = {...store.directoryModels,[art]:row};
+        }
+      }
       if (assignments.size) store.marketArticleLinks=Object.fromEntries([...Object.entries(store.marketArticleLinks || {}),...assignments]);
       const index=window.buildSkuIndex();
       const reviewedKeys=new Set(unresolved.map(row=>row.key));
       const barcodes=new Set((window.db.skus || []).map(row=>window.normStr(row.bc)));
       const rate=window.getRate(mpBatch.yr+'-'+mpBatch.mo);
+      const registeredVariants = new Map(variantFields.map(([field,directory]) => {
+        const sources = store.customDictFolders.filter(folder=>window.directoryPurpose(folder,reportMonth) === directory)
+          .flatMap(folder=>store[folder.key] || []);
+        return [field,new Set([...store[directory],...sources].map(row=>normalizeMarketVariant(row.name,field)))];
+      }));
       for (const group of Object.values(grp)) {
         for (const item of group.items) {
           const key=marketProductKey(group.mp,item.bc,item.art,item.name);
@@ -1873,10 +1900,17 @@
           const prepared=variantRules[variantKey(group.mp,item,original)];
           const meta=window.resolveMarketplaceMeta(index,item.bc,item.art,item.name,item.size,group.mp);
           if (item.sQty || item.rQty) {
-            for (const [field] of variantFields) {
+            for (const [field,directory] of variantFields) {
               const source = marketVariantValue(item[field]) || marketVariantValue(field === 'color' ? original.col : original.siz);
               const canonical = canonicalVariants.get(field).get(normalizeMarketVariant(source, field));
               item[field] = prepared?.[field] ?? canonical ?? source;
+              const key = normalizeMarketVariant(item[field],field);
+              if (art && key && !registeredVariants.get(field).has(key)) {
+                const row = {name:item[field]};
+                window.updateDirectoryRecord(row,reportMonth,{exists:true},true);
+                store[directory].push(row);
+                registeredVariants.get(field).add(key);
+              }
             }
             item.variantReviewed = true;
           }
@@ -2052,7 +2086,7 @@
     if (!window.__skosReadOnly) mountReportUpload();
     const reps = window.db.reports || [], cnt = document.getElementById('rep-cnt'), tb = document.getElementById('tb-reps');
     if (cnt) cnt.textContent = reps.length + ' отчётов';
-    if (tb) tb.innerHTML = reps.length ? reps.map(r => { const p = window.num(r.rev) - window.num(r.ads) - window.num(r.log) - window.num(r.com) - window.num(r.cogs); return `<tr><td>${r.yr}-${r.mo}</td><td class="bold">${window.esc(r.org)}</td><td><span class="badge badge-blue">${window.esc(r.mp)}</span></td><td class="num">${window.fmtR(r.rev)}</td><td class="num text-red">${window.fmtR(r.ret)}</td><td class="num">${window.fmtR(r.ads)}</td><td class="num">${window.fmtR(r.log)}</td><td class="num">${window.fmtR(r.com)}</td><td class="num">${window.fmtR(r.cogs)}</td><td class="num">${r.expectedPayout == null ? '—' : payoutFormat.format(r.expectedPayout)}</td><td class="num bold ${p >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(p)}</td><td style="white-space:nowrap"><button class="btn" style="padding:3px 7px" onclick="editReportRow('${r.id}')">Редактировать</button> <button class="btn btn-danger" onclick="deleteReport('${r.id}')">Удалить</button></td></tr>`; }).join('') : '<tr><td colspan="12" style="text-align:center;color:#94a3b8;padding:16px">Отчётов пока нет</td></tr>';
+    if (tb) tb.innerHTML = reps.length ? reps.map(r => { const p = window.num(r.rev) - window.num(r.ads) - window.num(r.log) - window.num(r.com) - window.num(r.cogs); return `<tr><td>${r.yr}-${r.mo}</td><td class="bold">${window.esc(window.directoryName('orgs',r.org,window.reportPeriod(r)))}</td><td><span class="badge badge-blue">${window.esc(r.mp)}</span></td><td class="num">${window.fmtR(r.rev)}</td><td class="num text-red">${window.fmtR(r.ret)}</td><td class="num">${window.fmtR(r.ads)}</td><td class="num">${window.fmtR(r.log)}</td><td class="num">${window.fmtR(r.com)}</td><td class="num">${window.fmtR(r.cogs)}</td><td class="num">${r.expectedPayout == null ? '—' : payoutFormat.format(r.expectedPayout)}</td><td class="num bold ${p >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(p)}</td><td style="white-space:nowrap"><button class="btn" style="padding:3px 7px" onclick="editReportRow('${r.id}')">Редактировать</button> <button class="btn btn-danger" onclick="deleteReport('${r.id}')">Удалить</button></td></tr>`; }).join('') : '<tr><td colspan="12" style="text-align:center;color:#94a3b8;padding:16px">Отчётов пока нет</td></tr>';
   };
   /* === Часть 9А: Каталог товаров по 32 папкам и поиск === */
   window.renderSkuTab = function (filterQ) {
@@ -2158,20 +2192,12 @@
   };
   window.dedupSkus = () => { const b = window.db.skus.length; window.cleanSkus(); window.save(true); window.renderSkuTab(); alert('Удалено дублей: ' + (b - window.db.skus.length)); };
   /* === Часть 10А: Склад и производство (операции с +, ✏️, ✕) === */
-  window.getModelsOptions = sel => {
-    const fNames = window.getFolderNames(), map = new Map();
-    Object.keys(fNames).forEach(k => { if (fNames[k]) map.set(fNames[k], fNames[k]); });
-    (window.db.skus || []).forEach(s => { const nm = fNames[s.art] || s.name || s.art; if (nm) map.set(nm, nm); });
-    const store = window.ensureStore();
-    for (const record of [...store.bom, ...(store.inventoryCosts || [])]) {
-      if (record.product) map.set(record.product, record.product);
-    }
-    return '<option value="">— Модель —</option>' + Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'ru')).map(n => `<option value="${window.esc(n)}"${n === sel ? ' selected' : ''}>${window.esc(n)}</option>`).join('');
-  };
+  window.getModelsOptions = (selected,period) =>
+    '<option value="">— Модель —</option>' + window.directoryModelOptions(period,selected);
   window.directoryRows = key => key === 'ddsCats' ? (window.db.ddsCats || []) : (window.ensureStore()[key] || []);
   window.directoryPurpose = folder => folder.usage || '';
 
-  window.getDictOptions = (arr, sel) => (arr || []).filter(x => x && !x.arch).map(x => `<option value="${window.esc(x.name)}"${x.name === sel ? ' selected' : ''}>${window.esc(x.name)}</option>`).join('');
+  window.getDictOptions = (arr, sel) => (arr || []).filter(x => x && !x.arch).map(x => `<option value="${window.esc(x.name)}"${x.name === sel ? ' selected' : ''}>${window.esc(x.dirLabel ?? x.name)}</option>`).join('');
 
   window.p4StkSub = s => { window.ensureStore().stkSub = s; window.save(); window.renderStkTab(); };
   window.p4DelRow = (key, idx) => { const e = window.ensureStore(); if (key === 'orders' && e.orders[idx]?.production?.issues.length) return alert('Заказ содержит складские движения.');
@@ -2370,8 +2396,9 @@
   window.renderStkTab = function () {
     const sec = document.getElementById('tab-stk'); if (!sec) return;
     const e = window.ensureStore(), st = window.calcStockStats(), rate = window.getRate(), sub = e.stkSub || 'sum';
-    const matNames = st.matRows.map(m => m.name);
-    const matOpts = '<option value="">— Материал —</option>' + matNames.map(n => `<option value="${window.esc(n)}">${window.esc(n)}</option>`).join('');
+    const formMonth = window.today();
+    const matOpts = '<option value="">— Материал —</option>' +
+      window.getDictOptions(window.directoryRows('materials',formMonth));
     const nav = [['sum', '📊 Свод'], ['mat', '🧵 Материалы'], ['inc', '📥 Приход'], ['ord', '✂️ Пошив/Техкарты'], ['fg', '📦 ГП и Брак']]
       .map(([k, t]) => `<button type="button" class="btn ${k === sub ? 'btn-primary' : ''}" onclick="p4StkSub('${k}')">${t}</button>`).join('');
 
@@ -2381,8 +2408,8 @@
     } else if (sub === 'mat') {
       body = `<div class="form-grid" style="margin-bottom:10px"><div><label>Название</label><input id="sm-nm" class="input"></div><div>${window.withPlusBtn('Категория', 'dictMatCats', 'Категория сырья', 'sm-cat')}<select id="sm-cat" class="select">${window.getDictOptions(window.directoryRows('dictMatCats'))}</select></div><div>${window.withPlusBtn('Ед. изм.', 'dictUnits', 'Ед. измерения', 'sm-un')}<select id="sm-un" class="select">${window.getDictOptions(window.directoryRows('dictUnits'))}</select></div><div><label>Нач. ост.</label><input id="sm-q" type="number" class="input" value="0"></div><div><label>Сумма $</label><input id="sm-u" type="number" step="0.01" class="input" value="0"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4MatAdd()">+ Сырьё</button></div></div>`;
     } else if (sub === 'inc') {
-      const rows = e.matIn.map((x, i) => `<tr><td>${window.esc(x.date)}</td><td class="bold">${window.esc(x.matName)}</td><td>${window.esc(x.supplier)}</td><td class="num">${x.qty}</td><td class="num bold">${window.fmtU(x.totalUsd)}</td><td>${window.esc(x.comment || '')}</td><td class="num" style="white-space:nowrap"><button class="btn" onclick="p4EditMatIn(${i})">Редактировать</button> <button class="btn btn-danger" onclick="p4DelRow('matIn',${i})">Удалить</button></td></tr>`).join('');
-      body = `<div class="form-grid" style="margin-bottom:10px"><div><label>Дата</label><input id="si-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Сырьё', 'materials', 'Материал', 'si-m')}<select id="si-m" class="select">${matOpts}</select></div><div>${window.withPlusBtn('Поставщик', 'dictSuppliers', 'Поставщик сырья', 'si-s')}<select id="si-s" class="select">${window.getDictOptions(window.directoryRows('dictSuppliers'))}</select></div><div><label>Количество</label><input id="si-q" type="number" step="any" min="0" class="input"></div><div><label>Цена $</label><input id="si-p" type="number" step="0.01" class="input"></div><div><label>Комментарий</label><input id="si-note" class="input"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4MatInAdd()">+ Приход</button></div></div>
+      const rows = e.matIn.map((x, i) => `<tr><td>${window.esc(x.date)}</td><td class="bold">${window.esc(window.directoryName('materials',x.matName,x.date))}</td><td>${window.esc(window.directoryName('dictSuppliers',x.supplier,x.date))}</td><td class="num">${x.qty}</td><td class="num bold">${window.fmtU(x.totalUsd)}</td><td>${window.esc(x.comment || '')}</td><td class="num" style="white-space:nowrap"><button class="btn" onclick="p4EditMatIn(${i})">Редактировать</button> <button class="btn btn-danger" onclick="p4DelRow('matIn',${i})">Удалить</button></td></tr>`).join('');
+      body = `<div class="form-grid" style="margin-bottom:10px"><div><label>Дата</label><input id="si-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Сырьё', 'materials', 'Материал', 'si-m')}<select id="si-m" class="select">${matOpts}</select></div><div>${window.withPlusBtn('Поставщик', 'dictSuppliers', 'Поставщик сырья', 'si-s')}<select id="si-s" class="select">${window.getDictOptions(window.directoryRows('dictSuppliers',formMonth))}</select></div><div><label>Количество</label><input id="si-q" type="number" step="any" min="0" class="input"></div><div><label>Цена $</label><input id="si-p" type="number" step="0.01" class="input"></div><div><label>Комментарий</label><input id="si-note" class="input"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4MatInAdd()">+ Приход</button></div></div>
         <table><thead><tr><th>Дата</th><th>Сырьё</th><th>Поставщик</th><th class="num">Кол-во</th><th class="num">Итого $</th><th>Комментарий</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
     }
     /* === Часть 10Б-2: Пошив/Техкарты, ГП и Брак === */
@@ -2400,25 +2427,33 @@
           ${editable?`<button class="btn" onclick="p4EditOrder(${i})">Редактировать</button>
           <button class="btn btn-danger" onclick="p4DelRow('orders',${i})">Удалить</button>`:''}</td></tr>`;
       }).join('');
-      body = `<div class="form-grid" style="margin-bottom:10px"><div><label>Дата заказа</label><input id="so-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Модель', 'models', 'Модель', 'so-p')}<select id="so-p" class="select">${window.getModelsOptions()}</select></div><div><label>Шт</label><input id="so-q" type="number" class="input"></div><div><label>Коммент</label><input id="so-c" class="input"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4OrderAdd()">+ В пошив</button></div></div>
+      body = `<div class="form-grid" style="margin-bottom:10px"><div><label>Дата заказа</label><input id="so-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Модель', 'models', 'Модель', 'so-p')}<select id="so-p" class="select">${window.getModelsOptions('',formMonth)}</select></div><div><label>Шт</label><input id="so-q" type="number" class="input"></div><div><label>Коммент</label><input id="so-c" class="input"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4OrderAdd()">+ В пошив</button></div></div>
         <table style="margin-bottom:12px"><thead><tr><th>Дата</th><th>Модель</th><th class="num">Шт</th><th class="num">Сумма $</th><th></th></tr></thead><tbody>${oRows}</tbody></table>
         <button type="button" class="btn" onclick="p4StkSub('cost')">Открыть себестоимость модели</button>`;
     } else {
       const fRows = e.fgStocks.map((f, i) => `<tr><td>${window.esc(f.month)}</td><td class="bold">${window.esc(f.product)}</td><td class="num">${f.ruQty}/${f.tmQty}/${f.wayQty}</td><td class="num bold">${window.fmtU(f.lockedUsd)}</td><td class="num" style="white-space:nowrap"><button class="btn" onclick="p4EditFg(${i})">Редактировать</button> <button class="btn btn-danger" onclick="p4DelRow('fgStocks',${i})">Удалить</button></td></tr>`).join('');
       const dRows = e.defects.map((d, i) => `<tr><td>${window.esc(d.date)}</td><td class="bold">${window.esc(d.product)}</td><td class="num">${d.qty}</td><td class="num text-red">${window.fmtU(window.num(d.qty) * window.num(d.unitUsd))}</td><td>${window.esc(d.reason)}</td><td class="num" style="white-space:nowrap"><button class="btn" onclick="p4EditDef(${i})">Редактировать</button> <button class="btn btn-danger" onclick="p4DelRow('defects',${i})">Удалить</button></td></tr>`).join('');
-      body = `<div class="form-grid" style="margin-bottom:10px"><div><label>Месяц остатка</label><input id="sf-m" type="month" class="input" value="${window.today().slice(0, 7)}"></div><div>${window.withPlusBtn('Модель', 'models', 'Модель', 'sf-p')}<select id="sf-p" class="select">${window.getModelsOptions()}</select></div><div><label>На складе РФ, шт.</label><input id="sf-ru" type="number" class="input" value="0"></div><div><label>На складе ТМ, шт.</label><input id="sf-tm" type="number" class="input" value="0"></div><div><label>В пути в РФ, шт.</label><input id="sf-way" type="number" class="input" value="0"></div><div><label>Цена $</label><input id="sf-u" type="number" step="0.01" class="input" value="0"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4FgAdd()">Сохранить остаток</button></div></div>
+      body = `<div class="form-grid" style="margin-bottom:10px"><div><label>Месяц остатка</label><input id="sf-m" type="month" class="input" value="${window.today().slice(0, 7)}"></div><div>${window.withPlusBtn('Модель', 'models', 'Модель', 'sf-p')}<select id="sf-p" class="select">${window.getModelsOptions('',formMonth)}</select></div><div><label>На складе РФ, шт.</label><input id="sf-ru" type="number" class="input" value="0"></div><div><label>На складе ТМ, шт.</label><input id="sf-tm" type="number" class="input" value="0"></div><div><label>В пути в РФ, шт.</label><input id="sf-way" type="number" class="input" value="0"></div><div><label>Цена $</label><input id="sf-u" type="number" step="0.01" class="input" value="0"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4FgAdd()">Сохранить остаток</button></div></div>
         <table style="margin-bottom:12px"><thead><tr><th>Мес</th><th>Модель</th><th class="num">РФ / ТМ / в пути, шт.</th><th class="num">Сумма $</th><th></th></tr></thead><tbody>${fRows}</tbody></table>
-        <div class="form-grid" style="margin-bottom:10px"><div><label>Дата</label><input id="sd-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Модель', 'models', 'Модель', 'sd-p')}<select id="sd-p" class="select">${window.getModelsOptions()}</select></div><div><label>Брак</label><input id="sd-q" type="number" class="input"></div><div><label>Цена $</label><input id="sd-u" type="number" step="0.01" class="input"></div><div><label>Причина</label><input id="sd-r" class="input"></div><div><button class="btn btn-danger" style="width:100%;padding:7px" onclick="p4DefAdd()">+ Брак</button></div></div>
+        <div class="form-grid" style="margin-bottom:10px"><div><label>Дата</label><input id="sd-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Модель', 'models', 'Модель', 'sd-p')}<select id="sd-p" class="select">${window.getModelsOptions('',formMonth)}</select></div><div><label>Брак</label><input id="sd-q" type="number" class="input"></div><div><label>Цена $</label><input id="sd-u" type="number" step="0.01" class="input"></div><div><label>Причина</label><input id="sd-r" class="input"></div><div><button class="btn btn-danger" style="width:100%;padding:7px" onclick="p4DefAdd()">+ Брак</button></div></div>
         <table><thead><tr><th>Дата</th><th>Модель</th><th class="num">Шт</th><th class="num">Убыток $</th><th>Причина</th><th></th></tr></thead><tbody>${dRows}</tbody></table>`;
     }
     sec.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">🏭 Запасы, Брак и Фурнитура</div></div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${nav}</div>${body}</div>`;
   };
   /* === Часть 10В-1: ДДС, входящие остатки 01.01 и конвертация === */
-  window.buildDdsCatOptions = sel => {
-    const cats = window.directoryRows('ddsCats'), groups = Object.create(null);
-    cats.filter(c => !c.arch || c.name === sel).forEach(c => { (groups[c.grp] = groups[c.grp] || []).push(c.name); });
-    if (sel && !cats.some(c => c.name === sel)) (groups['История'] ||= []).push(sel);
-    return Object.keys(groups).map(g => `<optgroup label="${window.esc(g)}">${groups[g].map(n => `<option value="${window.esc(n)}"${n === sel ? ' selected' : ''}>${window.esc(n)}</option>`).join('')}</optgroup>`).join('');
+  window.buildDdsCatOptions = (selected, period, includeHistory = false) => {
+    const groups = new Map();
+    const cats = window.directoryRows('ddsCats',period).filter(row=>!row.arch || includeHistory && row.name === selected);
+    for (const row of cats) {
+      const group = row.grp || 'Прочее';
+      if (!groups.has(group)) groups.set(group,[]);
+      groups.get(group).push({...row,arch:false});
+    }
+    if (includeHistory && selected && !cats.some(row=>row.name === selected)) {
+      groups.set('История',[...(groups.get('История') || []),{name:selected}]);
+    }
+    return [...groups].map(([group,rows]) =>
+      `<optgroup label="${window.esc(group)}">${window.getDictOptions(rows,selected)}</optgroup>`).join('');
   };
 
   window.saveInitBalances = () => {
@@ -2447,7 +2482,7 @@
     if (lock) return alert('Операция влияет на закрытый месяц ' + lock + '. Сначала откройте его для сверки.');
     window.editJournalRecord('Редактировать операцию ДДС', [
       ['date', 'Дата', date, 'date'],
-      ['cat', 'Статья', d.cat, window.directoryRows('ddsCats').filter(row=>!row.arch).map(row=>row.name)],
+      ['cat', 'Статья', d.cat, (at) => window.directoryRows('ddsCats',at).filter(row=>!row.arch).map(row=>[row.name,row.dirLabel])],
       ['counterparty', 'Контрагент', d.counterparty || '', 'optional'],
       ['amt', 'Сумма (расход со знаком минус)', d.amt, 'number'],
       ['note', 'Комментарий', d.note || '', 'optional']
@@ -2530,13 +2565,19 @@
     alert('✅ Загружено: ' + added + ' (дублей пропущено: ' + skip + ')');
   };
 
-  window.renderDdsTab = function () {
-    const rate = window.getRate(), initB = window.db.initBalances || {};
+  window.renderDdsAccountCards = function (period) {
+    const initB = window.db.initBalances || {};
     const corrections = window.ddsOpeningCorrections();
-    const allWals = window.getBankWallets().concat(window.getCashWallets());
+    const allWals = window.directoryWallets(period);
     const kpiEl = document.getElementById('dds-kpis');
-    if (kpiEl) kpiEl.innerHTML = allWals.filter(wallet=>!wallet.legacyPayroll).map(w => { const bal = window.num(initB[w.id]) + (corrections.get(w.id) || 0) + (window.db.dds || []).filter(d => d.wal === w.id).reduce((s, d) => s + window.num(d.amt), 0); return `<div class="kpi-card"><div style="font-size:11px;color:#64748b;font-weight:700">${window.esc(w.name)}</div><div class="kpi-val ${w.cur === 'USD' ? 'text-green' : ''}" style="font-size:16px">${w.cur === 'USD' ? window.fmtU(bal) : window.fmtR(bal)}</div></div>`; }).join('');
+    if (kpiEl) kpiEl.innerHTML = allWals.filter(wallet=>!wallet.legacyPayroll && !wallet.arch).map(w => { const bal = window.num(initB[w.id]) + (corrections.get(w.id) || 0) + (window.db.dds || []).filter(d => d.wal === w.id).reduce((s, d) => s + window.num(d.amt), 0); return `<div class="kpi-card"><div style="font-size:11px;color:#64748b;font-weight:700">${window.esc(w.name)}</div><div class="kpi-val ${w.cur === 'USD' ? 'text-green' : ''}" style="font-size:16px">${w.cur === 'USD' ? window.fmtU(bal) : window.fmtR(bal)}</div></div>`; }).join('');
 
+  };
+
+  window.renderDdsTab = function () {
+    const initB = window.db.initBalances || {};
+    const allWals = window.directoryWallets(window.directorySelectMonth('dds-wal')).filter(wallet=>!wallet.arch);
+    const kpiEl = document.getElementById('dds-kpis');
     if (window.__skosReadOnly) document.getElementById('skos-init-bal-box')?.remove();
     if (kpiEl && !window.__skosReadOnly && !document.getElementById('skos-init-bal-box')) {
       const box = document.createElement('div'); box.id = 'skos-init-bal-box';
@@ -2552,10 +2593,11 @@
       if (catEl.tagName === 'INPUT') { const s = document.createElement('select'); s.id = 'd-cat'; s.className = 'select'; catEl.replaceWith(s); }
       const sel = document.getElementById('d-cat'), lbl = sel.parentElement?.querySelector('label');
       if (lbl && !lbl.querySelector('button')) lbl.outerHTML = window.withPlusBtn('Статья ДДС', 'ddsCats', 'Статья ДДС', 'd-cat');
-      const cur = sel.value; sel.innerHTML = window.buildDdsCatOptions(cur);
+      const cur = sel.value; sel.innerHTML = window.buildDdsCatOptions(cur,window.directorySelectMonth('d-cat'));
     }
 
     window.renderDdsJournal?.();
+    window.renderDdsAccountCards(window.directorySelectMonth('dds-wal'));
   };
   /* === Часть 10Г: Расходы, Налоги, Долги 01.01 и ЗПВ === */
   window.addTax = e => { e.preventDefault(); if (window.__skosReadOnly) return; window.db.taxes.unshift({ id: 't_' + Date.now(), org: document.getElementById('tx-org').value, type: document.getElementById('tx-type').value, yr: document.getElementById('tx-yr').value, kv: Number(document.getElementById('tx-kv').value), amt: window.num(document.getElementById('tx-amt').value) }); e.target.reset(); window.save(true); window.renderExpTab(); };
@@ -2566,9 +2608,10 @@
   window.editExpRow = id => {
     const expense = (window.db.expenses || []).find(row => row.id === id);
     if (window.__skosReadOnly || !expense) return;
-    const categories = window.directoryRows('dictOpiuArticles').filter(row => !row.arch).map(row => row.name);
+    const categoryOptions = () => window.directoryRows('dictOpiuArticles',expense.yr+'-'+expense.mo)
+      .filter(row=>!row.arch).map(row=>[row.name,row.dirLabel]);
     window.editJournalRecord('Редактировать расход', [
-      ['cat','Статья ОПиУ',expense.cat,categories],
+      ['cat','Статья ОПиУ',expense.cat,categoryOptions],
       ['tit','Комментарий',expense.tit || '', 'optional'],
       ['amt','Сумма',expense.amt,'number']
     ], values => {
@@ -2581,68 +2624,6 @@
 
   window.p4TdAdd = () => { window.ensureStore().taxDebts.unshift({ org: document.getElementById('td-o').value, tax: document.getElementById('td-t').value, debt: window.num(document.getElementById('td-a').value) }); window.save(true); window.renderExpTab(); };
   window.p4TdEdit = i => { const t = window.ensureStore().taxDebts[i]; if (!t) return; const v = prompt('Новое сальдо 01.01 (₽):', t.debt); if (v !== null) { t.debt = window.num(v); window.save(true); window.renderExpTab(); } };
-  function openPayrollWallets(currency, onChange) {
-    if (window.__skosReadOnly) return;
-    const dialog = document.createElement('dialog');
-    dialog.className = 'card report-column-dialog';
-    dialog.innerHTML = `<h2>Кассы выплат</h2>
-      <p>Скрытая касса сохраняется в истории и остатках ДДС.</p>
-      <form class="form-grid">
-        <label>Название<input class="input" name="cashName" required></label>
-        <label>Валюта<select class="select" name="cashCurrency"><option>RUB</option><option>USD</option></select></label>
-        <button class="btn btn-primary" type="submit">Добавить кассу</button>
-      </form><p role="status"></p><div data-wallet-list></div>
-      <button class="btn" type="button" data-wallet-close>Закрыть</button>`;
-    const form = dialog.querySelector('form');
-    const list = dialog.querySelector('[data-wallet-list]');
-    const status = dialog.querySelector('[role=status]');
-    form.elements.cashCurrency.value = currency;
-    const save = wallets => {
-      window.db.cashWallets = wallets;
-      window.save(true);
-      window.fillAllSelects();
-      document.getElementById('skos-init-bal-box')?.remove();
-      onChange();
-    };
-    const renderList = () => {
-      list.replaceChildren();
-      for (const wallet of window.getCashWallets()) {
-        const row = document.createElement('p');
-        row.textContent = wallet.name + ' · ' + wallet.cur + ' ';
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'btn';
-        button.textContent = wallet.arch ? 'Вернуть в список' : 'Скрыть из списка';
-        button.onclick = () => {
-          if (window.__skosReadOnly) return;
-          save(window.getCashWallets().map(item => item.id === wallet.id ? {...item, arch: !item.arch} : item));
-          renderList();
-        };
-        row.append(button);
-        list.append(row);
-      }
-    };
-    form.onsubmit = event => {
-      event.preventDefault();
-      if (window.__skosReadOnly) return;
-      const name = form.elements.cashName.value.trim();
-      const cur = form.elements.cashCurrency.value;
-      const wallets = window.getCashWallets();
-      if (!name || wallets.some(wallet => wallet.cur === cur && wallet.name.toLowerCase() === name.toLowerCase())) {
-        status.textContent = 'Введите уникальное название кассы для этой валюты.';
-        return;
-      }
-      save([...wallets, {id: 'cash-' + crypto.randomUUID(), name, cur}]);
-      status.textContent = 'Касса добавлена.';
-      form.elements.cashName.value = '';
-      renderList();
-    };
-    dialog.querySelector('[data-wallet-close]').onclick = () => dialog.close();
-    dialog.onclose = () => dialog.remove();
-    renderList();
-    document.body.append(dialog);
-    dialog.showModal();
-  }
 
   const payrollCurrency = value => value === 'USD' ? 'USD' : 'RUB';
   const payrollRate = date => window.getRate(String(date || '').slice(0, 7));
@@ -2659,8 +2640,8 @@
     if (window.__skosReadOnly) return;
     const field = id => document.getElementById(id);
     const emp = field('zp-e').value;
-    const employee = window.directoryRows('staffList').find(row => row.name === emp && !row.arch);
     const date = field('zp-d').value;
+    const employee = window.directoryRows('staffList',date).find(row => row.name === emp && !row.arch);
     const amt = field('zp-a').valueAsNumber;
     const rate = window.getRate();
     if (!employee || !date || !Number.isFinite(amt) || amt <= 0 || !Number.isFinite(rate) || rate <= 0) {
@@ -2668,7 +2649,7 @@
     }
     const cur = payrollCurrency(field('zp-cur').value);
     const kind = field('zp-k').value;
-    const wallet = window.getCashWallets().find(cash => cash.id === field('zp-wallet').value && cash.cur === cur && !cash.arch);
+    const wallet = window.getCashWallets(date).find(cash => cash.id === field('zp-wallet').value && cash.cur === cur && !cash.arch);
     window.ensureStore().payrollOps.unshift({date, emp, kind, amt, cur, rate, convertForBalance: true,
       ...(kind === 'Выплачено' && wallet ? {walletId: wallet.id, walletName: wallet.name} : {})});
     window.save(true);
@@ -2703,22 +2684,22 @@
   window.renderExpTab = function () {
     const sec = document.getElementById('tab-exp'); if (!sec) return;
     const e = window.ensureStore(), rate = window.getRate();
-    const orgOpts = [...new Set((window.db.orgs || []).map(o => o.name))].map(n => `<option value="${window.esc(n)}">${window.esc(n)}</option>`).join('');
+    const orgOpts = window.getDictOptions(window.directoryRows('orgs',window.directorySelectMonth('td-o')));
 
     const txType = document.getElementById('tx-type');
-    if (txType) { const c = txType.value; txType.innerHTML = window.getDictOptions(window.directoryRows('dictTaxTypes'), c); const lbl = txType.parentElement?.querySelector('label'); if (lbl && !lbl.querySelector('button')) lbl.outerHTML = window.withPlusBtn('Вид налога', 'dictTaxTypes', 'Вид налога', 'tx-type'); }
+    if (txType) { const c = txType.value; txType.innerHTML = window.getDictOptions(window.directoryRows('dictTaxTypes',window.directorySelectMonth('tx-type')), c); const lbl = txType.parentElement?.querySelector('label'); if (lbl && !lbl.querySelector('button')) lbl.outerHTML = window.withPlusBtn('Вид налога', 'dictTaxTypes', 'Вид налога', 'tx-type'); }
     const txAmt = document.getElementById('tx-amt');
     if (txAmt && !document.getElementById('p4-tx-btn')) { const b = document.createElement('button'); b.id = 'p4-tx-btn'; b.type = 'button'; b.className = 'btn btn-success'; b.style.marginTop = '5px'; b.textContent = '✅ Целиком за месяц'; b.onclick = window.p4TaxFullMonth; txAmt.parentNode.appendChild(b); }
 
     const exCat = document.getElementById('ex-cat');
-    if (exCat) { const c = exCat.value; exCat.innerHTML = window.getDictOptions(window.directoryRows('dictOpiuArticles'), c); const lbl = exCat.parentElement?.querySelector('label'); if (lbl && !lbl.querySelector('button')) lbl.outerHTML = window.withPlusBtn('Статья ОПиУ', 'dictOpiuArticles', 'Статья ОПиУ', 'ex-cat'); }
+    if (exCat) { const c = exCat.value; exCat.innerHTML = window.getDictOptions(window.directoryRows('dictOpiuArticles',window.directorySelectMonth('ex-cat')), c); const lbl = exCat.parentElement?.querySelector('label'); if (lbl && !lbl.querySelector('button')) lbl.outerHTML = window.withPlusBtn('Статья ОПиУ', 'dictOpiuArticles', 'Статья ОПиУ', 'ex-cat'); }
 
-    document.getElementById('tb-tax').innerHTML = (window.db.taxes || []).map(t => `<tr><td>${t.per || (t.yr + ' • ' + t.kv + ' кв.')}</td><td class="bold">${window.esc(t.org)}</td><td>${window.esc(t.type)}</td><td class="num">${window.fmtR(t.amt)}</td><td class="num bold text-red">${window.fmtR(t.mSum || (t.amt / 3))} / мес.</td><td style="white-space:nowrap"><button class="btn" style="padding:3px 7px" onclick="editTaxRow('${t.id}')">Редактировать</button> <button class="btn btn-danger" onclick="db.taxes=db.taxes.filter(x=>x.id!=='${t.id}');save(true);renderExpTab()">Удалить</button></td></tr>`).join('');
-    document.getElementById('tb-exp').innerHTML = (window.db.expenses || []).map(x => `<tr><td>${x.yr}-${x.mo}</td><td class="bold">${window.esc(x.org)}</td><td>${window.esc(x.cat)}</td><td>${window.esc(x.tit)}</td><td class="num">${x.cur === 'USD' ? window.fmtU(x.amt) : window.fmtR(x.amt)}</td><td class="num bold text-red">${window.fmtR(x.cur === 'USD' ? x.amt * rate : x.amt)}</td><td style="white-space:nowrap"><button class="btn" style="padding:3px 7px" onclick="editExpRow('${x.id}')">Редактировать</button> <button class="btn btn-danger" onclick="db.expenses=db.expenses.filter(i=>i.id!=='${x.id}');save(true);renderExpTab()">Удалить</button></td></tr>`).join('');
+    document.getElementById('tb-tax').innerHTML = (window.db.taxes || []).map(t => `<tr><td>${t.per || (t.yr + ' • ' + t.kv + ' кв.')}</td><td class="bold">${window.esc(window.directoryName('orgs',t.org,t.per || t.yr+'-'+String((Number(t.kv)-1)*3+1).padStart(2,'0')))}</td><td>${window.esc(window.directoryName('dictTaxTypes',t.type,t.per || t.yr+'-'+String((Number(t.kv)-1)*3+1).padStart(2,'0')))}</td><td class="num">${window.fmtR(t.amt)}</td><td class="num bold text-red">${window.fmtR(t.mSum || (t.amt / 3))} / мес.</td><td style="white-space:nowrap"><button class="btn" style="padding:3px 7px" onclick="editTaxRow('${t.id}')">Редактировать</button> <button class="btn btn-danger" onclick="db.taxes=db.taxes.filter(x=>x.id!=='${t.id}');save(true);renderExpTab()">Удалить</button></td></tr>`).join('');
+    document.getElementById('tb-exp').innerHTML = (window.db.expenses || []).map(x => `<tr><td>${x.yr}-${x.mo}</td><td class="bold">${window.esc(window.directoryName('orgs',x.org,x.yr+'-'+x.mo))}</td><td>${window.esc(window.directoryName('dictOpiuArticles',x.cat,x.yr+'-'+x.mo))}</td><td>${window.esc(x.tit)}</td><td class="num">${x.cur === 'USD' ? window.fmtU(x.amt) : window.fmtR(x.amt)}</td><td class="num bold text-red">${window.fmtR(x.cur === 'USD' ? x.amt * rate : x.amt)}</td><td style="white-space:nowrap"><button class="btn" style="padding:3px 7px" onclick="editExpRow('${x.id}')">Редактировать</button> <button class="btn btn-danger" onclick="db.expenses=db.expenses.filter(i=>i.id!=='${x.id}');save(true);renderExpTab()">Удалить</button></td></tr>`).join('');
 
     let box = document.getElementById('p4-exp-box');
     if (!box) { box = document.createElement('div'); box.id = 'p4-exp-box'; sec.appendChild(box); }
-    const stAct = window.directoryRows('staffList').filter(s => !s.arch);
+    const stAct = window.directoryRows('staffList',window.today()).filter(s => !s.arch);
     const tdRows = e.taxDebts.map((t, i) => `<tr><td>${window.esc(t.org)}</td><td>${window.esc(t.tax)}</td><td class="num bold">${window.fmtR(t.debt)}</td><td class="num" style="white-space:nowrap"><button class="btn" onclick="p4TdEdit(${i})">Редактировать</button> <button class="btn btn-danger" onclick="p4DelRow('taxDebts',${i})">Удалить</button></td></tr>`).join('');
     const baseCurrencies = new Map(stAct.map(employee => [employee.name, payrollCurrency(employee.cur)]));
     const payrollBalances = new Map();
@@ -2732,12 +2713,11 @@
     const zpRows = stAct.map(employee => {
       const balance = Math.round((window.num(employee.initDebt) + (payrollBalances.get(employee.name) || 0)) * 100) / 100;
       const status = balance > 0 ? 'Мы должны' : balance < 0 ? 'Аванс / переплата' : 'Расчёты закрыты';
-      return `<tr><td class="bold">${window.esc(employee.name)}</td><td>${window.esc(employee.role)}</td>
+      return `<tr><td class="bold">${window.esc(employee.dirLabel)}</td><td>${window.esc(employee.role)}</td>
         <td class="num">${window.num(employee.initDebt)} ${window.esc(employee.cur)}</td>
         <td class="num bold">${payrollPair(balance, payrollCurrency(employee.cur), rate)}</td><td>${status}</td></tr>`;
     }).join('');
-    const payrollNames = [...new Set([...stAct.map(employee => employee.name), ...e.payrollOps.map(op => op.emp)].filter(Boolean))]
-      .sort((a,b) => a.localeCompare(b,'ru'));
+
 
 
     box.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">🏛️ Входящие налоговые долги / переплаты на 01.01</div></div><div class="form-grid" style="margin-bottom:10px"><div>${window.withPlusBtn('Юрлицо', 'orgs', 'Юрлицо', 'td-o')}<select id="td-o" class="select">${orgOpts}</select></div><div>${window.withPlusBtn('Налог', 'dictTaxTypes', 'Вид налога', 'td-t')}<select id="td-t" class="select">${window.getDictOptions(window.directoryRows('dictTaxTypes'))}</select></div><div><label>Сальдо ₽</label><input id="td-a" type="number" class="input"></div><div><button class="btn btn-primary" style="width:100%" onclick="p4TdAdd()">+ Записать</button></div></div><table><thead><tr><th>Юрлицо</th><th>Налог</th><th class="num">Сальдо 01.01</th><th></th></tr></thead><tbody>${tdRows}</tbody></table></div>
@@ -2747,7 +2727,7 @@
         <li>Начисленный ФОТ отразите в операционных расходах за месяц работы.</li>
         <li>После выдачи денег проведите «Выплачено». Выберите валюту фактической выплаты. Наличную выплату запишите один раз в ДДС по кассе «Касса зарплаты RUB» или «Касса зарплаты USD». Банковскую выплату отражайте по фактическому счёту. При выплате из нескольких касс проведите отдельную строку на каждую часть. Выбор кассы в ведомости записывает её в историю. Движение денег внесите в ДДС по той же кассе.</li></ol>
         <a href="https://drive.google.com/file/d/1LANYDZswqMSc8buOKKpTIRc841wtmbqq/view" target="_blank" rel="noopener">Полная инструкция Word</a>
-      </details><div class="form-grid" style="margin-bottom:10px"><div><label>Дата</label><input id="zp-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Сотрудник', 'staffList', 'Сотрудник', 'zp-e')}<select id="zp-e" class="select"><option value="">— Сотрудник —</option>${stAct.map(x => `<option value="${window.esc(x.name)}">${window.esc(x.name)}</option>`).join('')}</select></div><div><label>Операция</label><select id="zp-k" class="select"><option>Начислено</option><option>Выплачено</option></select></div><div><label>Сумма</label><input id="zp-a" type="number" step="0.01" min="0.01" class="input"></div>
+      </details><div class="form-grid" style="margin-bottom:10px"><div><label>Дата</label><input id="zp-d" type="date" class="input" value="${window.today()}"></div><div>${window.withPlusBtn('Сотрудник', 'staffList', 'Сотрудник', 'zp-e')}<select id="zp-e" class="select"><option value="">— Сотрудник —</option>${window.getDictOptions(stAct)}</select></div><div><label>Операция</label><select id="zp-k" class="select"><option>Начислено</option><option>Выплачено</option></select></div><div><label>Сумма</label><input id="zp-a" type="number" step="0.01" min="0.01" class="input"></div>
       <label>Валюта<select id="zp-cur" class="select"><option value="RUB">RUB</option><option value="USD">USD</option></select></label>
       <div id="zp-wallet-field" hidden><label for="zp-wallet">Касса выплаты</label>
         <select id="zp-wallet" class="select"></select>
@@ -2756,7 +2736,7 @@
       <table style="margin-bottom:10px"><thead><tr><th>Сотрудник</th><th>Должность</th><th class="num">Долг 01.01</th><th class="num">Остаток</th><th>Кто должен</th></tr></thead><tbody>${zpRows}</tbody></table>
       <h3>История зарплаты</h3>
       <div class="form-grid" style="margin:8px 0"><label>Сотрудник<select class="select" data-payroll-employee>
-        <option value="">Все сотрудники</option>${payrollNames.map(name=>`<option value="${window.esc(name)}">${window.esc(name)}</option>`).join('')}
+        <option value="">Все сотрудники</option>${window.getDictOptions(stAct)}
       </select></label><label>Месяц<input type="month" class="input" data-payroll-month></label></div>
       <table><thead><tr><th>Дата</th><th>Сотрудник</th><th>Операция</th><th class="num">Сумма</th><th></th></tr></thead><tbody data-payroll-rows></tbody></table>
       <div class="row-actions" style="margin-top:8px"><span data-payroll-count></span><button type="button" class="btn" data-payroll-more>Показать ещё 40</button></div></div>`;
@@ -2771,14 +2751,19 @@
     const updateWallets = () => {
       walletField.hidden = payKind.value !== 'Выплачено';
       const previous = walletSelect.value;
-      const options = window.getCashWallets().filter(wallet => wallet.cur === payCurrency.value && !wallet.arch);
+      const options = window.getCashWallets(document.getElementById('zp-d').value)
+        .filter(wallet => wallet.cur === payCurrency.value && !wallet.arch);
       walletSelect.replaceChildren(new Option('Без кассы / оплата с банка', ''),
         ...options.map(wallet => new Option(wallet.name, wallet.id)));
       if (options.some(wallet => wallet.id === previous)) walletSelect.value = previous;
     };
     const manageWallets = box.querySelector('#zp-wallet-manage');
     manageWallets.hidden = Boolean(window.__skosReadOnly);
-    manageWallets.onclick = () => openPayrollWallets(payCurrency.value, updateWallets);
+    manageWallets.onclick = () => window.openDirectoryFolder('cash',document.getElementById('zp-d')?.value);
+    document.getElementById('zp-d').onchange = () => {
+      window.refreshQuickSelect('staffList','zp-e');
+      updateWallets();
+    };
     payKind.onchange = updateWallets;
     updateWallets();
     const showPreview = () => {
@@ -2786,7 +2771,9 @@
       preview.textContent = amount > 0 && actualRate > 0 ? payrollPair(amount, payCurrency.value, actualRate) : '';
     };
     payEmployee.onchange = () => {
-      payCurrency.value = baseCurrencies.get(payEmployee.value) || 'RUB';
+      const employee = window.directoryRows('staffList',document.getElementById('zp-d').value)
+        .find(row=>row.name === payEmployee.value);
+      payCurrency.value = employee?.cur || 'RUB';
       updateWallets();
       showPreview();
     };
@@ -2796,16 +2783,20 @@
     const employeeField = box.querySelector('[data-payroll-employee]');
     const monthField = box.querySelector('[data-payroll-month]');
     const more = box.querySelector('[data-payroll-more]');
-    if (payrollFilter.employee && !payrollNames.includes(payrollFilter.employee)) payrollFilter.employee = '';
-    employeeField.value = payrollFilter.employee;
+    const fillStaffFilter = () => {
+      employeeField.innerHTML = '<option value="">Все сотрудники</option>' +
+        window.getDictOptions(window.directoryRows('staffList',monthField.value),payrollFilter.employee);
+      payrollFilter.employee = employeeField.value;
+    };
     monthField.value = payrollFilter.month;
+    fillStaffFilter();
     function renderPayrollHistory() {
       const {employee, month, limit} = payrollFilter;
       const matches = e.payrollOps.map((op, index) => ({op, index})).filter(({op}) =>
         (!employee || op.emp === employee) && (!month || String(op.date).slice(0, 7) === month));
       const visible = matches.slice(0, limit);
       box.querySelector('[data-payroll-rows]').innerHTML = visible.map(({op, index}) => `<tr>
-        <td>${window.esc(op.date)}</td><td class="bold">${window.esc(op.emp)}</td><td>${window.esc(op.kind)}${op.walletName ? `<div>${window.esc(op.walletName)}</div>` : ''}</td>
+        <td>${window.esc(op.date)}</td><td class="bold">${window.esc(window.directoryName('staffList',op.emp,op.date))}</td><td>${window.esc(op.kind)}${op.walletName ? `<div>${window.esc(window.directoryWallet(op.walletId,op.date)?.name || op.walletName)}</div>` : ''}</td>
         <td class="num bold">${payrollPair(window.num(op.amt), payrollCurrency(op.cur), Number(op.rate) || payrollRate(op.date))}
         <div>${op.rate ? 'Курс ' + window.esc(op.rate) : 'Оценка по месячному курсу'}</div></td><td class="num">
         ${window.__skosReadOnly ? '' : `<button class="btn" onclick="p4ZpEdit(${index})">Редактировать</button>
@@ -2816,6 +2807,7 @@
     }
     employeeField.onchange = monthField.onchange = () => {
       payrollFilter = {employee: employeeField.value, month: monthField.value, limit: 40};
+      fillStaffFilter();
       renderPayrollHistory();
     };
     more.onclick = () => {
@@ -2962,24 +2954,35 @@
 
 
   window.fillAllSelects = () => {
-    const orgNames = [...new Set((window.db.orgs || []).map(o => o.name))];
-    const reportAccounts = [...new Set([...orgNames, ...(window.db.reports || []).map(report => report.org).filter(Boolean)])];
-    ['f-org', 'up-org', 'tx-org', 'ex-org', 'mn-org'].forEach(id => {
-      const el = document.getElementById(id);
-      if (!el) return;
-      const cur = el.value;
-      const names = id === 'f-org' ? reportAccounts : orgNames;
-      el.innerHTML = (id === 'f-org' ? '<option value="ALL">Все аккаунты</option>' : '') +
-        names.map(name => `<option value="${window.esc(name)}">${window.esc(name)}</option>`).join('');
-      if (cur && (cur === 'ALL' || names.includes(cur))) el.value = cur;
-    });
+    const value = id => document.getElementById(id)?.value;
+    const fill = (id, html, fallback = '') => {
+      const select = document.getElementById(id);
+      if (!select || select.tagName !== 'SELECT') return;
+      const old = select.value;
+      select.innerHTML = html;
+      if ([...select.options].some(option=>option.value===old)) select.value = old;
+      else if (fallback) select.value = fallback;
+    };
+    for (const id of ['f-org','up-org','tx-org','ex-org','mn-org']) {
+      const rows = window.directoryRows('orgs',window.directorySelectMonth(id));
+      fill(id,(id === 'f-org' ? '<option value="ALL">Все аккаунты</option>' : '') + window.getDictOptions(rows, value(id)));
+    }
+    const paymentMonth = window.directorySelectMonth('d-wal');
     const parties = document.getElementById('dds-party-list');
-    if (parties) parties.replaceChildren(...[...new Set([...orgNames,
-      ...window.directoryRows('contractors').filter(row=>!row.arch).map(row=>row.name)].filter(Boolean))]
-      .map(name=>new Option(name)));
-    const allWals = window.getBankWallets().concat(window.getCashWallets()).filter(wallet => !wallet.arch);
-    ['dds-wal', 'd-wal', 'tr-from', 'tr-to'].forEach(id => { const el = document.getElementById(id); if (!el) return; const cur = el.value; el.innerHTML = allWals.map(w => `<option value="${w.id}">${window.esc(w.name)} [${w.cur}]</option>`).join(''); if (allWals.some(wallet => wallet.id === cur)) el.value = cur; });
+    if (parties) {
+      const known = new Map(['orgs','contractors'].flatMap(key=>window.directoryRows(key,paymentMonth))
+        .filter(row=>!row.arch).map(row=>[row.name,row.dirLabel]));
+      parties.replaceChildren(...[...known].map(([name,label])=>new Option(label,name)));
+    }
+    for (const id of ['dds-wal','d-wal','tr-from','tr-to']) {
+      const wallets = window.directoryWallets(window.directorySelectMonth(id)).filter(row=>!row.arch);
+      fill(id,wallets.map(row=>`<option value="${window.esc(row.id)}">${window.esc(row.name)} [${row.cur}]</option>`).join(''));
+    }
+    fill('d-cat',window.buildDdsCatOptions(value('d-cat'),paymentMonth));
+    fill('tx-type',window.getDictOptions(window.directoryRows('dictTaxTypes',window.directorySelectMonth('tx-type')),value('tx-type')));
+    fill('ex-cat',window.getDictOptions(window.directoryRows('dictOpiuArticles',window.directorySelectMonth('ex-cat')),value('ex-cat')));
   };
+
 
   window.applyGuestRestrictions = () => { window.__skosReadOnly = true; if (!document.getElementById('ro-css')) { const st = document.createElement('style'); st.id = 'ro-css'; st.textContent = 'input[type="file"],.btn-danger,.btn-success,form:not([data-skos-login]),[data-owner-action],td .btn{display:none!important}.form-grid:not([data-view-filters]):has(input:not([type="checkbox"])){display:none!important}'; document.head.appendChild(st); } };
 
@@ -3200,20 +3203,6 @@
       }
     }
     return res;
-  };
-
-  const _origAbcRenderSizes = window.renderAbcTab;
-  window.renderAbcTab = function () {
-    _origAbcRenderSizes.apply(this, arguments);
-    const sizSel = document.getElementById('abc-f-siz');
-    if (sizSel) {
-      const cur = sizSel.value || 'ALL';
-      const dictSizes = window.directoryRows('dictSizes').filter(x => !x.arch).map(x => x.name);
-      const existing = Array.from(sizSel.options).map(o => o.value).filter(v => v && v !== 'ALL');
-      const merged = Array.from(new Set([...dictSizes, ...existing]));
-      sizSel.innerHTML = '<option value="ALL">Все размеры</option>' + merged.map(v => '<option value="' + window.esc(v) + '">' + window.esc(v) + '</option>').join('');
-      if (merged.includes(cur)) sizSel.value = cur;
-    }
   };
 
   // Очистка операций текущего черновика
@@ -3656,6 +3645,10 @@
       return alert('Период в имени CSV не совпадает с выбранным месяцем: ' + autoPeriod);
     }
     if (!org || !yr || !mo) return alert('Выберите аккаунт, год и месяц.');
+    if (!window.directoryRows('orgs',yr+'-'+mo).some(row=>row.name===org && !row.arch)) {
+      window.fillAllSelects();
+      return alert('Аккаунт недоступен в справочнике за выбранный месяц.');
+    }
     if (window.db.locked?.[yr + '-' + mo]) return alert('Месяц закрыт!');
     const rate = window.getRate(yr + '-' + mo);
     const skuIdx = window.buildSkuIndex();
@@ -3800,7 +3793,7 @@
         const meta = !identified ? null : marketItem
           ? window.resolveImportedMarketplaceItem(catalog, s, mp)
           : window.resolveMetaFast(catalog, s.bc, s.art, s.name);
-        const title = meta?.modelTitle || (identified || unassigned);
+        const title = meta ? window.directoryModelLabel(meta.art,meta.modelTitle,per) : identified || unassigned;
         const usd = window.num(meta?.usd || s.usd);
         const historical = window.num(s.cogs ?? s.cost);
         const cost = s.source === 'sheets-2026' || (marketItem && s.hasCost)
@@ -4131,6 +4124,7 @@
   const originalStore = window.ensureStore;
   const originalOptions = window.buildDdsCatOptions;
   const prepared = new WeakSet();
+  const variantSource = new WeakMap();
   const norm = s => String(s || '').trim().toLocaleLowerCase('ru');
   const commonColors = ['Белый','Чёрный','Серый','Бежевый','Молочный','Синий','Голубой','Зелёный','Коричневый','Красный','Розовый','Бордовый','Хаки'];
   const groups = [
@@ -4138,7 +4132,9 @@
     ['ctrs','contractors','Контрагенты'], ['staff','staffList','Сотрудники'],
     ['taxes','dictTaxTypes','Виды налогов'], ['cats','dictMatCats','Категории сырья'],
     ['units','dictUnits','Единицы измерения'], ['sups','dictSuppliers','Поставщики'],
-    ['sizes','dictSizes','Размерный ряд'], ['colors','dictColors','Цвета']
+    ['sizes','dictSizes','Размерный ряд'], ['colors','dictColors','Цвета'],
+    ['cash','cashWallets','Кассы ДДС'], ['materials','materials','Материалы и услуги'],
+    ['tradeParties','tradeParties','Контрагенты купли-продажи']
   ];
 
   function seedDds(db) {
@@ -4167,38 +4163,55 @@
       for (const item of window.db.skus || []) if (item.col && item.col !== '—') values.set(norm(item.col),item.col);
       store.dictColors = [...values.values()].map(name=>({name,arch:false}));
     }
+    const skus = window.db.skus || [], sales = window.db.itemSales || [];
+    const previous = variantSource.get(store);
+    if (previous?.skus !== skus || previous?.sales !== sales ||
+      previous.skuCount !== skus.length || previous.saleCount !== sales.length) {
+      for (const [key,field,alias] of [['dictColors','col','color'],['dictSizes','siz','size']]) {
+        const normalize = value => window.normalizeMarketVariant(value,alias);
+        const list = store[key];
+        const additional = store.customDictFolders.filter(folder=>window.directoryPurpose(folder)===key)
+          .flatMap(folder=>store[folder.key] || []);
+        const found = new Set([...list,...additional].map(row=>normalize(row.name)));
+        for (const source of [skus,sales]) for (const row of source) {
+          const name = window.marketVariantValue(row[alias] || row[field]);
+          const code = normalize(name);
+          if (code && !found.has(code)) {
+            list.push({name});
+            found.add(code);
+          }
+        }
+      }
+      variantSource.set(store,{skus,sales,skuCount:skus.length,saleCount:sales.length});
+    }
     return store;
   };
-  window.buildDdsCatOptions = function (selected) {
+  window.buildDdsCatOptions = function (selected, period, includeHistory) {
     window.ensureStore();
-    return originalOptions(selected);
+    return originalOptions(selected, period, includeHistory);
   };
   function sections(store) {
     return [
       {id:'sku', label:'Товары, ШК и себестоимость',count:(window.db.skus || []).length},
       ...groups.map(([id,key,label])=>({id,key,label})),
-      ...(store.customDictFolders || []).map(x=>({id:x.id,key:x.key,label:x.title,usage:window.directoryPurpose(x)}))
+      ...(store.customDictFolders || []).map(x=>({id:x.id,key:x.key,label:x.title,usage:window.directoryPurpose(x,window.directoryEditingMonth())}))
     ];
   }
   function records(store, section) {
-    return section.key === 'ddsCats' ? window.db.ddsCats : store[section.key] || (store[section.key]=[]);
+    return ['ddsCats','cashWallets'].includes(section.key) ? window.db[section.key] : store[section.key] ||= [];
   }
-  function remember(name) {
-    const key=norm(name);
-    if (!sourceRows.some(r=>norm(r[0])===key)) return;
-    window.db.ddsSeedRemoved=[...new Set([...(window.db.ddsSeedRemoved||[]),key])];
-  }
-  function change(section, row, onSave) {
-    if (window.__skosReadOnly) return;
-    const store=window.ensureStore();
-    const list=records(store,section);
-    const type=section.usage || section.key;
-    const isDds=type==='ddsCats', isStaff=type==='staffList', isParty=type==='contractors';
+  function change(section, row, onSave, period = window.directoryEditingMonth()) {
+    if (!window.directoryCanChange(period)) return;
+    const store = window.ensureStore();
+    const list = records(store,section);
+    const type = section.usage || section.key;
+    const isDds = type==='ddsCats', isStaff = type==='staffList', isParty = type==='contractors', isCash = type==='cashWallets';
+    const current = row && window.directoryRecordView(row,period);
     const esc=window.esc;
     const extra=isDds? '<label>Папка<input name="grp" class="input"></label><label>Движение<select name="direction" class="select"><option value="">Не выбрано</option><option>Поступление</option><option>Выбытие</option></select></label><label>Вид деятельности<input name="activity" class="input"></label>':
       isStaff?'<label>Должность<input name="role" class="input"></label>':
-      isParty?'<label>Статья ОПиУ<select name="art" class="select">'+window.getDictOptions(window.directoryRows('dictOpiuArticles'))+'</select></label>':'';
-    const currency=isDds||isStaff||isParty?'<label>Валюта<select name="cur" class="select"><option value="">Без ограничения</option><option>RUB</option><option>USD</option></select></label>':'';
+      isParty?'<label>Статья ОПиУ<select name="art" class="select">'+window.getDictOptions(window.directoryRows('dictOpiuArticles',period))+'</select></label>':'';
+    const currency=isDds||isStaff||isParty||isCash?'<label>Валюта<select name="cur" class="select"><option value="">Без ограничения</option><option>RUB</option><option>USD</option></select></label>':'';
     const balance=isStaff||isParty?'<label>Сальдо на начало года<input name="initDebt" class="input" type="number" step="0.01"></label>':'';
     const box=document.createElement('dialog');
     box.style.cssText='max-width:min(520px,92vw);width:100%;border:1px solid #cbd5e1;border-radius:14px;padding:20px;margin:auto;max-height:90vh;overflow:auto;color:#0f172a';
@@ -4207,58 +4220,51 @@
     const form=box.querySelector('form');
     for (const field of form.querySelectorAll('[name]')) {
       const fallback=field.name==='cur'&&!isDds?'RUB':'';
-      field.value=row?.[field.name] ?? fallback;
+      field.value=(field.name === 'name' ? current?.dirLabel : current?.[field.name]) ?? fallback;
     }
     form.querySelector('button[type=button]').onclick=()=>box.close();
     box.onclose=()=>box.remove();
     form.onsubmit=event=>{
       event.preventDefault();
-      if (window.__skosReadOnly || !box.open || (row && !list.includes(row))) return;
-      const values=Object.fromEntries([...new FormData(form)].map(([key,value])=>[key,String(value).trim()]));
-      if(!values.name || list.some(x=>x!==row && norm(x.name)===norm(values.name))){
-        form.querySelector('[role=status]').textContent='Укажи уникальное название.';
+      if (!window.directoryCanChange(period) || !box.open || store !== window.ensureStore() ||
+        list !== records(store,section) || (row && !list.includes(row))) return;
+      const values = Object.fromEntries([...new FormData(form)].map(([key,value])=>[key,String(value).trim()]));
+      const {name, ...details} = values;
+      if (!name || list.some(item => item !== row &&
+        (norm(item.name) === norm(name) || norm(window.directoryRecordView(item,period).dirLabel) === norm(name)))) {
+        form.querySelector('[role=status]').textContent = 'Укажите уникальное название.';
         return;
       }
       if (isDds) {
-        values.grp=values.grp||values.direction||'Прочее';
-        values.sourceMetadata=true;
-        if (section.key==='ddsCats' && row && norm(row.name)!==norm(values.name)) remember(row.name);
+        details.grp = details.grp || details.direction || 'Прочее';
+        details.sourceMetadata = true;
       }
-      if (isStaff||isParty) values.initDebt=window.num(values.initDebt);
-      if (isParty && row && row.name !== values.name) {
-        for (const operation of window.ensureStore().contractorOps) {
-          if (operation.ctr === row.name) operation.ctr = values.name;
-        }
+      if (isStaff || isParty) details.initDebt = window.num(details.initDebt);
+      if (isCash) details.cur ||= 'RUB';
+      const used = isStaff ? store.payrollOps.some(operation => operation.emp === row?.name)
+        : isCash && row && (window.num(window.db.initBalances?.[row.id]) ||
+          window.db.dds.some(operation=>operation.wal===row.id) ||
+          store.payrollOps.some(operation=>operation.walletId===row.id));
+      if (used && (details.cur || 'RUB') !== (current.cur || 'RUB')) {
+        form.querySelector('[role=status]').textContent = 'Валюта используется в проведённых операциях.';
+        return;
       }
-      if (row && isStaff) {
-        const history = store.payrollOps.filter(operation => operation.emp === row.name);
-        if (history.length && (values.cur || 'RUB') !== (row.cur || 'RUB')) {
-          form.querySelector('[role=status]').textContent = 'У сотрудника есть операции. Валюта его остатка уже используется в ведомости.';
-          return;
-        }
-        for (const operation of history) operation.emp = values.name;
+      if (row) window.updateDirectoryRecord(row,period,{label:name,details});
+      else {
+        const item = {id:'dict-' + crypto.randomUUID(),name,arch:false,...details};
+        window.updateDirectoryRecord(item,period,{exists:true},true);
+        list.push(item);
       }
-      if (row && row.name !== values.name) {
-        const stockReference = {dictMatCats: [store.materials, 'cat'], dictUnits: [store.materials, 'unit'],
-          dictSuppliers: [store.matIn, 'supplier']}[type];
-        if (stockReference) {
-          const [items, field] = stockReference;
-          for (const item of items) {
-            if (item[field] === row.name) item[field] = values.name;
-          }
-        }
-      }
-      if (row) Object.assign(row,values);
-      else list.push({id:'dict-' + crypto.randomUUID(),arch:false,...values});
       box.close();
       window.save(true);
-      if (onSave) onSave(values.name);
-      else window.renderDictTab();
+      if (onSave) onSave(row?.name || name);
+      else { window.fillAllSelects(); window.renderDictTab(); }
     };
     box.showModal();
   }
   window.openQuickDirectory = (key, title, selectId) => {
-    if (window.__skosReadOnly) return;
+    const period = window.directorySelectMonth(selectId);
+    if (!window.directoryCanChange(period)) return;
     const store = window.ensureStore();
     const section = {key, label: title};
     const dialog = document.createElement('dialog');
@@ -4278,29 +4284,28 @@
     function renderList() {
       body.replaceChildren();
       const sections = [section, ...store.customDictFolders.filter(folder =>
-        !store.dictFolderSettings?.[folder.id]?.removed && window.directoryPurpose(folder) === key)
+        window.directoryFolderActive(folder,period) && window.directoryPurpose(folder,period) === key)
         .map(folder => ({key:folder.key, label:folder.title, usage:key}))];
       const rows = sections.flatMap(source => records(store, source).map(row => ({row, source})))
-        .filter(({row}) => norm(row.name).includes(norm(search.value)))
-        .sort((a,b) => Number(Boolean(a.row.arch)) - Number(Boolean(b.row.arch)) ||
-          a.row.name.localeCompare(b.row.name, 'ru', {numeric:true}));
-      for (const {row, source} of rows) {
+        .map(entry => ({...entry, view:window.directoryRecordView(entry.row,period)}))
+        .filter(({view}) => view.dirExists && norm(view.dirLabel).includes(norm(search.value)))
+        .sort((a,b) => Number(a.view.arch) - Number(b.view.arch) || a.view.dirLabel.localeCompare(b.view.dirLabel, 'ru', {numeric:true}));
+      for (const {row, source, view} of rows) {
         const line = body.insertRow();
-        line.insertCell().textContent = row.name;
-        line.insertCell().textContent = row.arch ? 'В архиве' : 'Активно';
+        line.insertCell().textContent = view.dirLabel;
+        line.insertCell().textContent = view.arch ? 'В архиве' : 'Активно';
         const actions = line.insertCell();
         const edit = document.createElement('button');
         edit.type = 'button';
         edit.className = 'btn';
         edit.textContent = 'Редактировать';
-        edit.onclick = () => change(source, row, sync);
+        edit.onclick = () => change(source, row, sync, period);
         const toggle = document.createElement('button');
         toggle.type = 'button';
         toggle.className = 'btn';
-        toggle.textContent = row.arch ? 'Вернуть в список' : 'Убрать из списка';
+        toggle.textContent = view.arch ? 'Восстановить' : 'В архив';
         toggle.onclick = () => {
-          if (window.__skosReadOnly || !records(window.ensureStore(), source).includes(row)) return;
-          row.arch = !row.arch;
+          if (!records(window.ensureStore(), source).includes(row) || !window.updateDirectoryRecord(row,period,{arch:!view.arch})) return;
           window.save(true);
           sync();
         };
@@ -4312,7 +4317,7 @@
         empty.textContent = 'Записей нет.';
       }
     }
-    dialog.querySelector('[data-add]').onclick = () => change(section, undefined, sync);
+    dialog.querySelector('[data-add]').onclick = () => change(section, undefined, sync, period);
     dialog.querySelector('[data-close]').onclick = () => dialog.close();
     search.oninput = renderList;
     dialog.onclose = () => dialog.remove();
@@ -4321,26 +4326,17 @@
     dialog.showModal();
   };
 
-  function remove(section,row) {
-    if (window.__skosReadOnly) return;
-    const list=records(window.ensureStore(),section);
-    const isDds=section.key==='ddsCats' || section.usage==='ddsCats';
-    const linked=isDds && (window.db.dds||[]).some(op=>op.cat===row.name);
-    if (!confirm(linked?'Скрыть статью из новых операций? История ДДС сохранится.':'Удалить «'+row.name+'»?')) return;
-    if (section.key==='ddsCats') remember(row.name);
-    if (linked) row.arch=true;
-    else {const index=list.indexOf(row);if(index>=0)list.splice(index,1);}
-    window.save(true); window.renderDictTab();
-  }
   window.renderDictTab = function () {
     const target=document.getElementById('tab-dict'); if(!target)return;
     const store=window.ensureStore(), all=sections(store);
     const current=all.find(s=>s.key&&s.id===store.dictSub)||all[1];
-    const list=records(store,current), readOnly=window.__skosReadOnly;
+    const period = window.directoryEditingMonth();
+    const list = records(store,current), readOnly = !window.directoryCanChange(period);
+    const rows = list.map((row,index) => ({row:window.directoryRecordView(row,period),index})).filter(({row})=>row.dirExists);
     const esc=window.esc, dds=current.key==='ddsCats' || current.usage==='ddsCats';
     const action=readOnly?'':'<button type="button" id="skos-dir-add" class="btn btn-primary">Добавить</button>';
     target.innerHTML=`<section class="card"><div class="card-header"><div class="card-title">Справочники SKOS</div></div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:8px">${all.map(s=>`<button type="button" class="btn ${s.id===current.id?'btn-primary':''}" data-directory="${esc(s.id)}" style="text-align:left;white-space:normal;min-height:46px">${esc(s.label)} (${s.count ?? records(store,s).filter(x=>!x.arch).length})</button>`).join('')}</div></section>
-    <section class="card"><div class="card-header"><div class="card-title">${esc(current.label)}</div>${action}</div><div style="overflow:auto"><table><thead><tr><th>Название</th>${dds?'<th>Папка</th><th>Движение</th><th>Вид деятельности</th><th>Валюта</th>':'<th>Состояние</th>'}${readOnly?'':'<th>Действия</th>'}</tr></thead><tbody>${list.map((row,i)=>`<tr><td>${esc(row.name)}${row.arch?' (в архиве)':''}</td>${dds?`<td>${esc(row.grp)}</td><td>${esc(row.direction||'—')}</td><td>${esc(row.activity||'—')}</td><td>${esc(row.cur||'—')}</td>`:`<td>${row.arch?'В архиве':'Активен'}</td>`}${readOnly?'':`<td style="white-space:nowrap"><button type="button" class="btn" data-edit-directory="${i}">Редактировать</button> <button type="button" class="btn" data-archive-directory="${i}">${row.arch?'Восстановить':'В архив'}</button> <button type="button" class="btn btn-danger" data-remove-directory="${i}">Удалить</button></td>`}</tr>`).join('')||'<tr><td colspan="6">Пока нет записей.</td></tr>'}</tbody></table></div></section>`;
+    <section class="card"><div class="card-header"><div class="card-title">${esc(current.label)}</div>${action}</div><div style="overflow:auto"><table><thead><tr><th>Название</th>${dds?'<th>Папка</th><th>Движение</th><th>Вид деятельности</th><th>Валюта</th>':'<th>Состояние</th>'}${readOnly?'':'<th>Действия</th>'}</tr></thead><tbody>${rows.map(({row,index:i})=>`<tr><td>${esc(row.dirLabel)}${row.arch?' (в архиве)':''}</td>${dds?`<td>${esc(row.grp)}</td><td>${esc(row.direction||'—')}</td><td>${esc(row.activity||'—')}</td><td>${esc(row.cur||'—')}</td>`:`<td>${row.arch?'В архиве':'Активен'}</td>`}${readOnly?'':`<td style="white-space:nowrap"><button type="button" class="btn" data-edit-directory="${i}">Редактировать</button> <button type="button" class="btn" data-archive-directory="${i}">${row.arch?'Восстановить':'В архив'}</button></td>`}</tr>`).join('')||'<tr><td colspan="6">Пока нет записей.</td></tr>'}</tbody></table></div></section>`;
     for(const button of target.querySelectorAll('[data-directory]'))button.onclick=()=>{
       if(button.dataset.directory==='sku')window.tab('sku');
       else {store.dictSub=button.dataset.directory;window.renderDictTab();}
@@ -4349,8 +4345,10 @@
     document.getElementById('skos-dir-add').onclick=()=>change(current);
     for(const button of target.querySelectorAll('[data-edit-directory]'))button.onclick=()=>change(current,list[Number(button.dataset.editDirectory)]);
     for(const button of target.querySelectorAll('[data-archive-directory]'))button.onclick=()=>{
-      const row=list[Number(button.dataset.archiveDirectory)];row.arch=!row.arch;window.save(true);window.renderDictTab();
+      const row=list[Number(button.dataset.archiveDirectory)];
+      const arch = window.directoryRecordView(row,period).arch;
+      if (!window.updateDirectoryRecord(row,period,{arch:!arch})) return;
+      window.save(true); window.fillAllSelects(); window.renderDictTab();
     };
-    for(const button of target.querySelectorAll('[data-remove-directory]'))button.onclick=()=>remove(current,list[Number(button.dataset.removeDirectory)]);
   };
 })([["Поступление — Перевод между счетами","Поступление","Техническая операция",""],["Выбытие — Перевод между счетами","Выбытие","Техническая операция",""],["Поступление от ВБ","Поступление","Операционная","RUB"],["Поступление от Озон","Поступление","Операционная","RUB"],["Поступление от ЯМ","Поступление","Операционная","RUB"],["Поступление от соц. сетей","Поступление","Операционная","RUB"],["Прочие поступления","Поступление","Операционная","RUB"],["Возвраты от поставщиков","Поступление","Операционная","RUB"],["Возвраты клиентам","Выбытие","Операционная","RUB"],["Закуп товара RUB","Выбытие","Операционная","RUB"],["Закуп товара USD","Выбытие","Операционная","USD"],["Поставщик товара USD","Выбытие","Операционная","USD"],["Сертификация товара","Выбытие","Операционная","RUB"],["Упаковочные материалы RUB","Выбытие","Операционная","RUB"],["Упаковочные материалы USD","Выбытие","Операционная","USD"],["Доставка по РФ до склада","Выбытие","Операционная","RUB"],["Доставка из Китая","Выбытие","Операционная","USD"],["Доставка из Турции","Выбытие","Операционная","USD"],["Транспортные и курьерские услуги","Выбытие","Операционная","RUB"],["Организация таможенного оформления RUB","Выбытие","Операционная","RUB"],["Организация таможенного оформления USD","Выбытие","Операционная","USD"],["Авто расходы компании","Выбытие","Операционная","RUB"],["Комиссия РКО","Выбытие","Операционная","RUB"],["УСН","Выбытие","Операционная","RUB"],["АУСН","Выбытие","Операционная","RUB"],["НДС","Выбытие","Операционная","RUB"],["ЕНП","Выбытие","Операционная","RUB"],["ФОТ склад","Выбытие","Операционная","RUB"],["ФОТ менеджеры","Выбытие","Операционная","USD"],["ФОТ офис","Выбытие","Операционная","USD"],["ФОТ собственик","Выбытие","Операционная","RUB"],["Взносы ИП фикс. + 1%","Выбытие","Операционная","RUB"],["Обучение","Выбытие","Операционная","RUB"],["Мебато","Выбытие","Операционная","USD"],["Расходы на персонал","Выбытие","Операционная","RUB"],["Командировки RUB","Выбытие","Операционная","RUB"],["Командировки USD","Выбытие","Операционная","USD"],["Представительские расходы RUB","Выбытие","Операционная","RUB"],["Представительские расходы USD","Выбытие","Операционная","USD"],["Поиск и найм персонала","Выбытие","Операционная","RUB"],["Оплата рекламных систем","Выбытие","Операционная","RUB"],["Маркетинговые подрядчики","Выбытие","Операционная","RUB"],["Программное обеспечение","Выбытие","Операционная","RUB"],["Административные и юридические услуги","Выбытие","Операционная","RUB"],["Содержание офиса","Выбытие","Операционная","RUB"],["Аренда склада","Выбытие","Операционная","RUB"],["Прочие расходы","Выбытие","Операционная","RUB"],["Федеральное таможенная служба","Выбытие","Операционная","RUB"],["Вклады от собственников RUB","Поступление","Финансовая","RUB"],["Вклады от собственников USD","Поступление","Финансовая","USD"],["Дивиденды","Выбытие","Финансовая","RUB"],["Поступление - Конвертация валют USD","Поступление","Конвертация валют","USD"],["Выбытие - Конвертация валют RUB","Выбытие","Конвертация валют","RUB"],["Комиссия за конвертацию валют RUB","Выбытие","Операционная","RUB"],["Комиссия за конвертацию валют USD","Выбытие","Операционная","USD"],["Продажа ОС","Поступление","Инвестиционная","RUB"],["Покупка ОС","Выбытие","Инвестиционная","RUB"],["Ремонт ОС","Выбытие","Инвестиционная","RUB"]]);

@@ -15,35 +15,65 @@
     const root = document.getElementById('skos-dds-journal');
     if (!root) return;
     const readOnly = window.__skosReadOnly;
-    const wallets = [...window.getBankWallets(), ...window.getCashWallets()];
-    const walletById = new Map(wallets.map(wallet => [wallet.id, wallet]));
-    const ops = (window.db.dds || []).map((row,index) => ({
-      row, index, date:dateOf(row.date), wallet:walletById.get(row.wal) || {id:row.wal,name:row.wal,cur:'RUB'}
-    }));
+    const wallets = window.directoryWallets();
+    const byMonth = new Map();
+    function references(date) {
+      const period = window.directoryMonth(date);
+      if (!byMonth.has(period)) byMonth.set(period,{
+        wallets:new Map(window.directoryWallets(period).map(wallet => [wallet.id,wallet])),
+        categories:new Map(window.directoryRows('ddsCats',period).map(row=>[row.name,row.dirLabel])),
+        parties:new Map(['orgs','contractors'].flatMap(key=>window.directoryRows(key,period)).map(row=>[row.name,row.dirLabel]))
+      });
+      return byMonth.get(period);
+    }
+    const ops = (window.db.dds || []).map((row,index) => {
+      const date = dateOf(row.date);
+      const refs = references(date);
+      return {row,index,date,wallet:refs.wallets.get(row.wal) || {id:row.wal,name:row.wal,cur:'RUB'},
+        category:refs.categories.get(row.cat) || row.cat,party:refs.parties.get(row.counterparty) || row.counterparty};
+    });
     const corrections = window.ddsOpeningCorrections();
     const years = [...new Set([window.today().slice(0,4), ...(corrections.size ? ['2027'] : []),
       ...ops.map(entry => entry.date.slice(0,4))])].filter(Boolean).sort().reverse();
     const months = Array.from({length:12}, (_,index) => String(index+1).padStart(2,'0'));
-    const categories = [...new Set([...window.directoryRows('ddsCats').filter(row=>!row.arch).map(row=>row.name),...ops.map(entry => entry.row.cat)].filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru'));
     root.innerHTML = `<div class="card-header"><div class="card-title">Журнал ДДС</div>
       ${readOnly ? '' : '<button type="button" class="btn" data-open-reconciliation>Сверка месяца</button>'}</div>
       <div class="form-grid" data-view-filters>
         <label>Год<select id="dds-f-yr" class="select">${toOption('ALL','Все годы')}${years.map(y=>toOption(y,y)).join('')}</select></label>
         <label>Месяц<select id="dds-f-mo" class="select">${toOption('ALL','Все месяцы')}${months.map(m=>toOption(m,monthLabel('2026-'+m))).join('')}</select></label>
-        <label>Счёт / касса<select id="dds-f-wal" class="select">${toOption('ALL','Все счета и кассы')}${wallets.map(w=>toOption(w.id,w.name)).join('')}</select></label>
+        <label>Счёт / касса<select id="dds-f-wal" class="select"></select></label>
         <label>Валюта<select id="dds-f-cur" class="select">${[['ALL','Все валюты'],['RUB','RUB'],['USD','USD']].map(([v,t])=>toOption(v,t)).join('')}</select></label>
-        <label>Статья<select id="dds-f-cat" class="select">${toOption('ALL','Все статьи')}${categories.map(c=>toOption(c,c)).join('')}</select></label>
+        <label>Статья<select id="dds-f-cat" class="select"></select></label>
       </div><div data-dds-summary></div><div id="skos-dds-tree-wrap"></div>`;
     const filters = [...root.querySelectorAll('select')];
     const openReconciliation = root.querySelector('[data-open-reconciliation]');
     if (openReconciliation) openReconciliation.onclick = () =>
       window.openMonthReconciliation(filters[0].value + '-' + filters[1].value);
-    for (const select of filters) {
+    for (const select of [filters[0],filters[1],filters[3]]) {
       const selected = window.loadViewFilter(select.id,'ALL');
       select.value = [...select.options].some(option => option.value === selected) ? selected : 'ALL';
-      select.onchange = () => { window.saveViewFilter(select.id,select.value); draw(); };
     }
+    function fillReferences() {
+      const period = window.directoryMonth(filters[0].value + '-' + filters[1].value);
+      const active = window.directoryWallets(period).filter(row=>!row.arch);
+      filters[2].innerHTML = toOption('ALL','Все счета и кассы') + active.map(row=>toOption(row.id,row.name)).join('');
+      filters[4].innerHTML = toOption('ALL','Все статьи') + window.getDictOptions(window.directoryRows('ddsCats',period));
+      for (const select of [filters[2],filters[4]]) {
+        const selected = window.loadViewFilter(select.id,'ALL');
+        select.value = [...select.options].some(option => option.value === selected) ? selected : 'ALL';
+      }
+    }
+    fillReferences();
+    for (const select of filters) select.onchange = () => {
+      window.saveViewFilter(select.id,select.value);
+      if (select === filters[0] || select === filters[1]) {
+        fillReferences();
+        window.renderDdsAccountCards(window.directorySelectMonth('dds-wal'));
+      }
+      draw();
+    };
     draw();
+    window.fillAllSelects();
 
     function draw() {
       const [year,month,wallet,currency,category] = filters.map(select => select.value);
@@ -115,11 +145,11 @@
           folder.insertAdjacentHTML('beforeend', `<div style="overflow-x:auto;margin-top:8px"><table><thead><tr>
             <th>Дата</th><th>Кошелёк</th><th>Статья</th><th>Контрагент</th><th>Назначение</th><th>Источник / Документ</th>
             <th class="num">Сумма</th><th class="num">В рублях</th>${readOnly ? '' : '<th>Действия</th>'}
-            </tr></thead><tbody>${entries.map(({row,date,wallet:w,index}) => {
+            </tr></thead><tbody>${entries.map(({row,date,wallet:w,index,category,party}) => {
               const amt = window.num(row.amt);
               const rate = window.num(row.rate) || window.getRate(date.slice(0,7));
-              return `<tr><td>${esc(date || row.date)}</td><td>${esc(w.name)}</td><td>${esc(row.cat)}</td>
-                <td>${esc(row.counterparty || '')}</td><td>${esc(row.note || '')}</td>
+              return `<tr><td>${esc(date || row.date)}</td><td>${esc(w.name)}</td><td>${esc(category)}</td>
+                <td>${esc(party || '')}</td><td>${esc(row.note || '')}</td>
                 <td>${row.source === 'bank-csv' || (row.batchId && !row.transferId) ? (row.source === 'bank-cash' || String(row.id).endsWith('_c') ? 'Касса по выписке' : 'Банковская выписка') : row.source === 'sheets-2026' || String(row.id).startsWith('gs26-') ? 'Google Таблицы' : row.source === 'manual' || String(row.id).startsWith('d_') ? 'Вручную' : row.transferId ? 'Перевод' : '—'}
                 ${row.documentNumber || row.bankOperationId ? '<small>№ ' + esc(row.documentNumber || row.bankOperationId) + '</small>' : ''}</td>
                 <td class="num">${formatMoney(amt,w.cur)}</td><td class="num">${formatMoney(w.cur==='USD'?amt*rate:amt,'RUB')}</td>
