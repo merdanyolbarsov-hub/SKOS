@@ -43,11 +43,13 @@
   window.directoryReopen = period => {
     const store = window.ensureStore();
     const rows = [...window.db.orgs, ...window.db.cashWallets, ...window.db.ddsCats,
-      ...Object.values(store).filter(Array.isArray).flat(), ...Object.values(store.directoryModels || {})];
+      ...Object.values(store).filter(Array.isArray).flat(), ...Object.values(store.directoryModels || {}),
+      ...Object.values(store.marketVariantAliases || {})];
     for (const row of rows) {
       if (row?.directoryHistory?.closed) delete row.directoryHistory.closed[period];
       if (row?.bankHistory?.closed) delete row.bankHistory.closed[period];
       if (row?.folderHistory?.closed) delete row.folderHistory.closed[period];
+      if (row?.articleLinkHistory?.closed) delete row.articleLinkHistory.closed[period];
     }
   };
 
@@ -80,6 +82,7 @@
     ['dictUnits', 'Запасы → Единица измерения'],
     ['dictSuppliers', 'Запасы → Поставщик'],
     ['models', 'Запасы и производство → Модель'],
+    ['marketplaceArticles', 'Каталог и импорт МП → Артикулы товаров'],
     ['dictSizes', 'Товары → Размер'],
     ['dictColors', 'Товары → Цвет']
   ]);
@@ -169,6 +172,102 @@
     const history = models && Object.hasOwn(models,article) && models[article];
     return history ? window.directoryRecordView(history,date).dirLabel : name;
   };
+  window.directoryModelCost = (article,date) => {
+    const models = window.db.erp?.directoryModels;
+    if (!models || !Object.hasOwn(models,article)) return undefined;
+    const view = window.directoryRecordView(models[article],date);
+    return view.dirExists && view.unitUsd > 0 ? view.unitUsd : undefined;
+  };
+  const articleLinkBase = {model:''};
+  const articleLink = (record,period) => stateAt(record,articleLinkBase,period,'articleLinkHistory').model;
+  window.marketplaceArticleKey = value => norm(value).replace(/[–—]/g,'-').replace(/\s+/g,' ');
+  window.directoryArticleLinks = date => {
+    const period = window.directoryMonth(date);
+    const links = new Map();
+    for (const record of window.directoryRows('marketplaceArticles',period)) {
+      const model = articleLink(record,period);
+      if (record.arch || !model) continue;
+      for (const text of [record.name,record.dirLabel]) {
+        const key = window.marketplaceArticleKey(text);
+        if (!key) continue;
+        if (!links.has(key)) links.set(key,model);
+        else if (links.get(key) !== model) links.set(key,null);
+      }
+    }
+    return links;
+  };
+
+  function mountArticleLinks(target, folder, period) {
+    const store = window.ensureStore(), recordsInFolder = records(store,folder);
+    const articles = recordsInFolder.filter(row=>window.directoryRecordView(row,period).dirExists);
+    if (!articles.length) return;
+    const modelLabel = art => window.directoryModels(period,true).find(row=>row.art===art)?.dirLabel || art;
+    const selected = () => window.directoryModels(period,true).filter(row=>!row.arch);
+    const heading = document.createElement('th');
+    heading.textContent = 'Модель в каталоге';
+    target.querySelector('thead tr').append(heading);
+    for (const [index,line] of [...target.querySelectorAll('tbody tr')].entries()) {
+      const row = articles[index];
+      if (!row) continue;
+      const cell = line.insertCell();
+      const model = articleLink(row,period);
+      const label = model && modelLabel(model);
+      if (model) {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'btn';
+        card.textContent = model + (label===model ? '' : ' · ' + label);
+        card.onclick = () => window.openDirectoryModelCard(model,period);
+        cell.append(card);
+      } else cell.textContent = '—';
+      if (!window.directoryCanChange(period) || window.directoryRecordView(row,period).arch) continue;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn';
+      button.textContent = model ? 'Изменить привязку' : 'Привязать к модели';
+      button.onclick = () => {
+        const models = selected();
+        const dialog = document.createElement('dialog');
+        dialog.className = 'card report-column-dialog';
+        dialog.innerHTML = '<form><h2>Привязать артикул к модели</h2><p data-article></p>' +
+          '<label>Модель<select class="select" name="model"></select></label><p role="status"></p>' +
+          '<div class="row-actions"><button type="submit" class="btn btn-primary">Сохранить</button>' +
+          '<button type="button" class="btn">Отмена</button></div></form>';
+        dialog.querySelector('[data-article]').textContent = window.directoryRecordView(row,period).dirLabel;
+        const form = dialog.querySelector('form');
+        const field = form.elements.model;
+        field.add(new Option('Без привязки',''));
+        for (const entry of models) {
+          field.add(new Option(entry.art + (entry.dirLabel===entry.art ? '' : ' · ' + entry.dirLabel),entry.art));
+        }
+        field.value = model || '';
+        form.querySelector('[type=button]').onclick = () => dialog.close();
+        dialog.onclose = () => dialog.remove();
+        form.onsubmit = event => {
+          event.preventDefault();
+          if (!window.directoryCanChange(period) || store !== window.ensureStore() || !recordsInFolder.includes(row)) return;
+          const chosen = field.value;
+          const key = window.marketplaceArticleKey(row.name);
+          const existing = selected().find(entry=>window.marketplaceArticleKey(entry.art)===key);
+          if (chosen && existing && chosen !== existing.art) {
+            form.querySelector('[role=status]').textContent = 'Этот артикул уже принадлежит другой модели в каталоге.';
+            return;
+          }
+          const alreadyLinked = window.directoryArticleLinks(period).get(key);
+          if (chosen && alreadyLinked && alreadyLinked !== model && alreadyLinked !== chosen) {
+            form.querySelector('[role=status]').textContent = 'Этот артикул уже связан с другой моделью.';
+            return;
+          }
+          if (!changeState(row,articleLinkBase,period,{model:chosen},'articleLinkHistory')) return;
+          dialog.close();
+          saveFolders();
+        };
+        document.body.append(dialog);
+        dialog.showModal();
+      };
+      cell.append(' ',button);
+    }
+  }
 
   window.directorySelectMonth = id => {
     const value = key => document.getElementById(key)?.value;
@@ -468,6 +567,67 @@
     target.prepend(header);
   }
 
+  window.openDirectoryModelCard = (article,date) => {
+    const period = window.directoryMonth(date);
+    const row = window.directoryModels(period).find(model=>model.art===article);
+    if (!row) return;
+    const store = window.ensureStore();
+    const esc = window.esc;
+    const canEdit = window.directoryCanChange(period) && !row.arch;
+    const index = window.buildSkuIndex();
+    const effectiveCost = window.resolveMarketplaceMeta(index,'',article,'','','',period,article).usd;
+    const aliases = [...window.directoryArticleLinks(period)].filter(([,model])=>model===article).map(([key])=>key);
+    const variants = new Map();
+    const add = (barcode,color,size) => {
+      const values = [window.marketVariantValue(barcode),window.marketVariantValue(color),window.marketVariantValue(size)];
+      if (values.some(Boolean)) variants.set(JSON.stringify(values),values);
+    };
+    for (const sku of window.db.skus || []) {
+      if (sku.art===article && (!sku.marketplaceSince || sku.marketplaceSince<=period)) add(sku.bc,sku.col,sku.siz);
+    }
+    for (const item of window.db.itemSales || []) {
+      if (item.folderArt===article && window.reportPeriod(item)<=period && (item.sQty || item.rQty)) {
+        add(item.bc,item.color,item.size);
+      }
+    }
+    const dialog = document.createElement('dialog');
+    dialog.className = 'card report-column-dialog';
+    dialog.innerHTML = `<form><h2>Карточка модели</h2><p><b>${esc(article)}</b> · ${esc(period)}</p>
+      <label>Название<input class="input" name="title" value="${esc(row.dirLabel)}" required ${canEdit?'':'readonly'}></label>
+      <label>Единая себестоимость за штуку, $<input class="input" name="cost" type="number" min="0.01"
+        step="0.01" value="${esc(row.unitUsd || '')}" placeholder="${esc(effectiveCost || 'Не задана')}"
+        ${canEdit ? (row.unitUsd ? 'required' : '') : 'readonly'}></label>
+      <p>${row.arch ? 'Модель в архиве.' : window.db.locked?.[period] ? 'Месяц закрыт.' :
+        'Значение применяется ко всем цветам, размерам и штрихкодам модели с выбранного месяца.'}
+        ${!row.unitUsd && effectiveCost ? 'Сейчас из каталога: ' + esc(String(effectiveCost)) + ' $.' : ''}</p>
+      <p>Артикулы для импорта: ${aliases.length ? aliases.map(esc).join(', ') : '—'}</p>
+      <details><summary>Варианты (${variants.size})</summary>
+        <div style="max-height:35vh;overflow:auto"><table><thead><tr><th>Штрихкод</th><th>Цвет</th><th>Размер</th></tr></thead>
+        <tbody>${[...variants.values()].map(values=>`<tr>${values.map(value=>`<td>${esc(value || '—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+      </details>
+      <p role="status"></p><div class="row-actions">${canEdit?'<button class="btn btn-primary" type="submit">Сохранить</button>':''}
+        <button class="btn" type="button">Закрыть</button></div></form>`;
+    const form = dialog.querySelector('form');
+    form.querySelector('[type=button]').onclick = () => dialog.close();
+    dialog.onclose = () => dialog.remove();
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (!canEdit || !window.directoryCanChange(period) || store!==window.ensureStore()) return;
+      const title = form.elements.title.value.trim();
+      const unitUsd = form.elements.cost.value ? form.elements.cost.valueAsNumber : null;
+      if (!title || (unitUsd!==null && (!Number.isFinite(unitUsd) || unitUsd<=0))) return;
+      const base = Object.hasOwn(store.directoryModels || {},article) ? store.directoryModels[article] : {name:row.name};
+      if (!window.updateDirectoryRecord(base,period,{label:title,details:{unitUsd}})) return;
+      store.directoryModels = {...store.directoryModels,[article]:base};
+      if (unitUsd !== (row.unitUsd ?? null)) window.recalculateMarketplaceModelCost(article,period);
+      dialog.close();
+      saveFolders();
+      if (window.db.tab==='sku') window.renderSkuTab();
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+  };
+
   function renderModelFolder(target, folder, period) {
     const esc = window.esc;
     const store = window.ensureStore();
@@ -476,11 +636,14 @@
     target.innerHTML = `<button class="btn" data-account-back>← Все папки</button>
       <section class="card"><div class="card-header"><h2 class="card-title">${esc(folder.label)}</h2>
       ${canEdit ? '<button type="button" class="btn btn-primary" data-model-add>Добавить модель</button>' : ''}</div>
-      <div style="overflow-x:auto"><table><thead><tr><th>Артикул</th><th>Название</th><th>Статус</th>${canEdit?'<th>Действия</th>':''}</tr></thead>
+      <div style="overflow-x:auto"><table><thead><tr><th>Артикул</th><th>Название</th><th>Статус</th><th>Действия</th></tr></thead>
       <tbody>${rows.map((row,index)=>`<tr><td>${esc(row.art)}</td><td>${esc(row.dirLabel)}</td><td>${row.arch?'В архиве':'Активно'}</td>
-      ${canEdit ? `<td><button class="btn" data-model-edit="${index}">Редактировать</button>
-      <button class="btn" data-model-toggle="${index}">${row.arch?'Восстановить':'В архив'}</button></td>` : ''}</tr>`).join('')}</tbody></table></div></section>`;
+      <td><button class="btn" data-model-card="${index}">Карточка</button>
+      ${canEdit ? `<button class="btn" data-model-toggle="${index}">${row.arch?'Восстановить':'В архив'}</button>` : ''}</td></tr>`).join('')}</tbody></table></div></section>`;
     target.querySelector('[data-account-back]').onclick = () => {openFolderId = ''; window.renderDictTab();};
+    for (const button of target.querySelectorAll('[data-model-card]')) {
+      button.onclick = () => window.openDirectoryModelCard(rows[Number(button.dataset.modelCard)].art,period);
+    }
     if (!canEdit) return;
     const save = (row, patch, isNew) => {
       const state = Object.hasOwn(store.directoryModels || {},row.art) ? store.directoryModels[row.art] : {name:row.name};
@@ -488,20 +651,16 @@
       store.directoryModels = {...store.directoryModels,[row.art]:state};
       saveFolders();
     };
-    const edit = row => {
-      const fields = row ? [] : [['art','Артикул','']];
-      fields.push(['name','Название',row?.dirLabel || '']);
-      window.editJournalRecord(row?'Редактировать модель':'Добавить модель',fields,({art,name}) => {
+    const add = () => {
+      window.editJournalRecord('Добавить модель',[['art','Артикул',''],['name','Название','']],({art,name}) => {
         if (!window.directoryCanChange(period) || store !== window.ensureStore()) return 'Откройте актуальный открытый месяц.';
-        if (row) return save(row,{label:name},false);
         if (Object.hasOwn(store.reportProductFolders || {},art) || (window.db.skus || []).some(sku=>norm(sku.art)===norm(art)) ||
           window.directoryModels(period).some(model=>norm(model.art)===norm(art))) return 'Артикул уже есть в справочнике.';
         store.reportProductFolders = {...store.reportProductFolders,[art]:name};
         save({art,name},{exists:true},true);
       });
     };
-    target.querySelector('[data-model-add]').onclick = () => edit();
-    for (const button of target.querySelectorAll('[data-model-edit]')) button.onclick = () => edit(rows[Number(button.dataset.modelEdit)]);
+    target.querySelector('[data-model-add]').onclick = add;
     for (const button of target.querySelectorAll('[data-model-toggle]')) button.onclick = () => {
       const row = rows[Number(button.dataset.modelToggle)];
       if (row && store === window.ensureStore()) save(row,{arch:!row.arch},false);
@@ -568,6 +727,7 @@
       const note = document.createElement('p');
       note.textContent = 'Используется в: ' + (destinations.get(usage) || destinations.get(''));
       target.querySelector('.card-header')?.after(note);
+      if (usage === 'marketplaceArticles') mountArticleLinks(target,current,period);
     }
     const title = target.querySelector('.card-title');
     if (title) title.textContent = current.label;
