@@ -4852,9 +4852,21 @@
           ' Заполнены недостающие поля справочника: ' + result.enriched + '.';
         status.textContent = preview;
         if (!(result.reports || result.skus || result.enriched) || !confirm(preview + '\n\nДобавить эти данные в локальную базу SKOS?')) return;
-        localStorage.setItem(window._CFG.KEY, JSON.stringify(result.next));
+        let archived = false;
+        try {
+          localStorage.setItem(window._CFG.KEY, JSON.stringify(result.next));
+        } catch (error) {
+          if (error.name !== 'QuotaExceededError' || !window.archiveSkosImportDraft) throw error;
+          const before = JSON.stringify(window.db);
+          archived = await window.archiveSkosImportDraft(result.next);
+          if (!archived) throw error;
+          if (JSON.stringify(window.db) !== before) {
+            throw new Error('Открытая база изменилась во время импорта. Проверьте её и повторите загрузку.');
+          }
+        }
         Object.assign(window.db,result.next);
-        status.textContent = 'Стартовые данные сохранены. ' + preview;
+        status.textContent = 'Стартовые данные сохранены. ' + preview +
+          (archived ? ' Копия в архиве черновиков. Для публикации нажмите «Облако».' : '');
         window.render();
       } catch (error) {
         status.textContent = error.name === 'QuotaExceededError'

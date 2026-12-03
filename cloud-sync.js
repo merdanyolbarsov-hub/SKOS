@@ -256,6 +256,15 @@
       return false;
     }
   }
+  window.archiveSkosImportDraft = async data => {
+    if (role !== 'owner' || window.__skosReadOnly || !ownerCloudReady) return false;
+    const active = session;
+    const snapshot = capture(data);
+    const key = await signature(snapshot);
+    if (session !== active) return false;
+    await draftStore({id:user.uid + ':' + key, date:new Date().toISOString(), snapshot});
+    return session === active && !window.__skosReadOnly;
+  };
   async function openOwnerLatest(latest, draft, active) {
     if (draft && latest) {
       const [draftKey, cloudKey] = await Promise.all([signature(draft), signature(latest.snapshot)]);
