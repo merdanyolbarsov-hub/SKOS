@@ -869,6 +869,117 @@
     return {cents,signature};
   }
 
+  const hasReportPayout = report => report.expectedPayout != null && String(report.expectedPayout).trim() !== '';
+
+  function editDirectorPayout(row, title) {
+    const reports = row.missingPayouts;
+    const fields = reports.map((report, index) => {
+      const source = report.sources?.map(file => file.name).filter(Boolean).join(', ');
+      const reportLabel = reports.length === 1 ? 'Отчёт площадки' :
+        'Отчёт ' + (index + 1) + ' · выручка ' + payoutFormat.format(window.num(report.rev));
+      return ['payout' + index, (source || reportLabel) + ' · начислено к выплате, ₽', '', 'optional'];
+    });
+    window.editJournalRecord('Сумма к выплате · ' + title, fields, values => {
+      if (window.db.locked?.[row.period]) return 'Месяц закрыт.';
+      const edits = [];
+      for (const [index, report] of reports.entries()) {
+        const raw = values['payout' + index].replace(/\s/g, '').replace(',', '.');
+        if (!raw) continue;
+        const amount = Number(raw);
+        if (!/^[+-]?\d+(?:\.\d{1,2})?$/.test(raw) || !Number.isSafeInteger(verificationCents(amount))) {
+          return 'Укажите сумму в рублях, до двух знаков после запятой.';
+        }
+        if (!(window.db.reports || []).includes(report) || hasReportPayout(report)) {
+          return 'Отчёт изменился. Откройте редактор снова.';
+        }
+        edits.push([report, amount]);
+      }
+      if (!edits.length) return 'Введите сумму из отчёта площадки.';
+      for (const [report, amount] of edits) {
+        report.expectedPayout = amount;
+        if (report.partialDetails?.includes('expectedPayout')) {
+          report.partialDetails = report.partialDetails.filter(field => field !== 'expectedPayout');
+        }
+      }
+      window.save(true);
+      window.render();
+      window.showToastProgress('Сумма к выплате сохранена', 2500);
+    });
+  }
+
+  function openDirectorCostEditor(row, title) {
+    if (!window.directoryCanChange(row.period)) return;
+    const index = window.buildSkuIndex(row.period);
+    const activeModels = new Map(window.directoryModels(row.period).filter(model => !model.arch)
+      .map(model => [model.art, model]));
+    const models = new Map();
+    let unresolved = false;
+    for (const item of row.missingCosts) {
+      const {art} = window.resolveImportedMarketplaceItem(index, {...item, per:row.period}, row.mp);
+      if (item.source === 'marketplace-csv' && !item.omitFromProducts && activeModels.has(art)) {
+        models.set(art, activeModels.get(art));
+      } else {
+        unresolved = true;
+      }
+    }
+    if (models.size === 1 && !unresolved) {
+      return window.openDirectoryModelCard(models.keys().next().value, row.period, 'cost');
+    }
+    const [year, month] = row.period.split('-');
+    const openGoods = () => {
+      window.saveViewFilter('sold-good-filters', {year, month, org:row.name, mp:row.mp, review:true});
+      window.tab('sold');
+    };
+    if (!models.size) return openGoods();
+
+    const dialog = document.createElement('dialog');
+    dialog.className = 'card report-column-dialog';
+    dialog.setAttribute('aria-labelledby', 'director-cost-title');
+    dialog.innerHTML = `<h2 id="director-cost-title">Себестоимость · ${window.esc(title)}</h2>
+      <p class="section-hint">Выберите модель. Себестоимость действует для всех её цветов и размеров.</p>
+      <div class="row-actions" data-models></div>
+      ${unresolved ? '<p class="section-hint">Часть позиций требует проверки в списке проданных товаров.</p>' : ''}
+      <div class="row-actions">${unresolved ? '<button type="button" class="btn" data-goods>К товарам на проверку</button>' : ''}
+        <button type="button" class="btn" data-cancel>Отмена</button></div>`;
+    for (const [art, model] of models) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn';
+      button.textContent = window.directoryModelCaption(model);
+      button.onclick = () => {
+        dialog.close();
+        window.openDirectoryModelCard(art, row.period, 'cost');
+      };
+      dialog.querySelector('[data-models]').append(button);
+    }
+    const goods = dialog.querySelector('[data-goods]');
+    if (goods) goods.onclick = () => { dialog.close(); openGoods(); };
+    dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  function confirmDirectorMonthClosing(period) {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'card month-picker';
+    dialog.setAttribute('aria-labelledby', 'director-close-title');
+    dialog.innerHTML = `<h2 id="director-close-title">Закрыть ${monthName(period)} ${period.slice(0,4)}?</h2>
+      <p class="section-hint">Курс и учётные остатки за месяц будут зафиксированы. Замечания к отчётам останутся видны.</p>
+      <div class="row-actions">
+        <button class="btn" type="button" data-cancel>Продолжить проверку</button>
+        <button class="btn btn-primary" type="button" data-confirm>Закрыть месяц</button>
+      </div>`;
+    dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
+    dialog.querySelector('[data-confirm]').onclick = () => {
+      dialog.close();
+      if (window.curPer() === period && !window.db.locked?.[period]) window.toggleLock();
+    };
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
   function renderDirectorChecks(element, reports, yr, mo, org, marketplace) {
     const keyOf = (period, name, mp) => JSON.stringify([period,name,mp]);
     const groups = new Map();
@@ -916,7 +1027,8 @@
       const id = String(reportItemId(item) || '');
       if (id && (window.num(item.sQty) || window.num(item.rQty)) && !item.hasCost &&
           !(item.source === 'sheets-2026' && Number.isFinite(item.cogs))) {
-        withoutCost.set(id,(withoutCost.get(id) || 0) + 1);
+        if (!withoutCost.has(id)) withoutCost.set(id, []);
+        withoutCost.get(id).push(item);
       }
     }
     const saved = window.db.erp?.marketplaceDirectorChecks || {};
@@ -924,10 +1036,11 @@
     const rows = [...groups.values()].map(group => {
       if (!group.reports.length) return {...group,status:'missing',notes:'Добавьте отчёт за этот аккаунт и месяц'};
       const problems = [];
-      if (group.reports.some(report => report.expectedPayout == null || String(report.expectedPayout).trim() === '')) problems.push('Не указана сумма к выплате');
+      const missingPayouts = group.reports.filter(report => !hasReportPayout(report));
+      const missingCosts = group.reports.flatMap(report => withoutCost.get(String(report.id)) || []);
+      if (missingPayouts.length) problems.push('Не указана сумма к выплате');
       if (group.reports.some(report => quantities.get(report.id)?.missing)) problems.push('Нет детализации продаж в штуках');
-      const costCount = group.reports.reduce((sum,report) => sum + (withoutCost.get(String(report.id)) || 0),0);
-      if (costCount) problems.push('Позиций без себестоимости: ' + costCount);
+      if (missingCosts.length) problems.push('Позиций без себестоимости: ' + missingCosts.length);
 
       // The Ozon CSV records the sum of accruals independently of their breakdown by type.
       const ozonCsv = group.mp === 'OZON' ? group.reports.filter(report =>
@@ -937,7 +1050,7 @@
         return Math.abs(verificationCents(net) - verificationCents(report.expectedPayout)) > 1;
       });
       if (payoutMismatch) problems.push('Итог начислений Ozon расходится с выручкой за вычетом услуг');
-      if (problems.length) return {...group,status:'attention',notes:problems.join(' · ')};
+      if (problems.length) return {...group,status:'attention',notes:problems.join(' · '),missingPayouts,missingCosts};
 
       const check = marketplaceVerification(group.reports);
       const verified = saved[group.key] === check.signature;
@@ -951,6 +1064,10 @@
     const counts = Object.fromEntries(Object.keys(labels).map(status => [status,rows.filter(row => row.status === status).length]));
     const esc = window.esc;
     const controls = {all:'Все',...labels};
+    const period = yr + '-' + mo;
+    const closed = Boolean(window.db.locked?.[period]);
+    const canClose = !window.__skosReadOnly && isAccountingMonth(period) && !closed;
+    const closeLabel = window.isReconciliationMonth(period) ? 'Сверка и закрытие' : 'Закрыть месяц';
     let selected = element.dataset.checkSelection || (counts.attention ? 'attention' : counts.loaded ? 'loaded' : 'all');
     element.innerHTML = `<summary>Проверка отчётов маркетплейсов
       <span class="director-counts"><span class="badge ${counts.attention ? 'badge-amber' : 'badge-green'}">${counts.attention ?
@@ -958,11 +1075,25 @@
         <span class="badge badge-blue">Без отчёта · ${counts.missing}</span></span>
       </summary>
       <p class="section-hint">SKOS сам проверяет загруженные данные. Сверка с кабинетом доступна отдельно.</p>
-      <div class="row-actions director-check-filters" role="group" aria-label="Показать отчёты по статусу">${Object.entries(controls).map(([filter,label]) =>
-        `<button type="button" class="btn" data-check-filter="${filter}" aria-pressed="false">${label} · ${counts[filter] ?? rows.length}</button>`).join('')}</div>
-      <div class="director-table director-scroll"><table><thead><tr><th>Месяц</th><th>Аккаунт</th><th>Площадка</th><th>Статус</th><th></th></tr></thead>
+      <div class="row-actions director-check-filters" role="group" aria-label="Действия по проверке отчётов">${Object.entries(controls).map(([filter,label]) =>
+        `<button type="button" class="btn" data-check-filter="${filter}" aria-pressed="false">${label} · ${counts[filter] ?? rows.length}</button>`).join('')}
+        ${canClose ? `<button type="button" class="btn" data-owner-action data-check-close title="${esc(period)}">${closeLabel}</button>` : ''}
+        ${closed ? '<span class="badge badge-green">Месяц закрыт</span>' : ''}</div>
+      <div class="director-table director-scroll"><table><thead><tr><th>Месяц</th><th>Аккаунт</th><th>Площадка</th><th>Статус</th><th>Действия</th></tr></thead>
       <tbody data-check-rows></tbody></table></div>`;
     const body = element.querySelector('[data-check-rows]');
+    function rowActions(row) {
+      const owner = !window.__skosReadOnly;
+      const editable = owner && !window.db.locked?.[row.period];
+      const key = esc(row.key);
+      if (owner && row.status === 'loaded') {
+        return `<button class="btn" type="button" data-owner-action data-director-check="${key}">Сверить с кабинетом</button>`;
+      }
+      return `<div class="row-actions">
+        ${editable && row.missingPayouts?.length ? `<button class="btn btn-primary" type="button" data-owner-action data-check-payout="${key}">Указать сумму к выплате</button>` : ''}
+        ${editable && row.missingCosts?.length ? `<button class="btn" type="button" data-owner-action data-check-cost="${key}">Уточнить себестоимость</button>` : ''}
+        <button class="btn" type="button" data-view-action data-check-report="${key}">К отчётам</button></div>`;
+    }
     function drawRows() {
       for (const control of element.querySelectorAll('[data-check-filter]')) {
         const active = control.dataset.checkFilter === selected;
@@ -975,9 +1106,7 @@
         <td>${esc(row.period)}</td><td>${esc(window.directoryName('orgs',row.name,row.period))}</td>
         <td>${marketplaceLabel(row.mp)}</td>
         <td><strong class="badge ${colors[row.status]}">${labels[row.status]}</strong>${row.notes ? `<small class="director-status">${esc(row.notes)}</small>` : ''}</td>
-        <td>${row.status === 'loaded' && !window.__skosReadOnly
-          ? `<button class="btn" type="button" data-director-check="${esc(row.key)}">Сверить с кабинетом</button>`
-          : `<button class="btn" type="button" data-view-action data-check-report="${esc(row.key)}">К отчётам</button>`}</td></tr>`).join('') ||
+        <td>${rowActions(row)}</td></tr>`).join('') ||
         `<tr><td colspan="5">${empty}</td></tr>`;
     }
     drawRows();
@@ -999,8 +1128,23 @@
         window.tab('rep');
         return;
       }
+      if (window.__skosReadOnly) return;
+      if (event.target.closest('[data-check-close]')) {
+        if (window.curPer() !== period || window.db.locked?.[period]) return;
+        if (window.isReconciliationMonth(period)) return window.toggleLock();
+        confirmDirectorMonthClosing(period);
+        return;
+      }
+      const editor = event.target.closest('[data-check-payout], [data-check-cost]');
+      if (editor) {
+        const payout = editor.dataset.checkPayout;
+        const row = byKey.get(payout || editor.dataset.checkCost);
+        if (window.db.locked?.[row.period]) return;
+        const title = [row.period, window.directoryName('orgs',row.name,row.period), marketplaceNames.get(row.mp)].join(' · ');
+        return payout ? editDirectorPayout(row, title) : openDirectorCostEditor(row, title);
+      }
       const button = event.target.closest('[data-director-check]');
-      if (!button || window.__skosReadOnly) return;
+      if (!button) return;
       const row = byKey.get(button.dataset.directorCheck);
       const fields = verificationMetrics.map(([field,label]) => [
         field, label + ' по кабинету (SKOS ' + payoutFormat.format(row.check.cents[field]/100) + ')', '', 'number'

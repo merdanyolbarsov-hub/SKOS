@@ -688,6 +688,7 @@
       dialog.close();
       saveFolders();
       if (window.db.tab==='sku') window.renderSkuTab();
+      if (window.db.tab==='dash') window.render();
     };
     document.body.append(dialog);
     dialog.showModal();
