@@ -10,7 +10,15 @@
     return;
   }
   gate.style.cssText = 'max-width:min(420px,92vw);margin:auto;padding:24px;border:1px solid #cbd5e1;border-radius:14px';
-  gate.innerHTML = '<h2>SKOS Finance</h2><p role="status" style="margin:12px 0">Проверяем доступ…</p><form data-skos-login><label>Логин (почта)<input class="input" type="email" name="email" autocomplete="username" required></label><label>Пароль<input class="input" type="password" name="password" autocomplete="current-password" required></label><button type="submit" class="btn btn-primary" style="margin-top:12px" disabled>Войти</button></form>';
+  gate.innerHTML = `<h2>SKOS Finance</h2><p role="status" style="margin:12px 0">Проверяем доступ…</p>
+    <form data-skos-login>
+      <label>Логин (почта)<input class="input" type="email" name="email" autocomplete="username" required></label>
+      <label>Пароль<input class="input" type="password" name="password" autocomplete="current-password" required></label>
+      <div class="row-actions" style="margin-top:12px">
+        <button type="submit" class="btn btn-primary" disabled>Войти</button>
+        <button type="button" class="btn" data-reset-password disabled>Восстановить пароль</button>
+      </div>
+    </form>`;
   gate.addEventListener('cancel', event => event.preventDefault());
   document.body.append(gate);
   const startup = document.getElementById('skos-startup');
@@ -37,7 +45,10 @@
   window.__skosReadOnly = true;
   const message = gate.querySelector('[role=status]');
   const form = gate.querySelector('form');
-  const login = form.querySelector('button');
+  const login = form.querySelector('[type=submit]');
+  const resetPassword = form.querySelector('[data-reset-password]');
+  const email = form.elements.email;
+  const password = form.elements.password;
   const cloud = document.getElementById('skos-cloud-button');
   const management = document.getElementById('skos-management');
   const links = management.querySelector('.management-links');
@@ -686,12 +697,50 @@
         break;
       } catch {}
     }
+    const invalidLogin = 'Почта или пароль не подошли. Проверьте адрес, раскладку и Caps Lock. Если пароль забыт, нажмите «Восстановить пароль».';
+    const resetSent = 'Если эта почта зарегистрирована в SKOS, на неё придёт письмо для смены пароля. Проверьте «Входящие» и «Спам».';
+    const authMessages = {
+      'auth/invalid-credential': invalidLogin,
+      'auth/invalid-login-credentials': invalidLogin,
+      'auth/wrong-password': invalidLogin,
+      'auth/user-not-found': invalidLogin,
+      'auth/invalid-email': 'Проверьте, правильно ли написан адрес почты.',
+      'auth/user-disabled': 'Этот аккаунт отключён. Обратитесь к владельцу SKOS.',
+      'auth/network-request-failed': 'Не удалось подключиться к службе входа. Проверьте интернет и попробуйте ещё раз.',
+      'auth/too-many-requests': 'Слишком много попыток. Подождите немного и попробуйте снова.',
+      'auth/operation-not-allowed': 'Вход по почте и паролю сейчас отключён. Обратитесь к владельцу SKOS.',
+      'auth/unauthorized-domain': 'Служба входа не разрешила этот адрес сайта. Обратитесь к владельцу SKOS.'
+    };
+    const setAuthBusy = busy => { login.disabled = resetPassword.disabled = busy; };
     form.onsubmit = async event => {
       event.preventDefault();
-      login.disabled = true;
-      try { await authSdk.signInWithEmailAndPassword(auth,form.elements.email.value.trim(),form.elements.password.value); }
-      catch { tell('Проверьте логин и пароль или обратитесь к владельцу SKOS.'); }
-      finally { form.elements.password.value = ''; login.disabled = false; }
+      if (login.disabled) return;
+      setAuthBusy(true);
+      tell('Проверяем данные для входа…');
+      try {
+        await authSdk.signInWithEmailAndPassword(auth,email.value.trim(),password.value);
+      } catch (error) {
+        tell(authMessages[error?.code] || 'Не удалось войти в SKOS. Попробуйте ещё раз или обратитесь к владельцу.');
+      } finally {
+        password.value = '';
+        setAuthBusy(false);
+      }
+    };
+    resetPassword.onclick = async () => {
+      if (resetPassword.disabled || !email.reportValidity()) return;
+      setAuthBusy(true);
+      tell('Запрашиваем письмо для смены пароля…');
+      try {
+        await authSdk.sendPasswordResetEmail(auth,email.value.trim());
+        tell(resetSent);
+      } catch (error) {
+        const code = error?.code;
+        const status = code === 'auth/user-not-found' || code === 'auth/user-disabled' ? resetSent :
+          authMessages[code] || 'Не удалось запросить письмо. Попробуйте позже или обратитесь к владельцу SKOS.';
+        tell(status);
+      } finally {
+        setAuthBusy(false);
+      }
     };
     logout.onclick = async () => {
       window.flushLocalSave();
@@ -724,7 +773,7 @@
       window.__skosReadOnly = true;
       cloud.disabled = true;
       setAppReady(false);
-      login.disabled = false;
+      setAuthBusy(false);
       if (!account) {
         tell('Введите логин SKOS и пароль.');
         showLogin();
@@ -751,9 +800,11 @@
           }
         }
         if (active === session) logout.hidden = false;
-      } catch {
+      } catch (error) {
         if (active !== session) return;
-        tell('Этому аккаунту не выдан доступ к SKOS или сервер недоступен.');
+        tell(error?.status === 403 ?
+          'Почта и пароль приняты. Для этого аккаунта доступ к SKOS не настроен. Войдите под почтой, которой выдан доступ.' :
+          'Вход выполнен. Не удалось проверить доступ к SKOS. Попробуйте ещё раз.');
         showLogin();
       }
     });
