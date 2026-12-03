@@ -18,6 +18,7 @@
         <button type="submit" class="btn btn-primary" disabled>Войти</button>
         <button type="button" class="btn" data-reset-password disabled>Восстановить пароль</button>
       </div>
+      <p class="section-hint" style="margin-top:10px">Для восстановления укажите почту своего аккаунта. В письме будет ссылка для установки нового пароля.</p>
     </form>`;
   gate.addEventListener('cancel', event => event.preventDefault());
   document.body.append(gate);
@@ -59,11 +60,16 @@
   const archiveDate = archiveBar.querySelector('[data-cloud-archive-date]');
   const liveVersion = archiveBar.querySelector('[data-live-version]');
   const logout = document.createElement('button');
+  const changePassword = document.createElement('button');
   const ownedFolders = window.getFolderNames;
   logout.className = 'btn';
   logout.type = 'button';
   logout.hidden = true;
   logout.textContent = 'Выйти';
+  changePassword.className = 'btn';
+  changePassword.type = 'button';
+  changePassword.hidden = true;
+  changePassword.textContent = 'Сменить пароль';
   const versions = document.createElement('button');
   versions.className = 'btn';
   versions.type = 'button';
@@ -82,7 +88,7 @@
     management.open = false;
     window.openSkosCloudUsage();
   };
-  links.append(versions,usage,logout);
+  links.append(versions,usage,changePassword,logout);
   let savedLabelTimer;
   function cloudPresentation(state = '') {
     clearTimeout(savedLabelTimer);
@@ -676,6 +682,100 @@
       <p class="section-hint">Фактическое место зависит от размеров старых версий, индексов и других данных проекта Firebase.</p>`;
   };
 
+  function openPasswordChange(auth, authSdk, authMessages) {
+    const account = auth.currentUser;
+    if (!role || !account?.email || account.uid !== user?.uid || document.getElementById('skos-password-dialog')) return;
+    const openedFor = session;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'skos-password-dialog';
+    dialog.className = 'card skos-password-dialog';
+    dialog.setAttribute('aria-labelledby','skos-password-title');
+    dialog.innerHTML = `<h2 id="skos-password-title">Сменить пароль</h2>
+      <p class="skos-password-email"></p>
+      <form data-skos-password>
+        <fieldset>
+          <label>Текущий пароль<input class="input" type="password" name="currentPassword" autocomplete="current-password" required></label>
+          <label>Новый пароль<input class="input" type="password" name="newPassword" autocomplete="new-password" required></label>
+          <label>Повторите новый пароль<input class="input" type="password" name="confirmPassword" autocomplete="new-password" required></label>
+        </fieldset>
+        <p role="status" class="skos-password-status" hidden></p>
+        <div class="row-actions">
+          <button type="submit" class="btn btn-primary">Сохранить пароль</button>
+          <button type="button" class="btn" data-cancel-password>Отмена</button>
+        </div>
+      </form>`;
+    dialog.querySelector('.skos-password-email').textContent = account.email;
+    const fields = dialog.querySelector('form');
+    const current = fields.elements.currentPassword;
+    const next = fields.elements.newPassword;
+    const confirmation = fields.elements.confirmPassword;
+    const passwordFields = fields.querySelector('fieldset');
+    const status = fields.querySelector('[role=status]');
+    const save = fields.querySelector('[type=submit]');
+    const cancel = fields.querySelector('[data-cancel-password]');
+    const active = () => dialog.open && session === openedFor && auth.currentUser?.uid === account.uid;
+    const showStatus = text => {
+      status.textContent = text;
+      status.hidden = !text;
+    };
+    const setBusy = busy => { passwordFields.disabled = save.disabled = cancel.disabled = busy; };
+    const wrongPassword = new Set(['auth/wrong-password','auth/invalid-credential','auth/invalid-login-credentials']);
+    cancel.onclick = () => dialog.close();
+    dialog.addEventListener('cancel',event => { if (save.disabled) event.preventDefault(); });
+    dialog.addEventListener('close',() => dialog.remove(),{once:true});
+    fields.onsubmit = async event => {
+      event.preventDefault();
+      if (!active() || save.disabled || save.hidden) return;
+      if (next.value !== confirmation.value) {
+        showStatus('Новые пароли не совпадают. Повторите новый пароль.');
+        confirmation.focus();
+        return;
+      }
+      if (current.value === next.value) {
+        showStatus('Введите новый пароль, который отличается от текущего.');
+        next.focus();
+        return;
+      }
+      setBusy(true);
+      showStatus('Проверяем текущий пароль…');
+      try {
+        const credential = authSdk.EmailAuthProvider.credential(account.email,current.value);
+        await authSdk.reauthenticateWithCredential(account,credential);
+        if (!active()) return;
+        showStatus('Сохраняем новый пароль…');
+        await authSdk.updatePassword(account,next.value);
+        if (!active()) return;
+        fields.reset();
+        passwordFields.hidden = save.hidden = true;
+        showStatus('Пароль изменён. При следующем входе используйте новый пароль.');
+        cancel.textContent = 'Закрыть';
+      } catch (error) {
+        if (!active()) return;
+        const code = error?.code;
+        if (wrongPassword.has(code)) {
+          current.value = '';
+          showStatus('Текущий пароль не подошёл. Проверьте раскладку и повторите ввод.');
+        } else if (code === 'auth/weak-password' || code === 'auth/password-does-not-meet-requirements') {
+          showStatus('Новый пароль не соответствует требованиям. Попробуйте более длинный пароль с разными символами.');
+        } else if (code === 'auth/requires-recent-login' || code === 'auth/user-token-expired') {
+          showStatus('Для смены пароля войдите в SKOS заново.');
+        } else {
+          showStatus(authMessages[code] || 'Не удалось сменить пароль. Попробуйте ещё раз.');
+        }
+      } finally {
+        if (active()) {
+          setBusy(false);
+          if (save.hidden) cancel.focus();
+          else if (!current.value) current.focus();
+        }
+      }
+    };
+    management.open = false;
+    document.body.append(dialog);
+    dialog.showModal();
+    current.focus();
+  }
+
   async function setup() {
     if (!config?.firebase?.apiKey || !config.ownerUid || !config.viewerUid) {
       tell('Подключение Firebase ещё не настроено.');
@@ -698,7 +798,7 @@
       } catch {}
     }
     const invalidLogin = 'Почта или пароль не подошли. Проверьте адрес, раскладку и Caps Lock. Если пароль забыт, нажмите «Восстановить пароль».';
-    const resetSent = 'Если эта почта зарегистрирована в SKOS, на неё придёт письмо для смены пароля. Проверьте «Входящие» и «Спам».';
+    const resetSent = 'Если эта почта зарегистрирована в SKOS, на неё придёт письмо со ссылкой для установки нового пароля. Проверьте «Входящие» и «Спам».';
     const authMessages = {
       'auth/invalid-credential': invalidLogin,
       'auth/invalid-login-credentials': invalidLogin,
@@ -742,6 +842,7 @@
         setAuthBusy(false);
       }
     };
+    changePassword.onclick = () => openPasswordChange(auth, authSdk, authMessages);
     logout.onclick = async () => {
       window.flushLocalSave();
       await authSdk.signOut(auth);
@@ -759,6 +860,7 @@
       archiveBar.hidden = viewerMode.hidden = true;
       document.getElementById('skos-versions-dialog')?.close();
       document.getElementById('skos-usage-dialog')?.close();
+      document.getElementById('skos-password-dialog')?.close();
       protectLocal = false;
       updating = false;
       savedSignature = '';
@@ -768,7 +870,7 @@
       currentVersion = '';
       startupActions.hidden = true;
       status.hidden = true;
-      versions.hidden = usage.hidden = true;
+      versions.hidden = usage.hidden = changePassword.hidden = true;
       cloudPresentation();
       window.__skosReadOnly = true;
       cloud.disabled = true;
@@ -785,6 +887,7 @@
         if (active !== session) return;
         if (result.role === 'owner' || result.role === 'viewer') {
           role = result.role;
+          changePassword.hidden = !account.email;
           if (role === 'viewer') {
             window.applyGuestRestrictions();
             viewerMode.hidden = versions.hidden = false;
