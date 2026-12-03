@@ -307,13 +307,13 @@ tbody tr:hover > td { background-color: #e8ede9; }
 .analysis-periods details .row-actions { margin-top: 8px; }
 .report-column-dialog { width: min(950px, 94vw); max-height: 88vh; overflow: auto; }
 .report-column-dialog::backdrop { background: rgb(15 23 42 / 45%); }
-.skos-password-dialog { width: min(420px, 92vw); max-height: 88vh; overflow: auto; margin: auto; }
-.skos-password-dialog::backdrop { background: rgb(15 23 42 / 45%); }
-.skos-password-email { margin-block: 8px 14px; overflow-wrap: anywhere; }
-.skos-password-dialog fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-.skos-password-dialog label { display: block; margin-bottom: 10px; }
-.skos-password-dialog label .input { margin-top: 4px; }
-.skos-password-status { margin-block: 8px 12px; }
+.skos-account-dialog { width: min(420px, 92vw); max-height: 88vh; overflow: auto; margin: auto; }
+.skos-account-dialog::backdrop { background: rgb(15 23 42 / 45%); }
+.skos-account-email { margin-block: 8px 14px; overflow-wrap: anywhere; }
+.skos-account-dialog fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.skos-account-dialog label { display: block; margin-bottom: 10px; }
+.skos-account-dialog label .input { margin-top: 4px; }
+.skos-account-status { margin-block: 8px 12px; overflow-wrap: anywhere; }
 .reconciliation-dialog {
   width: min(1080px, calc(100vw - 24px));
   max-height: 90dvh;
@@ -610,7 +610,7 @@ table tbody tr.journal-collapsed { display: none !important; }
 #report-view-filters { margin-block: 8px 12px; }
 
 .skos-viewer :is(input[type="file"], .btn-danger, .btn-success, [data-owner-action],
-  form:not([data-skos-login],[data-skos-password],[data-view-form]), td .btn:not([data-view-action])) { display: none !important; }
+  form:not([data-skos-login],[data-skos-account],[data-view-form]), td .btn:not([data-view-action])) { display: none !important; }
 .skos-viewer .form-grid:not([data-view-filters]):not([data-view-form] .form-grid):has(input:not([type="checkbox"])) {
   display: none !important;
 }

@@ -61,6 +61,7 @@
   const liveVersion = archiveBar.querySelector('[data-live-version]');
   const logout = document.createElement('button');
   const changePassword = document.createElement('button');
+  const changeEmail = document.createElement('button');
   const ownedFolders = window.getFolderNames;
   logout.className = 'btn';
   logout.type = 'button';
@@ -70,6 +71,10 @@
   changePassword.type = 'button';
   changePassword.hidden = true;
   changePassword.textContent = 'Сменить пароль';
+  changeEmail.className = 'btn';
+  changeEmail.type = 'button';
+  changeEmail.hidden = true;
+  changeEmail.textContent = 'Сменить почту входа';
   const versions = document.createElement('button');
   versions.className = 'btn';
   versions.type = 'button';
@@ -88,7 +93,7 @@
     management.open = false;
     window.openSkosCloudUsage();
   };
-  links.append(versions,usage,changePassword,logout);
+  links.append(versions,usage,changePassword,changeEmail,logout);
   let savedLabelTimer;
   function cloudPresentation(state = '') {
     clearTimeout(savedLabelTimer);
@@ -682,43 +687,47 @@
       <p class="section-hint">Фактическое место зависит от размеров старых версий, индексов и других данных проекта Firebase.</p>`;
   };
 
-  function openPasswordChange(auth, authSdk, authMessages) {
+  function openAccountChange(auth, authSdk, authMessages, kind) {
     const account = auth.currentUser;
-    if (!role || !account?.email || account.uid !== user?.uid || document.getElementById('skos-password-dialog')) return;
+    const changingEmail = kind === 'email';
+    if (!role || (changingEmail && role !== 'viewer') || !account?.email || account.uid !== user?.uid ||
+        document.querySelector('.skos-account-dialog')) return;
     const openedFor = session;
     const dialog = document.createElement('dialog');
-    dialog.id = 'skos-password-dialog';
-    dialog.className = 'card skos-password-dialog';
-    dialog.setAttribute('aria-labelledby','skos-password-title');
-    dialog.innerHTML = `<h2 id="skos-password-title">Сменить пароль</h2>
-      <p class="skos-password-email"></p>
-      <form data-skos-password>
+    dialog.id = changingEmail ? 'skos-email-dialog' : 'skos-password-dialog';
+    dialog.className = 'card skos-account-dialog';
+    dialog.setAttribute('aria-labelledby','skos-account-title');
+    dialog.innerHTML = `<h2 id="skos-account-title">${changingEmail ? 'Сменить почту входа' : 'Сменить пароль'}</h2>
+      <p class="skos-account-email"></p>
+      <form data-skos-account>
         <fieldset>
-          <label>Текущий пароль<input class="input" type="password" name="currentPassword" autocomplete="current-password" required></label>
+          <label>Текущий пароль<input class="input" type="password" name="currentPassword" autocomplete="current-password" required></label>${changingEmail ? `
+          <label>Новая почта<input class="input" type="email" name="newEmail" autocomplete="email" required></label>
+          <p class="section-hint">До подтверждения ссылки в письме для входа действует текущая почта.</p>` : `
           <label>Новый пароль<input class="input" type="password" name="newPassword" autocomplete="new-password" required></label>
-          <label>Повторите новый пароль<input class="input" type="password" name="confirmPassword" autocomplete="new-password" required></label>
+          <label>Повторите новый пароль<input class="input" type="password" name="confirmPassword" autocomplete="new-password" required></label>`}
         </fieldset>
-        <p role="status" class="skos-password-status" hidden></p>
+        <p role="status" class="skos-account-status" hidden></p>
         <div class="row-actions">
-          <button type="submit" class="btn btn-primary">Сохранить пароль</button>
-          <button type="button" class="btn" data-cancel-password>Отмена</button>
+          <button type="submit" class="btn btn-primary">${changingEmail ? 'Отправить ссылку' : 'Сохранить пароль'}</button>
+          <button type="button" class="btn" data-cancel-account>Отмена</button>
         </div>
       </form>`;
-    dialog.querySelector('.skos-password-email').textContent = account.email;
+    dialog.querySelector('.skos-account-email').textContent = account.email;
     const fields = dialog.querySelector('form');
     const current = fields.elements.currentPassword;
-    const next = fields.elements.newPassword;
+    const next = changingEmail ? fields.elements.newEmail : fields.elements.newPassword;
     const confirmation = fields.elements.confirmPassword;
-    const passwordFields = fields.querySelector('fieldset');
+    const inputs = fields.querySelector('fieldset');
     const status = fields.querySelector('[role=status]');
     const save = fields.querySelector('[type=submit]');
-    const cancel = fields.querySelector('[data-cancel-password]');
+    const cancel = fields.querySelector('[data-cancel-account]');
     const active = () => dialog.open && session === openedFor && auth.currentUser?.uid === account.uid;
     const showStatus = text => {
       status.textContent = text;
       status.hidden = !text;
     };
-    const setBusy = busy => { passwordFields.disabled = save.disabled = cancel.disabled = busy; };
+    const setBusy = busy => { inputs.disabled = save.disabled = cancel.disabled = busy; };
     const wrongPassword = new Set(['auth/wrong-password','auth/invalid-credential','auth/invalid-login-credentials']);
     cancel.onclick = () => dialog.close();
     dialog.addEventListener('cancel',event => { if (save.disabled) event.preventDefault(); });
@@ -726,13 +735,16 @@
     fields.onsubmit = async event => {
       event.preventDefault();
       if (!active() || save.disabled || save.hidden) return;
-      if (next.value !== confirmation.value) {
+      const newValue = changingEmail ? next.value.trim() : next.value;
+      if (!changingEmail && newValue !== confirmation.value) {
         showStatus('Новые пароли не совпадают. Повторите новый пароль.');
         confirmation.focus();
         return;
       }
-      if (current.value === next.value) {
-        showStatus('Введите новый пароль, который отличается от текущего.');
+      const sameValue = changingEmail ? newValue.toLowerCase() === account.email.toLowerCase() : newValue === current.value;
+      if (sameValue) {
+        showStatus(changingEmail ? 'Укажите адрес, который отличается от текущей почты входа.' :
+          'Введите новый пароль, который отличается от текущего.');
         next.focus();
         return;
       }
@@ -742,12 +754,18 @@
         const credential = authSdk.EmailAuthProvider.credential(account.email,current.value);
         await authSdk.reauthenticateWithCredential(account,credential);
         if (!active()) return;
-        showStatus('Сохраняем новый пароль…');
-        await authSdk.updatePassword(account,next.value);
+        if (changingEmail) {
+          showStatus('Отправляем ссылку для подтверждения…');
+          await authSdk.verifyBeforeUpdateEmail(account,newValue);
+        } else {
+          showStatus('Сохраняем новый пароль…');
+          await authSdk.updatePassword(account,newValue);
+        }
         if (!active()) return;
         fields.reset();
-        passwordFields.hidden = save.hidden = true;
-        showStatus('Пароль изменён. При следующем входе используйте новый пароль.');
+        inputs.hidden = save.hidden = true;
+        showStatus(changingEmail ? `Ссылка отправлена на ${newValue}. После подтверждения войдите с новой почтой и прежним паролем.` :
+          'Пароль изменён. При следующем входе используйте новый пароль.');
         cancel.textContent = 'Закрыть';
       } catch (error) {
         if (!active()) return;
@@ -757,10 +775,13 @@
           showStatus('Текущий пароль не подошёл. Проверьте раскладку и повторите ввод.');
         } else if (code === 'auth/weak-password' || code === 'auth/password-does-not-meet-requirements') {
           showStatus('Новый пароль не соответствует требованиям. Попробуйте более длинный пароль с разными символами.');
+        } else if (code === 'auth/email-already-in-use') {
+          showStatus('Этот адрес уже используется другим аккаунтом. Введите другой адрес.');
         } else if (code === 'auth/requires-recent-login' || code === 'auth/user-token-expired') {
-          showStatus('Для смены пароля войдите в SKOS заново.');
+          showStatus(changingEmail ? 'Для смены почты войдите в SKOS заново.' : 'Для смены пароля войдите в SKOS заново.');
         } else {
-          showStatus(authMessages[code] || 'Не удалось сменить пароль. Попробуйте ещё раз.');
+          showStatus(authMessages[code] || (changingEmail ? 'Не удалось отправить ссылку. Попробуйте ещё раз.' :
+            'Не удалось сменить пароль. Попробуйте ещё раз.'));
         }
       } finally {
         if (active()) {
@@ -842,7 +863,8 @@
         setAuthBusy(false);
       }
     };
-    changePassword.onclick = () => openPasswordChange(auth, authSdk, authMessages);
+    changePassword.onclick = () => openAccountChange(auth, authSdk, authMessages, 'password');
+    changeEmail.onclick = () => openAccountChange(auth, authSdk, authMessages, 'email');
     logout.onclick = async () => {
       window.flushLocalSave();
       await authSdk.signOut(auth);
@@ -860,7 +882,7 @@
       archiveBar.hidden = viewerMode.hidden = true;
       document.getElementById('skos-versions-dialog')?.close();
       document.getElementById('skos-usage-dialog')?.close();
-      document.getElementById('skos-password-dialog')?.close();
+      document.querySelector('.skos-account-dialog')?.close();
       protectLocal = false;
       updating = false;
       savedSignature = '';
@@ -870,7 +892,7 @@
       currentVersion = '';
       startupActions.hidden = true;
       status.hidden = true;
-      versions.hidden = usage.hidden = changePassword.hidden = true;
+      versions.hidden = usage.hidden = changePassword.hidden = changeEmail.hidden = true;
       cloudPresentation();
       window.__skosReadOnly = true;
       cloud.disabled = true;
@@ -891,6 +913,7 @@
           if (role === 'viewer') {
             window.applyGuestRestrictions();
             viewerMode.hidden = versions.hidden = false;
+            changeEmail.hidden = !account.email;
             versions.textContent = 'История публикаций';
           }
           const pull = role === 'owner' ? refreshOwner : refresh;
