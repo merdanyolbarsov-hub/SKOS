@@ -2078,7 +2078,9 @@
       .filter(item => item.source === 'marketplace-csv' && (item.sQty || item.rQty) && !item.hasCost)
       .map(item => item.art || item.bc))].map(sku => group.mp + ': ' + sku));
     box.classList.remove('hidden');
-    box.innerHTML = `<div style="font-weight:700;margin-bottom:8px">📝 Черновик (${mpBatch.files.length} ф.) • ${window.esc(window.directoryName('orgs',mpBatch.org,reportMonth))} • ${mpBatch.mo}.${mpBatch.yr}</div>` +
+    box.innerHTML = `<div class="row-actions" style="justify-content:space-between;margin-bottom:8px">
+      <strong>📝 Черновик (${mpBatch.files.length} ф.) • ${window.esc(window.directoryName('orgs',mpBatch.org,reportMonth))} • ${mpBatch.mo}.${mpBatch.yr}</strong>
+      <button type="button" class="btn" data-clear-csv-draft>Очистить черновик CSV</button></div>` +
       Object.values(grp).map(g => `<div style="padding:8px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:6px;font-size:12px"><b>${g.mp}</b> (${g.cnt} ф.): Выручка <b>${window.fmtR(g.rev)}</b> | Возвраты <b class="text-red">${window.fmtR(g.ret)}</b> | Услуги МП <b>${window.fmtR(g.com + g.log + g.ads)}</b> | Себест. <b>${window.fmtR(g.cogs)}</b></div>`).join('') +
       (ymItemFiles.length ? `<p>Цена доставленных товаров — ${formatReportAmount(ymGross)}. Денежные платежи — ${withPartialMarker(ymCash)}.
         Баллы Маркета и Плюса — ${withPartialMarker(ymPoints)}.
@@ -2091,7 +2093,14 @@
       (unknownCosts.length ? `<p role="status">Себестоимость не определена для товаров (${unknownCosts.length}): ${window.esc(unknownCosts.slice(0, 8).join(', '))}. Проверьте справочник перед сохранением.</p>` : '') +
       (missingMarketFile ? `<p role="status">Для Яндекс Маркета добавьте второй CSV за тот же период: ${marketTypes.has("items") ? "«Услуги и маржа по заказам»" : "«Транзакции по заказам и товарам»"}.</p>` : '') +
       (window.hasProductionLots() ? '<p class="section-hint">При сохранении продажи с датой будут сопоставлены с доступными партиями, для которых включено автосписание. Возвраты подтверждаются отдельно, после приёмки.</p>' : '') +
-      `<div style="display:flex;gap:8px;margin-top:8px"><button type="button" class="btn btn-primary" id="btn-ok-mp"${missingMarketFile || ymHistory.blocked ? " disabled" : ""}>${ymHistory.summary ? 'Сохранить детализацию' : '✅ Сохранить в учёт'}</button><button type="button" class="btn btn-danger" onclick="mpBatch=null;renderMpDraft()">🗑️ Очистить</button></div>`;
+      `<div style="margin-top:8px"><button type="button" class="btn btn-primary" id="btn-ok-mp"${missingMarketFile || ymHistory.blocked ? " disabled" : ""}>${ymHistory.summary ? 'Сохранить детализацию' : '✅ Сохранить в учёт'}</button></div>`;
+    box.querySelector('[data-clear-csv-draft]').onclick = () => {
+      if (window.__skosReadOnly) return;
+      if (readingMpFiles) return alert('Дождитесь завершения текущей загрузки.');
+      mpBatch = null;
+      window.renderMpDraft();
+      window.showToastProgress('Черновик CSV очищен.', 1800);
+    };
     const selections = mpBatch.productSelections ||= new Map();
     const variantSelections = mpBatch.variantSelections ||= new Map();
     for (const [index,select] of [...box.querySelectorAll('[data-variant-review]')].entries()) {
@@ -2334,7 +2343,7 @@
   window.clearMarketplaceReportsSinceJanuary = () => {
     if (window.__skosReadOnly) return;
     if (readingMpFiles || mpBatch?.files.length) {
-      return alert('Сначала завершите загрузку или очистите открытый черновик CSV.');
+      return alert('Сначала завершите загрузку или нажмите «Очистить черновик CSV» в заголовке черновика.');
     }
     const {remainingReports,remainingItems,lockedPeriods,removedReports,removedItems} = window.planMarketplaceReportReset(window.db);
     const kept = new Set(remainingItems);
@@ -2345,7 +2354,7 @@
     if (!removedReports && !removedItems) {
       return alert('В открытых периодах с января 2026 года нет отчётов МП для очистки.' + closedNotice);
     }
-    if (!confirm('Очистить локальный черновик для повторной загрузки с января 2026 года?\n' +
+    if (!confirm('Удалить сохранённые отчёты из рабочей базы с января 2026 года?\n' +
       'Отчёты WB, Ozon и Яндекс Маркета: ' + removedReports + '. Товарные строки: ' + removedItems + '.' +
       closedNotice + '\nSKOS скачает резервную копию. Кнопка «Облако» опубликует текущую базу и сохранит предыдущую версию в архиве.')) return;
     try {
@@ -3998,8 +4007,8 @@
         return Number(numeric);
       };
       let ymPoints = 0, ymCash = 0;
-      const color = marketVariantValue(value('цвет'));
-      const size = marketVariantValue(value('размер'));
+      let color = marketVariantValue(value('цвет'));
+      let size = marketVariantValue(value('размер'));
       let art = '', bc = '', name = '', sold = 0, returned = 0, rev = 0, refunds = 0, log = 0, com = 0, ads = 0;
       let storage = 0, penalties = 0, advertising = 0, otherExpenses = 0, commission = 0, marketplacePoints = 0, sourceTotal = 0, payout = 0;
       if (wb) {
@@ -4042,6 +4051,11 @@
         name = value('название товара');
         const qty = Math.abs(amount('количество'));
         const total = amount('сумма итого');
+        const hasProductCode = marketVariantValue(art) || marketVariantValue(sku);
+        const banner = /баннерн[а-яё]*\s+реклам/i;
+        const campaign = /рекламн[а-яё]*\s+услуг[а-яё]*\s+в\s+интернете.*для\s+кампании/is;
+        const accountAdvertising = banner.test(kind) || [art,name].some(text => campaign.test(text)) ||
+          (!hasProductCode && banner.test(name));
         payout = sourceTotal = total;
         if (group === 'продажи' || group === 'возвраты') {
           rev = total;
@@ -4049,8 +4063,15 @@
           returned = group === 'возвраты' && /^(?:возврат выручки|возврат суммы реализации)$/.test(kind) ? qty : 0;
           refunds = group === 'возвраты' ? -total : 0;
           if (/баллы за скидки/.test(kind)) marketplacePoints = total;
-        } else if (/продвиж|реклам/.test(group) || /продвиж|реклам|оплата за (?:клик|показ|заказ)|трафарет/.test(kind)) {
+        } else if (accountAdvertising || /продвиж|реклам/.test(group) || /продвиж|реклам|оплата за (?:клик|показ|заказ)|трафарет/.test(kind)) {
           ads = advertising = -total;
+          if (accountAdvertising || !hasProductCode) {
+            art = '';
+            bc = '';
+            name = '';
+            color = '';
+            size = '';
+          }
         } else if (/хранени|размещени.*(?:товар|склад)/.test(kind)) {
           com = storage = -total;
         } else if (/штраф|неустойк|превышение индекса ошибок/.test(kind)) {
