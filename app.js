@@ -889,10 +889,26 @@
       const period = selectedYear + '-' + String(month).padStart(2,'0');
       if (period <= today) periods.add(period);
     }
-    const markets = marketplace === 'ALL' ? [...marketplaceNames.keys()] : [marketplace];
+    const knownMarkets = new Map();
+    for (const report of window.db.reports || []) {
+      if (!report.org || !marketplaceNames.has(report.mp)) continue;
+      const firstMonth = window.reportPeriod(report);
+      if (!/^\d{4}-\d{2}$/.test(firstMonth)) continue;
+      if (!knownMarkets.has(report.org)) knownMarkets.set(report.org,new Map());
+      const markets = knownMarkets.get(report.org);
+      if (!markets.has(report.mp) || firstMonth < markets.get(report.mp)) markets.set(report.mp,firstMonth);
+    }
     for (const period of periods) {
       const names = org !== 'ALL' ? [org] : window.directoryRows('orgs',period).filter(row=>!row.arch).map(row=>row.name);
-      for (const name of names) for (const mp of markets) addGroup(period,name,mp);
+      for (const name of names) {
+        if (org !== 'ALL' && marketplace !== 'ALL') {
+          addGroup(period,name,marketplace);
+        } else {
+          for (const [mp,firstMonth] of knownMarkets.get(name) || []) {
+            if (firstMonth <= period && (marketplace === 'ALL' || marketplace === mp)) addGroup(period,name,mp);
+          }
+        }
+      }
     }
 
     const withoutCost = new Map();
@@ -906,39 +922,95 @@
     const saved = window.db.erp?.marketplaceDirectorChecks || {};
     const quantities = window.reportQuantities(reports);
     const rows = [...groups.values()].map(group => {
-      if (!group.reports.length) return {...group,status:'missing',notes:'Нет отчётов'};
+      if (!group.reports.length) return {...group,status:'missing',notes:'Добавьте отчёт за этот аккаунт и месяц'};
       const problems = [];
-      if (group.reports.some(report => report.expectedPayout == null)) problems.push('Нет части сумм к выплате');
-      if (group.reports.some(report => quantities.get(report.id)?.missing)) problems.push('Нет данных по штукам');
+      if (group.reports.some(report => report.expectedPayout == null || String(report.expectedPayout).trim() === '')) problems.push('Не указана сумма к выплате');
+      if (group.reports.some(report => quantities.get(report.id)?.missing)) problems.push('Нет детализации продаж в штуках');
       const costCount = group.reports.reduce((sum,report) => sum + (withoutCost.get(String(report.id)) || 0),0);
-      if (costCount) problems.push('Позиций без себестоимости в отчётах: ' + costCount);
-      if (problems.length) return {...group,status:'incomplete',notes:problems.join(' · ')};
+      if (costCount) problems.push('Позиций без себестоимости: ' + costCount);
+
+      // The Ozon CSV records the sum of accruals independently of their breakdown by type.
+      const ozonCsv = group.mp === 'OZON' ? group.reports.filter(report =>
+        report.sources?.length && report.expectedPayout != null) : [];
+      const payoutMismatch = ozonCsv.some(report => {
+        const net = window.num(report.rev) - window.num(report.com) - window.num(report.log) - window.num(report.ads);
+        return Math.abs(verificationCents(net) - verificationCents(report.expectedPayout)) > 1;
+      });
+      if (payoutMismatch) problems.push('Итог начислений Ozon расходится с выручкой за вычетом услуг');
+      if (problems.length) return {...group,status:'attention',notes:problems.join(' · ')};
+
       const check = marketplaceVerification(group.reports);
-      return {...group,check,status:saved[group.key] === check.signature ? 'verified' : 'review',
-        notes:saved[group.key] && saved[group.key] !== check.signature ? 'Отчёты изменились' : ''};
-    });
-    const statusLabels = {missing:'Нет отчётов',incomplete:'Неполные данные',review:'К сверке',verified:'Сверено'};
-    const counts = Object.fromEntries(Object.keys(statusLabels).map(status => [status, rows.filter(row => row.status === status).length]));
+      const verified = saved[group.key] === check.signature;
+      const notes = verified ? '' : saved[group.key] ? 'Отчёты изменились после сверки с кабинетом' :
+        ozonCsv.length === group.reports.length ? 'Итог начислений по CSV сходится' : '';
+      return {...group,check,status:verified ? 'verified' : 'loaded',notes};
+    }).sort((a,b) => b.period.localeCompare(a.period) || a.name.localeCompare(b.name,'ru') || a.mp.localeCompare(b.mp));
+
+    const labels = {attention:'Нужно проверить',missing:'Без отчёта',loaded:'Загружено',verified:'Сверено с кабинетом'};
+    const colors = {attention:'badge-amber',missing:'badge-blue',loaded:'badge-blue',verified:'badge-green'};
+    const counts = Object.fromEntries(Object.keys(labels).map(status => [status,rows.filter(row => row.status === status).length]));
     const esc = window.esc;
-    element.innerHTML = `<summary>Статус сверки маркетплейсов
-      <span class="director-counts">${Object.entries(statusLabels).map(([status,label]) =>
-        `<span class="badge ${status === 'verified' ? 'badge-green' : status === 'missing' ? 'badge-blue' : 'badge-amber'}">${label} · ${counts[status]}</span>`).join('')}</span>
+    const controls = {all:'Все',...labels};
+    let selected = element.dataset.checkSelection || (counts.attention ? 'attention' : counts.loaded ? 'loaded' : 'all');
+    element.innerHTML = `<summary>Проверка отчётов маркетплейсов
+      <span class="director-counts"><span class="badge ${counts.attention ? 'badge-amber' : 'badge-green'}">${counts.attention ?
+        'Нужно проверить · ' + counts.attention : counts.loaded || counts.verified ? 'Нет замечаний в загруженных' : 'Отчёты не загружены'}</span>
+        <span class="badge badge-blue">Без отчёта · ${counts.missing}</span></span>
       </summary>
+      <p class="section-hint">SKOS сам проверяет загруженные данные. Сверка с кабинетом доступна отдельно.</p>
+      <div class="row-actions director-check-filters" role="group" aria-label="Показать отчёты по статусу">${Object.entries(controls).map(([filter,label]) =>
+        `<button type="button" class="btn" data-check-filter="${filter}" aria-pressed="false">${label} · ${counts[filter] ?? rows.length}</button>`).join('')}</div>
       <div class="director-table director-scroll"><table><thead><tr><th>Месяц</th><th>Аккаунт</th><th>Площадка</th><th>Статус</th><th></th></tr></thead>
-      <tbody>${rows.sort((a,b) => b.period.localeCompare(a.period) || a.name.localeCompare(b.name,'ru') || a.mp.localeCompare(b.mp))
-        .map(row => `<tr><td>${esc(row.period)}</td><td>${esc(window.directoryName('orgs',row.name,row.period))}</td><td>${marketplaceLabel(row.mp)}</td>
-          <td><strong>${statusLabels[row.status]}</strong>${row.notes && row.notes !== statusLabels[row.status] ? `<small class="director-status">${esc(row.notes)}</small>` : ''}</td>
-          <td>${row.status === 'review' && !window.__skosReadOnly ? `<button class="btn" type="button" data-director-check="${esc(row.key)}">Сверить</button>` : ''}</td></tr>`).join('') ||
-          '<tr><td colspan="5">Нет аккаунтов для выбранных фильтров</td></tr>'}</tbody></table></div>`;
+      <tbody data-check-rows></tbody></table></div>`;
+    const body = element.querySelector('[data-check-rows]');
+    function drawRows() {
+      for (const control of element.querySelectorAll('[data-check-filter]')) {
+        const active = control.dataset.checkFilter === selected;
+        control.setAttribute('aria-pressed',active);
+        control.classList.toggle('btn-primary',active);
+      }
+      const empty = selected === 'attention' ? 'У загруженных отчётов нет замечаний.' :
+        rows.length ? 'В этой группе сейчас нет отчётов.' : 'По этим фильтрам отчётов пока нет.';
+      body.innerHTML = rows.filter(row => selected === 'all' || row.status === selected).map(row => `<tr>
+        <td>${esc(row.period)}</td><td>${esc(window.directoryName('orgs',row.name,row.period))}</td>
+        <td>${marketplaceLabel(row.mp)}</td>
+        <td><strong class="badge ${colors[row.status]}">${labels[row.status]}</strong>${row.notes ? `<small class="director-status">${esc(row.notes)}</small>` : ''}</td>
+        <td>${row.status === 'loaded' && !window.__skosReadOnly
+          ? `<button class="btn" type="button" data-director-check="${esc(row.key)}">Сверить с кабинетом</button>`
+          : `<button class="btn" type="button" data-view-action data-check-report="${esc(row.key)}">К отчётам</button>`}</td></tr>`).join('') ||
+        `<tr><td colspan="5">${empty}</td></tr>`;
+    }
+    drawRows();
+
     const byKey = new Map(rows.map(row => [row.key,row]));
-    for (const button of element.querySelectorAll('[data-director-check]')) button.onclick = () => {
+    element.onclick = event => {
+      const filter = event.target.closest('button[data-check-filter]');
+      if (filter) {
+        selected = element.dataset.checkSelection = filter.dataset.checkFilter;
+        drawRows();
+        return;
+      }
+      const reportLink = event.target.closest('[data-check-report]');
+      if (reportLink) {
+        const {period,name,mp} = byKey.get(reportLink.dataset.checkReport);
+        window.saveViewFilter('report-view-period',period);
+        window.saveViewFilter('report-view-org',name);
+        window.saveViewFilter('report-view-market',mp);
+        window.tab('rep');
+        return;
+      }
+      const button = event.target.closest('[data-director-check]');
+      if (!button || window.__skosReadOnly) return;
       const row = byKey.get(button.dataset.directorCheck);
+      const fields = verificationMetrics.map(([field,label]) => [
+        field, label + ' по кабинету (SKOS ' + payoutFormat.format(row.check.cents[field]/100) + ')', '', 'number'
+      ]);
       window.editJournalRecord('Сверка с кабинетом МП · ' + row.period + ' · ' + row.name + ' · ' + marketplaceNames.get(row.mp),
-        verificationMetrics.map(([field,label]) => [field,label + ' по кабинету, ₽','', 'number']), values => {
+        fields, values => {
           const current = marketplaceVerification((window.db.reports || []).filter(report =>
             keyOf(window.reportPeriod(report),report.org,report.mp) === row.key));
           if (current.signature !== row.check.signature) return 'Отчёты изменились. Откройте сверку снова.';
-          const differences = verificationMetrics.filter(([field]) => verificationCents(values[field]) !== current.cents[field]);
+          const differences = verificationMetrics.filter(([field,label]) => verificationCents(values[field]) !== current.cents[field]);
           if (differences.length) return differences.map(([field,label]) =>
             label + ' в SKOS ' + payoutFormat.format(current.cents[field]/100)).join('. ');
           const store = window.ensureStore();
