@@ -4549,6 +4549,8 @@
   const renderDirectories = window.renderDictTab;
   const format = 'skos-sheets-initial-2026-v1';
   const metricNames = ['rev','ret','ads','log','com','cogs'];
+  const optionalAmounts = ['storage','penalties','advertising','commission','otherExpenses','expectedPayout'];
+  const quantityNames = ['sQty','rQty'];
   const periodOf = row => row.per || (row.yr && row.mo ? `${row.yr}-${String(row.mo).padStart(2,'0')}` : '');
   const keyOf = row => JSON.stringify([row.org, row.mp, periodOf(row)]);
   const clean = value => typeof value === 'string' ? value.trim() : '';
@@ -4567,7 +4569,10 @@
     let skipped = 0, unknownOrg = 0;
     for (const group of catalogOnly ? [] : payload.groups) {
       if (!group || !['WB','OZON','YM'].includes(group.mp) || !/^2026-(0[1-9]|1[0-2])$/.test(group.per) ||
-          !metricNames.every(name => Number.isFinite(group[name])) || !Array.isArray(group.items)) {
+          !metricNames.every(name => Number.isFinite(group[name])) || !Array.isArray(group.items) ||
+          optionalAmounts.some(name => group[name] != null && !Number.isFinite(group[name])) ||
+          (group.sQty == null) !== (group.rQty == null) ||
+          quantityNames.some(name => group[name] != null && (!Number.isSafeInteger(group[name]) || group[name] < 0))) {
         throw new Error('Пакет содержит некорректный отчёт.');
       }
       const key = keyOf(group);
@@ -4577,7 +4582,9 @@
       const id = 'sheets-2026-' + encodeURIComponent(key);
       const [yr, mo] = group.per.split('-');
       const tags = {org:group.org,mp:group.mp,yr,mo,per:group.per,source:'sheets-2026'};
-      addedReports.push({id,...tags,...Object.fromEntries(metricNames.map(name=>[name,group[name]]))});
+      const amounts = Object.fromEntries([...metricNames, ...optionalAmounts, ...quantityNames]
+        .filter(name => group[name] != null).map(name=>[name,group[name]]));
+      addedReports.push({id,...tags,...amounts});
       for (const item of group.items) {
         if (!clean(item?.name) || !['sQty','rQty','rev','cogs','log','com'].every(name => Number.isFinite(item[name]))) {
           throw new Error('Пакет содержит некорректную строку по модели.');
