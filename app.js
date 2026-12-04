@@ -3416,7 +3416,9 @@
     });
   };
 
-  let payrollFilter = {employee: '', month: '', limit: 40};
+  let payrollFilter = {employee: '', month: ''};
+  const openPayrollFolders = new Set();
+  document.addEventListener('skos-section-change', () => openPayrollFolders.clear());
   window.renderExpTab = function () {
     const sec = document.getElementById('tab-exp'); if (!sec) return;
     const e = window.ensureStore(), rate = window.getRate();
@@ -3474,8 +3476,7 @@
       <div class="form-grid" data-view-filters style="margin:8px 0"><label>Сотрудник<select class="select" data-payroll-employee>
         <option value="">Все сотрудники</option>${window.getDictOptions(stAct)}
       </select></label><label>Месяц<input type="month" class="input" data-payroll-month></label></div>
-      <table><thead><tr><th>Дата</th><th>Сотрудник</th><th>Операция</th><th class="num">Сумма</th><th></th></tr></thead><tbody data-payroll-rows></tbody></table>
-      <div class="row-actions" style="margin-top:8px"><span data-payroll-count></span><button type="button" class="btn" data-payroll-more>Показать ещё 40</button></div></div>`;
+      <div data-payroll-history></div></div>`;
 
     const payEmployee = box.querySelector('#zp-e');
     const payAmount = box.querySelector('#zp-a');
@@ -3518,7 +3519,7 @@
 
     const employeeField = box.querySelector('[data-payroll-employee]');
     const monthField = box.querySelector('[data-payroll-month]');
-    const more = box.querySelector('[data-payroll-more]');
+    const history = box.querySelector('[data-payroll-history]');
     const fillStaffFilter = () => {
       employeeField.innerHTML = '<option value="">Все сотрудники</option>' +
         window.getDictOptions(window.directoryRows('staffList',monthField.value),payrollFilter.employee);
@@ -3527,27 +3528,75 @@
     monthField.value = payrollFilter.month;
     fillStaffFilter();
     function renderPayrollHistory() {
-      const {employee, month, limit} = payrollFilter;
-      const matches = e.payrollOps.map((op, index) => ({op, index})).filter(({op}) =>
-        (!employee || op.emp === employee) && (!month || String(op.date).slice(0, 7) === month));
-      const visible = matches.slice(0, limit);
-      box.querySelector('[data-payroll-rows]').innerHTML = visible.map(({op, index}) => `<tr>
+      const {employee, month} = payrollFilter;
+      const byMonth = new Map();
+      e.payrollOps.forEach((op, index) => {
+        if (employee && op.emp !== employee) return;
+        const date = window.ddsDateKey(op.date) || String(op.date || '');
+        const candidate = date.slice(0,7);
+        const period = isAccountingMonth(candidate) ? candidate : '';
+        if (month && month !== period) return;
+        if (!byMonth.has(period)) byMonth.set(period, []);
+        byMonth.get(period).push({op, index, date});
+      });
+
+      function makeFolder(key, label, fill) {
+        const folder = document.createElement('details');
+        folder.className = 'journal-details';
+        const summary = document.createElement('summary');
+        summary.textContent = label;
+        folder.append(summary);
+        folder.open = openPayrollFolders.has(key);
+        if (folder.open) fill?.(folder);
+        folder.ontoggle = () => {
+          if (!folder.isConnected || window.db.tab !== 'exp') return;
+          if (folder.open) {
+            openPayrollFolders.add(key);
+            if (folder.children.length === 1) fill?.(folder);
+          } else openPayrollFolders.delete(key);
+        };
+        return folder;
+      }
+
+      const renderRows = (folder, entries) => {
+        entries.sort((a,b) => b.date.localeCompare(a.date) || a.index - b.index);
+        const rows = entries.map(({op, index}) => `<tr>
         <td>${window.esc(op.date)}</td><td class="bold">${window.esc(window.directoryName('staffList',op.emp,op.date))}</td><td>${window.esc(op.kind)}${op.walletName ? `<div>${window.esc(window.directoryWallet(op.walletId,op.date)?.name || op.walletName)}</div>` : ''}</td>
         <td class="num bold">${payrollPair(window.num(op.amt), payrollCurrency(op.cur), Number(op.rate) || payrollRate(op.date))}
         <div>${op.rate ? 'Курс ' + window.esc(op.rate) : 'Оценка по месячному курсу'}</div></td><td class="num">
         ${window.__skosReadOnly ? '' : `<button class="btn" onclick="p4ZpEdit(${index})">Редактировать</button>
-        <button class="btn btn-danger" onclick="p4DelRow('payrollOps',${index})">Удалить</button>`}</td></tr>`).join('')
-        || '<tr><td colspan="5">За выбранный период записей нет.</td></tr>';
-      box.querySelector('[data-payroll-count]').textContent = `Показано ${visible.length} из ${matches.length}`;
-      more.hidden = visible.length >= matches.length;
+        <button class="btn btn-danger" onclick="p4DelRow('payrollOps',${index})">Удалить</button>`}</td></tr>`).join('');
+        folder.insertAdjacentHTML('beforeend', `<div style="overflow-x:auto"><table><thead><tr>
+          <th>Дата</th><th>Сотрудник</th><th>Операция</th><th class="num">Сумма</th><th></th>
+          </tr></thead><tbody>${rows}</tbody></table></div>`);
+      };
+
+      history.replaceChildren();
+      const years = new Map();
+      const withCount = (label, count) => label + ' · ' + count + ' оп.';
+      for (const [period, entries] of [...byMonth].sort(([a],[b]) => b.localeCompare(a))) {
+        const folder = makeFolder(period, withCount(period ? monthName(period) : 'Без даты', entries.length),
+          target => renderRows(target, entries));
+        if (!period) {
+          history.append(folder);
+          continue;
+        }
+        const year = period.slice(0,4);
+        if (!years.has(year)) {
+          const parent = makeFolder(year, year);
+          years.set(year, {parent, count:0});
+          history.append(parent);
+        }
+        const group = years.get(year);
+        group.count += entries.length;
+        group.parent.firstElementChild.textContent = withCount(year, group.count);
+        group.parent.append(folder);
+      }
+      if (!byMonth.size) history.textContent = 'За выбранный период записей нет.';
     }
     employeeField.onchange = monthField.onchange = () => {
-      payrollFilter = {employee: employeeField.value, month: monthField.value, limit: 40};
+      payrollFilter = {employee: employeeField.value, month: monthField.value};
       fillStaffFilter();
-      renderPayrollHistory();
-    };
-    more.onclick = () => {
-      payrollFilter.limit += 40;
       renderPayrollHistory();
     };
     renderPayrollHistory();
