@@ -633,6 +633,8 @@ table tbody tr.journal-collapsed { display: none !important; }
 .month-picker { width: min(460px,94vw); margin: auto; }
 .month-picker::backdrop { background: #17263870; }
 .month-picker .row-actions { margin-top: 14px; }
+.month-review-issues { display: grid; gap: 12px; max-height: min(40vh,320px); overflow: auto; padding-inline-start: 20px; }
+.month-review-issues .btn { margin-top: 4px; }
 .topbar-actions { margin-inline-start: auto; }
 #nav-help.active { border-color: #668bad; color: #244b70; background: #ecf3f9; }
 

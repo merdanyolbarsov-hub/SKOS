@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/png" href="skos-mark.png?v=20261130-5" />
-  <link rel="stylesheet" href="style.css?v=20261203-email" />
+  <link rel="stylesheet" href="style.css?v=20261204-month-review" />
 </head>
 <body>
   <noscript>
@@ -93,7 +93,7 @@
             <svg class="topbar-icon cloud-saved-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
             <span data-cloud-label aria-live="polite">Облако</span>
           </button>
-          <button type="button" class="btn month-state" id="lock-btn" data-owner-action aria-pressed="false" onclick="toggleLock()">
+          <button type="button" class="btn month-state" id="lock-btn" data-owner-action aria-pressed="false" onclick="reviewAccountingMonth()">
             <svg class="topbar-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path class="lock-open" d="M8 10V7a4 4 0 0 1 8 0"/><path class="lock-closed" d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
             <span>Месяц открыт</span>
             <small class="month-action-detail" hidden></small>
@@ -498,7 +498,7 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261204-yandex-period"></script>
+  <script src="app.js?v=20261204-month-review"></script>
   <script src="unit.js?v=20261201-abc1"></script>
   <script src="directory-folders.js?v=20261203-market-check"></script>
   <script src="production-batches.js?v=20261204-stock-facts"></script>
@@ -529,8 +529,8 @@
     </dialog>
   </template>
   <script src="guide-reading.js?v=20261204-stock-date" defer></script>
-  <script src="guide-owner.js?v=20261204-yandex-period" defer></script>
-  <script src="guide.js?v=20261203-password" defer></script>
+  <script src="guide-owner.js?v=20261204-month-review" defer></script>
+  <script src="guide.js?v=20261204-month-review" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261204-cloud-size" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>

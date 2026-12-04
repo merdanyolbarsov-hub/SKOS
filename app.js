@@ -269,12 +269,12 @@
     const button = document.getElementById('lock-btn');
     if (button) {
       button.querySelector('span').textContent = hasMonth ? (locked ? 'Месяц закрыт' : 'Месяц открыт') : 'Выберите месяц';
-      const nextAction = hasClosingCenter ? 'Сверка месяца' : locked ? 'Открыть период' : 'Закрыть период';
+      const nextAction = locked ? (hasClosingCenter ? 'Сверка месяца' : 'Открыть период') : 'Проверить месяц';
       const detail = button.querySelector('.month-action-detail');
       detail.textContent = hasMonth ? nextAction : '';
       detail.hidden = !hasMonth;
       button.title = hasMonth ? nextAction + ' · ' + period : 'Выбрать год и месяц';
-      if (!hasMonth || hasClosingCenter) button.setAttribute('aria-haspopup','dialog');
+      if (!hasMonth || !locked || hasClosingCenter) button.setAttribute('aria-haspopup','dialog');
       else button.removeAttribute('aria-haspopup');
       button.setAttribute('aria-pressed',String(locked));
     }
@@ -963,27 +963,7 @@
     dialog.showModal();
   }
 
-  function confirmDirectorMonthClosing(period) {
-    const dialog = document.createElement('dialog');
-    dialog.className = 'card month-picker';
-    dialog.setAttribute('aria-labelledby', 'director-close-title');
-    dialog.innerHTML = `<h2 id="director-close-title">Закрыть ${monthName(period)} ${period.slice(0,4)}?</h2>
-      <p class="section-hint">Курс и учётные остатки за месяц будут зафиксированы. Замечания к отчётам останутся видны.</p>
-      <div class="row-actions">
-        <button class="btn" type="button" data-cancel>Продолжить проверку</button>
-        <button class="btn btn-primary" type="button" data-confirm>Закрыть месяц</button>
-      </div>`;
-    dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
-    dialog.querySelector('[data-confirm]').onclick = () => {
-      dialog.close();
-      if (window.curPer() === period && !window.db.locked?.[period]) window.toggleLock();
-    };
-    dialog.onclose = () => dialog.remove();
-    document.body.append(dialog);
-    dialog.showModal();
-  }
-
-  function renderDirectorChecks(element, reports, yr, mo, org, marketplace) {
+  function directorReportChecks(reports, yr, mo, org, marketplace) {
     const keyOf = (period, name, mp) => JSON.stringify([period,name,mp]);
     const groups = new Map();
     const addGroup = (period, name, mp) => {
@@ -1036,7 +1016,7 @@
     }
     const saved = window.db.erp?.marketplaceDirectorChecks || {};
     const quantities = window.reportQuantities(reports);
-    const rows = [...groups.values()].map(group => {
+    return [...groups.values()].map(group => {
       if (!group.reports.length) return {...group,status:'missing',notes:'Добавьте отчёт за этот аккаунт и месяц'};
       const problems = [];
       const missingPayouts = group.reports.filter(report => !hasReportPayout(report));
@@ -1064,6 +1044,60 @@
         ozonCsv.length === group.reports.length ? 'Итог начислений по CSV сходится' : '';
       return {...group,check,status:verified ? 'verified' : 'loaded',notes};
     }).sort((a,b) => b.period.localeCompare(a.period) || a.name.localeCompare(b.name,'ru') || a.mp.localeCompare(b.mp));
+  }
+
+  window.reviewAccountingMonth = function () {
+    if (window.__skosReadOnly) return;
+    const period = window.curPer();
+    if (!isAccountingMonth(period) || window.db.locked?.[period]) return window.toggleLock();
+    if (document.getElementById('skos-month-review')) return;
+    const [yr,mo] = period.split('-');
+    const reports = (window.db.reports || []).filter(report => window.reportPeriod(report) === period);
+    const rows = directorReportChecks(reports,yr,mo,'ALL','ALL');
+    const issues = rows.filter(row => row.status === 'missing' || row.status === 'attention');
+    const loaded = rows.length - rows.filter(row => row.status === 'missing').length;
+    const verified = rows.filter(row => row.status === 'verified').length;
+    const closingCenter = window.isReconciliationMonth(period);
+    const esc = window.esc;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'skos-month-review';
+    dialog.className = 'card month-picker';
+    dialog.setAttribute('aria-labelledby','skos-month-review-title');
+    dialog.innerHTML = `<h2 id="skos-month-review-title">Проверка месяца · ${esc(monthName(period))} ${yr}</h2>
+      <p>Загружено <strong>${loaded}</strong> · Сверено с кабинетом <strong>${verified}</strong></p>
+      ${issues.length ? `<p>Осталось проверить ${issues.length}:</p><ul class="month-review-issues">${issues.map((row,index) => `<li>
+        <strong>${esc(window.directoryName('orgs',row.name,period))} · ${esc(marketplaceNames.get(row.mp))}</strong>
+        <div>${esc(row.notes)}${row.mp === 'YM' && row.missingPayouts?.length ? ' · Возьмите сумму «Подлежит перечислению» из отчёта агента.' : ''}</div>
+        <button class="btn" type="button" data-review-report="${index}">${row.missingPayouts?.length ? 'Указать сумму к выплате' : row.missingCosts?.length ? 'Уточнить себестоимость' : 'К отчётам'}</button></li>`).join('')}</ul>` :
+        `<p>${loaded ? 'Автопроверка отчётов прошла без замечаний.' : 'За этот месяц отчёты ещё не загружены.'}</p>`}
+      <p class="section-hint">Перед закрытием сверьте остатки ДДС с выписками и остатки запасов со складом.</p>
+      <div class="row-actions"><button class="btn" type="button" data-cancel>Назад</button>
+        <button class="btn btn-primary" type="button" data-continue>${closingCenter ? 'К сверке остатков' : (issues.length || !loaded) ? 'Закрыть с замечаниями' : 'Закрыть месяц'}</button></div>`;
+    dialog.addEventListener('click',event => {
+      const reportLink = event.target.closest('[data-review-report]');
+      if (reportLink) {
+        const row = issues[Number(reportLink.dataset.reviewReport)];
+        dialog.close();
+        const title = [row.period,window.directoryName('orgs',row.name,row.period),marketplaceNames.get(row.mp)].join(' · ');
+        if (row.missingPayouts?.length) return editDirectorPayout(row,title);
+        if (row.missingCosts?.length) return openDirectorCostEditor(row,title);
+        window.saveViewFilter('report-view-period',period);
+        window.saveViewFilter('report-view-org',row.name);
+        window.saveViewFilter('report-view-market',row.mp);
+        window.tab('rep');
+      } else if (event.target.closest('[data-cancel]')) dialog.close();
+      else if (event.target.closest('[data-continue]')) {
+        dialog.close();
+        if (window.curPer() === period && !window.db.locked?.[period]) window.toggleLock();
+      }
+    });
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+  };
+
+  function renderDirectorChecks(element, reports, yr, mo, org, marketplace) {
+    const rows = directorReportChecks(reports,yr,mo,org,marketplace);
 
     const labels = {attention:'Нужно проверить',missing:'Без отчёта',loaded:'Загружено',verified:'Сверено с кабинетом'};
     const colors = {attention:'badge-amber',missing:'badge-blue',loaded:'badge-blue',verified:'badge-green'};
@@ -1073,7 +1107,7 @@
     const period = yr + '-' + mo;
     const closed = Boolean(window.db.locked?.[period]);
     const canClose = !window.__skosReadOnly && isAccountingMonth(period) && !closed;
-    const closeLabel = window.isReconciliationMonth(period) ? 'Сверка и закрытие' : 'Закрыть месяц';
+    const closeLabel = 'Проверить месяц';
     let selected = element.dataset.checkSelection || (counts.attention ? 'attention' : counts.loaded ? 'loaded' : 'all');
     element.innerHTML = `<summary>Проверка отчётов маркетплейсов
       <span class="director-counts"><span class="badge ${counts.attention ? 'badge-amber' : 'badge-green'}">${counts.attention ?
@@ -1137,8 +1171,7 @@
       if (window.__skosReadOnly) return;
       if (event.target.closest('[data-check-close]')) {
         if (window.curPer() !== period || window.db.locked?.[period]) return;
-        if (window.isReconciliationMonth(period)) return window.toggleLock();
-        confirmDirectorMonthClosing(period);
+        window.reviewAccountingMonth();
         return;
       }
       const editor = event.target.closest('[data-check-payout], [data-check-cost]');
