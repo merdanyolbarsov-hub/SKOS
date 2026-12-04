@@ -4359,22 +4359,19 @@
         const reviewPromotion = reviewDescription || [kind,group,name].some(text => pinnedReview.test(text));
         const accountAdvertising = reviewDescription || banner.test(kind) || [art,name].some(text => campaign.test(text)) ||
           (!hasProductCode && banner.test(name));
+        const salesOrReturns = group === 'продажи' || group === 'возвраты';
+        const knownProductName = skuIdx.byName.get(window.normStr(name).toLocaleLowerCase('ru'))?.size === 1;
+        const promotion = accountAdvertising || reviewPromotion || /продвиж|реклам/.test(group) ||
+          /продвиж|реклам|оплата за (?:клик|показ|заказ)|трафарет/.test(kind);
         payout = sourceTotal = total;
-        if (group === 'продажи' || group === 'возвраты') {
+        if (salesOrReturns) {
           rev = total;
           sold = group === 'продажи' && /^(?:выручка|сумма реализации)$/.test(kind) ? qty : 0;
           returned = group === 'возвраты' && /^(?:возврат выручки|возврат суммы реализации)$/.test(kind) ? qty : 0;
           refunds = group === 'возвраты' ? -total : 0;
           if (/баллы за скидки/.test(kind)) marketplacePoints = total;
-        } else if (accountAdvertising || reviewPromotion || /продвиж|реклам/.test(group) || /продвиж|реклам|оплата за (?:клик|показ|заказ)|трафарет/.test(kind)) {
+        } else if (promotion) {
           ads = advertising = -total;
-          if (accountAdvertising || !hasProductCode) {
-            art = '';
-            bc = '';
-            name = '';
-            color = '';
-            size = '';
-          }
         } else if (/хранени|размещени.*(?:товар|склад)/.test(kind)) {
           com = storage = -total;
         } else if (/штраф|неустойк|превышение индекса ошибок/.test(kind)) {
@@ -4385,6 +4382,13 @@
           com = commission = -total;
         } else {
           com = otherExpenses = -total;
+        }
+        if (!salesOrReturns && (accountAdvertising || (!hasProductCode && (promotion || !knownProductName)))) {
+          art = '';
+          bc = '';
+          name = '';
+          color = '';
+          size = '';
         }
       } else if (ymItems) {
         const status = value('статус товара').toLowerCase();
