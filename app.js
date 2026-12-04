@@ -1043,16 +1043,14 @@
         return Math.abs(verificationCents(net) - verificationCents(report.expectedPayout)) > 1;
       });
       if (payoutMismatch) problems.push('Итог начислений Ozon расходится с выручкой за вычетом услуг');
-      if (problems.length) return {...group,status:'attention',notes:problems.join(' · '),missingPayouts,missingCosts};
-
       const check = marketplaceVerification(group.reports);
       const verified = saved[group.key] === check.signature;
-      if (!verified && group.reports.some(report => report.ymPdfProof && ymReportProofChecks(report).some(row => row.state === 'diff'))) {
-        return {...group,check,status:'attention',periodReview:true,notes:'Есть расхождение с загруженным PDF Яндекс Маркета'};
-      }
-      if (!verified && group.reports.some(report => report.ymPeriodReview)) {
-        return {...group,check,status:'attention',periodReview:true,notes:'Сверьте операции без даты с финансовым отчётом Яндекс Маркета'};
-      }
+      const pdfMismatch = !verified && group.reports.some(report => report.ymPdfProof && ymReportProofChecks(report).some(row => row.state === 'diff'));
+      const undated = !verified && group.reports.some(report => report.ymPeriodReview);
+      if (pdfMismatch) problems.unshift('Есть расхождение с загруженным PDF Яндекс Маркета');
+      if (undated) problems.push('Сверьте операции без даты с финансовым отчётом Яндекс Маркета');
+      if (problems.length) return {...group,check,status:'attention',pdfMismatch,periodReview:pdfMismatch || undated,
+        notes:problems.join(' · '),missingPayouts,missingCosts};
       const notes = verified ? '' : saved[group.key] ? 'Отчёты изменились после сверки с кабинетом' :
         ozonCsv.length === group.reports.length ? 'Итог начислений по CSV сходится' : '';
       return {...group,check,status:verified ? 'verified' : 'loaded',notes};
@@ -1140,10 +1138,11 @@
       const owner = !window.__skosReadOnly;
       const editable = owner && !window.db.locked?.[row.period];
       const key = esc(row.key);
-      if (owner && (row.status === 'loaded' || row.periodReview)) {
+      if (owner && (row.status === 'loaded' || (row.periodReview && !row.pdfMismatch && !row.missingPayouts?.length && !row.missingCosts?.length))) {
         return `<button class="btn" type="button" data-owner-action data-director-check="${key}">Сверить с кабинетом</button>`;
       }
       return `<div class="row-actions">
+        ${editable && row.pdfMismatch && canEditYmDocuments(row) ? `<button class="btn" type="button" data-owner-action data-check-pdf="${key}">Суммы по документам</button>` : ''}
         ${editable && row.missingPayouts?.length ? `<button class="btn btn-primary" type="button" data-owner-action data-check-payout="${key}">Указать сумму к выплате</button>` : ''}
         ${editable && row.missingCosts?.length ? `<button class="btn" type="button" data-owner-action data-check-cost="${key}">Уточнить себестоимость</button>` : ''}
         <button class="btn" type="button" data-view-action data-check-report="${key}">К отчётам</button></div>`;
@@ -1159,7 +1158,7 @@
       body.innerHTML = rows.filter(row => selected === 'all' || row.status === selected).map(row => `<tr>
         <td>${esc(row.period)}</td><td>${esc(window.directoryName('orgs',row.name,row.period))}</td>
         <td>${marketplaceLabel(row.mp)}</td>
-        <td><strong class="badge ${colors[row.status]}">${labels[row.status]}</strong>${row.notes ? `<small class="director-status">${esc(row.notes)}</small>` : ''}</td>
+        <td><strong class="badge ${row.pdfMismatch ? 'badge-red' : colors[row.status]}">${row.pdfMismatch ? 'Расхождение' : labels[row.status]}</strong>${row.notes ? `<small class="director-status">${esc(row.notes)}</small>` : ''}</td>
         <td>${rowActions(row)}</td></tr>`).join('') ||
         `<tr><td colspan="5">${empty}</td></tr>`;
     }
@@ -1188,6 +1187,8 @@
         window.reviewAccountingMonth();
         return;
       }
+      const pdfEditor = event.target.closest('[data-check-pdf]');
+      if (pdfEditor) return openYmDocumentEditor(byKey.get(pdfEditor.dataset.checkPdf).reports[0].id);
       const editor = event.target.closest('[data-check-payout], [data-check-cost]');
       if (editor) {
         const payout = editor.dataset.checkPayout;
