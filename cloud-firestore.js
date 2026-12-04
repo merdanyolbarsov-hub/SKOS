@@ -1,7 +1,8 @@
 (() => {
   'use strict';
   const chunkSize = 640 * 1024;
-  const maxBytes = 8 * 1024 * 1024;
+  // Firestore receives gzip chunks. The raw limit bounds browser memory use.
+  const maxBytes = 128 * 1024 * 1024;
   const maxPackedBytes = 6 * 1024 * 1024;
   const versionPattern = /^SKOS_V_\d{17}_[a-f0-9]{8}$/;
   const required = ['orgs', 'skus', 'reports', 'itemSales', 'dds'];
@@ -38,7 +39,9 @@
 
   async function compress(value) {
     const source = snapshotBlob(value);
-    if (source.size > maxBytes) throw Object.assign(new Error('Снимок слишком велик.'), {status:413});
+    if (source.size > maxBytes) {
+      throw Object.assign(new Error('Черновик больше 128 МиБ до сжатия.'), {status:413});
+    }
     return gzipBytes(source);
   }
 
@@ -95,7 +98,9 @@
         const date = new Date().toISOString();
         const title = 'SKOS_V_' + date.replace(/\D/g, '') + '_' + crypto.randomUUID().slice(0, 8);
         const chunks = Math.ceil(packed.length / chunkSize);
-        if (packed.length > maxPackedBytes) throw Object.assign(new Error('Снимок слишком велик.'), {status:413});
+        if (packed.length > maxPackedBytes) {
+          throw Object.assign(new Error('Черновик больше 6 МиБ после сжатия.'), {status:413});
+        }
         await sdk.runTransaction(db, async transaction => {
           const current = await transaction.get(pointer);
           const latestTitle = current.exists() ? current.data().title : null;

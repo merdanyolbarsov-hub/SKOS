@@ -16,7 +16,8 @@
   window.fmtR = n => Math.round(window.num(n)).toLocaleString('ru-RU') + ' ₽';
   window.fmtU = n => window.num(n).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' $';
   window.today = () => new Date().toISOString().slice(0, 10);
-  window.getFolderNames = () => { try { return JSON.parse(localStorage.getItem(window._CFG.FMAP) || '{}'); } catch (e) { return {}; } };
+  const storedFolderNames = () => { try { return JSON.parse(localStorage.getItem(window._CFG.FMAP) || '{}'); } catch (e) { return {}; } };
+  window.getFolderNames = storedFolderNames;
   window.setFolderName = (a, t) => { const m = window.getFolderNames(); m[a] = t; try { localStorage.setItem(window._CFG.FMAP, JSON.stringify(m)); } catch (e) {} };
 
   window.db = {
@@ -372,7 +373,9 @@
   window.exportJson = () => {
     if (window.__skosReadOnly) return;
     window.flushLocalSave();
-    const backup = new Blob([JSON.stringify(window.db)], {type:'application/json;charset=utf-8'});
+    const {cloud, tab, ...data} = window.db;
+    const snapshot = {schema:1,data,folderNames:window.getFolderNames()};
+    const backup = new Blob([JSON.stringify(snapshot)], {type:'application/json;charset=utf-8'});
     window.skosDownload(backup, 'SKOS_3_Backup_' + window.today() + '.json');
   };
 
@@ -3804,7 +3807,7 @@
     if (window.__skosReadOnly) return;
     const f = getPickedFile(ev); if (!f) return; ev.target.value = '';
     const r = new FileReader();
-    r.onload = function (e) {
+    r.onload = async function (e) {
       try {
         const payload = JSON.parse(e.target.result);
         if (payload?.format === 'skos-transfer-2026-v1') {
@@ -3819,12 +3822,31 @@
         if (versioned && !confirm('Заменить локальные данные выбранной версией? Облако обновится только после публикации.')) return;
         const {cloud, tab, ...data} = backup;
         const next = {...window.db, ...data};
-        localStorage.setItem(window._CFG.KEY, JSON.stringify(next));
-        if (versioned) localStorage.setItem(window._CFG.FMAP, JSON.stringify(payload.folderNames || {}));
+        const folders = versioned ? payload.folderNames || {} : undefined;
+        const before = JSON.stringify(window.db);
+        let archived = false;
+        if (window.archiveSkosImportDraft) {
+          try { archived = await window.archiveSkosImportDraft(next,folders); } catch {}
+          if (window.__skosReadOnly || JSON.stringify(window.db) !== before) {
+            throw new Error('Открытая база изменилась. Проверьте её и загрузите копию снова.');
+          }
+        }
+        if (!archived) localStorage.setItem(window._CFG.KEY, JSON.stringify(next));
+        if (versioned) {
+          window.getFolderNames = () => folders;
+          try {
+            localStorage.setItem(window._CFG.FMAP, JSON.stringify(folders));
+            window.getFolderNames = storedFolderNames;
+          } catch (error) {
+            if (!archived) throw error;
+          }
+        }
         Object.assign(window.db, next);
         window.ensureStore(); window.flushLocalSave(); window.onPerChange();
-        alert('✅ Бэкап загружен! Товаров (ШК): ' + (window.db.skus || []).length);
-      } catch (err) { alert('❌ Ошибка файла: ' + err.message); }
+        alert('Бэкап загружен. Отчётов МП: ' + window.db.reports.length + '. Для публикации нажмите «Облако».');
+      } catch (err) {
+        alert('Бэкап не загружен. ' + (err.name === 'QuotaExceededError' ? 'В браузере не хватило места для черновика.' : err.message));
+      }
     };
     r.readAsText(f, 'UTF-8');
   };

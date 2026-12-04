@@ -256,10 +256,10 @@
       return false;
     }
   }
-  window.archiveSkosImportDraft = async data => {
+  window.archiveSkosImportDraft = async (data, folderNames) => {
     if (role !== 'owner' || window.__skosReadOnly || !ownerCloudReady) return false;
     const active = session;
-    const snapshot = capture(data);
+    const snapshot = capture(data, folderNames);
     const key = await signature(snapshot);
     if (session !== active) return false;
     await draftStore({id:user.uid + ':' + key, date:new Date().toISOString(), snapshot});
@@ -431,10 +431,10 @@
     tell('Публикуем базу. Читатель пока видит предыдущую версию.');
     const previousVersion = ownerLatest;
     let published = false;
-    let notice;
+    let notice, snapshot;
     try {
       window.flushLocalSave();
-      const snapshot = window.skosClone(capture());
+      snapshot = window.skosClone(capture());
       const previous = previousVersion?.snapshot;
       if (previous) {
         const ddsEmptied = !snapshot.data.dds.length && previous.data.dds.length;
@@ -455,9 +455,17 @@
       published = true;
       notice = 'База опубликована ' + format(result.date) + ' · ' + countsText(snapshot);
     } catch (error) {
-      notice = error.status === 409 ? error.message :
-        error.status === 413 ? 'База превышает размер одной публикации.' :
-        error.status === 403 ? 'Облако отклонило публикацию. Проверьте вход владельца.' : 'Облако не подтвердило публикацию. Черновик сохранён в браузере.';
+      if (error.status === 413 && snapshot) {
+        let archived = false;
+        try { archived = await window.archiveSkosImportDraft(snapshot.data,snapshot.folderNames); } catch {}
+        notice = error.message + (archived
+          ? ' Черновик сохранён в «Версии и восстановление».'
+          : ' Скачайте «Бэкап» открытой базы перед обновлением страницы.');
+      } else {
+        notice = error.status === 409 ? error.message :
+          error.status === 403 ? 'Облако отклонило публикацию. Проверьте вход владельца.' :
+          'Облако не подтвердило публикацию. Проверьте связь и повторите или скачайте «Бэкап».';
+      }
     } finally {
       publishing = false;
       cloudPresentation(published ? 'saved' : '');
