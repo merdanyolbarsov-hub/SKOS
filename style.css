@@ -375,6 +375,8 @@ table tbody tr.journal-collapsed { display: none !important; }
 .journal-details[open] > summary { margin-bottom:7px; }
 .ym-doc-grid label { display: grid; align-content: start; gap: 4px; }
 .ym-doc-grid small { color: var(--muted, #506579); }
+.ym-pdf-actions { margin-bottom: 8px; }
+.ym-pdf-status { white-space: pre-line; overflow-wrap: anywhere; }
 .ym-document-editor { width: min(760px, 94vw); max-height: 90vh; margin: auto; }
 .ym-document-editor::backdrop { background: #17263870; }
 .sold-totals { display:flex; flex-wrap:wrap; gap:12px 24px; padding:12px 0; }

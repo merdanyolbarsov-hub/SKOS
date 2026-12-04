@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/png" href="skos-mark.png?v=20261130-5" />
-  <link rel="stylesheet" href="style.css?v=20261204-ym-documents" />
+  <link rel="stylesheet" href="style.css?v=20261204-ym-pdf" />
 </head>
 <body>
   <noscript>
@@ -201,7 +201,7 @@
             <div><div class="card-title">📥 Загрузка отчётов WB, Ozon и Яндекс Маркет (CSV)</div><div style="font-size:11.5px;color:#64748b">Распознаёт отчёты WB, Ozon и ЯМ. Неизвестные столбцы и папки товаров можно сопоставить при загрузке.</div></div>
             <div class="row-actions">
               <button type="button" class="btn" onclick="openMonthReconciliation(document.getElementById('up-yr').value + '-' + document.getElementById('up-mo').value)">Сверка месяца</button>
-              <button class="btn" onclick="openMan()">✍️ Внести итоги вручную</button>
+              <button class="btn" onclick="openMan(true)">✍️ Внести итоги вручную</button>
               <button type="button" class="btn btn-danger" data-owner-action onclick="clearMarketplaceReportsSinceJanuary()">Очистить отчёты МП с января 2026</button>
               <button type="button" class="btn" id="market-sheet-details-button" data-owner-action onclick="document.getElementById('market-sheet-details-file').click()">Загрузить детализацию из Google CSV</button>
               <input type="file" id="market-sheet-details-file" accept=".csv,text/csv" hidden onchange="importMarketplaceSheetDetails(event)">
@@ -216,6 +216,17 @@
           </div>
           <p id="market-sheet-details-status" class="kpi-sub" role="status"></p>
           <label><input type="checkbox" id="up-review-columns"> Проверить столбцы при загрузке</label>
+          <div id="report-pdf-pending" class="journal-details" hidden>
+            <p class="section-hint" role="status" data-pdf-pending-text></p>
+            <button type="button" class="btn" data-clear-pending-pdfs>Очистить выбранные PDF</button>
+          </div>
+          <div id="report-import-help" class="journal-details" hidden>
+            <p role="status" class="section-hint ym-pdf-status" data-report-failures></p>
+            <p class="section-hint">Если площадка переименовала графы, сопоставьте их и повторно выберите файл. SKOS запомнит согласованные названия.</p>
+            <p class="section-hint" data-report-draft-next hidden>Если в черновике уже есть продажи, уточните итог по документам в его редакторе.</p>
+            <div class="row-actions"><button class="btn" type="button" data-report-map-next>Сопоставить столбцы</button>
+              <button class="btn" type="button" data-report-manual-next onclick="openMan(true)">Ручной ввод итогов</button></div>
+          </div>
           <div id="map-box" class="hidden" style="margin-top:12px;padding:12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px">
             <div style="font-weight:700;font-size:12.5px;margin-bottom:8px">🛠️ Проверка столбцов (если площадка поменяла названия — выберите из файла):</div>
             <div class="form-grid" id="map-fields"></div>
@@ -422,19 +433,20 @@
 
   <div id="m-man" class="modal-bg hidden"><div class="modal-box">
     <div class="card-header"><div class="card-title">✍️ Внести итоги площадки вручную</div><button class="btn" onclick="closeModals()">Закрыть</button></div>
+    <p class="section-hint">Возьмите финансовый отчёт за выбранный аккаунт и месяц. Введите выручку после возвратов, расходы площадки и начислено к перечислению. Фактическую оплату смотрите в ДДС.</p>
     <form onsubmit="saveMan(event)" class="form-grid">
       <div><label>Юрлицо</label><select id="mn-org" class="select"></select></div>
       <div><label>Площадка</label><select id="mn-mp" class="select"><option value="WB">Wildberries</option><option value="OZON">Ozon</option><option value="YM">Яндекс Маркет</option></select></div>
       <div><label>Год</label><select id="mn-yr" class="select"></select></div>
       <div><label>Месяц</label><select id="mn-mo" class="select"><option value="01">Янв</option><option value="02">Фев</option><option value="03">Мар</option><option value="04">Апр</option><option value="05">Май</option><option value="06">Июн</option><option value="07">Июл</option><option value="08">Авг</option><option value="09">Сен</option><option value="10">Окт</option><option value="11" selected>Ноя</option><option value="12">Дек</option></select></div>
-      <div><label>Чистая выручка (₽)</label><input type="number" id="mn-rev" class="input" required></div>
-      <div><label>Возвраты (₽)</label><input type="number" id="mn-ret" class="input" value="0"></div>
-      <div><label>Реклама + Выкупы (₽)</label><input type="number" id="mn-ads" class="input" value="0"></div>
-      <div><label>Логистика (₽)</label><input type="number" id="mn-log" class="input" value="0"></div>
-      <div><label>Комиссия и услуги (₽)</label><input type="number" id="mn-com" class="input" value="0"></div>
-      <div><label>Себестоимость (₽)</label><input type="number" id="mn-cog" class="input" value="0"></div>
+      <div><label for="mn-rev">Выручка после возвратов (₽)</label><input type="number" step="0.01" id="mn-rev" class="input" required></div>
+      <div><label for="mn-ret">Сумма возвратов (₽)</label><input type="number" step="0.01" id="mn-ret" class="input" value="0"></div>
+      <div><label for="mn-ads">Реклама + Выкупы (₽)</label><input type="number" step="0.01" id="mn-ads" class="input" value="0"></div>
+      <div><label for="mn-log">Логистика (₽)</label><input type="number" step="0.01" id="mn-log" class="input" value="0"></div>
+      <div><label for="mn-com">Комиссия и остальные услуги (₽)</label><input type="number" step="0.01" id="mn-com" class="input" value="0"></div>
+      <div><label for="mn-cog">Себестоимость (₽)</label><input type="number" step="0.01" id="mn-cog" class="input" value="0"></div>
       <div><label for="mn-payout">Ожидаем к оплате (₽)</label><input type="number" step="0.01" id="mn-payout" class="input"></div>
-      <div><label>Выкуп (%)</label><input type="number" id="mn-bo" class="input" value="88"></div>
+      <div><label for="mn-bo">Выкуп (%)</label><input type="number" step="0.01" min="0" max="100" id="mn-bo" class="input"></div>
       <div><button type="submit" class="btn btn-primary" style="width:100%">Сохранить</button></div>
     </form>
   </div></div>
@@ -498,7 +510,7 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261204-ym-documents"></script>
+  <script src="app.js?v=20261204-ym-pdf"></script>
   <script src="unit.js?v=20261201-abc1"></script>
   <script src="directory-folders.js?v=20261203-market-check"></script>
   <script src="production-batches.js?v=20261204-stock-facts"></script>
@@ -529,8 +541,8 @@
     </dialog>
   </template>
   <script src="guide-reading.js?v=20261204-stock-date" defer></script>
-  <script src="guide-owner.js?v=20261204-ym-documents" defer></script>
-  <script src="guide.js?v=20261204-ym-documents" defer></script>
+  <script src="guide-owner.js?v=20261204-ym-pdf" defer></script>
+  <script src="guide.js?v=20261204-ym-pdf" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261204-cloud-size" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>

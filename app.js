@@ -304,7 +304,15 @@
     document.getElementById('skos-management').open = false;
     window.render();
   };
-  window.openMan = () => { if (!window.__skosReadOnly) document.getElementById('m-man')?.classList.remove('hidden'); };
+  window.openMan = (fromUpload = false) => {
+    if (window.__skosReadOnly) return;
+    if (fromUpload) for (const field of ['org','mp','yr','mo']) {
+      const value = document.getElementById('up-'+field).value;
+      const select = document.getElementById('mn-'+field);
+      if ([...select.options].some(option => option.value === value)) select.value = value;
+    }
+    document.getElementById('m-man')?.classList.remove('hidden');
+  };
   window.openTransferModal = () => { document.getElementById('m-trf')?.classList.remove('hidden'); if (window.calcTrf) window.calcTrf(); };
   window.closeModals = () => { document.getElementById('m-man')?.classList.add('hidden'); document.getElementById('m-trf')?.classList.add('hidden'); };
 
@@ -743,7 +751,8 @@
   }
 
   function readAdvertising(report) {
-    if (report.mp === 'YM' && report.ymDocuments?.fees != null && report.ymDocuments.ads == null) return null;
+    const numbers = reportDocumentAmounts(report);
+    if (numbers.fees != null && numbers.ads == null) return null;
     if (report.mp !== 'WB') return report.ads;
     if (isHistoricalWb(report)) return window.num(report.advertising ?? report.ads) + wbAdvertisingTransfer(report);
     if (report.advertising != null) return report.advertising;
@@ -1257,7 +1266,7 @@
       payoutRows.push(['Ожидаем к оплате', '—']);
       if (reports.length) payoutHelp = 'Ожидаемая оплата в отчётах не указана.';
     }
-    const compensation = reports.reduce((total,report) => total + num(report.ymDocuments?.compensation),0);
+    const compensation = reports.reduce((total,report) => total + num(reportDocumentAmounts(report).compensation),0);
     write('k-rev-breakdown', [
       ['До возвратов', fmtR(stats.rev + stats.ret - compensation)], ['Возвраты', fmtR(stats.ret)],
       ...(compensation ? [['Компенсации', formatReportAmount(compensation)]] : []),
@@ -1291,8 +1300,10 @@
     adNote.hidden = !adNote.textContent;
 
     const commission = summarizeReportDetail(reports, 'commission');
-    const logistics = summarizeReportDetail(reports, 'log', report =>
-      report.mp === 'YM' && report.ymDocuments?.fees != null && report.ymDocuments.log == null ? null : report.log);
+    const logistics = summarizeReportDetail(reports, 'log', report => {
+      const numbers = reportDocumentAmounts(report);
+      return numbers.fees != null && numbers.log == null ? null : report.log;
+    });
     const storage = summarizeReportDetail(reports, 'storage');
     const penalties = summarizeReportDetail(reports, 'penalties');
     const other = summarizeReportDetail(reports, 'otherExpenses', readOtherMarketplaceExpenses);
@@ -2074,6 +2085,7 @@
   };
 
   let mpBatch = null;
+  let pendingYmPdfs = null;
   let readingMpFiles = false;
   async function streamParseMpFile(file, rate, skuIdx) {
     const buf = await file.arrayBuffer();
@@ -2200,27 +2212,44 @@
     ['expectedPayout','Подлежит перечислению','Строка из отчёта агента'],
     ['compensation','Компенсации по претензиям','Строка из отчёта агента, если есть']
   ];
-  const ymExpenseFields = [['log','Логистика'],['commission','Комиссия за размещение'],['ads','Продвижение'],
+  const marketExpenseFields = [['log','Логистика'],['commission','Комиссия'],['ads','Продвижение'],
     ['storage','Хранение'],['penalties','Штрафы']];
+  const manualSalesFields = [['revenue','Выручка после возвратов','Итог продаж за месяц до отдельной компенсации'],
+    ['returns','Сумма возвратов','Укажите положительную сумму возвратов за тот же месяц']];
+  const marketDocumentSources = {
+    WB: ['Отчёт о реализации Wildberries', 'Возьмите итог к перечислению из финансового отчёта продавца.'],
+    OZON: ['Финансовый отчёт Ozon', 'Возьмите итог начислений за выбранный месяц.']
+  };
 
-  function readYmDocumentAmounts(values) {
+  function reportDocumentAmounts(report) {
+    return report.mp === 'YM' ? (report.ymDocuments || {}) : (report.marketDocumentAmounts || {});
+  }
+
+  function documentFields(marketplace) {
+    if (marketplace === 'YM') return ymDocumentFields;
+    return [['fees','Расходы площадки за месяц','Итог услуг и удержаний без возвратов покупателей'],
+      ['expectedPayout','Сумма к перечислению',marketDocumentSources[marketplace][1]],
+      ['compensation','Дополнительная компенсация','Введите, если сумма есть в документе и её ещё нет в CSV']];
+  }
+
+  function readDocumentAmounts(marketplace, values) {
     const amounts = {};
-    for (const [key,label] of [...ymDocumentFields,...ymExpenseFields]) {
+    for (const [key,label] of [...documentFields(marketplace),...marketExpenseFields,...manualSalesFields]) {
       const raw = String(values[key] ?? '').trim().replace(/\s/g,'').replace(',','.');
       if (!raw) continue;
       const amount = Number(raw);
       if (!/^[+-]?\d+(?:\.\d{1,2})?$/.test(raw) || !Number.isSafeInteger(verificationCents(amount))) {
         return {error:`«${label}». Введите сумму в рублях, до двух знаков после запятой.`};
       }
-      if (amount < 0 && key !== 'expectedPayout' && key !== 'compensation') {
+      if (amount < 0 && !['expectedPayout','compensation','revenue'].includes(key)) {
         return {error:`«${label}». Введите сумму от нуля.`};
       }
       amounts[key] = amount;
     }
-    const breakdown = ymExpenseFields.filter(([key]) => amounts[key] != null);
-    if (breakdown.length && amounts.fees == null) return {error:'Для разбивки введите итог услуг по акту или УПД.'};
+    const breakdown = marketExpenseFields.filter(([key]) => amounts[key] != null);
+    if (breakdown.length && amounts.fees == null) return {error:'Для разбивки введите общий итог расходов.'};
     if (breakdown.reduce((total,[key]) => total + verificationCents(amounts[key]),0) > verificationCents(amounts.fees ?? 0)) {
-      return {error:'Сумма по статьям превышает итог услуг по акту или УПД.'};
+      return {error:'Сумма по статьям превышает общий итог расходов.'};
     }
     return {amounts};
   }
@@ -2229,35 +2258,124 @@
     return row.mp === 'YM' && row.reports.length === 1 && (row.missingPayouts?.length || row.periodReview);
   }
 
-  function ymDocumentsForm(values) {
-    const field = ([key,label,hint]) => `<label>${label}, ₽<input class="input" inputmode="decimal" maxlength="28" data-ym-amount="${key}"
+  function marketplaceDocumentsForm(marketplace, values) {
+    const field = ([key,label,hint]) => `<label>${label}, ₽<input class="input" inputmode="decimal" maxlength="28" data-document-amount="${key}"
       value="${window.esc(String(values[key] ?? ''))}" placeholder="0,00">${hint ? `<small>${hint}</small>` : ''}</label>`;
-    const showBreakdown = ymExpenseFields.some(([key]) => values[key] != null && values[key] !== '');
-    return `<p class="section-hint">Яндекс Маркет → Финансы → Закрывающие документы. Возьмите документы за этот аккаунт и месяц.</p>
-      <div class="form-grid ym-doc-grid">${ymDocumentFields.map(field).join('')}</div>
-      <details class="journal-details"${showBreakdown ? ' open' : ''}><summary>Разбивка расходов по акту</summary>
+    const show = fields => fields.some(([key]) => values[key] != null && values[key] !== '');
+    const source = marketplace === 'YM' ? `<p class="section-hint">Яндекс Маркет → Финансы → Закрывающие документы. Возьмите документы за этот аккаунт и месяц.</p>
+      <div class="row-actions ym-pdf-actions"><button class="btn" type="button" data-ym-pdf-picker>Загрузить акт или УПД и отчёт агента (PDF)</button>
+        <input type="file" accept=".pdf,application/pdf" multiple data-ym-pdf-file hidden></div>
+      <p role="status" class="section-hint ym-pdf-status" data-ym-pdf-status hidden></p>` :
+      `<p class="section-hint">Откройте «${marketDocumentSources[marketplace][0]}» за тот же аккаунт и месяц. Введите итог из отчёта площадки. Фактические поступления смотрите в ДДС.</p>`;
+    return `${source}<div class="form-grid ym-doc-grid">${documentFields(marketplace).map(field).join('')}</div>
+      <details class="journal-details"${show(marketExpenseFields) ? ' open' : ''}><summary>Разбивка расходов</summary>
         <p class="section-hint">Заполняйте по желанию. SKOS отнесёт остаток к прочим расходам площадки.</p>
-        <div class="form-grid ym-doc-grid">${ymExpenseFields.map(field).join('')}</div></details>
+        <div class="form-grid ym-doc-grid">${marketExpenseFields.map(field).join('')}</div></details>
+      <details class="journal-details"${show(manualSalesFields) ? ' open' : ''}><summary>Исправить итоги продаж и возвратов</summary>
+        <p class="section-hint">Суммы по товарам останутся по CSV. Разница попадёт в общий итог по площадке.</p>
+        <div class="form-grid ym-doc-grid">${manualSalesFields.map(field).join('')}</div></details>
       <p class="section-hint">Пустое поле оставляет сумму из загрузки или реестра. Если в документе ноль, укажите 0.</p>
       <p role="alert" class="text-red" data-ym-doc-error hidden></p>`;
   }
 
-  function ymDocumentFormValues(form) {
-    return Object.fromEntries([...form.querySelectorAll('[data-ym-amount]')].map(field => [field.dataset.ymAmount,field.value]));
+  function documentFormValues(form) {
+    return Object.fromEntries([...form.querySelectorAll('[data-document-amount]')].map(field => [field.dataset.documentAmount,field.value]));
   }
 
-  function applyYmDocuments(report, items, amounts) {
-    const previous = report.ymDocuments || {};
+  async function fillYmPdfAmounts(form, files, selection) {
+    if (!files.length || form.dataset.ymReading) return;
+    const status = form.querySelector('[data-ym-pdf-status]');
+    const picker = form.querySelector('[data-ym-pdf-picker]');
+    const notices = [];
+    picker.disabled = true;
+    form.dataset.ymReading = 'true';
+    form.dispatchEvent(new Event('ym-pdf-state'));
+    status.hidden = false;
+    status.textContent = 'Читаем документы…';
+    try {
+      const {readYmDocument} = await import('./ym-document-pdf.mjs?v=20261204-ym-pdf');
+      const parsed = [];
+      for (const file of files) {
+        try { parsed.push({file,...await readYmDocument(file,selection)}); }
+        catch (error) { notices.push(`${file.name} · ${error.message || 'Документ не прочитан.'}`); }
+      }
+      if (!form.isConnected) return;
+      const contracts = new Set(parsed.map(document => document.contract).filter(Boolean));
+      if (contracts.size > 1) {
+        notices.push('Документы относятся к разным договорам. Загрузите акт и отчёт агента по одному договору.');
+        return;
+      }
+      for (const type of ['fees','agent']) {
+        const matches = parsed.filter(document => document.type === type);
+        if (!matches.length) continue;
+        const first = matches[0];
+        if (matches.some(document => JSON.stringify(document.values) !== JSON.stringify(first.values))) {
+          notices.push(`В нескольких документах разные итоги. Выберите один файл для поля «${type === 'fees' ? 'Услуги' : 'К перечислению'}».`);
+          continue;
+        }
+        const contractField = type === 'fees' ? 'ymFeesContract' : 'ymAgentContract';
+        const otherContractField = type === 'fees' ? 'ymAgentContract' : 'ymFeesContract';
+        if (first.contract && form.dataset[otherContractField] && form.dataset[otherContractField] !== first.contract &&
+            !parsed.some(document => document.type !== type && document.contract === first.contract)) {
+          notices.push(`${first.file.name} · Договор отличается от ранее загруженного документа.`);
+          continue;
+        }
+        if (first.contract) form.dataset[contractField] = first.contract;
+        else delete form.dataset[contractField];
+        const fields = type === 'fees' ? [['fees'],...marketExpenseFields] : [['expectedPayout'],['compensation']];
+        for (const [key] of fields) {
+          form.querySelector(`[data-document-amount="${key}"]`).value = first.values[key] ?? '';
+        }
+        const amount = first.values[type === 'fees' ? 'fees' : 'expectedPayout'];
+        notices.push(`${first.label} · ${formatReportAmount(amount)} · ${first.file.name}`);
+      }
+      for (const summary of parsed.filter(document => document.type === 'statistics')) {
+        if (summary.sold == null || summary.returned == null) {
+          notices.push(`${summary.label} · ${summary.file.name}`);
+          continue;
+        }
+        const hasCsv = form.dataset.ymSold != null && form.dataset.ymReturned != null;
+        const matches = Number(form.dataset.ymSold) === summary.sold && Number(form.dataset.ymReturned) === summary.returned;
+        notices.push(`${summary.label} · доставлено ${summary.sold}, возвращено ${summary.returned} шт.${!hasCsv ? '' : matches ? ' Количество совпадает с CSV.' : ` В CSV доставлено ${form.dataset.ymSold}, возвращено ${form.dataset.ymReturned} шт.`}`);
+      }
+      if (parsed.some(document => document.type === 'fees' || document.type === 'statistics') &&
+          !form.querySelector('[data-document-amount="expectedPayout"]').value.trim()) {
+        notices.push('Для суммы к перечислению добавьте PDF отчёта агента.');
+      }
+      form.dispatchEvent(new Event('input',{bubbles:true}));
+    } catch {
+      notices.push('Не удалось прочитать PDF. Введите нужные суммы из документов вручную.');
+    } finally {
+      delete form.dataset.ymReading;
+      picker.disabled = false;
+      status.textContent = notices.join('\n');
+      status.hidden = !notices.length;
+      form.dispatchEvent(new Event('ym-pdf-state'));
+    }
+  }
+
+  function bindYmPdfPicker(form, selection) {
+    const input = form.querySelector('[data-ym-pdf-file]');
+    form.querySelector('[data-ym-pdf-picker]').onclick = () => input.click();
+    input.onchange = () => {
+      const files = Array.from(input.files || []);
+      input.value = '';
+      void fillYmPdfAmounts(form,files,selection);
+    };
+  }
+
+  function applyMarketplaceDocuments(report, items, amounts) {
+    const previous = reportDocumentAmounts(report);
     const documents = {...previous,...amounts};
     const row = {source:'marketplace-csv',omitFromProducts:true,sQty:0,rQty:0,rev:0,fee:0,log:0,com:0,ads:0,cogs:0};
     if (amounts.fees != null) {
       const cost = key => verificationCents(amounts[key] ?? 0);
       const total = cost('fees');
-      const remaining = total - ymExpenseFields.reduce((sum,[key]) => sum + cost(key),0);
+      const remaining = total - marketExpenseFields.reduce((sum,[key]) => sum + cost(key),0);
       Object.assign(report,{log:cost('log')/100,ads:cost('ads')/100,com:(total-cost('log')-cost('ads'))/100,
         commission:amounts.commission ?? null,advertising:amounts.ads ?? null,storage:amounts.storage ?? null,
         penalties:amounts.penalties ?? null,otherExpenses:remaining/100});
-      for (const [key] of ymExpenseFields) if (amounts[key] == null) delete documents[key];
+      for (const [key] of marketExpenseFields) if (amounts[key] == null) delete documents[key];
       if (report.partialDetails) report.partialDetails = report.partialDetails.filter(key => !['advertising',...expenseBreakdownFields].includes(key));
       if (report.ymUndatedItems === false) delete report.ymPeriodReview;
       items = items.flatMap(item => {
@@ -2267,20 +2385,29 @@
           item.rev || item.cogs || item.cost || item.lotCosts?.length;
         return keepsProductFacts ? [{...item,fee:0,com:0,comm:0,log:0,ads:0}] : [];
       });
-      if (total) items.push({...row,name:'Услуги Яндекс Маркета по акту',ymDocumentKind:'fees',fee:total/100,
+      if (total) items.push({...row,name:'Расходы площадки по документам',ymDocumentKind:'fees',fee:total/100,
         log:report.log,com:report.com,ads:report.ads});
     }
     if (amounts.expectedPayout != null) {
       report.expectedPayout = amounts.expectedPayout;
       if (report.partialDetails) report.partialDetails = report.partialDetails.filter(key => key !== 'expectedPayout');
     }
+    if (amounts.revenue != null) {
+      report.rev = (verificationCents(amounts.revenue) + verificationCents(previous.compensation ?? 0))/100;
+      items = items.filter(item => item.ymDocumentKind !== 'revenue');
+      const productRevenue = items.filter(item => item.ymDocumentKind !== 'compensation')
+        .reduce((total,item) => total + window.num(item.rev),0);
+      const difference = verificationCents(amounts.revenue) - verificationCents(productRevenue);
+      if (difference) items.push({...row,name:'Уточнение выручки по отчёту',ymDocumentKind:'revenue',rev:difference/100});
+    }
+    if (amounts.returns != null) report.ret = amounts.returns;
     if (amounts.compensation != null) {
       report.rev = (verificationCents(window.num(report.rev)) - verificationCents(previous.compensation ?? 0) +
         verificationCents(amounts.compensation))/100;
       items = items.filter(item => item.ymDocumentKind !== 'compensation');
-      if (amounts.compensation) items.push({...row,name:'Компенсации по отчёту агента',ymDocumentKind:'compensation',rev:amounts.compensation});
+      if (amounts.compensation) items.push({...row,name:'Дополнительные компенсации',ymDocumentKind:'compensation',rev:amounts.compensation});
     }
-    report.ymDocuments = documents;
+    report[report.mp === 'YM' ? 'ymDocuments' : 'marketDocumentAmounts'] = documents;
     return items;
   }
 
@@ -2298,24 +2425,26 @@
     dialog.setAttribute('aria-labelledby','ym-document-editor-title');
     dialog.innerHTML = `<form><h2 id="ym-document-editor-title">Суммы по документам Яндекс Маркета</h2>
       <p>${window.esc(window.directoryName('orgs',report.org,period))} · ${window.esc(period)}</p>
-      ${ymDocumentsForm(report.ymDocuments || {})}
+      ${marketplaceDocumentsForm('YM',reportDocumentAmounts(report))}
       <p class="section-hint">Если компенсация уже включена в выручку вручную, оставьте это поле пустым.</p>
       <div class="row-actions"><button class="btn" type="button" data-cancel>Назад</button>
         <button class="btn btn-primary" type="submit">Сохранить</button></div></form>`;
     const notice = dialog.querySelector('[data-ym-doc-error]');
     const errorMessage = text => { notice.textContent = text; notice.hidden = !text; };
+    bindYmPdfPicker(dialog,{period,org:report.org});
     dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
     dialog.querySelector('form').onsubmit = event => {
       event.preventDefault();
+      if (dialog.dataset.ymReading) return errorMessage('Дождитесь загрузки документов.');
       if (window.__skosReadOnly || !window.db.reports.includes(report) || window.db.locked?.[period] || !single()) {
         return errorMessage('Отчёт или статус месяца изменился. Откройте редактор снова.');
       }
-      const {error,amounts} = readYmDocumentAmounts(ymDocumentFormValues(dialog));
+      const {error,amounts} = readDocumentAmounts('YM',documentFormValues(dialog));
       if (error) return errorMessage(error);
       if (!Object.keys(amounts).length) return errorMessage('Введите хотя бы одну сумму из документов.');
       const linked = item => String(reportItemId(item)) === String(report.id);
       const rows = (window.db.itemSales || []).filter(linked);
-      const updated = applyYmDocuments(report,rows,amounts);
+      const updated = applyMarketplaceDocuments(report,rows,amounts);
       window.db.itemSales = [...(window.db.itemSales || []).filter(item => !linked(item)), ...updated.map(item =>
         ({...item,repId:report.id,org:report.org,mp:report.mp,yr:period.slice(0,4),mo:period.slice(5),per:period}))];
       window.save(true);
@@ -2464,6 +2593,14 @@
       reportsForPeriod(mpBatch.org, mp, mpBatch.yr, mpBatch.mo).length);
     const overlappingMarkets = overlaps();
     const ymDocumentsAllowed = marketTypes.has('items') && !ymHistory.summary && !overlappingMarkets.includes('YM');
+    const documentInputs = mpBatch.documentInputs ||= {};
+    const openDocumentForms = mpBatch.openDocumentForms ||= {};
+    const editorMarkets = Object.keys(grp).filter(marketplace => marketplace === 'YM' ? ymDocumentsAllowed :
+      marketDocumentSources[marketplace] && !overlappingMarkets.includes(marketplace));
+    const documentEditors = editorMarkets.map(marketplace => `<details class="journal-details" data-document-draft="${marketplace}"
+      ${marketplace === 'YM' ? 'data-ym-doc-draft' : ''}${openDocumentForms[marketplace] ? ' open' : ''}>
+      <summary>${marketplace === 'YM' ? 'Суммы по документам Яндекс Маркета' : `Ручной ввод по отчёту · ${marketplaceNames.get(marketplace)}`}</summary>
+      ${marketplaceDocumentsForm(marketplace,documentInputs[marketplace] || {})}<p role="status" data-ym-doc-preview></p></details>`).join('');
     const summaryComparison = ymHistory.blocked
       ? '<p role="status">У этого свода ЯМ уже есть детализация или за месяц сохранено несколько отчётов. Сначала сверяйте сохранённые отчёты в реестре.</p>'
       : ymHistory.summary && `<details class="journal-details"><summary>Сверка со сводом Яндекс Маркета</summary>
@@ -2501,7 +2638,7 @@
       <strong>📝 Черновик (${mpBatch.files.length} ф.) • ${window.esc(window.directoryName('orgs',mpBatch.org,reportMonth))} • ${mpBatch.mo}.${mpBatch.yr}</strong>
       <button type="button" class="btn" data-clear-csv-draft>Очистить черновик CSV</button></div>` +
       Object.values(grp).map(g => `<div style="padding:8px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:6px;font-size:12px"><b>${g.mp}</b> (${g.cnt} ф.): Выручка <b>${window.fmtR(g.rev)}</b> | Возвраты <b class="text-red">${window.fmtR(g.ret)}</b> | Услуги МП <b>${window.fmtR(g.com + g.log + g.ads)}</b> | Себест. <b>${window.fmtR(g.cogs)}</b></div>`).join('') +
-      (ymItemFiles.length ? `<p>Цена доставленных товаров — ${formatReportAmount(ymGross)}. Денежные платежи — ${withPartialMarker(ymCash)}.
+      (ymItemFiles.length ? `<p data-ym-raw-comparison>Цена доставленных товаров — ${formatReportAmount(ymGross)}. Денежные платежи — ${withPartialMarker(ymCash)}.
         Баллы Маркета и Плюса — ${withPartialMarker(ymPoints)}.
         ${!ymAmountsComparable ? 'Для сверки нужны суммы платежей и баллов из всех файлов с товарами.' :
           Math.abs(ymDifference)<0.01 ? 'Цена совпадает с суммой платежей и баллов.' :
@@ -2509,9 +2646,8 @@
       (ymOutside ? `<p role="status">Яндекс Маркет · Операции других месяцев пропущены: ${ymOutside}.
         ${[...ymOutsideMonths].sort().map(([month,count]) => `${month} · ${count}${window.db.locked?.[month] ? ' (месяц закрыт)' : ''}`).join(', ')}.</p>` : '') +
       (ymUndatedItems ? `<p role="status">Яндекс Маркет · Операции с товарами без даты: ${ymUndatedItems}. Сверьте их период с исходным отчётом.</p>` : '') +
-      (ymUndatedServices ? `<p role="status">Яндекс Маркет · Строки услуг без даты начисления: ${ymUndatedServices}. ${ymDocumentsAllowed ? 'Чтобы взять точную сумму за месяц, откройте «Суммы по документам Яндекс Маркета».' : 'Сверьте услуги с актом за выбранный месяц.'}</p>` : '') +
-      (ymDocumentsAllowed ? `<details class="journal-details" data-ym-doc-draft${mpBatch.ymDocumentsOpen ? ' open' : ''}><summary>Суммы по документам Яндекс Маркета</summary>
-        ${ymDocumentsForm(mpBatch.ymDocumentInputs || {})}<p role="status" data-ym-doc-preview></p></details>` : '') +
+      (ymUndatedServices ? `<p role="status" data-ym-undated-fees>Яндекс Маркет · Строки услуг без даты начисления: ${ymUndatedServices}. ${ymDocumentsAllowed ? 'Загрузите акт или УПД в «Суммах по документам Яндекс Маркета».' : 'Сверьте услуги с актом за выбранный месяц.'}</p>` : '') +
+      documentEditors +
       draftDetails + productReview + variantReviewHtml +
       (summaryComparison || '') +
       (overlappingMarkets.length ? `<p role="status">В этом месяце уже есть записи для ${overlappingMarkets.join(', ')}. Проверьте периоды и ручные итоги перед сохранением.</p>` : '') +
@@ -2528,24 +2664,49 @@
     };
     const saveButton = box.querySelector('#btn-ok-mp');
     const ymForm = box.querySelector('[data-ym-doc-draft]');
-    if (ymForm) {
-      const update = () => {
-        const {error,amounts} = readYmDocumentAmounts(mpBatch.ymDocumentInputs);
-        const replacesServices = amounts?.fees != null;
-        const notice = ymForm.querySelector('[data-ym-doc-error]');
+    const forms = [...box.querySelectorAll('[data-document-draft]')];
+    const checkForms = () => new Map(forms.map(form => [form.dataset.documentDraft,
+      readDocumentAmounts(form.dataset.documentDraft,documentFormValues(form))]));
+    const updateDocuments = () => {
+      const byMarketplace = checkForms();
+      for (const form of forms) {
+        const {error,amounts} = byMarketplace.get(form.dataset.documentDraft);
+        const notice = form.querySelector('[data-ym-doc-error]');
         notice.textContent = error || '';
         notice.hidden = !error;
-        saveButton.disabled = !!error || (missingMarketFile && !replacesServices);
-        const missingFile = box.querySelector('[data-ym-missing-file]');
-        if (missingFile) missingFile.hidden = replacesServices;
-        ymForm.querySelector('[data-ym-doc-preview]').textContent = replacesServices
-          ? `В учёт пойдёт ${formatReportAmount(amounts.fees)} услуг по документу.` : '';
+        form.querySelector('[data-ym-doc-preview]').textContent = amounts?.fees != null
+          ? `В учёт пойдёт ${formatReportAmount(amounts.fees)} расходов по документам.` : '';
+      }
+      const ymAmounts = byMarketplace.get('YM')?.amounts;
+      const replacesServices = ymAmounts?.fees != null;
+      const missingFile = box.querySelector('[data-ym-missing-file]');
+      if (missingFile) missingFile.hidden = replacesServices;
+      const undatedFees = box.querySelector('[data-ym-undated-fees]');
+      if (undatedFees) undatedFees.hidden = replacesServices;
+      const comparison = box.querySelector('[data-ym-raw-comparison]');
+      if (comparison) comparison.hidden = replacesServices && ymAmounts.expectedPayout != null;
+      saveButton.disabled = ymHistory.blocked || !!ymForm?.dataset.ymReading ||
+        (missingMarketFile && !replacesServices) || [...byMarketplace.values()].some(result => result.error);
+    };
+    for (const form of forms) {
+      const marketplace = form.dataset.documentDraft;
+      form.ontoggle = () => { if (form.isConnected) openDocumentForms[marketplace] = form.open; };
+      form.oninput = () => {
+        documentInputs[marketplace] = documentFormValues(form);
+        if (marketplace === 'YM') mpBatch.ymPdfContracts = {ymFeesContract:form.dataset.ymFeesContract,ymAgentContract:form.dataset.ymAgentContract};
+        updateDocuments();
       };
-      ymForm.ontoggle = () => { if (ymForm.isConnected && mpBatch) mpBatch.ymDocumentsOpen = ymForm.open; };
-      ymForm.oninput = () => { mpBatch.ymDocumentInputs = ymDocumentFormValues(ymForm); update(); };
-      mpBatch.ymDocumentInputs ||= {};
-      update();
     }
+    if (ymForm) {
+      ymForm.dataset.ymSold = grp.YM.sQty;
+      ymForm.dataset.ymReturned = grp.YM.rQty;
+      for (const [key,value] of Object.entries(mpBatch.ymPdfContracts || {})) {
+        if (value) ymForm.dataset[key] = value;
+      }
+      ymForm.addEventListener('ym-pdf-state',updateDocuments);
+      bindYmPdfPicker(ymForm,{period:reportMonth,org:mpBatch.org});
+    }
+    updateDocuments();
     const selections = mpBatch.productSelections ||= new Map();
     const variantSelections = mpBatch.variantSelections ||= new Map();
     for (const [index,select] of [...box.querySelectorAll('[data-variant-review]')].entries()) {
@@ -2576,10 +2737,11 @@
       field.hidden = select.value !== 'new';
     });
     saveButton.onclick = () => {
-      if (readingMpFiles || !mpBatch || window.__skosReadOnly) return;
-      const {error,amounts:ymAmounts} = readYmDocumentAmounts(ymForm ? ymDocumentFormValues(ymForm) : {});
-      if (error) return alert(error);
-      if (missingMarketFile && ymAmounts.fees == null) return;
+      if (readingMpFiles || !mpBatch || window.__skosReadOnly || ymForm?.dataset.ymReading) return;
+      const byMarketplace = checkForms();
+      const invalid = [...byMarketplace.values()].find(result => result.error);
+      if (invalid) return alert(invalid.error);
+      if (missingMarketFile && byMarketplace.get('YM')?.amounts.fees == null) return;
       if (window.db.locked?.[mpBatch.yr + '-' + mpBatch.mo]) return alert('Месяц закрыт!');
       const saved = savedReportSources(mpBatch.org);
       if (mpBatch.files.some(f => saved.has(f.source.hash))) {
@@ -2591,9 +2753,9 @@
         return alert('Сохранённые отчёты изменились. Проверьте сверку ещё раз.');
       }
       const currentOverlaps = overlaps();
-      if (Object.keys(ymAmounts).length && (currentHistory.summary || currentOverlaps.includes('YM'))) {
+      if (currentOverlaps.some(marketplace => Object.keys(byMarketplace.get(marketplace)?.amounts || {}).length)) {
         window.renderMpDraft();
-        return alert('За месяц уже есть отчёт Яндекс Маркета. Внесите суммы по документам в реестре.');
+        return alert('За этот месяц уже есть сохранённый отчёт. Проверьте его в реестре, чтобы итог не задвоился.');
       }
       if (currentOverlaps.length && !confirm('За этот месяц уже есть данные по ' + currentOverlaps.join(', ') +
           '. Подтвердите, что новые файлы не дублируют сохранённые операции и ручные итоги.')) return;
@@ -2753,7 +2915,8 @@
         } else {
           const report = { id: reportId, per: mpBatch.yr + '-' + mpBatch.mo, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, rev: g.rev, ret: g.ret, ads: g.ads, log: g.log, com: g.com, cogs: g.cogs, sQty:g.sQty, rQty:g.rQty, bo, sources: g.sources, ...detail,
             ...(partialDetails.length ? {partialDetails} : {}), ...(g.mp === 'YM' && ymPeriodReview ? {ymPeriodReview:true,ymUndatedItems:ymUndatedItems > 0} : {}) };
-          if (g.mp === 'YM' && Object.keys(ymAmounts).length) items = applyYmDocuments(report,items,ymAmounts);
+          const amounts = byMarketplace.get(g.mp)?.amounts;
+          if (amounts && Object.keys(amounts).length) items = applyMarketplaceDocuments(report,items,amounts);
           window.db.reports.unshift(report);
         }
         const stored = [...aggregateMarketplaceItems(items)].map(item=>({
@@ -2875,7 +3038,14 @@
     if (window.db.locked?.[yr + '-' + mo]) return alert('Месяц закрыт!');
     if (reportsForPeriod(org, mp, yr, mo).length &&
         !confirm('За этот аккаунт, площадку и месяц уже есть отчёт. Добавить отдельный ручной итог?')) return;
- window.db.reports.unshift({ id: 'r_' + Date.now(), org: document.getElementById('mn-org').value, mp: document.getElementById('mn-mp').value, yr: document.getElementById('mn-yr').value, mo: document.getElementById('mn-mo').value, rev: window.num(document.getElementById('mn-rev').value), ret: window.num(document.getElementById('mn-ret').value), ads: window.num(document.getElementById('mn-ads').value), log: window.num(document.getElementById('mn-log').value), com: window.num(document.getElementById('mn-com').value), cogs: window.num(document.getElementById('mn-cog').value), bo: window.num(document.getElementById('mn-bo').value) || 88, expectedPayout: expectedPayout === '' ? null : Number(expectedPayout) }); window.save(true); window.closeModals(); window.render(); };
+    const buyout = get('bo');
+    window.db.reports.unshift({id:'r_' + Date.now(),org,mp,yr,mo,rev:window.num(get('rev')),ret:window.num(get('ret')),
+      ads:window.num(get('ads')),log:window.num(get('log')),com:window.num(get('com')),cogs:window.num(get('cog')),
+      bo:buyout === '' ? null : Number(buyout),expectedPayout:expectedPayout === '' ? null : Number(expectedPayout)});
+    window.save(true);
+    window.closeModals();
+    window.render();
+  };
   function mountReportUpload() {
     const draft = document.getElementById('map-box');
     if (!draft || document.getElementById('skos-report-upload')) return;
@@ -2883,9 +3053,17 @@
     panel.id = 'skos-report-upload';
     panel.setAttribute('data-owner-action','');
     panel.style.cssText = 'display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:14px;margin:10px 0;border:2px dashed #93c5fd;border-radius:10px;background:#f8faff';
-    panel.innerHTML = '<div><strong>Перетащи сюда CSV-отчёты</strong><div style="font-size:12px;margin-top:4px">Один аккаунт и месяц. Для Яндекс Маркета можно выбрать оба CSV сразу.</div></div><button type="button" class="btn btn-primary">Выбрать CSV</button><input type="file" accept=".csv,text/csv" multiple hidden>';
+    panel.innerHTML = '<div><strong>Перетащите файлы отчёта сюда</strong><div style="font-size:12px;margin-top:4px">Один аккаунт и месяц. Для Яндекс Маркета можно выбрать CSV с товарами, акт и отчёт агента вместе.</div></div><button type="button" class="btn btn-primary">Выбрать файлы</button><input type="file" accept=".csv,text/csv,.pdf,application/pdf" multiple hidden>';
     const input = panel.querySelector('input');
     panel.querySelector('button').onclick = () => input.click();
+    document.querySelector('[data-report-map-next]').onclick = () => {
+      document.getElementById('up-review-columns').checked = true;
+      input.click();
+    };
+    document.querySelector('[data-clear-pending-pdfs]').onclick = () => {
+      pendingYmPdfs = null;
+      document.getElementById('report-pdf-pending').hidden = true;
+    };
     input.onchange = event => window.onRepFile(event);
     panel.ondragover = event => {
       if (!Array.from(event.dataTransfer.types).includes('Files')) return;
@@ -4391,7 +4569,7 @@
     let best;
     const saved = window.loadViewFilter('mp_report_columns', {});
     const options = Object.entries(reportColumns);
-    for (const [lineIndex, line] of lines.slice(0, 40).entries()) {
+    for (const [lineIndex, line] of lines.slice(0, 80).entries()) {
       for (const sep of [';', '\t', ',']) {
         const raw = splitCsvLine(line, sep);
         if (raw.length < 3) continue;
@@ -4429,6 +4607,7 @@
       const fields = Object.keys({...schema.required, ...schema.optional});
       dialog.innerHTML = `<form method="dialog"><h2>Уточните столбцы отчёта</h2>
         <p>${window.esc(file.name)} · ${type.replace('_ITEMS', ' / Товары').replace('_SERVICES', ' / Услуги')}</p>
+        <p class="section-hint">Выберите столбцы из вашего файла для обязательных полей. Если нужной графы нет, пропустите файл и внесите итоги из финансового отчёта.</p>
         <div class="form-grid">${fields.map((field, i) => `<label>${window.esc(field)}
           <select class="select" data-field="${i}" ${field in schema.required ? 'required' : ''}>
           <option value="">${field in schema.required ? 'Выберите столбец' : 'Нет в отчёте'}</option>
@@ -4436,7 +4615,7 @@
           </select></label>`).join('')}</div>
         <p role="status"></p><div class="row-actions">
         <button class="btn btn-primary" value="apply">Применить</button>
-        <button class="btn" value="cancel" formnovalidate>Отмена</button></div></form>`;
+        <button class="btn" value="cancel" formnovalidate>Пропустить файл</button></div></form>`;
       let mapping;
       dialog.querySelector('form').onsubmit = event => {
         if (event.submitter?.value !== 'apply') return;
@@ -4756,11 +4935,23 @@
 
   window.onRepFile = async function (ev) {
     if (window.__skosReadOnly) return;
-    const files = Array.from(ev?.target?.files || []);
-    if (!files.length) return;
+    const selectedFiles = Array.from(ev?.target?.files || []);
+    if (!selectedFiles.length) return;
     ev.target.value = '';
-    if (readingMpFiles) return alert('Дождитесь завершения текущей загрузки.');
+    if (readingMpFiles || document.querySelector('[data-ym-doc-draft][data-ym-reading]')) return alert('Дождитесь завершения текущей загрузки.');
+    const importHelp = document.getElementById('report-import-help');
+    importHelp.hidden = true;
+    const pickedPdfs = selectedFiles.filter(file => /\.pdf$/i.test(file.name));
+    const files = selectedFiles.filter(file => !pickedPdfs.includes(file));
+    const readDocuments = async documents => {
+      const form = document.querySelector('[data-ym-doc-draft]');
+      if (!form || !mpBatch) return false;
+      form.open = true;
+      await fillYmPdfAmounts(form,documents,{org:mpBatch.org,period:mpBatch.yr + '-' + mpBatch.mo});
+      return true;
+    };
     const org = document.getElementById('up-org').value;
+    const market = document.getElementById('up-mp').value;
     const yearField = document.getElementById('up-yr');
     const monthField = document.getElementById('up-mo');
     const detected = files.map(file => reportPeriodFromFilename(file.name));
@@ -4787,9 +4978,35 @@
       return alert('Аккаунт недоступен в справочнике за выбранный месяц.');
     }
     if (window.db.locked?.[yr + '-' + mo]) return alert('Месяц закрыт!');
+    const period = yr + '-' + mo;
+    const pending = document.getElementById('report-pdf-pending');
+    const samePdfs = pendingYmPdfs?.org === org && pendingYmPdfs?.period === period;
+    const documents = [...(samePdfs && market === 'YM' ? pendingYmPdfs.files : []),...pickedPdfs];
+    const stageDocuments = () => {
+      pendingYmPdfs = {org,period,files:documents};
+      pending.querySelector('[data-pdf-pending-text]').textContent =
+        `PDF готовы к загрузке · ${window.directoryName('orgs',org,period)} · ${period}. Добавьте CSV с товарами Яндекс Маркета.`;
+      pending.hidden = false;
+    };
+    const consumeDocuments = () => {
+      if (samePdfs) pendingYmPdfs = null;
+      pending.hidden = !pendingYmPdfs;
+    };
+    const samePeriod = mpBatch?.org === org && mpBatch.yr === yr && mpBatch.mo === mo;
+    if (!files.length) {
+      if (samePeriod && await readDocuments(documents)) { consumeDocuments(); return; }
+      if (market !== 'YM') return alert('Для этих PDF выберите площадку «Яндекс Маркет».');
+      const reports = reportsForPeriod(org,'YM',yr,mo);
+      if (reports.length === 1) {
+        openYmDocumentEditor(reports[0].id);
+        const editor = document.getElementById('ym-document-editor');
+        if (editor) { await fillYmPdfAmounts(editor,documents,{org,period}); consumeDocuments(); }
+      } else if (reports.length > 1) alert('За месяц есть несколько отчётов Яндекс Маркета. Уточните, к какому из них относятся документы.');
+      else stageDocuments();
+      return;
+    }
     const rate = window.getRate(yr + '-' + mo);
     const skuIdx = window.buildSkuIndex(yr+'-'+mo);
-    const samePeriod = mpBatch?.org === org && mpBatch.yr === yr && mpBatch.mo === mo;
     if (mpBatch?.files.length && !samePeriod) return alert('Сохраните или очистите текущий черновик перед сменой аккаунта или периода.');
     const batch = samePeriod ? mpBatch : {org, yr, mo, files: []};
     const seen = savedReportSources(org);
@@ -4839,7 +5056,18 @@
     const messages = [];
     if (skippedOperations) messages.push('Повторные операции пропущены: ' + skippedOperations);
     if (skipped.length) messages.push('Повторы пропущены:\n' + skipped.join('\n'));
-    if (failed.length) messages.push('Файлы не добавлены:\n' + failed.join('\n'));
+    if (failed.length) {
+      messages.push('Файлы не добавлены:\n' + failed.join('\n'));
+      importHelp.querySelector('[data-report-failures]').textContent = failed.join('\n');
+      importHelp.querySelector('[data-report-manual-next]').hidden = !!mpBatch;
+      importHelp.querySelector('[data-report-draft-next]').hidden = !mpBatch;
+      importHelp.hidden = false;
+    }
+    if (documents.length) {
+      if (await readDocuments(documents)) consumeDocuments();
+      else if (market === 'YM' && !mpBatch) stageDocuments();
+      else messages.push('Для PDF нужен черновик Яндекс Маркета с CSV по товарам.');
+    }
     if (messages.length) alert(messages.join('\n\n'));
     else window.showToastProgress('Файлы добавлены в черновик', 1500);
   };
