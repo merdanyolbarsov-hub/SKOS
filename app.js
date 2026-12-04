@@ -1045,8 +1045,12 @@
       if (payoutMismatch) problems.push('Итог начислений Ozon расходится с выручкой за вычетом услуг');
       const check = marketplaceVerification(group.reports);
       const verified = saved[group.key] === check.signature;
+      const wbMismatch = !verified && group.mp === 'WB' && group.reports.find(report =>
+        Number.isFinite(report.wbPayoutReference) && (!hasReportPayout(report) ||
+          verificationCents(report.expectedPayout) !== verificationCents(report.wbPayoutReference)));
       const pdfMismatch = !verified && group.reports.some(report => report.ymPdfProof && ymReportProofChecks(report).some(row => row.state === 'diff'));
       const undated = !verified && group.reports.some(report => report.ymPeriodReview);
+      if (wbMismatch) problems.unshift('Сумма к перечислению расходится с итогом WB ' + formatReportAmount(wbMismatch.wbPayoutReference));
       if (pdfMismatch) problems.unshift('Есть расхождение с загруженным PDF Яндекс Маркета');
       if (undated) problems.push('Сверьте операции без даты с финансовым отчётом Яндекс Маркета');
       if (problems.length) return {...group,check,status:'attention',pdfMismatch,periodReview:pdfMismatch || undated,
@@ -2236,13 +2240,19 @@
       ['compensation','Дополнительная компенсация','Введите, если сумма есть в документе и её ещё нет в CSV']];
   }
 
+  function readReportAmount(value) {
+    const raw = String(value ?? '').replace(/\s/g,'').replace(/₽$/,'').replace(/^−/,'-').replace(',','.');
+    if (!raw) return null;
+    const amount = Number(raw);
+    return /^[+-]?\d+(?:\.\d{1,2})?$/.test(raw) && Number.isSafeInteger(verificationCents(amount)) ? amount : NaN;
+  }
+
   function readDocumentAmounts(marketplace, values) {
     const amounts = {};
     for (const [key,label] of [...documentFields(marketplace),...marketExpenseFields,...manualSalesFields]) {
-      const raw = String(values[key] ?? '').trim().replace(/\s/g,'').replace(',','.');
-      if (!raw) continue;
-      const amount = Number(raw);
-      if (!/^[+-]?\d+(?:\.\d{1,2})?$/.test(raw) || !Number.isSafeInteger(verificationCents(amount))) {
+      const amount = readReportAmount(values[key]);
+      if (amount == null) continue;
+      if (Number.isNaN(amount)) {
         return {error:`«${label}». Введите сумму в рублях, до двух знаков после запятой.`};
       }
       if (amount < 0 && !['expectedPayout','compensation','revenue'].includes(key)) {
@@ -2302,12 +2312,12 @@
     return {detail,partialDetails};
   }
 
-  function amountCheck(key,label,current,reference) {
+  function amountCheck(key,label,current,reference,source = 'По документу') {
     const difference = verificationCents(current ?? 0) - verificationCents(reference);
     return !difference && current != null
       ? {key,label,state:'match',note:formatReportAmount(reference)}
-      : {key,label,state:'diff',reference,note:current == null ? `По документу ${formatReportAmount(reference)}. Заполните поле.` :
-        `В учёт ${formatReportAmount(current)}, по документу ${formatReportAmount(reference)}. Разница ${formatReportAmount(Math.abs(difference)/100)}.`};
+      : {key,label,state:'diff',reference,note:current == null ? `${source} ${formatReportAmount(reference)}. Заполните поле.` :
+        `В учёт ${formatReportAmount(current)}. ${source} ${formatReportAmount(reference)}. Разница ${formatReportAmount(Math.abs(difference)/100)}.`};
   }
 
   function ymProofChecks(values,proof,sold,returned) {
@@ -2342,7 +2352,7 @@
       return `<li data-check-state="${row.state}"><span class="draft-check-chip">${draftCheckLabels[row.state]}</span>
         <span><b>${esc(row.label)}</b> · ${esc(row.note)}</span>
         ${editable ? `<button class="btn" type="button" data-draft-edit="${row.key}">Исправить</button>` : ''}
-        ${editable && row.reference != null ? `<button class="btn" type="button" data-draft-reference="${row.key}">Взять из PDF</button>` : ''}</li>`;
+        ${editable && row.reference != null ? `<button class="btn" type="button" data-draft-reference="${row.key}">${row.referenceLabel || 'Взять из PDF'}</button>` : ''}</li>`;
     }).join('')}</ul>` : '';
     if (!editor) return;
     for (const field of editor.querySelectorAll('[data-document-amount]')) {
@@ -2615,14 +2625,16 @@
     }
     const unresolved=[...review.values()].filter(row=>row.ambiguous || !row.meta.knownFolder || !activeModels.has(row.meta.art));
     const folderOptions=[...activeModels].sort();
-    const productReview=unresolved.length ? `<details class="journal-details"><summary>Проверьте товары без папки (${unresolved.length})</summary>
-      <p>Выберите существующую папку, задайте артикул новой или оставьте сумму в общих итогах.</p>
+    const productReview=unresolved.length ? `<details class="journal-details"><summary>Товары из отчёта без папки
+      <span aria-live="polite" data-product-progress></span></summary>
+      <p>Выберите папку для каждого артикула. Если точная модель пока неизвестна, можно оставить товар отдельно. Выбор сохранится вместе с отчётом.</p>
       ${unresolved.map(({item,mp},index)=>`<div style="margin:7px 0"><label>${window.esc(mp+' · '+(item.art || item.name || item.bc))}
         <select class="select" data-product-review="${index}">
           <option value="">— Выберите действие —</option><option value="new">Создать папку</option>
           <option value="keep">Оставить отдельно</option><option value="hide">Убрать из списка товаров</option>
           ${folderOptions.map((folder,i)=>`<option value="folder:${i}">${window.esc(modelLabels.get(folder))}</option>`).join('')}
-        </select></label><label data-new-product="${index}" hidden>Артикул новой папки
+        </select></label><p class="section-hint draft-product-choice" aria-live="polite" data-product-choice="${index}" hidden></p>
+        <label data-new-product="${index}" hidden>Артикул новой папки
         <input class="input" value="${window.esc(item.art || '')}"></label></div>`).join('')}</details>` : '';
     const variantFields = [['color','dictColors'],['size','dictSizes']];
     const variantKey = (mp,item,meta) => JSON.stringify([marketProductKey(mp,item.bc,item.art,item.name),
@@ -2761,7 +2773,12 @@
           <span>Услуги МП <b data-draft-total="fees"></b></span>
           <span>К перечислению <b data-draft-total="expectedPayout"></b></span>
           <span>Себест. <b>${window.fmtR(g.cogs)}</b></span>
-        </div><div aria-live="polite" data-draft-checks="${g.mp}"></div></section>`).join('') +
+        </div>${g.mp === 'WB' ? `<div class="draft-wb-reference">
+          <label for="draft-wb-payout">Итого к оплате в кабинете WB, ₽</label>
+          <input id="draft-wb-payout" class="input" inputmode="decimal" maxlength="28" aria-describedby="draft-wb-payout-hint"
+            value="${window.esc(mpBatch.wbPayoutInput || '')}" placeholder="Введите для сверки">
+          <small id="draft-wb-payout-hint">WB Partners → Финансовые отчёты → Отчёты реализации. Сложите «Итого к оплате» по тем же отчётам, чьи CSV загрузили.</small>
+        </div>` : ''}<div aria-live="polite" data-draft-checks="${g.mp}"></div></section>`).join('') +
       (ymItemFiles.length ? `<p data-ym-raw-comparison>Цена доставленных товаров — ${formatReportAmount(ymGross)}. Денежные платежи — ${withPartialMarker(ymCash)}.
         Баллы Маркета и Плюса — ${withPartialMarker(ymPoints)}.
         ${!ymAmountsComparable ? 'Для сверки нужны суммы платежей и баллов из всех файлов с товарами.' :
@@ -2788,11 +2805,15 @@
     };
     const saveButton = box.querySelector('#btn-ok-mp');
     const ymForm = box.querySelector('[data-ym-doc-draft]');
+    const wbPayoutField = box.querySelector('#draft-wb-payout');
     const forms = [...box.querySelectorAll('[data-document-draft]')];
     const checkForms = () => new Map(forms.map(form => [form.dataset.documentDraft,
       readDocumentAmounts(form.dataset.documentDraft,documentFormValues(form))]));
     const updateDocuments = () => {
       const byMarketplace = checkForms();
+      const wbReference = readReportAmount(wbPayoutField?.value);
+      const invalidWbReference = Number.isNaN(wbReference);
+      wbPayoutField?.setAttribute('aria-invalid',String(invalidWbReference));
       for (const group of Object.values(grp)) {
         const {mp} = group;
         const {error,amounts = {}} = byMarketplace.get(mp) || {};
@@ -2827,7 +2848,13 @@
           rows.push({key:'fees',label:'Начисления Ozon',state:difference <= 1 ? 'match' : 'diff',note:difference <= 1 ? `Итог по CSV ${formatReportAmount(reference)}.` :
             `По выручке и услугам ${formatReportAmount(calculated)}, в CSV ${formatReportAmount(reference)}. Разница ${formatReportAmount(difference/100)}.`});
         }
-        if (!error && values.expectedPayout == null && !(isYm && editor)) {
+        if (mp === 'WB') {
+          const label = 'К перечислению · Wildberries';
+          if (invalidWbReference) rows.push({state:'pending',label,note:'Введите сумму в рублях, до двух знаков после запятой.'});
+          else if (wbReference == null) rows.push({state:'pending',label,note:'Для сверки введите итог из кабинета в поле выше. Черновик можно сохранить и без этой сверки.'});
+          else if (!error) rows.push({...amountCheck('expectedPayout',label,values.expectedPayout,wbReference,'В кабинете WB'),referenceLabel:'Взять итог WB'});
+        }
+        if (!error && values.expectedPayout == null && mp !== 'WB' && !(isYm && editor)) {
           rows.push({state:'pending',key:'expectedPayout',label:'К перечислению',note:'Возьмите сумму из финансового отчёта.'});
         }
         if (isYm && ymUndatedItems) rows.push({state:'pending',label:'Даты товаров',note:'В CSV есть операции без даты.'});
@@ -2835,7 +2862,6 @@
         if (overlappingMarkets.includes(mp) || (isYm && ymHistory.blocked)) {
           rows.push({state:'pending',label:'Реестр',note:'Проверьте ранее сохранённые отчёты за этот месяц.'});
         }
-        if (!rows.length && mp === 'WB') rows.push({state:'pending',label:'Итоги Wildberries',note:'Сверьте суммы с отчётом о реализации.'});
         const checks = box.querySelector(`[data-draft-checks="${mp}"]`);
         showMarketplaceDraftChecks(checks,rows,editor);
       }
@@ -2856,7 +2882,11 @@
       const comparison = box.querySelector('[data-ym-raw-comparison]');
       if (comparison) comparison.hidden = replacesServices && ymAmounts.expectedPayout != null;
       saveButton.disabled = ymHistory.blocked || !!ymForm?.dataset.ymReading ||
-        (missingMarketFile && !replacesServices) || [...byMarketplace.values()].some(result => result.error);
+        (missingMarketFile && !replacesServices) || invalidWbReference || [...byMarketplace.values()].some(result => result.error);
+    };
+    if (wbPayoutField) wbPayoutField.oninput = () => {
+      mpBatch.wbPayoutInput = wbPayoutField.value;
+      updateDocuments();
     };
     for (const form of forms) {
       const marketplace = form.dataset.documentDraft;
@@ -2888,6 +2918,25 @@
     }
     const selectors=[...box.querySelectorAll('[data-product-review]')];
     const newFolderFields=[...box.querySelectorAll('[data-new-product]')];
+    const progress = box.querySelector('[data-product-progress]');
+    const productChoices = [...box.querySelectorAll('[data-product-choice]')];
+    const updateProductChoices = () => {
+      let ready = 0;
+      for (const [index, select] of selectors.entries()) {
+        const choice = select.value;
+        const article = newFolderFields[index].querySelector('input').value.trim();
+        const note = productChoices[index];
+        const statements = {new:article ? 'Новая папка: ' + article : '',keep:'Товар останется отдельно.',hide:'Сумма останется в общих итогах.'};
+        const text = choice.startsWith('folder:') ? 'Папка выбрана: ' + select.selectedOptions[0].textContent : (statements[choice] || '');
+        note.hidden = !text;
+        note.textContent = text;
+        if (text) ready++;
+      }
+      if (progress) {
+        progress.className = 'badge ' + (ready === selectors.length ? 'badge-green' : 'badge-amber');
+        progress.textContent = `Выбрано ${ready} из ${selectors.length}`;
+      }
+    };
     selectors.forEach((select, index) => {
       const key = unresolved[index].key;
       const field = newFolderFields[index];
@@ -2902,16 +2951,20 @@
         field.hidden = select.value !== 'new';
         const folder = select.value.startsWith('folder:') ? folderOptions[Number(select.value.slice(7))] : '';
         selections.set(key, {choice: select.value, folder, article: input.value});
+        updateProductChoices();
       };
       select.onchange = remember;
       input.oninput = remember;
       field.hidden = select.value !== 'new';
     });
+    if (progress) updateProductChoices();
     saveButton.onclick = () => {
       if (readingMpFiles || !mpBatch || window.__skosReadOnly || ymForm?.dataset.ymReading) return;
       const byMarketplace = checkForms();
       const invalid = [...byMarketplace.values()].find(result => result.error);
       if (invalid) return alert(invalid.error);
+      const wbReference = readReportAmount(wbPayoutField?.value);
+      if (Number.isNaN(wbReference)) return;
       if (missingMarketFile && byMarketplace.get('YM')?.amounts.fees == null) return;
       if (window.db.locked?.[mpBatch.yr + '-' + mpBatch.mo]) return alert('Месяц закрыт!');
       const saved = savedReportSources(mpBatch.org);
@@ -2938,7 +2991,11 @@
       const names=new Map(folderOptions.map(folder=>[window.normKey(folder),folder]));
       for (const [index,row] of unresolved.entries()) {
         const choice=selectors[index].value;
-        if (!choice) return alert('Откройте «Проверьте товары без папки» и выберите действие для каждого товара.');
+        if (!choice) {
+          selectors[index].closest('details').open = true;
+          selectors[index].focus();
+          return alert('Выберите папку или действие для указанного товара.');
+        }
         if (choice==='hide') hidden.add(row.key);
         if (choice.startsWith('folder:')) assignments.set(row.key,folderOptions[Number(choice.slice(7))]);
         if (choice==='new') {
@@ -3076,6 +3133,7 @@
             ...(partialDetails.length ? {partialDetails} : {}), ...(g.mp === 'YM' && ymPeriodReview ? {ymPeriodReview:true,ymUndatedItems:ymUndatedItems > 0} : {}) };
           const amounts = byMarketplace.get(g.mp)?.amounts;
           if (amounts && Object.keys(amounts).length) items = applyMarketplaceDocuments(report,items,amounts);
+          if (g.mp === 'WB' && wbReference != null) report.wbPayoutReference = wbReference;
           const proof = g.mp === 'YM' ? ymForm?.ymPdfProof : null;
           if (proof && (Object.keys(proof.amounts).length || proof.statistics)) report.ymPdfProof = proof;
           window.db.reports.unshift(report);
@@ -3171,11 +3229,16 @@
       ['log','Логистика'],['com','Комиссия и услуги'],['cogs','Себестоимость']]
       .filter(([key])=>key!=='cogs' || !window.productionReportLinks().get(String(id)));
     const detailLabels = ['Хранение отдельно', 'Штрафы отдельно', 'Реклама отдельно', 'Комиссия отдельно', 'Прочие расходы отдельно', 'Ожидаем к оплате'];
+    const wbReference = report.mp === 'WB' ? [['wbPayoutReference','Итого к оплате в кабинете WB (для сверки), ₽',report.wbPayoutReference ?? '','optional']] : [];
     window.editJournalRecord('Редактировать итоги отчёта', [...fields.map(([name, label]) =>
       [name, label + ', ₽', report[name] ?? 0, 'number']), ...marketplaceDetailFields.map((name, index) =>
-      [name, detailLabels[index] + ' (пусто, если нет данных), ₽', report[name] ?? '', 'optional'])], values => {
+      [name, detailLabels[index] + ' (пусто, если нет данных), ₽', report[name] ?? '', 'optional']), ...wbReference], values => {
       if (!window.db.reports.includes(report)) return 'Отчёт обновился. Откройте его снова.';
       if (window.db.locked?.[window.reportPeriod(report)]) return 'Месяц закрыт.';
+      if (report.mp === 'WB') {
+        values.wbPayoutReference = readReportAmount(values.wbPayoutReference);
+        if (Number.isNaN(values.wbPayoutReference)) return 'Итог WB: введите сумму в рублях, до двух знаков после запятой.';
+      }
       for (const field of marketplaceDetailFields) {
         const raw = values[field].trim().replace(/\s/g, '').replace(',', '.');
         if (raw && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw)) return 'Укажите сумму в рублях или оставьте поле пустым.';
@@ -5170,11 +5233,13 @@
     const skuIdx = window.buildSkuIndex(yr+'-'+mo);
     if (mpBatch?.files.length && !samePeriod) return alert('Сохраните или очистите текущий черновик перед сменой аккаунта или периода.');
     const batch = samePeriod ? mpBatch : {org, yr, mo, files: []};
+    const initialFileCount = batch.files.length;
     const seen = savedReportSources(org);
     const previousOperations = new Set((window.db.itemSales || []).filter(item => item.importKey &&
       item.org === org && String(item.yr) === yr && String(item.mo).padStart(2, '0') === mo).map(item => item.importKey));
     const skipped = [], failed = [];
     let skippedOperations = 0;
+    let wbComparisonReset = false;
     for (const report of window.db.reports || []) {
       if (report.org !== org || window.reportPeriod(report) !== yr + '-' + mo) continue;
       for (const source of report.sources || []) {
@@ -5209,6 +5274,13 @@
           failed.push(file.name + ' — ' + (error.message || 'ошибка чтения'));
         }
       }
+      if (batch.wbPayoutInput && batch.files.slice(initialFileCount).some(file => file.mp === 'WB')) {
+        const wbInputs = batch.documentInputs?.WB;
+        const reference = readReportAmount(batch.wbPayoutInput);
+        if (wbInputs && reference != null && readReportAmount(wbInputs.expectedPayout) === reference) delete wbInputs.expectedPayout;
+        delete batch.wbPayoutInput;
+        wbComparisonReset = true;
+      }
       mpBatch = batch.files.length ? batch : null;
     } finally {
       readingMpFiles = false;
@@ -5230,7 +5302,8 @@
       else messages.push('Для PDF нужен черновик Яндекс Маркета с CSV по товарам.');
     }
     if (messages.length) alert(messages.join('\n\n'));
-    else window.showToastProgress('Файлы добавлены в черновик', 1500);
+    if (wbComparisonReset) window.showToastProgress('Добавлены файлы WB. Укажите итог по всем файлам в черновике заново.', 3500);
+    else if (!messages.length) window.showToastProgress('Файлы добавлены в черновик', 1500);
   };
 
     /* === Точечное разделение Комиссии и Логистики для Ozon === */

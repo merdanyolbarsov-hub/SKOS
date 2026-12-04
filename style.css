@@ -379,6 +379,11 @@ table tbody tr.journal-collapsed { display: none !important; }
 .ym-pdf-status { white-space: pre-line; overflow-wrap: anywhere; }
 .draft-market-summary { padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; margin: 8px 0; }
 .draft-market-totals { display: flex; flex-wrap: wrap; gap: 5px 16px; margin: 6px 0; }
+.draft-wb-reference { display: grid; gap: 4px; margin: 10px 0 4px; }
+.draft-wb-reference .input { width: min(250px, 100%); }
+.draft-wb-reference small { color: var(--muted, #506579); }
+.draft-wb-reference .input[aria-invalid="true"] { border-color: #d34664; }
+.draft-product-choice { margin: 5px 0 0; color: #166534; }
 .draft-check-heading { display: inline-block; margin-top: 6px; }
 .draft-check-list { display: grid; gap: 6px; padding: 0; margin: 8px 0 0; list-style: none; }
 .draft-check-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; line-height: 1.5; }
