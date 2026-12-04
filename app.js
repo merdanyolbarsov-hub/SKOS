@@ -4350,10 +4350,14 @@
         name = value('название товара');
         const qty = Math.abs(amount('количество'));
         const total = amount('сумма итого');
-        const hasProductCode = marketVariantValue(art) || marketVariantValue(sku);
+        const articleCode = marketVariantValue(art);
+        const hasProductCode = articleCode || marketVariantValue(sku);
         const banner = /баннерн[а-яё]*\s+реклам/i;
         const campaign = /рекламн[а-яё]*\s+услуг[а-яё]*\s+в\s+интернете.*для\s+кампании/is;
-        const accountAdvertising = banner.test(kind) || [art,name].some(text => campaign.test(text)) ||
+        const pinnedReview = /закрепл(?:[её]нн|ени)[а-яё]*\s+отзыв/i;
+        const reviewDescription = pinnedReview.test(art) || (!articleCode && pinnedReview.test(name));
+        const reviewPromotion = reviewDescription || [kind,group,name].some(text => pinnedReview.test(text));
+        const accountAdvertising = reviewDescription || banner.test(kind) || [art,name].some(text => campaign.test(text)) ||
           (!hasProductCode && banner.test(name));
         payout = sourceTotal = total;
         if (group === 'продажи' || group === 'возвраты') {
@@ -4362,7 +4366,7 @@
           returned = group === 'возвраты' && /^(?:возврат выручки|возврат суммы реализации)$/.test(kind) ? qty : 0;
           refunds = group === 'возвраты' ? -total : 0;
           if (/баллы за скидки/.test(kind)) marketplacePoints = total;
-        } else if (accountAdvertising || /продвиж|реклам/.test(group) || /продвиж|реклам|оплата за (?:клик|показ|заказ)|трафарет/.test(kind)) {
+        } else if (accountAdvertising || reviewPromotion || /продвиж|реклам/.test(group) || /продвиж|реклам|оплата за (?:клик|показ|заказ)|трафарет/.test(kind)) {
           ads = advertising = -total;
           if (accountAdvertising || !hasProductCode) {
             art = '';
