@@ -1057,6 +1057,9 @@
 
       const check = marketplaceVerification(group.reports);
       const verified = saved[group.key] === check.signature;
+      if (!verified && group.reports.some(report => report.ymPeriodReview)) {
+        return {...group,check,status:'attention',periodReview:true,notes:'Сверьте операции без даты с финансовым отчётом Яндекс Маркета'};
+      }
       const notes = verified ? '' : saved[group.key] ? 'Отчёты изменились после сверки с кабинетом' :
         ozonCsv.length === group.reports.length ? 'Итог начислений по CSV сходится' : '';
       return {...group,check,status:verified ? 'verified' : 'loaded',notes};
@@ -1089,7 +1092,7 @@
       const owner = !window.__skosReadOnly;
       const editable = owner && !window.db.locked?.[row.period];
       const key = esc(row.key);
-      if (owner && row.status === 'loaded') {
+      if (owner && (row.status === 'loaded' || row.periodReview)) {
         return `<button class="btn" type="button" data-owner-action data-director-check="${key}">Сверить с кабинетом</button>`;
       }
       return `<div class="row-actions">
@@ -2267,6 +2270,18 @@
           ${variantOptions.get(field).map(row=>`<option value="${window.esc('existing:'+row.name)}">${window.esc(row.dirLabel)}</option>`).join('')}
         </select></label></div>`).join('')}</details>` : '';
     const ymItemFiles = mpBatch.files.filter(file => file.unitType === 'items');
+    const ymServiceFiles = mpBatch.files.filter(file => file.unitType === 'services');
+    const ymOutsideMonths = new Map();
+    let ymOutside = 0;
+    for (const file of [...ymItemFiles, ...ymServiceFiles]) {
+      for (const [month, count] of file.periodRows.outside) {
+        ymOutsideMonths.set(month, (ymOutsideMonths.get(month) || 0) + count);
+        ymOutside += count;
+      }
+    }
+    const ymUndatedItems = ymItemFiles.reduce((total,file) => total + file.periodRows.undated,0);
+    const ymUndatedServices = ymServiceFiles.reduce((total,file) => total + file.periodRows.undated,0);
+    const ymPeriodReview = ymOutside > 0 && (ymUndatedItems > 0 || ymUndatedServices > 0);
     const ymGross = ymItemFiles.reduce((sum, file) => sum + file.rev + file.ret, 0);
     const ymPoints = summarizeReportAmount(ymItemFiles, file => file.marketplacePoints, formatReportAmount);
     const ymCash = summarizeReportAmount(ymItemFiles, file => file.ymCash, formatReportAmount);
@@ -2318,6 +2333,10 @@
         ${!ymAmountsComparable ? 'Для сверки нужны суммы платежей и баллов из всех файлов с товарами.' :
           Math.abs(ymDifference)<0.01 ? 'Цена совпадает с суммой платежей и баллов.' :
           'Цена, деньги и баллы расходятся. Сверьте компенсации и статусы со сводом Маркета.'}</p>` : '') +
+      (ymOutside ? `<p role="status">Яндекс Маркет · Операции других месяцев пропущены: ${ymOutside}.
+        ${[...ymOutsideMonths].sort().map(([month,count]) => `${month} · ${count}${window.db.locked?.[month] ? ' (месяц закрыт)' : ''}`).join(', ')}.</p>` : '') +
+      (ymUndatedItems ? `<p role="status">Яндекс Маркет · Операции с товарами без даты: ${ymUndatedItems}. Сверьте их период с исходным отчётом.</p>` : '') +
+      (ymUndatedServices ? `<p role="status">Яндекс Маркет · Строки услуг без даты начисления: ${ymUndatedServices}. Сверьте их с отчётом о взаимозачёте.</p>` : '') +
       draftDetails + productReview + variantReviewHtml +
       (summaryComparison || '') +
       (overlappingMarkets.length ? `<p role="status">В этом месяце уже есть записи для ${overlappingMarkets.join(', ')}. Проверьте периоды и ручные итоги перед сохранением.</p>` : '') +
@@ -2530,7 +2549,7 @@
           }
         } else {
           window.db.reports.unshift({ id: reportId, per: mpBatch.yr + '-' + mpBatch.mo, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, rev: g.rev, ret: g.ret, ads: g.ads, log: g.log, com: g.com, cogs: g.cogs, sQty:g.sQty, rQty:g.rQty, bo, sources: g.sources, ...detail,
-            ...(partialDetails.length ? {partialDetails} : {}) });
+            ...(partialDetails.length ? {partialDetails} : {}), ...(g.mp === 'YM' && ymPeriodReview ? {ymPeriodReview:true} : {}) });
         }
         const stored = [...aggregateMarketplaceItems(g.items)].map(item=>({
           ...item,repId:reportId,org:mpBatch.org,mp:g.mp,yr:mpBatch.yr,mo:mpBatch.mo,per:mpBatch.yr+'-'+mpBatch.mo
@@ -4134,7 +4153,7 @@
         'название товара': ['наименование товара'],
         'id магазинов': ['id магазина'], 'сумма баллов': ['баллы за скидки', 'баллы маркета и плюса', 'сумма баллов за скидки'],
         'дата доставки заказа': ['дата доставки'], 'статус изменен': ['дата изменения статуса'],
-        'дата возврата': ['дата возврата товара']
+        'дата возврата': ['дата возврата товара', 'дата приёмки возврата']
       }
     },
     YM_SERVICES: {
@@ -4145,7 +4164,9 @@
       },
       optional: {
         'цена продажи (за шт.)': [],
-        'id магазинов': ['id магазина'], 'доставка покупателю': [],
+        'id магазинов': ['id магазина'],
+        'дата акта': ['дата акта об оказанных услугах'],
+        'дата услуги': ['дата оказания услуги', 'дата начисления', 'дата операции', 'дата транзакции'], 'доставка покупателю': [],
         'доставка (средняя миля)': [], 'экспресс-доставка': [],
         'доставка из-за рубежа': [], 'буст продаж': [],
         'хранение': ['стоимость хранения', 'хранение товаров', 'хранение невыкупов и возвратов'],
@@ -4237,6 +4258,33 @@
     });
   }
 
+  function marketOperationDate(value) {
+    const day = window.ddsDateKey(value.split(/\s/)[0]);
+    const date = new Date(day);
+    return Number.isFinite(+date) && date.toISOString().slice(0,10) === day ? day : '';
+  }
+
+  function ymItemMovements(value, amount, payment) {
+    const status = value('статус товара').toLowerCase();
+    const isReturn = status.includes('возврат') && !status.includes('невыкуп');
+    const isDelivery = status.startsWith('доставлен');
+    const qty = Math.abs(amount('доставлено или возвращено'));
+    if (!qty || !(isDelivery || isReturn)) return [];
+    const delivery = marketOperationDate(value('дата доставки заказа'));
+    const changed = marketOperationDate(value('статус изменен'));
+    const price = amount('цена продажи (за шт.)');
+    const movements = [];
+    if (isDelivery || (isReturn && delivery)) {
+      movements.push({kind:'sale',operationDate:delivery || changed,sold:qty,returned:0,rev:qty*price,refunds:0,
+        points:amount('сумма баллов'),payment});
+    }
+    if (isReturn) {
+      movements.push({kind:'return',operationDate:marketOperationDate(value('дата возврата')) || changed,
+        sold:0,returned:qty,rev:-qty*price,refunds:qty*price,points:0,payment:0});
+    }
+    return movements;
+  }
+
   async function parseUnitReport(file, rate, skuIdx, previouslySaved = new Set(), buffer) {
     buffer ||= await file.arrayBuffer();
     let text = new TextDecoder('utf-8').decode(buffer);
@@ -4255,6 +4303,15 @@
     const mp = wb ? 'WB' : ozon ? 'OZON' : 'YM';
     const out = {fileName: file.name, mp, rev: 0, ret: 0, com: 0, log: 0, ads: 0, cogs: 0, sQty: 0, rQty: 0, items: []};
     out.unitType = ymItems ? 'items' : ym ? 'services' : '';
+    if (ym || ymItems) out.periodRows = {outside:new Map(),undated:0};
+    const inReportPeriod = date => {
+      if (!date) { out.periodRows.undated++; return true; }
+      const month = date.slice(0,7);
+      if (month === skuIdx.period) return true;
+      const outside = out.periodRows.outside;
+      outside.set(month, (outside.get(month) || 0) + 1);
+      return false;
+    };
     if (columns.has('хранение') || ozon) out.storage = 0;
     if (columns.has(wb ? 'общая сумма штрафов' : 'штрафы') || ozon) out.penalties = 0;
     if (columns.has(wb ? 'реклама' : 'буст продаж') || ozon) out.advertising = 0;
@@ -4277,7 +4334,7 @@
       'разовое изменение срока перечисления денежных средств','вознаграждение вайлдберриз вв без ндс','ндс с вознаграждения вайлдберриз',
       'реклама','прочие расходы','ожидаем к оплате','размещение товаров на витрине','вознаграждение за продажу товара']);
     for (const field of ['дата продажи','дата возврата','дата начисления','номер отправления',
-      'дата доставки заказа','статус изменен']) detailColumns.add(field);
+      'дата доставки заказа','статус изменен','дата услуги','дата акта']) detailColumns.add(field);
     if (!wb) detailColumns.add('размер');
     if (ym) for (const field of ['хранение','штрафы']) detailColumns.add(field);
     const mappedFields = new Map([...columns].filter(([field]) => !detailColumns.has(field))
@@ -4291,6 +4348,7 @@
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(signature));
       return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') + ':' + occurrence;
     };
+    const alreadyImported = key => previouslySaved.has(key) || previouslySaved.has(compactMarketplaceOperationKey(key));
     let duplicates = 0;
     for (const [offset,line] of lines.slice(lineIndex + 1).entries()) {
       if (!line.trim()) continue;
@@ -4305,7 +4363,7 @@
         }
         return Number(numeric);
       };
-      let ymPoints = 0, ymCash = 0;
+      let ymMovements;
       let color = marketVariantValue(value('цвет'));
       let size = marketVariantValue(value('размер'));
       let art = '', bc = '', name = '', sold = 0, returned = 0, rev = 0, refunds = 0, log = 0, com = 0, ads = 0;
@@ -4391,20 +4449,11 @@
           size = '';
         }
       } else if (ymItems) {
-        const status = value('статус товара').toLowerCase();
         art = value('ваш sku');
         name = value('название товара');
         if (!art || !value('номер заказа')) continue;
-        const qty = Math.abs(amount('доставлено или возвращено'));
-        sold = status.includes('доставлен') ? qty : 0;
-        returned = status.includes('возврат') && !status.includes('невыкуп') ? qty : 0;
-        const price = amount('цена продажи (за шт.)');
-        rev = (sold - returned) * price;
-        refunds = returned * price;
-        if (sold) {
-          marketplacePoints = ymPoints = amount('сумма баллов');
-          ymCash = ymCashColumns.reduce((sum,i)=>sum + window.num((row[i] || '').replace(/\s/g,'')),0);
-        }
+        const payment = ymCashColumns.reduce((sum,i)=>sum + window.num((row[i] || '').replace(/\s/g,'')),0);
+        ymMovements = ymItemMovements(value,amount,payment);
       } else {
         const status = value('статус заказа').toLowerCase();
         if (!status || !value('номер заказа')) continue;
@@ -4419,13 +4468,14 @@
         payout = amount('ожидаем к оплате');
       }
       const orderKey = (ym || ymItems) ? value('id магазинов') + '/' + value('номер заказа') : '';
-      if (ymItems) out.orderVariants.push({orderKey, art, name, color, size});
-      if (!(sold || returned || rev || log || com || ads || storage || penalties || advertising || otherExpenses || payout)) continue;
+      if (ymItems) {
+        out.orderVariants.push({orderKey, art, name, color, size});
+        if (!ymMovements.length) continue;
+      } else if (!(sold || returned || rev || log || com || ads || storage || penalties || advertising || otherExpenses || payout)) continue;
       const operationId = wb ? value('srid') : ozon ? value('id начисления') : orderKey;
       const dated = wb ? (returned ? value('дата возврата') || value('дата продажи') : value('дата продажи')) :
-        ozon ? value('дата начисления') : ymItems ? (returned ? value('дата возврата') || value('статус изменен') :
-          value('дата доставки заказа') || value('статус изменен')) : '';
-      const operationDate = window.ddsDateKey(dated);
+        ozon ? value('дата начисления') : '';
+      const operationDate = ym ? marketOperationDate(value('дата акта')) || marketOperationDate(value('дата услуги')) : window.ddsDateKey(dated);
       const operationRef = wb ? value('srid') : ozon ? value('номер отправления') : ymItems ? orderKey : '';
       const operation = operationId && operationId !== '/' ? operationId : 'без номера';
       const normalizedRow = row.map(cell => cell.trim());
@@ -4433,9 +4483,25 @@
       const canonicalRow = canonicalColumns.map(({field, index}) => JSON.stringify([field, row[index] || ''])).sort();
       const legacyKey = await hashSignature(JSON.stringify([mp, out.unitType, operation, normalizedRow]));
       const importKey = await hashSignature(JSON.stringify(['columns-v2', mp, out.unitType, operation, canonicalRow]));
-      if (previouslySaved.has(importKey) || previouslySaved.has(legacyKey) ||
-          previouslySaved.has(compactMarketplaceOperationKey(importKey))) { duplicates++; continue; }
+      if (alreadyImported(importKey) || previouslySaved.has(legacyKey)) { duplicates++; continue; }
       const meta = (art || bc) ? window.resolveMarketplaceMeta(skuIdx, bc, art, name, size, mp) : null;
+      if (ymItems) {
+        for (const movement of ymMovements) {
+          const {kind,operationDate,sold,returned,rev,refunds,points,payment} = movement;
+          if (!inReportPeriod(operationDate)) continue;
+          const key = await hashSignature(JSON.stringify(['ym-item-event-v1',orderKey,window.marketplaceArticleKey(art),kind,operationDate]));
+          if (alreadyImported(key)) { duplicates++; continue; }
+          const cogs = meta && meta.usd > 0 ? (sold - returned) * meta.usd * rate : 0;
+          out.rev += rev; out.ret += refunds; out.sQty += sold; out.rQty += returned; out.cogs += cogs;
+          if (out.marketplacePoints != null) out.marketplacePoints += points;
+          if (out.ymCash != null) out.ymCash += payment;
+          out.items.push({bc,art,name,size,color,source:'marketplace-csv',sQty:sold,rQty:returned,rev,
+            fee:0,log:0,com:0,ads:0,cogs,hasCost:!!(meta && meta.usd > 0),orderKey,importKey:key,operationRef,operationDate,
+            ymPoints:points,ymCash:payment});
+        }
+        continue;
+      }
+      if (ym && !inReportPeriod(operationDate)) continue;
       const cogs = meta && meta.usd > 0 ? (sold - returned) * meta.usd * rate : 0;
       out.rev += rev; out.ret += refunds; out.sQty += sold; out.rQty += returned;
       out.log += log; out.com += com; out.ads += ads; out.cogs += cogs;
@@ -4445,11 +4511,10 @@
       if (out.otherExpenses != null) out.otherExpenses += otherExpenses;
       if (out.commission != null) out.commission += commission;
       if (out.marketplacePoints != null) out.marketplacePoints += marketplacePoints;
-      if (out.ymCash != null) out.ymCash += ymCash;
       if (out.sourceTotal != null) out.sourceTotal += sourceTotal;
       if (out.expectedPayout != null) out.expectedPayout += payout;
       out.items.push({bc, art, name, size, color, source: 'marketplace-csv', sQty: sold, rQty: returned, rev, fee: log + com + ads, log, com, ads, cogs, hasCost: !!(meta && meta.usd > 0), orderKey, importKey,
-        operationDate,operationRef, ...(ozon ? {marketplacePoints} : {}), ...(ymItems ? {ymPoints,ymCash} : {})});
+        operationDate,operationRef, ...(ozon ? {marketplacePoints} : {})});
     }
     out.duplicates = duplicates;
     return out;
