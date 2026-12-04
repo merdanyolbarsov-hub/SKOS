@@ -377,6 +377,20 @@ table tbody tr.journal-collapsed { display: none !important; }
 .ym-doc-grid small { color: var(--muted, #506579); }
 .ym-pdf-actions { margin-bottom: 8px; }
 .ym-pdf-status { white-space: pre-line; overflow-wrap: anywhere; }
+.draft-market-summary { padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; margin: 8px 0; }
+.draft-market-totals { display: flex; flex-wrap: wrap; gap: 5px 16px; margin: 6px 0; }
+.draft-check-heading { display: inline-block; margin-top: 6px; }
+.draft-check-list { display: grid; gap: 6px; padding: 0; margin: 8px 0 0; list-style: none; }
+.draft-check-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; line-height: 1.5; }
+.draft-check-chip { font-size: 12px; font-weight: 700; padding: 2px 7px; border-radius: 5px; }
+.draft-check-list [data-check-state="match"] .draft-check-chip { background: #dcfce7; color: #166534; }
+.draft-check-list [data-check-state="diff"] .draft-check-chip { background: #ffe4e6; color: #9f1239; }
+.draft-check-list [data-check-state="pending"] .draft-check-chip { background: #fef3c7; color: #854d0e; }
+.draft-check-heading[data-check-state="match"] { color: #166534; }
+.draft-check-heading[data-check-state="diff"] { color: #9f1239; }
+.draft-check-heading[data-check-state="pending"] { color: #854d0e; }
+.ym-doc-grid .input[data-check-state="match"] { border-color: #34a374; }
+.ym-doc-grid .input[data-check-state="diff"] { border-color: #d34664; }
 .ym-document-editor { width: min(760px, 94vw); max-height: 90vh; margin: auto; }
 .ym-document-editor::backdrop { background: #17263870; }
 .sold-totals { display:flex; flex-wrap:wrap; gap:12px 24px; padding:12px 0; }
