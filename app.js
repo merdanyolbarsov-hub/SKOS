@@ -1191,7 +1191,7 @@
       ${previous ? '' : '<p class="section-hint">За период сравнения отчёты не загружены.</p>'}`;
   }
 
-  function renderSummaryBreakdowns(stats, reports, stock, rate, marketplace) {
+  function renderSummaryBreakdowns(stats, reports, stock, marketplace) {
     const {fmtR, fmtU, num} = window;
     const write = (id, rows) => {
       document.getElementById(id).innerHTML = rows.map(([label, value, market]) =>
@@ -1280,19 +1280,32 @@
     feeNote.hidden = !reports.length || !feeNote.textContent;
 
     write('k-stock-breakdown', [
-      ['Сырьё', fmtR(stock.rawUsd * rate)],
-      ['В производстве', fmtR(stock.wipUsd * rate)],
-      ['Готовая продукция', fmtR(stock.fgUsd * rate)],
+      ['Сырьё', fmtR(stock.rawUsd * stock.rate)],
+      ['В производстве', fmtR(stock.wipUsd * stock.rate)],
+      ['Готовая продукция', fmtR(stock.fgUsd * stock.rate)],
       ['Всего в валюте', fmtU(stock.totalUsd)]
     ]);
     return payoutBalance;
+  }
+
+  function renderSummaryStock(year, month) {
+    const today = window.today();
+    const requested = month === 'ALL' ? year + '-12' : year + '-' + month;
+    const monthEnd = isAccountingMonth(requested) ? window.stockMonthEnd(requested) : '';
+    const historical = monthEnd && monthEnd <= today;
+    const date = historical ? monthEnd : today;
+    const stock = historical ? window.stockMonthState(requested) :
+      {...window.calcStockStats(today),rate:window.getRate(today.slice(0,7))};
+    document.getElementById('k-frz').textContent = window.fmtR(stock.totalUsd * stock.rate);
+    document.getElementById('k-stock-date').textContent = 'На ' + date.split('-').reverse().join('.') +
+      (stock.closedAt ? ' · зафиксировано' : ' · по данным учёта');
+    return stock;
   }
 
   window.renderDashTab = function () {
     const yr = document.getElementById('f-yr')?.value || '2026', mo = document.getElementById('f-mo')?.value || '11', orgF = document.getElementById('f-org')?.value || 'ALL', cmp = document.getElementById('f-cmp')?.value || 'MOM';
     const marketplace = document.getElementById('f-mp').value || 'ALL';
     document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(marketplace);
-    const rate = window.getRate(yr + '-' + mo);
     const st = window.calcPeriodStats(yr, mo, orgF, marketplace);
     let pYr = yr, pMo = mo;
     if ((cmp === 'YOY' || mo === 'ALL') && yr !== 'ALL') pYr = String(Number(yr) - 1);
@@ -1342,9 +1355,8 @@
     netAmount.className = st.net < 0 ? 'text-red' : 'text-green';
     document.getElementById('k-fee').textContent = formatReportAmount(st.log + st.com);
 
-    const stk = window.calcStockStats();
-    document.getElementById('k-frz').textContent = window.fmtR(stk.totalUsd * rate);
-    const currentPayout = renderSummaryBreakdowns(st, visibleReports, stk, rate, marketplace);
+    const stock = renderSummaryStock(yr, mo);
+    const currentPayout = renderSummaryBreakdowns(st, visibleReports, stock, marketplace);
     const comparisonReports = prev ? filterMarketplaceReports(allReports,pYr,pMo,orgF,marketplace) : [];
     const previousPayout = comparisonReports.some(report => report.expectedPayout != null)
       ? marketplacePayoutBalance(allReports,comparisonReports,window.db.dds || [],window.db.orgs || [],window.today()) : null;
