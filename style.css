@@ -96,6 +96,14 @@ body { background: var(--canvas); color: var(--ink); }
   line-height: 1.45;
   font-size: 11.5px;
 }
+#skos-summary-cloud-status:not([hidden]) {
+  padding: 8px 12px;
+  margin: 8px 0 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+#skos-cloud-button[hidden] { display: none; }
 .skos-startup-actions:not([hidden]) { justify-content: center; }
 .skos-startup-actions[hidden], #skos-report-filter-notice[hidden] { display: none; }
 #skos-report-filter-notice { margin: 8px 0; color: #40556a; font-size: 12px; }

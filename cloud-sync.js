@@ -54,6 +54,7 @@
   const management = document.getElementById('skos-management');
   const links = management.querySelector('.management-links');
   const status = document.getElementById('skos-cloud-status');
+  const summaryStatus = document.getElementById('skos-summary-cloud-status');
   const cloudLabel = cloud.querySelector('[data-cloud-label]');
   const viewerMode = document.querySelector('.viewer-mode');
   const archiveBar = document.querySelector('.cloud-archive-bar');
@@ -104,6 +105,8 @@
   cloud.disabled = true;
 
   let ownerLatest, ownerCloudReady, viewerLatest, viewerArchive, viewerRevision = 0, protectLocal = false;
+  let openedArchive = false, draftBaseVersion = null, applyingOwner = false;
+  let workingRevision = 0;
   let user, role, timer, stopWatching, currentVersion, session = 0, updating = false, publishing = false;
   const tell = text => {
     message.textContent = text;
@@ -112,6 +115,8 @@
     if (settings) settings.textContent = text;
     status.textContent = text;
     status.hidden = !role || !text;
+    summaryStatus.textContent = role === 'owner' ? text : '';
+    summaryStatus.hidden = role !== 'owner' || !text;
     cloud.title = text;
   };
   const format = date => new Date(date).toLocaleString('ru-RU');
@@ -229,7 +234,7 @@
     window.onPerChange();
     window.tab(window.db.tab || 'dash');
   }
-  function draftStore(action) {
+  function draftStore(action, id) {
     return new Promise((resolve,reject) => {
       const open = indexedDB.open('skos-local-recovery',1);
       open.onupgradeneeded = () => open.result.createObjectStore('drafts',{keyPath:'id'});
@@ -239,7 +244,7 @@
         const database = open.result;
         const transaction = database.transaction('drafts',action ? 'readwrite' : 'readonly');
         const store = transaction.objectStore('drafts');
-        const result = action ? store.put(action) : store.getAll();
+        const result = action === 'delete' ? store.delete(id) : action ? store.put(action) : id ? store.get(id) : store.getAll();
         transaction.oncomplete = () => { clearTimeout(timeout); database.close(); resolve(result.result); };
         transaction.onerror = transaction.onabort = () => {
           clearTimeout(timeout); database.close(); reject(transaction.error);
@@ -247,9 +252,26 @@
       };
     });
   }
-  async function archiveLocal(snapshot, key, active) {
+  function workingDraftId() {
     try {
-      await draftStore({id:user.uid + ':' + key, date:new Date().toISOString(), snapshot});
+      const key = 'skos_working_draft_tab';
+      let tab = sessionStorage.getItem(key);
+      if (!tab) { tab = crypto.randomUUID(); sessionStorage.setItem(key,tab); }
+      return user.uid + ':working:' + tab;
+    } catch { return user.uid + ':working'; }
+  }
+  let draftWrites = Promise.resolve();
+  function persistWorkingDraft(snapshot) {
+    const id = workingDraftId(), active = session;
+    const draft = snapshot && {id,date:new Date().toISOString(),snapshot,
+      baseVersion:draftBaseVersion,requiresReview:openedArchive};
+    draftWrites = draftWrites.then(() => draft ? draftStore(draft) : draftStore('delete',id)).catch(() => {
+      if (draft && active === session) tell('Не удалось сохранить черновик в браузере. Опубликуйте его или скачайте «Бэкап» перед обновлением страницы.');
+    });
+  }
+  async function archiveLocal(snapshot, key, active, baseVersion) {
+    try {
+      await draftStore({id:user.uid + ':' + key, date:new Date().toISOString(), snapshot,baseVersion});
       return true;
     } catch {
       if (session === active) protectLocal = true;
@@ -262,35 +284,47 @@
     const snapshot = capture(data, folderNames);
     const key = await signature(snapshot);
     if (session !== active) return false;
-    await draftStore({id:user.uid + ':' + key, date:new Date().toISOString(), snapshot});
+    await draftStore({id:user.uid + ':' + key, date:new Date().toISOString(), snapshot,baseVersion:draftBaseVersion});
     return session === active && !window.__skosReadOnly;
   };
-  async function openOwnerLatest(latest, draft, active) {
+  async function openOwnerLatest(latest, draft, active, working) {
+    const revision = workingRevision;
+    const nextVersion = latest?.id ?? null;
+    const resume = working && !working.requiresReview && working.baseVersion === nextVersion;
+    let savedRecovery = false;
     if (draft && latest) {
       const [draftKey, cloudKey] = await Promise.all([signature(draft), signature(latest.snapshot)]);
       if (active !== session) return;
-      if (draftKey !== cloudKey && draftKey !== baselineSignature()) await archiveLocal(draft, draftKey, active);
+      if (!resume && draftKey !== cloudKey && draftKey !== baselineSignature()) {
+        savedRecovery = await archiveLocal(draft, draftKey, active, working ? working.baseVersion : draftBaseVersion);
+      }
       if (active !== session) return;
     }
-    if (!window.__skosReadOnly && draft && await signature(capture()) !== await signature(draft)) {
+    if (!window.__skosReadOnly && draft &&
+        (await signature(capture()) !== await signature(draft) || workingRevision !== revision)) {
       if (active === session) tell('Есть новая версия облака. Изменения открытой базы сохранены в этом браузере.');
       return;
     }
     if (active !== session) return;
     ownerLatest = latest;
-    ownerCloudReady = true;
+    draftBaseVersion = nextVersion;
+    openedArchive = false;
+    applyingOwner = true;
     window.__skosReadOnly = false;
     document.body.classList.remove('skos-viewer');
     if (latest) apply(latest.snapshot, !protectLocal);
     else if (draft) apply(draft, !protectLocal);
     else window.onPerChange();
-    if (!protectLocal && latest) window.flushLocalSave();
     // Keep the cloud baseline separate from unpublished per-month rate edits.
     const baseline = rememberBaseline(active);
-    if (restoreRateDrafts()) {
-      window.flushLocalSave();
-      window.onPerChange();
-    }
+    if (resume && latest) apply(draft, !protectLocal);
+    if (restoreRateDrafts()) window.onPerChange();
+    if (!protectLocal && latest) localSave();
+    applyingOwner = false;
+    await baseline;
+    if (active !== session) return;
+    ownerCloudReady = true;
+    if (!resume && !protectLocal) persistWorkingDraft(null);
     cloud.disabled = false;
     startupActions.hidden = true;
     logout.hidden = false;
@@ -299,9 +333,9 @@
     if (gate.open) gate.close();
     setAppReady(true);
     tell(latest ? 'Облако · ' + format(latest.date) + ' · ' + countsText(latest.snapshot) +
-      (protectLocal ? '. Локальная копия сохранена отдельно. Публикуйте изменения кнопкой «Облако».' : '') :
-      'Сохранённых версий в облаке пока нет. Для первой публикации нажмите «Облако».');
-    await baseline;
+      (resume ? '. Открыт ваш черновик из этого браузера.' : savedRecovery || protectLocal ?
+        '. Черновик доступен в «Управление → Версии и восстановление».' : '') :
+      'Сохранённых версий в облаке пока нет. Для первой публикации откройте «Сводка → Облако».');
   }
   const setFolderName = window.setFolderName;
   window.setFolderName = (code,name) => {
@@ -310,7 +344,14 @@
   };
   const localSave = window.flushLocalSave;
   window.removeEventListener('beforeunload',localSave);
-  window.flushLocalSave = () => { if (!protectLocal) localSave(); };
+  window.flushLocalSave = () => {
+    if (!protectLocal) localSave();
+    if (role === 'owner' && ownerCloudReady && !window.__skosReadOnly && !applyingOwner) {
+      workingRevision++;
+      if (cloud.dataset.state === 'saved') cloudPresentation();
+      persistWorkingDraft(window.skosClone(capture()));
+    }
+  };
   window.addEventListener('beforeunload',window.flushLocalSave);
   let firestore;
   async function readCloud(operation) {
@@ -419,7 +460,7 @@
   }
 
   window.syncCloud = async () => {
-    if (role !== 'owner' || window.__skosReadOnly || !ownerCloudReady || publishing || updating) return;
+    if (role !== 'owner' || cloud.hidden || window.__skosReadOnly || !ownerCloudReady || publishing || updating) return;
     if (navigator.onLine === false) {
       window.showToastProgress('Нет сети. Изменения не опубликованы.', 3500);
       return;
@@ -430,11 +471,28 @@
     cloud.setAttribute('aria-busy','true');
     tell('Публикуем базу. Читатель пока видит предыдущую версию.');
     const previousVersion = ownerLatest;
+    const active = session;
     let published = false;
+    let hasNewEdits = false;
     let notice, snapshot;
     try {
       window.flushLocalSave();
       snapshot = window.skosClone(capture());
+      const publishRevision = workingRevision;
+      const [baseline, latest] = await Promise.all([signature(snapshot),request('/latest')]);
+      if (active !== session) return;
+      if ((latest?.id ?? null) !== (previousVersion?.id ?? null)) {
+        throw Object.assign(new Error('В другом браузере уже опубликована новая версия. Черновик остался в этом браузере. Откройте «Управление → Версии и восстановление».'), {status:409});
+      }
+      if (previousVersion && baseline === baselineSignature()) {
+        if (workingRevision === publishRevision) persistWorkingDraft(null);
+        notice = 'Облако актуально · ' + format(previousVersion.date) + '. Изменений для публикации нет.';
+        return;
+      }
+      if (openedArchive && previousVersion && !confirm('Вы открыли другую версию базы. Публикация заменит всю текущую базу, включая данные других месяцев. Чтобы оставить текущую версию, нажмите «Отмена». Заменить текущую базу?')) {
+        notice = 'Публикация отменена. Открытая копия осталась в этом браузере.';
+        return;
+      }
       const previous = previousVersion?.snapshot;
       if (previous) {
         const ddsEmptied = !snapshot.data.dds.length && previous.data.dds.length;
@@ -447,13 +505,21 @@
             '. В черновике · ' + countsText(snapshot) + '. Сравните версии в настройках облака.'), {status:409});
         }
       }
-      const baseline = await signature(snapshot);
       const result = await request('/publish',{snapshot, expected:previousVersion?.id || null});
+      if (active !== session) return;
       saveBaseline(baseline);
       ownerLatest = {...result,snapshot};
+      draftBaseVersion = result.id;
+      openedArchive = false;
       updatePublishedRateDrafts(snapshot.data);
       published = true;
       notice = 'База опубликована ' + format(result.date) + ' · ' + countsText(snapshot);
+      const revision = workingRevision;
+      const currentKey = await signature(capture());
+      if (active !== session) return;
+      hasNewEdits = currentKey !== baseline || revision !== workingRevision;
+      persistWorkingDraft(hasNewEdits ? window.skosClone(capture()) : null);
+      if (hasNewEdits) notice += '. Есть изменения после начала публикации. Нажмите «Облако» ещё раз, чтобы отправить их.';
     } catch (error) {
       if (error.status === 413 && snapshot) {
         let archived = false;
@@ -468,13 +534,16 @@
       }
     } finally {
       publishing = false;
-      cloudPresentation(published ? 'saved' : '');
+      cloudPresentation(published && !hasNewEdits ? 'saved' : '');
       cloud.removeAttribute('aria-busy');
       cloud.disabled = role !== 'owner' || window.__skosReadOnly;
+      if (active === session && notice) {
+        if (window.hasMarketplaceDraft?.()) notice += ' Файлы из черновика отчётов попадут в облако после «Сохранить в учёт» и публикации.';
+        tell(notice);
+        window.showToastProgress(notice, 4500);
+        if (published) window.openSkosVersions(previousVersion);
+      }
     }
-    tell(notice);
-    window.showToastProgress(notice, 3500);
-    if (published) window.openSkosVersions(previousVersion);
   };
 
   async function refreshOwner(versionId = '', forced = false) {
@@ -484,21 +553,23 @@
     try {
       const latest = await fetchOwnerLatest();
       if (active !== session || (ownerCloudReady && !forced && latest?.id === ownerLatest?.id)) return;
-      let draft;
+      let draft, working;
       if (window.__skosReadOnly) {
-        try {
+        working = await draftStore(null,workingDraftId()).catch(() => null);
+        if (working) draft = working.snapshot;
+        else try {
           const saved = JSON.parse(localStorage.getItem(window._CFG.KEY));
           if (saved) draft = capture(saved, ownedFolders());
         } catch {}
       } else {
         draft = window.skosClone(capture());
         if (!forced && await signature(draft) !== baselineSignature()) {
-          if (active === session) tell('Есть новая версия облака и несохранённые в облаке изменения. Откройте «Справочники → Облако и настройки».');
+          if (active === session) tell('Есть новая версия облака и изменения в этом браузере. Откройте «Управление → Версии и восстановление».');
           return;
         }
       }
       if (active !== session) return;
-      await openOwnerLatest(latest, draft, active);
+      await openOwnerLatest(latest, draft, active, working);
     } catch {
       if (active !== session) return;
       if (ownerCloudReady) tell('Связь с облаком прервана. Показана последняя загруженная версия.');
@@ -606,18 +677,26 @@
             showViewerVersion(version,version.id!==latest?.id);
             dialog.close();
           } else {
-            const current = window.skosClone(capture());
-            const key = await signature(current);
+            const openSnapshot = window.skosClone(capture());
+            if (version.id === current?.id) {
+              await openOwnerLatest(version,openSnapshot,active);
+              if (active === session && dialog.open) dialog.close();
+              return;
+            }
+            const key = await signature(openSnapshot);
             if (active !== session || !dialog.open) return;
-            if (!await archiveLocal(current,key,active)) {
+            if (!await archiveLocal(openSnapshot,key,active,draftBaseVersion)) {
               versionStatus.textContent = 'Браузер не сохранил копию открытой базы. Скачайте её через «Бэкап» и освободите место.';
               return;
             }
             if (active !== session || !dialog.open) return;
             writeRateDrafts({});
+            draftBaseVersion = version.baseVersion ?? (version.id === ownerLatest?.id ? version.id : null);
+            openedArchive = draftBaseVersion !== (ownerLatest?.id ?? null) || Boolean(version.requiresReview);
             apply(snapshot, !protectLocal);
             window.flushLocalSave();
-            tell('Открыта выбранная версия · ' + countsText(snapshot) + '. Для публикации нажмите «Облако».');
+            tell('Открыта выбранная версия · ' + countsText(snapshot) + '. Для публикации откройте «Сводка → Облако».' +
+              (openedArchive ? ' Замена текущей базы потребует подтверждения.' : ''));
             dialog.close();
           }
         } catch { versionStatus.textContent = 'Не удалось открыть выбранную версию.'; }
@@ -631,7 +710,7 @@
       document.body.append(dialog);
       dialog.showModal();
       const [cloudVersions,localDrafts,latest] = await Promise.allSettled([
-        request('/history'), canManage ? draftStore() : Promise.resolve([]), canManage ? Promise.resolve(null) : request('/latest')
+        request('/history'), canManage ? draftStore() : Promise.resolve([]), request('/latest')
       ]);
       if (active !== session || !dialog.open) return;
       if (latest.status==='fulfilled' && latest.value && latest.value.id!==current?.id) {
@@ -895,6 +974,9 @@
       pendingVersion = '';
       role = null;
       ownerLatest = null;
+      openedArchive = false;
+      draftBaseVersion = null;
+      applyingOwner = false;
       viewerLatest = viewerArchive = undefined;
       archiveBar.hidden = viewerMode.hidden = true;
       document.getElementById('skos-versions-dialog')?.close();
@@ -909,6 +991,7 @@
       currentVersion = '';
       startupActions.hidden = true;
       status.hidden = true;
+      summaryStatus.hidden = true;
       versions.hidden = usage.hidden = changePassword.hidden = changeEmail.hidden = true;
       cloudPresentation();
       window.__skosReadOnly = true;

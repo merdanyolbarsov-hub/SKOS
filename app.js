@@ -413,6 +413,7 @@
     }
     const accountActions = document.getElementById('skos-account-actions');
     const actionSlot = document.getElementById(id==='dash' ? 'skos-summary-actions' : 'skos-topbar-actions');
+    document.getElementById('skos-cloud-button').hidden = id !== 'dash';
     if (accountActions.parentElement!==actionSlot) {
       document.getElementById('skos-management').open = false;
       actionSlot.prepend(accountActions);
@@ -2095,6 +2096,7 @@
   let mpBatch = null;
   let pendingYmPdfs = null;
   let readingMpFiles = false;
+  window.hasMarketplaceDraft = () => Boolean(readingMpFiles || mpBatch?.files.length || pendingYmPdfs?.files.length);
   async function streamParseMpFile(file, rate, skuIdx) {
     const buf = await file.arrayBuffer();
     let txt = new TextDecoder('utf-8').decode(buf);
@@ -4482,7 +4484,7 @@
         }
         Object.assign(window.db, next);
         window.ensureStore(); window.flushLocalSave(); window.onPerChange();
-        alert('Бэкап загружен. Отчётов МП: ' + window.db.reports.length + '. Для публикации нажмите «Облако».');
+        alert('Бэкап загружен. Отчётов МП: ' + window.db.reports.length + '. Для публикации откройте «Сводка → Облако».');
       } catch (err) {
         alert('Бэкап не загружен. ' + (err.name === 'QuotaExceededError' ? 'В браузере не хватило места для черновика.' : err.message));
       }
@@ -5690,7 +5692,7 @@
         }
         Object.assign(window.db,result.next);
         status.textContent = 'Стартовые данные сохранены. ' + preview +
-          (archived ? ' Копия в архиве черновиков. Для публикации нажмите «Облако».' : '');
+          (archived ? ' Копия в архиве черновиков. Для публикации откройте «Сводка → Облако».' : '');
         window.render();
       } catch (error) {
         status.textContent = error.name === 'QuotaExceededError'

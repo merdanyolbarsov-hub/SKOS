@@ -219,6 +219,6 @@
     window.fillAllSelects();
     document.getElementById('skos-init-bal-box')?.remove();
     window.onPerChange();
-    alert('Перенос выполнен. Проверьте черновик. Для публикации нажмите «Облако».');
+    alert('Перенос выполнен. Проверьте черновик. Для публикации откройте «Сводка → Облако».');
   };
 })();
