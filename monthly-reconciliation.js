@@ -23,6 +23,7 @@
 
   window.ddsClosingLock = date => {
     const month = window.ddsDateKey(date).slice(0,7);
+    if (month && window.db.locked?.[month]) return month;
     return window.isReconciliationMonth(month) ? lockedMonths().find(closed => closed >= month) : undefined;
   };
 

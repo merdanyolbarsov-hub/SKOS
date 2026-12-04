@@ -666,6 +666,10 @@
     : report.otherExpenses;
 
   const expenseMonth = expense => expense.yr+'-'+String(expense.mo).padStart(2,'0');
+  const quarterMonths = {1:['01','02','03'],2:['04','05','06'],3:['07','08','09'],4:['10','11','12']};
+  const taxPeriods = tax => tax.per ? [tax.per] : (quarterMonths[Number(tax.kv)] || []).map(month=>tax.yr + '-' + month);
+  const lockedTaxMonth = tax => taxPeriods(tax).find(period=>window.db.locked?.[period]);
+  const lockedMonthMessage = month => 'Месяц ' + month + ' закрыт. Откройте его для исправления.';
 
   window.calcPeriodStats = function (yr, mo, orgF, mp = 'ALL') {
     const reps = filterMarketplaceReports(window.db.reports || [], yr, mo, orgF, mp);
@@ -683,14 +687,14 @@
 
     let taxMonth = 0, expRub = 0, depMonth = 0, defectRub = 0;
     if (window.db.mode === 'FULL' && mp === 'ALL') {
-      const kvMap = { 1: ['01', '02', '03'], 2: ['04', '05', '06'], 3: ['07', '08', '09'], 4: ['10', '11', '12'] };
       (window.db.taxes || []).forEach(t => {
         if ((yr === 'ALL' || String(t.yr) === String(yr)) && (orgF === 'ALL' || t.org === orgF)) {
-          if (t.per) { if (mo === 'ALL' || t.per === yr + '-' + mo) taxMonth += window.num(t.mSum || t.amt); }
-          else { const kvM = kvMap[t.kv] || []; if (mo === 'ALL') taxMonth += window.num(t.amt); else if (kvM.includes(mo)) taxMonth += window.num(t.amt) / 3; }
+          if (t.per) { if (mo === 'ALL' || t.per === t.yr + '-' + mo) taxMonth += window.num(t.mSum ?? t.amt); }
+          else if (mo === 'ALL') taxMonth += window.num(t.amt);
+          else if ((quarterMonths[Number(t.kv)] || []).includes(mo)) taxMonth += window.num(t.amt) / 3;
         }
       });
-      (window.db.expenses || []).forEach(ex => { if ((yr === 'ALL' || String(ex.yr) === String(yr)) && (mo === 'ALL' || String(ex.mo) === String(mo)) && (orgF === 'ALL' || ex.org === orgF)) expRub += ex.cur === 'USD' ? window.num(ex.amt) * window.getRate(expenseMonth(ex)) : window.num(ex.amt); });
+      (window.db.expenses || []).forEach(ex => { if ((yr === 'ALL' || String(ex.yr) === String(yr)) && (mo === 'ALL' || expenseMonth(ex).slice(-2) === mo) && (orgF === 'ALL' || ex.org === orgF)) expRub += ex.cur === 'USD' ? window.num(ex.amt) * window.getRate(expenseMonth(ex)) : window.num(ex.amt); });
       const e = window.ensureStore();
       const months = mo === 'ALL' ? Array.from({length:12}, (_, index) => String(index + 1).padStart(2, '0')) : [mo];
       depMonth = e.osList.reduce((sum, asset) => {
@@ -3424,11 +3428,18 @@
         const prices = f.items.map(skuCost).filter(cost=>cost>0);
         const pBadge = window.fmtU(window.directoryModelCost(k,period) ?? prices[0] ?? 0);
         if (f.reportFolder) return `<details data-sku-folder="${window.esc(f.key)}"><summary>${window.esc(title)}</summary>${modelButton(f.key)}<p>Папка из отчёта. Добавьте реальный ШК через «Добавить ШК», если он есть.</p>${renderReportVariants(f.key)}</details>`;
-        const rows = f.items.slice(0, 200).map(s => `<tr class="${!(skuCost(s) > 0) ? 'row-new-sku' : ''}"><td style="font-family:monospace;font-weight:700">${window.esc(s.bc)}</td><td>${window.esc(models.get(k)?.dirLabel || s.name || '—')}${s.arch ? ' <span class="badge badge-amber">В архиве</span>' : ''}</td><td class="num bold">${window.fmtU(skuCost(s))}</td><td class="num" style="color:#64748b">${window.fmtR(skuCost(s) * rate)}</td><td style="text-align:right;white-space:nowrap">${window.__skosReadOnly ? '' : `<button class="btn" style="padding:3px 7px" onclick="openEditSkuModal('${s.id}')">Редактировать</button> <button type="button" class="btn" data-archive-sku="${window.esc(s.bc)}">${s.arch ? 'Восстановить' : 'В архив'}</button> <button class="btn btn-danger" onclick="deleteSingleSku('${s.id}')">Удалить</button>`}</td></tr>`).join('');
-        return `<details data-sku-folder="${window.esc(f.key)}" ${expandedFolders.has(f.key) ? 'open' : ''} style="border:1px solid #cbd5e1;border-radius:10px;margin-bottom:8px;background:#fff"><summary style="cursor:pointer;padding:9px 12px;background:#f8fafc;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div style="display:flex;align-items:center;gap:8px"><span class="sku-folder-arrow" aria-hidden="true"></span><b>${window.esc(title)}</b><span class="badge badge-blue">${f.items.length} ШК</span></div><div style="display:flex;align-items:center;gap:6px"><span class="badge badge-green">${pBadge}</span>${window.__skosReadOnly ? '' : `${models.has(f.key) ? '' : `<button class="btn" style="padding:3px 8px;font-size:11.5px" onclick="openEditFolderModal('${encodeURIComponent(f.key)}')">Редактировать папку</button>`}<button class="btn btn-danger" onclick="deleteWholeFolder('${encodeURIComponent(f.key)}')">Удалить</button>`}</div></summary><div style="padding:8px 12px;overflow-x:auto">${modelButton(f.key)}<table><thead><tr><th>ШК</th><th>Название</th><th class="num">Себест. $</th><th class="num">Себест. ₽</th><th style="text-align:right">Действия</th></tr></thead><tbody>${rows}</tbody></table>${renderReportVariants(f.key)}${ymAliases.has(f.key) ? `<details style="margin-top:8px"><summary>SKU Яндекс Маркета (${ymAliases.get(f.key).length})</summary><p>${window.esc(ymAliases.get(f.key).join(', '))}</p></details>` : ''}</div></details>`;
+        const rows = f.items.slice(0, 200).map(s => `<tr class="${!(skuCost(s) > 0) ? 'row-new-sku' : ''}"><td style="font-family:monospace;font-weight:700">${window.esc(s.bc)}</td><td>${window.esc(models.get(k)?.dirLabel || s.name || '—')}${s.arch ? ' <span class="badge badge-amber">В архиве</span>' : ''}</td><td class="num bold">${window.fmtU(skuCost(s))}</td><td class="num" style="color:#64748b">${window.fmtR(skuCost(s) * rate)}</td><td style="text-align:right;white-space:nowrap">${window.__skosReadOnly ? '' : `<button class="btn" style="padding:3px 7px" data-edit-sku="${window.esc(s.id)}">Редактировать</button> <button type="button" class="btn" data-archive-sku="${window.esc(s.bc)}">${s.arch ? 'Восстановить' : 'В архив'}</button> <button class="btn btn-danger" data-delete-sku="${window.esc(s.id)}">Удалить</button>`}</td></tr>`).join('');
+        return `<details data-sku-folder="${window.esc(f.key)}" ${expandedFolders.has(f.key) ? 'open' : ''} style="border:1px solid #cbd5e1;border-radius:10px;margin-bottom:8px;background:#fff"><summary style="cursor:pointer;padding:9px 12px;background:#f8fafc;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div style="display:flex;align-items:center;gap:8px"><span class="sku-folder-arrow" aria-hidden="true"></span><b>${window.esc(title)}</b><span class="badge badge-blue">${f.items.length} ШК</span></div><div style="display:flex;align-items:center;gap:6px"><span class="badge badge-green">${pBadge}</span>${window.__skosReadOnly ? '' : `${models.has(f.key) ? '' : `<button class="btn" style="padding:3px 8px;font-size:11.5px" data-edit-sku-folder="${window.esc(f.key)}">Редактировать папку</button>`}<button class="btn btn-danger" data-delete-sku-folder="${window.esc(f.key)}">Удалить</button>`}</div></summary><div style="padding:8px 12px;overflow-x:auto">${modelButton(f.key)}<table><thead><tr><th>ШК</th><th>Название</th><th class="num">Себест. $</th><th class="num">Себест. ₽</th><th style="text-align:right">Действия</th></tr></thead><tbody>${rows}</tbody></table>${renderReportVariants(f.key)}${ymAliases.has(f.key) ? `<details style="margin-top:8px"><summary>SKU Яндекс Маркета (${ymAliases.get(f.key).length})</summary><p>${window.esc(ymAliases.get(f.key).join(', '))}</p></details>` : ''}</div></details>`;
       }).join('') : '<div style="padding:16px;text-align:center;color:#64748b">Ничего не найдено</div>');
     for (const button of wrap.querySelectorAll('[data-sku-model-card]')) {
       button.onclick = () => window.openDirectoryModelCard(button.dataset.skuModelCard,period);
+    }
+    for (const [attribute,action] of [
+      ['edit-sku',window.openEditSkuModal],['delete-sku',window.deleteSingleSku],
+      ['edit-sku-folder',name=>window.openEditFolderModal(encodeURIComponent(name))],
+      ['delete-sku-folder',name=>window.deleteWholeFolder(encodeURIComponent(name))]
+    ]) for (const button of wrap.querySelectorAll('[data-' + attribute + ']')) {
+      button.onclick = () => action(button.getAttribute('data-' + attribute));
     }
     for (const button of wrap.querySelectorAll('[data-archive-sku]')) button.onclick = () => {
       if (window.__skosReadOnly) return;
@@ -3444,6 +3455,7 @@
   window.searchSku = q => { clearTimeout(skuSearchT); skuSearchT = setTimeout(() => { const v = (q || '').trim().toLowerCase(), box = document.getElementById('sku-q-res'); if (box) { if (!v) box.innerHTML = ''; else { const models = new Map(window.directoryModels(window.directoryEditingMonth()).map(row=>[row.art,window.directoryModelCaption(row)])); const c = (window.db.skus || []).filter(s => [s.bc,s.art,s.name,models.get(s.art)].some(value=>value?.toLowerCase().includes(v))).length; box.innerHTML = c > 0 ? `<span class="badge badge-green">Найдено: ${c}</span>` : '<span class="badge badge-red">Не найдено</span>'; } } window.renderSkuTab(q); }, 200); };
   /* === Часть 9Б: Редактирование папок и ШК, потоковый импорт CSV и дубли === */
   window.openEditFolderModal = enc => {
+    if (window.__skosReadOnly) return;
     const fKey = decodeURIComponent(enc), items = (window.db.skus || []).filter(s => (window.normStr(s.art) || 'Без артикула') === fKey); if (!items.length) return;
     const fNames = window.getFolderNames(), curTit = fNames[fKey] || items[0].name || fKey, vp = items.map(x => window.num(x.usd)).filter(x => x > 0), curUsd = vp.length ? vp[0] : 0;
     const m = document.createElement('div'); m.className = 'modal-bg';
@@ -3451,22 +3463,29 @@
     document.body.appendChild(m);
     document.getElementById('p-fs').onclick = () => { const na = window.normStr(document.getElementById('p-fa').value) || fKey, nn = window.normStr(document.getElementById('p-fn').value) || curTit, nu = window.num(document.getElementById('p-fu').value); window.setFolderName(na, nn); for (const link of Object.values(window.db.erp?.ymArticleLinks || {})) { if (link?.article === fKey) link.article = na; } items.forEach(s => { s.art = na; s.name = nn; s.usd = nu; s.isNew = nu === 0; }); window.recalcReportsCogs(); m.remove(); window.save(true); window.renderSkuTab(); };
   };
-  window.deleteWholeFolder = enc => { const fKey = decodeURIComponent(enc), cnt = (window.db.skus || []).filter(s => (window.normStr(s.art) || 'Без артикула') === fKey).length; if (cnt && confirm('Удалить папку «' + fKey + '» (' + cnt + ' ШК)?')) { window.db.skus = window.db.skus.filter(s => (window.normStr(s.art) || 'Без артикула') !== fKey); window.save(true); window.renderSkuTab(); } };
+  window.deleteWholeFolder = enc => { if (window.__skosReadOnly) return; const fKey = decodeURIComponent(enc), cnt = (window.db.skus || []).filter(s => (window.normStr(s.art) || 'Без артикула') === fKey).length; if (cnt && confirm('Удалить папку «' + fKey + '» (' + cnt + ' ШК)?')) { window.db.skus = window.db.skus.filter(s => (window.normStr(s.art) || 'Без артикула') !== fKey); window.save(true); window.renderSkuTab(); } };
   const skuModelKey = (code,links) => links.get(window.marketplaceArticleKey(code)) || code;
-  window.openEditSkuModal = id => { const s = (window.db.skus || []).find(x => x.id === id); if (!s) return;
+  window.openEditSkuModal = id => { const s = (window.db.skus || []).find(x => String(x.id) === String(id)); if (window.__skosReadOnly || !s) return;
     const period = window.directoryEditingMonth();
     const model = window.directoryModelLookup()(s.art,period);
     const displayedArticle = model?.articleCode || s.art;
-    const m = document.createElement('div'); m.className = 'modal-bg'; m.innerHTML = `<div class="modal-box"><h3 style="font-size:16px;font-weight:800">✏️ Редактировать ШК</h3><div style="display:grid;gap:8px;margin-top:10px"><div><label>ШК</label><input id="e-bc" class="input" value="${window.esc(s.bc)}"></div><div><label>Артикул модели</label><input id="e-ar" class="input" value="${window.esc(displayedArticle)}"></div><div><label>Название</label><input id="e-nm" class="input" value="${window.esc(s.name)}"></div><div><label>Себест. ($)</label><input id="e-us" type="number" step="0.01" class="input" value="${s.usd || 0}"></div></div><div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px"><button class="btn" onclick="this.closest('.modal-bg').remove()">Отмена</button><button class="btn btn-primary" id="e-sv">💾 Сохранить</button></div></div>`; document.body.appendChild(m); document.getElementById('e-sv').onclick = () => { const nb = window.normStr(document.getElementById('e-bc').value); if (!nb) return alert('Введите ШК!'); s.bc = nb; const entered = window.normStr(document.getElementById('e-ar').value); if (entered !== displayedArticle) s.art = skuModelKey(entered,window.directoryArticleLinks(period)) || 'Без артикула'; s.name = window.normStr(document.getElementById('e-nm').value) || s.art; s.usd = window.num(document.getElementById('e-us').value); s.isNew = s.usd === 0; window.recalcReportsCogs(); m.remove(); window.save(true); window.renderSkuTab(); }; };
-  window.deleteSingleSku = id => { if (confirm('Удалить ШК?')) { window.db.skus = window.db.skus.filter(x => x.id !== id); window.save(true); window.renderSkuTab(); } };
-  window.openAddSingleSkuModal = () => { const m = document.createElement('div'); m.className = 'modal-bg'; m.innerHTML = `<div class="modal-box"><h3 style="font-size:16px;font-weight:800">+ Новый ШК</h3><div style="display:grid;gap:8px;margin-top:10px"><div><label>ШК *</label><input id="a-bc" class="input"></div><div><label>Артикул модели *</label><input id="a-ar" class="input"></div><div><label>Название</label><input id="a-nm" class="input"></div><div><label>Цвет</label><select id="a-col" class="select"><option value="—">Не указан</option>${window.getDictOptions(window.directoryRows('dictColors'))}</select></div><div><label>Размер</label><select id="a-size" class="select"><option value="—">Не указан</option>${window.getDictOptions(window.directoryRows('dictSizes'))}</select></div><div><label>Себест. ($)</label><input id="a-us" type="number" step="0.01" class="input" value="0"></div></div><div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px"><button class="btn" onclick="this.closest('.modal-bg').remove()">Отмена</button><button class="btn btn-primary" id="a-sv">✅ Добавить</button></div></div>`; document.body.appendChild(m); document.getElementById('a-sv').onclick = () => { const bc = window.normStr(document.getElementById('a-bc').value); if (!bc || window.db.skus.some(x => window.normStr(x.bc) === bc)) return alert('Пустой или дублирующий ШК!'); const art = skuModelKey(window.normStr(document.getElementById('a-ar').value),window.directoryArticleLinks(window.directoryEditingMonth())) || 'Без артикула', name = window.normStr(document.getElementById('a-nm').value) || art, usd = window.num(document.getElementById('a-us').value); window.db.skus.unshift({ id: 's_' + Date.now(), bc, art, name, col: document.getElementById('a-col').value, siz: document.getElementById('a-size').value, usd, src: 'Вручную', isNew: usd === 0 }); m.remove(); window.save(true); window.renderSkuTab(); }; };
+    const m = document.createElement('div'); m.className = 'modal-bg'; m.innerHTML = `<div class="modal-box"><h3 style="font-size:16px;font-weight:800">✏️ Редактировать ШК</h3><div style="display:grid;gap:8px;margin-top:10px"><div><label>ШК</label><input id="e-bc" class="input" value="${window.esc(s.bc)}"></div><div><label>Артикул модели</label><input id="e-ar" class="input" value="${window.esc(displayedArticle)}"></div><div><label>Название</label><input id="e-nm" class="input" value="${window.esc(s.name)}"></div><div><label>Себест. ($)</label><input id="e-us" type="number" step="0.01" class="input" value="${window.num(s.usd)}"></div></div><div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px"><button class="btn" onclick="this.closest('.modal-bg').remove()">Отмена</button><button class="btn btn-primary" id="e-sv">💾 Сохранить</button></div></div>`; document.body.appendChild(m); document.getElementById('e-sv').onclick = () => { const nb = window.normStr(document.getElementById('e-bc').value); if (window.__skosReadOnly || !window.db.skus.includes(s)) return;
+      if (!nb || window.db.skus.some(item=>item!==s && window.normStr(item.bc)===nb)) return alert('Введите уникальный штрихкод.');
+      s.bc = nb; const entered = window.normStr(document.getElementById('e-ar').value); if (entered !== displayedArticle) s.art = skuModelKey(entered,window.directoryArticleLinks(period)) || 'Без артикула'; s.name = window.normStr(document.getElementById('e-nm').value) || s.art; s.usd = window.num(document.getElementById('e-us').value); s.isNew = s.usd === 0; window.recalcReportsCogs(); m.remove(); window.save(true); window.renderSkuTab(); }; };
+  window.deleteSingleSku = id => { if (!window.__skosReadOnly && confirm('Удалить ШК?')) { window.db.skus = window.db.skus.filter(x => String(x.id) !== String(id)); window.save(true); window.renderSkuTab(); } };
+  window.openAddSingleSkuModal = () => { if (window.__skosReadOnly) return; const m = document.createElement('div'); m.className = 'modal-bg'; m.innerHTML = `<div class="modal-box"><h3 style="font-size:16px;font-weight:800">+ Новый ШК</h3><div style="display:grid;gap:8px;margin-top:10px"><div><label>ШК *</label><input id="a-bc" class="input"></div><div><label>Артикул модели *</label><input id="a-ar" class="input"></div><div><label>Название</label><input id="a-nm" class="input"></div><div><label>Цвет</label><select id="a-col" class="select"><option value="—">Не указан</option>${window.getDictOptions(window.directoryRows('dictColors'))}</select></div><div><label>Размер</label><select id="a-size" class="select"><option value="—">Не указан</option>${window.getDictOptions(window.directoryRows('dictSizes'))}</select></div><div><label>Себест. ($)</label><input id="a-us" type="number" step="0.01" class="input" value="0"></div></div><div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px"><button class="btn" onclick="this.closest('.modal-bg').remove()">Отмена</button><button class="btn btn-primary" id="a-sv">✅ Добавить</button></div></div>`; document.body.appendChild(m); document.getElementById('a-sv').onclick = () => { if (window.__skosReadOnly) return; const bc = window.normStr(document.getElementById('a-bc').value); if (!bc || window.db.skus.some(x => window.normStr(x.bc) === bc)) return alert('Пустой или дублирующий ШК!'); const art = skuModelKey(window.normStr(document.getElementById('a-ar').value),window.directoryArticleLinks(window.directoryEditingMonth())) || 'Без артикула', name = window.normStr(document.getElementById('a-nm').value) || art, usd = window.num(document.getElementById('a-us').value); window.db.skus.unshift({ id: 's_' + Date.now(), bc, art, name, col: document.getElementById('a-col').value, siz: document.getElementById('a-size').value, usd, src: 'Вручную', isNew: usd === 0 }); m.remove(); window.save(true); window.renderSkuTab(); }; };
 
   window.importCostCsv = async function (ev) {
+    if (window.__skosReadOnly) return;
     const f = ev?.target?.files?.[0]; if (!f) return; ev.target.value = '';
     window.showToastProgress('⏳ Импорт себестоимости...');
-    const buf = await f.arrayBuffer();
+    let buf;
+    try { buf = await f.arrayBuffer(); }
+    catch { return window.showToastProgress('Не удалось прочитать CSV себестоимости.',3500); }
+    if (window.__skosReadOnly) return;
     let txt = new TextDecoder('utf-8').decode(buf); if (txt.includes('\uFFFD')) txt = new TextDecoder('windows-1251').decode(buf);
     const lines = txt.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim());
+    if (lines.length < 2) return window.showToastProgress('В CSV себестоимости нет строк с товарами.',3500);
     const sep = (lines[0].split(';').length >= lines[0].split(',').length) ? ';' : ',';
     const links = window.directoryArticleLinks(window.directoryEditingMonth());
     const skuMap = new Map(); (window.db.skus || []).forEach(s => skuMap.set(window.normStr(s.bc), s));
@@ -3495,6 +3514,8 @@
   window.p4DelRow = (key, idx) => { const e = window.ensureStore(); if (key === 'orders' && (e.orders[idx]?.production?.issues.length || e.orders[idx]?.production?.releases.length)) return alert('Заказ содержит складские движения.');
     const entry = e[key]?.[idx];
     const date = entry?.date || entry?.month;
+    const payrollMonth = key === 'payrollOps' && window.ddsDateKey(date).slice(0,7);
+    if (payrollMonth && window.db.locked?.[payrollMonth]) return alert(lockedMonthMessage(payrollMonth));
     if (['matIn','orders','fgStocks','defects'].includes(key) && date) {
       const locked = window.stockClosingLock(date);
       if (locked) return alert('Склад закрыт по ' + locked + '.');
@@ -3844,19 +3865,24 @@
 
   window.addManualDds = e => {
     e.preventDefault(); if (window.__skosReadOnly) return;
-    const t = document.getElementById('d-type').value, a = window.num(document.getElementById('d-amt').value);
     const field = id => document.getElementById(id).value;
-    if (!field('d-wal') || !field('d-cat') || !(a > 0)) return alert('Выберите кошелёк и статью, затем введите положительную сумму.');
-    const lock = window.ddsClosingLock(field('d-date'));
+    const date = field('d-date'), wallet = window.directoryWallet(field('d-wal'),date);
+    const amount = readReportAmount(field('d-amt')), category = field('d-cat');
+    if (!date || !wallet || wallet.arch || !category || !(amount > 0)) {
+      return alert('Выберите дату, действующий кошелёк и статью. Введите положительную сумму.');
+    }
+    const lock = window.ddsClosingLock(date);
     if (lock) return alert('Операция влияет на закрытый месяц ' + lock + '. Сначала откройте его для сверки.');
-    window.db.dds.unshift({id:'d_' + crypto.randomUUID(), date:field('d-date'), wal:field('d-wal'),
-      cat:field('d-cat'), source:'manual', amt:t === 'IN' ? a : -a, counterparty:field('d-party').trim(), note:field('d-note').trim()});
+    window.db.dds.unshift({id:'d_' + crypto.randomUUID(), date, wal:wallet.id,
+      cat:category, source:'manual', amt:field('d-type') === 'IN' ? amount : -amount,
+      counterparty:field('d-party').trim(), note:field('d-note').trim()});
     e.target.reset(); window.save(true); window.renderDdsTab();
   };
 
   window.editDdsRow = id => {
     if (window.__skosReadOnly) return;
     const d = (window.db.dds || []).find(x => x.id === id); if (!d) return;
+    if (d.transferId) return alert('Чтобы исправить перевод, отмените его в журнале и проведите заново.');
     const date = window.ddsDateKey(d.date);
     const lock = window.ddsClosingLock(date);
     if (lock) return alert('Операция влияет на закрытый месяц ' + lock + '. Сначала откройте его для сверки.');
@@ -3878,30 +3904,45 @@
     });
   };
 
+  function transferAmounts() {
+    const field = key => document.getElementById('tr-' + key).value;
+    const date = field('date');
+    const from = window.directoryWallet(field('from'),date), to = window.directoryWallet(field('to'),date);
+    if (!date || !from || !to || from.arch || to.arch || from.id === to.id) {
+      return {error:'Выберите дату и два разных действующих счёта.'};
+    }
+    const amount = readReportAmount(field('amt')), fee = readReportAmount(field('fee')) ?? 0;
+    if (!(amount > 0) || !(fee >= 0 && fee < amount)) return {error:'Введите сумму списания и комиссию меньше суммы.'};
+    const conversion = from.cur !== to.cur;
+    const rate = Number(field('rate'));
+    if (conversion && (!Number.isFinite(rate) || rate <= 0)) return {error:'Введите положительный курс обмена.'};
+    const net = (verificationCents(amount) - verificationCents(fee))/100;
+    const result = !conversion ? net : from.cur === 'USD' ? net * rate : net / rate;
+    const cents = Math.round((result + Number.EPSILON * result)*100);
+    if (!Number.isSafeInteger(cents) || cents <= 0) return {error:'Проверьте сумму к зачислению и курс.'};
+    return {date,from,to,amount,fee,rate:conversion ? rate : null,result:cents/100};
+  }
+
   window.calcTrf = () => {
-    const a = window.num(document.getElementById('tr-amt')?.value), f = window.num(document.getElementById('tr-fee')?.value), r = window.num(document.getElementById('tr-rate')?.value) || 1;
-    const from = document.getElementById('tr-from')?.value, to = document.getElementById('tr-to')?.value;
-    const wallets = window.getCashWallets();
-    const isF = wallets.some(wallet => wallet.id === from && wallet.cur === 'USD');
-    const isT = wallets.some(wallet => wallet.id === to && wallet.cur === 'USD');
-    let res = Math.max(0, a - f);
-    if (!isF && isT && r > 1) res = (a - f) / r; else if (isF && !isT && r > 1) res = (a - f) * r;
-    const el = document.getElementById('tr-res'); if (el) el.value = res.toFixed(2) + (isT ? ' $' : ' ₽');
+    const {result,to} = transferAmounts();
+    document.getElementById('tr-res').value = result == null ? '—' : result.toFixed(2) + (to.cur === 'USD' ? ' $' : ' ₽');
   };
 
   window.saveTransfer = e => {
     e.preventDefault(); if (window.__skosReadOnly) return;
-    const dt = document.getElementById('tr-date').value, from = document.getElementById('tr-from').value, to = document.getElementById('tr-to').value;
-    const lock = window.ddsClosingLock(dt);
+    const {date,from,to,amount,fee,rate,result,error} = transferAmounts();
+    if (error) return alert(error);
+    const lock = window.ddsClosingLock(date);
     if (lock) return alert('Перевод влияет на закрытый месяц ' + lock + '. Сначала откройте его для сверки.');
-    const a = window.num(document.getElementById('tr-amt').value), f = window.num(document.getElementById('tr-fee').value), r = window.num(document.getElementById('tr-rate').value) || 1;
-    const wallets = window.getCashWallets();
-    const isF = wallets.some(wallet => wallet.id === from && wallet.cur === 'USD');
-    const isT = wallets.some(wallet => wallet.id === to && wallet.cur === 'USD');
-    let res = Math.max(0, a - f);
-    if (!isF && isT && r > 1) res = (a - f) / r; else if (isF && !isT && r > 1) res = (a - f) * r;
-    window.db.dds.unshift({ id: 'd_' + Date.now() + 1, date: dt, wal: from, cat: 'Выбытие — Перевод между счетами', amt: -a });
-    window.db.dds.unshift({ id: 'd_' + Date.now() + 2, date: dt, wal: to, cat: 'Поступление — Перевод между счетами', amt: res });
+    const transferId = 'tr_' + crypto.randomUUID();
+    const common = {date,transferId,source:'transfer',...(rate ? {rate} : {})};
+    window.db.dds.unshift(
+      {...common,id:transferId + '_in',wal:to.id,cat:'Поступление — Перевод между счетами',amt:result,note:'Из «' + from.name + '»'},
+      {...common,id:transferId + '_out',wal:from.id,cat:'Выбытие — Перевод между счетами',amt:-amount,
+        note:'В «' + to.name + '»' + (fee ? ' · комиссия ' + fee.toFixed(2) + ' ' + from.cur : '')});
+    document.getElementById('tr-amt').value = '';
+    document.getElementById('tr-fee').value = '0';
+    document.getElementById('tr-rate').value = '';
     window.save(true); window.closeModals(); window.render();
   };
   /* === Часть 10В-2: Импорт банковских выписок CSV и рендер ДДС === */
@@ -3963,7 +4004,7 @@
       const box = document.createElement('div'); box.id = 'skos-init-bal-box';
       box.style.cssText = 'margin:10px 0;padding:10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;';
       box.innerHTML = `<details><summary style="cursor:pointer;font-weight:700;font-size:13px">Входящее сальдо исходной базы</summary>
-        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:8px;margin-top:8px">${allWals.map(w => `<div style="display:flex;justify-content:space-between;align-items:center;background:#fff;padding:5px 8px;border:1px solid #e2e8f0;border-radius:6px"><span style="font-size:12px">${window.esc(w.name)} [${w.cur}]</span><input type="number" step="0.01" class="input skos-init-inp" data-wal="${w.id}" value="${initB[w.id] || ''}" style="width:110px;text-align:right"></div>`).join('')}</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:8px;margin-top:8px">${allWals.map(w => `<div style="display:flex;justify-content:space-between;align-items:center;background:#fff;padding:5px 8px;border:1px solid #e2e8f0;border-radius:6px"><span style="font-size:12px">${window.esc(w.name)} [${window.esc(w.cur)}]</span><input type="number" step="0.01" class="input skos-init-inp" data-wal="${window.esc(w.id)}" value="${window.esc(initB[w.id] || '')}" style="width:110px;text-align:right"></div>`).join('')}</div>
         <div style="margin-top:8px;text-align:right"><button type="button" class="btn btn-primary" onclick="saveInitBalances()">💾 Сохранить остатки</button></div></details>`;
       kpiEl.insertAdjacentElement('afterend', box);
     }
@@ -3980,15 +4021,70 @@
     window.renderDdsAccountCards(window.directorySelectMonth('dds-wal'));
   };
   /* === Часть 10Г: Расходы, Налоги, Долги 01.01 и ЗПВ === */
-  window.addTax = e => { e.preventDefault(); if (window.__skosReadOnly) return; window.db.taxes.unshift({ id: 't_' + Date.now(), org: document.getElementById('tx-org').value, type: document.getElementById('tx-type').value, yr: document.getElementById('tx-yr').value, kv: Number(document.getElementById('tx-kv').value), amt: window.num(document.getElementById('tx-amt').value) }); e.target.reset(); window.save(true); window.renderExpTab(); };
-  window.p4TaxFullMonth = () => { if (window.__skosReadOnly) return; const sum = window.num(document.getElementById('tx-amt')?.value); if (sum <= 0) return alert('Введите сумму налога!'); const m = parseInt(prompt('Месяц (1–12), куда записать налог целиком:', '11'), 10); if (!(m >= 1 && m <= 12)) return alert('Укажите число от 1 до 12!'); const mo = String(m).padStart(2, '0'), yr = document.getElementById('tx-yr')?.value || '2026', per = yr + '-' + mo; if (window.db.locked?.[per]) return alert('Месяц закрыт!'); window.db.taxes.unshift({ id: 'tx_' + Date.now(), per, yr, q: 'Мес.' + mo, org: document.getElementById('tx-org')?.value || 'ИП Каримов Артем', type: document.getElementById('tx-type')?.value || 'УСН', amt: sum, mSum: sum }); document.getElementById('tx-amt').value = ''; window.save(true); window.renderExpTab(); };
-  window.editTaxRow = id => { const t = (window.db.taxes || []).find(x => x.id === id); if (!t) return; const a = prompt('Сумма налога (₽):', t.amt); if (a !== null) { t.amt = window.num(a); if (t.mSum) t.mSum = t.amt; window.save(true); window.renderExpTab(); } };
+  window.addTax = event => {
+    event.preventDefault();
+    if (window.__skosReadOnly) return;
+    const field = name => document.getElementById('tx-' + name).value;
+    const tax = {id:'t_' + crypto.randomUUID(),org:field('org'),type:field('type'),yr:field('yr'),kv:Number(field('kv')),
+      amt:readReportAmount(field('amt'))};
+    const periods = taxPeriods(tax);
+    if (!tax.org || !tax.type || !periods.length || !periods.every(isAccountingMonth) || !tax.amt) {
+      return alert('Выберите юрлицо, налог и квартал. Введите сумму.');
+    }
+    const locked = lockedTaxMonth(tax);
+    if (locked) return alert(lockedMonthMessage(locked));
+    window.db.taxes.unshift(tax);
+    event.target.reset(); window.save(true); window.renderExpTab();
+  };
+  window.p4TaxFullMonth = () => {
+    if (window.__skosReadOnly) return;
+    const field = name => document.getElementById('tx-' + name).value;
+    const sum = readReportAmount(field('amt'));
+    const org = field('org'), type = field('type'), yr = field('yr');
+    if (!(sum > 0) || !org || !type) return alert('Выберите юрлицо и налог, затем введите сумму.');
+    const picked = prompt('Месяц (1–12), куда записать налог целиком:', '11');
+    if (picked == null) return;
+    const mo = picked.trim().padStart(2,'0'), per = yr + '-' + mo;
+    if (!isAccountingMonth(per)) return alert('Укажите число от 1 до 12.');
+    if (window.db.locked?.[per]) return alert(lockedMonthMessage(per));
+    window.db.taxes.unshift({id:'tx_' + crypto.randomUUID(),per,yr,q:'Мес.' + mo,org,type,amt:sum,mSum:sum});
+    document.getElementById('tx-amt').value='';
+    window.save(true); window.renderExpTab();
+  };
+  window.editTaxRow = id => {
+    const tax = (window.db.taxes || []).find(row=>String(row.id)===String(id));
+    if (window.__skosReadOnly || !tax) return;
+    const locked = lockedTaxMonth(tax);
+    if (locked) return alert(lockedMonthMessage(locked));
+    const raw = prompt('Сумма налога (₽):',tax.per ? tax.mSum ?? tax.amt : tax.amt);
+    if (raw == null) return;
+    const amount = readReportAmount(raw);
+    if (!Number.isFinite(amount)) return alert('Введите сумму в рублях.');
+    tax.amt = amount;
+    if (tax.per) tax.mSum = amount;
+    window.save(true); window.renderExpTab();
+  };
 
-  window.addExp = e => { e.preventDefault(); if (window.__skosReadOnly) return; window.db.expenses.unshift({ id: 'e_' + Date.now(), org: document.getElementById('ex-org').value, cat: document.getElementById('ex-cat').value, tit: document.getElementById('ex-tit').value, amt: window.num(document.getElementById('ex-amt').value), cur: document.getElementById('ex-cur').value, yr: document.getElementById('ex-yr').value, mo: document.getElementById('ex-mo').value }); e.target.reset(); window.save(true); window.renderExpTab(); };
+  window.addExp = event => {
+    event.preventDefault();
+    if (window.__skosReadOnly) return;
+    const field = name => document.getElementById('ex-' + name).value;
+    const expense = {id:'e_' + crypto.randomUUID(),org:field('org'),cat:field('cat'),tit:field('tit'),
+      amt:readReportAmount(field('amt')),cur:field('cur'),yr:field('yr'),mo:field('mo')};
+    const month = expenseMonth(expense);
+    if (!expense.org || !expense.cat || !Number.isFinite(expense.amt) || !isAccountingMonth(month)) {
+      return alert('Выберите юрлицо, статью и месяц. Введите сумму.');
+    }
+    if (window.db.locked?.[month]) return alert(lockedMonthMessage(month));
+    window.db.expenses.unshift(expense);
+    event.target.reset(); window.save(true); window.renderExpTab();
+  };
   window.editExpRow = id => {
-    const expense = (window.db.expenses || []).find(row => row.id === id);
+    const expense = (window.db.expenses || []).find(row => String(row.id) === String(id));
     if (window.__skosReadOnly || !expense) return;
-    const categoryOptions = () => window.directoryRows('dictOpiuArticles',expense.yr+'-'+expense.mo)
+    const month = expenseMonth(expense);
+    if (window.db.locked?.[month]) return alert(lockedMonthMessage(month));
+    const categoryOptions = () => window.directoryRows('dictOpiuArticles',month)
       .filter(row=>!row.arch).map(row=>[row.name,row.dirLabel]);
     window.editJournalRecord('Редактировать расход', [
       ['cat','Статья ОПиУ',expense.cat,categoryOptions],
@@ -3996,14 +4092,27 @@
       ['amt','Сумма',expense.amt,'number']
     ], values => {
       if (!window.db.expenses.includes(expense)) return 'Запись обновилась. Откройте её снова.';
+      if (window.db.locked?.[month]) return lockedMonthMessage(month);
       Object.assign(expense, values);
       window.save(true);
       window.renderExpTab();
     });
   };
 
-  window.p4TdAdd = () => { window.ensureStore().taxDebts.unshift({ org: document.getElementById('td-o').value, tax: document.getElementById('td-t').value, debt: window.num(document.getElementById('td-a').value) }); window.save(true); window.renderExpTab(); };
-  window.p4TdEdit = i => { const t = window.ensureStore().taxDebts[i]; if (!t) return; const v = prompt('Новое сальдо 01.01 (₽):', t.debt); if (v !== null) { t.debt = window.num(v); window.save(true); window.renderExpTab(); } };
+  function deleteAccrual(key, id) {
+    if (window.__skosReadOnly) return;
+    const row = window.db[key].find(item=>String(item.id)===id);
+    if (!row) return;
+    const month = key === 'taxes' ? lockedTaxMonth(row) : expenseMonth(row);
+    if (month && window.db.locked?.[month]) return alert(lockedMonthMessage(month));
+    if (!confirm('Удалить начисление?')) return;
+    window.db[key] = window.db[key].filter(item=>item!==row);
+    window.save(true);
+    window.renderExpTab();
+  }
+
+  window.p4TdAdd = () => { if (window.__skosReadOnly) return; window.ensureStore().taxDebts.unshift({ org: document.getElementById('td-o').value, tax: document.getElementById('td-t').value, debt: window.num(document.getElementById('td-a').value) }); window.save(true); window.renderExpTab(); };
+  window.p4TdEdit = i => { if (window.__skosReadOnly) return; const t = window.ensureStore().taxDebts[i]; if (!t) return; const v = prompt('Новое сальдо 01.01 (₽):', t.debt); if (v !== null) { t.debt = window.num(v); window.save(true); window.renderExpTab(); } };
 
   const payrollCurrency = value => value === 'USD' ? 'USD' : 'RUB';
   const payrollRate = date => window.getRate(String(date || '').slice(0, 7));
@@ -4023,10 +4132,12 @@
     const date = field('zp-d').value;
     const employee = window.directoryRows('staffList',date).find(row => row.name === emp && !row.arch);
     const amt = field('zp-a').valueAsNumber;
-    const rate = window.getRate();
+    const rate = payrollRate(date);
     if (!employee || !date || !Number.isFinite(amt) || amt <= 0 || !Number.isFinite(rate) || rate <= 0) {
       return alert('Выберите сотрудника и дату. Введите положительную сумму.');
     }
+    const month = date.slice(0,7);
+    if (window.db.locked?.[month]) return alert(lockedMonthMessage(month));
     const cur = payrollCurrency(field('zp-cur').value);
     const kind = field('zp-k').value;
     const wallet = window.getCashWallets(date).find(cash => cash.id === field('zp-wallet').value && cash.cur === cur && !cash.arch);
@@ -4039,12 +4150,15 @@
   window.p4ZpEdit = index => {
     const op = window.ensureStore().payrollOps[index];
     if (window.__skosReadOnly || !op) return;
+    const month = window.ddsDateKey(op.date).slice(0,7);
+    if (window.db.locked?.[month]) return alert(lockedMonthMessage(month));
     window.editJournalRecord('Редактировать зарплатную операцию', [
       ['amt', 'Сумма, ' + payrollCurrency(op.cur), op.amt, 'number'],
       ...(op.kind === 'Выплачено' ? [['wallet', 'Касса выплаты', op.walletName || 'Без кассы / оплата с банка',
         ['Без кассы / оплата с банка', ...window.getCashWallets().filter(cash => cash.cur === payrollCurrency(op.cur) && !cash.arch).map(cash => cash.name)]]] : [])
     ], values => {
       if (window.ensureStore().payrollOps[index] !== op) return 'Запись обновилась. Откройте её снова.';
+      if (window.db.locked?.[month]) return lockedMonthMessage(month);
       if (!Number.isFinite(values.amt) || values.amt <= 0) {
         return 'Введите положительную сумму.';
       }
@@ -4076,8 +4190,35 @@
     const exCat = document.getElementById('ex-cat');
     if (exCat) { const c = exCat.value; exCat.innerHTML = window.getDictOptions(window.directoryRows('dictOpiuArticles',window.directorySelectMonth('ex-cat')), c); const lbl = exCat.parentElement?.querySelector('label'); if (lbl && !lbl.querySelector('button')) lbl.outerHTML = window.withPlusBtn('Статья ОПиУ', 'dictOpiuArticles', 'Статья ОПиУ', 'ex-cat'); }
 
-    document.getElementById('tb-tax').innerHTML = (window.db.taxes || []).map(t => `<tr><td>${t.per || (t.yr + ' • ' + t.kv + ' кв.')}</td><td class="bold">${window.esc(window.directoryName('orgs',t.org,t.per || t.yr+'-'+String((Number(t.kv)-1)*3+1).padStart(2,'0')))}</td><td>${window.esc(window.directoryName('dictTaxTypes',t.type,t.per || t.yr+'-'+String((Number(t.kv)-1)*3+1).padStart(2,'0')))}</td><td class="num">${window.fmtR(t.amt)}</td><td class="num bold text-red">${window.fmtR(t.mSum || (t.amt / 3))} / мес.</td><td style="white-space:nowrap"><button class="btn" style="padding:3px 7px" onclick="editTaxRow('${t.id}')">Редактировать</button> <button class="btn btn-danger" onclick="db.taxes=db.taxes.filter(x=>x.id!=='${t.id}');save(true);renderExpTab()">Удалить</button></td></tr>`).join('');
-    document.getElementById('tb-exp').innerHTML = (window.db.expenses || []).map(x => `<tr><td>${x.yr}-${x.mo}</td><td class="bold">${window.esc(window.directoryName('orgs',x.org,x.yr+'-'+x.mo))}</td><td>${window.esc(window.directoryName('dictOpiuArticles',x.cat,x.yr+'-'+x.mo))}</td><td>${window.esc(x.tit)}</td><td class="num">${x.cur === 'USD' ? window.fmtU(x.amt) : window.fmtR(x.amt)}</td><td class="num bold text-red">${window.fmtR(x.cur === 'USD' ? x.amt * window.getRate(expenseMonth(x)) : x.amt)}</td><td style="white-space:nowrap"><button class="btn" style="padding:3px 7px" onclick="editExpRow('${x.id}')">Редактировать</button> <button class="btn btn-danger" onclick="db.expenses=db.expenses.filter(i=>i.id!=='${x.id}');save(true);renderExpTab()">Удалить</button></td></tr>`).join('');
+    const accrualActions = (row, locked) => window.__skosReadOnly ? '' : locked ? `Закрыт ${window.esc(locked)}` :
+      `<button type="button" class="btn" data-accrual-edit="${window.esc(row.id)}">Редактировать</button>
+      <button type="button" class="btn btn-danger" data-accrual-delete="${window.esc(row.id)}">Удалить</button>`;
+    const taxTable = document.getElementById('tb-tax'), expenseTable = document.getElementById('tb-exp');
+    taxTable.innerHTML = (window.db.taxes || []).map(tax => {
+      const period = taxPeriods(tax)[0];
+      return `<tr><td>${window.esc(tax.per || (tax.yr + ' • ' + tax.kv + ' кв.'))}</td>
+        <td class="bold">${window.esc(window.directoryName('orgs',tax.org,period))}</td>
+        <td>${window.esc(window.directoryName('dictTaxTypes',tax.type,period))}</td>
+        <td class="num">${window.fmtR(tax.amt)}</td><td class="num bold text-red">${window.fmtR(tax.per ? tax.mSum ?? tax.amt : tax.amt / 3)} / мес.</td>
+        <td>${accrualActions(tax,lockedTaxMonth(tax))}</td></tr>`;
+    }).join('');
+    expenseTable.innerHTML = (window.db.expenses || []).map(expense => {
+      const month = expenseMonth(expense);
+      const foreign = expense.cur === 'USD';
+      return `<tr><td>${window.esc(month)}</td><td class="bold">${window.esc(window.directoryName('orgs',expense.org,month))}</td>
+        <td>${window.esc(window.directoryName('dictOpiuArticles',expense.cat,month))}</td><td>${window.esc(expense.tit)}</td>
+        <td class="num">${foreign ? window.fmtU(expense.amt) : window.fmtR(expense.amt)}</td>
+        <td class="num bold text-red">${window.fmtR(foreign ? expense.amt * window.getRate(month) : expense.amt)}</td>
+        <td>${accrualActions(expense,window.db.locked?.[month] && month)}</td></tr>`;
+    }).join('');
+    for (const [body,key,edit] of [[taxTable,'taxes',window.editTaxRow],[expenseTable,'expenses',window.editExpRow]]) {
+      body.onclick = event => {
+        const button = event.target.closest('[data-accrual-edit],[data-accrual-delete]');
+        if (!button) return;
+        if (button.hasAttribute('data-accrual-edit')) edit(button.dataset.accrualEdit);
+        else deleteAccrual(key,button.dataset.accrualDelete);
+      };
+    }
 
     let box = document.getElementById('p4-exp-box');
     if (!box) { box = document.createElement('div'); box.id = 'p4-exp-box'; sec.appendChild(box); }
@@ -4141,14 +4282,16 @@
     const manageWallets = box.querySelector('#zp-wallet-manage');
     manageWallets.hidden = Boolean(window.__skosReadOnly);
     manageWallets.onclick = () => window.openDirectoryFolder('cash',document.getElementById('zp-d')?.value);
-    document.getElementById('zp-d').onchange = () => {
+    const payDate = document.getElementById('zp-d');
+    payDate.onchange = () => {
       window.refreshQuickSelect('staffList','zp-e');
       updateWallets();
+      showPreview();
     };
     payKind.onchange = updateWallets;
     updateWallets();
     const showPreview = () => {
-      const amount = payAmount.valueAsNumber, actualRate = window.getRate();
+      const amount = payAmount.valueAsNumber, actualRate = payrollRate(payDate.value);
       preview.textContent = amount > 0 && actualRate > 0 ? payrollPair(amount, payCurrency.value, actualRate) : '';
     };
     payEmployee.onchange = () => {
@@ -4208,7 +4351,7 @@
         <td>${window.esc(op.date)}</td><td class="bold">${window.esc(window.directoryName('staffList',op.emp,op.date))}</td><td>${window.esc(op.kind)}${op.walletName ? `<div>${window.esc(window.directoryWallet(op.walletId,op.date)?.name || op.walletName)}</div>` : ''}</td>
         <td class="num bold">${payrollPair(window.num(op.amt), payrollCurrency(op.cur), Number(op.rate) || payrollRate(op.date))}
         <div>${op.rate ? 'Курс ' + window.esc(op.rate) : 'Оценка по месячному курсу'}</div></td><td class="num">
-        ${window.__skosReadOnly ? '' : `<button class="btn" onclick="p4ZpEdit(${index})">Редактировать</button>
+        ${window.__skosReadOnly ? '' : window.db.locked?.[window.ddsDateKey(op.date).slice(0,7)] ? 'Месяц закрыт' : `<button class="btn" onclick="p4ZpEdit(${index})">Редактировать</button>
         <button class="btn btn-danger" onclick="p4DelRow('payrollOps',${index})">Удалить</button>`}</td></tr>`).join('');
         folder.insertAdjacentHTML('beforeend', `<div style="overflow-x:auto"><table><thead><tr>
           <th>Дата</th><th>Сотрудник</th><th>Операция</th><th class="num">Сумма</th><th></th>
@@ -4444,34 +4587,59 @@
     return (fl && fl.length) ? Array.from(fl).shift() : null;
   }
 
+  function readSkosBackup(text) {
+    return JSON.parse(text,(key,value)=>{
+      if (key === '__proto__') throw new Error('В резервной копии есть недопустимое поле.');
+      return value;
+    });
+  }
+
+  function validateSkosBackup(backup, folders) {
+    const isRecord = value => value && Object.getPrototypeOf(value) === Object.prototype;
+    const required = ['orgs','skus','reports','itemSales','dds'];
+    const arrays = ['cashWallets','ddsCats','taxes','expenses'];
+    const maps = ['erp','locked','rates','rateText','initBalances','ddsHashes'];
+    if (!isRecord(backup) || !required.every(key=>Array.isArray(backup[key]))) throw new Error('Выберите резервную копию SKOS.');
+    for (const key of [...required,...arrays.filter(key=>Object.hasOwn(backup,key))]) {
+      if (!Array.isArray(backup[key]) || !backup[key].every(isRecord)) throw new Error('Проверьте раздел резервной копии: ' + key + '.');
+    }
+    for (const key of maps) {
+      if (Object.hasOwn(backup,key) && !isRecord(backup[key])) throw new Error('Проверьте раздел резервной копии: ' + key + '.');
+    }
+    if (folders != null && !isRecord(folders)) throw new Error('Проверьте папки товаров в резервной копии.');
+  }
+
   window.importJson = function (ev) {
     if (window.__skosReadOnly) return;
     const f = getPickedFile(ev); if (!f) return; ev.target.value = '';
     const r = new FileReader();
     r.onload = async function (e) {
+      if (window.__skosReadOnly) return;
       try {
-        const payload = JSON.parse(e.target.result);
+        const payload = readSkosBackup(e.target.result);
         if (payload?.format === 'skos-transfer-2026-v1') {
           window.applySheetsTransfer2026(payload);
           return;
         }
         const versioned = payload?.schema === 1 && payload.data;
         const backup = versioned ? payload.data : payload;
-        if (!backup || !['orgs', 'skus', 'reports', 'itemSales', 'dds'].every(key => Array.isArray(backup[key]))) {
-          throw new Error('Выберите резервную копию SKOS.');
-        }
-        if (versioned && !confirm('Заменить локальные данные выбранной версией? Облако обновится только после публикации.')) return;
+        const folders = versioned ? payload.folderNames ?? {} : undefined;
+        validateSkosBackup(backup,folders);
+        if (!confirm('Открыть резервную копию вместо текущей базы в этом браузере? Отчётов МП: ' + backup.reports.length +
+          ' · ДДС: ' + backup.dds.length + '.')) return;
         const {cloud, tab, ...data} = backup;
         const next = {...window.db, ...data};
-        const folders = versioned ? payload.folderNames || {} : undefined;
         const before = JSON.stringify(window.db);
-        let archived = false;
+        let archived = false, previousArchived = false;
         if (window.archiveSkosImportDraft) {
-          try { archived = await window.archiveSkosImportDraft(next,folders); } catch {}
+          try { previousArchived = await window.archiveSkosImportDraft(JSON.parse(before)); } catch {}
+          try { archived = await window.archiveSkosImportDraft(next,folders,true); } catch {}
           if (window.__skosReadOnly || JSON.stringify(window.db) !== before) {
             throw new Error('Открытая база изменилась. Проверьте её и загрузите копию снова.');
           }
         }
+        if (!previousArchived) window.skosDownload(new Blob([JSON.stringify({schema:1,data:JSON.parse(before),folderNames:window.getFolderNames()})],
+          {type:'application/json;charset=utf-8'}),'SKOS-до-восстановления-' + window.today() + '.json');
         if (!archived) localStorage.setItem(window._CFG.KEY, JSON.stringify(next));
         if (versioned) {
           window.getFolderNames = () => folders;
@@ -4483,6 +4651,7 @@
           }
         }
         Object.assign(window.db, next);
+        window.markSkosBackupReplacement?.();
         window.ensureStore(); window.flushLocalSave(); window.onPerChange();
         alert('Бэкап загружен. Отчётов МП: ' + window.db.reports.length + '. Для публикации откройте «Сводка → Облако».');
       } catch (err) {
@@ -4592,10 +4761,18 @@
   };
 
   window.saveInitBalances = function () {
-    if (!window.db.initBalances) window.db.initBalances = {};
-    document.querySelectorAll('.skos-init-inp').forEach(inp => { window.db.initBalances[inp.dataset.wal] = window.num(inp.value); });
+    if (window.__skosReadOnly) return;
+    const initial = window.db.initBalances || {};
+    const updates = [...document.querySelectorAll('.skos-init-inp')].filter(input=>
+      (input.value === '' ? 0 : input.valueAsNumber) !== window.num(initial[input.dataset.wal]))
+      .map(input=>[input.dataset.wal,readReportAmount(input.value) ?? 0]);
+    if (updates.some(([,amount])=>Number.isNaN(amount))) return alert('Проверьте суммы начальных остатков.');
+    if (!updates.length) return;
+    if (Object.entries(window.db.locked || {}).some(([month,locked])=>locked && isAccountingMonth(month)) &&
+      !confirm('Изменение исходных остатков повлияет на ДДС закрытых месяцев. Сохранить новые остатки?')) return;
+    window.db.initBalances = {...initial,...Object.fromEntries(updates)};
     window.save(true); window.renderDdsTab();
-    alert('✅ Начальные остатки на 01.01 сохранены и отправлены в Google Облако!');
+    alert('Начальные остатки сохранены в этом браузере. Для публикации откройте «Сводка → Облако».');
   };
 
     /* === Папка «📏 Размерный ряд» в Справочниках + Фильтр размеров в ABC + Очиститель === */
@@ -4913,6 +5090,8 @@
     if (!columns) throw new Error('Столбцы не подтверждены');
     const mp = wb ? 'WB' : ozon ? 'OZON' : 'YM';
     const out = {fileName: file.name, mp, rev: 0, ret: 0, com: 0, log: 0, ads: 0, cogs: 0, sQty: 0, rQty: 0, items: []};
+    const ozonMonths = new Set();
+    let ozonUndated = false;
     out.unitType = ymItems ? 'items' : ym ? 'services' : '';
     if (ym || ymItems) out.periodRows = {outside:new Map(),undated:0};
     const inReportPeriod = date => {
@@ -5086,7 +5265,11 @@
       const operationId = wb ? value('srid') : ozon ? value('id начисления') : orderKey;
       const dated = wb ? (returned ? value('дата возврата') || value('дата продажи') : value('дата продажи')) :
         ozon ? value('дата начисления') : '';
-      const operationDate = ym ? marketOperationDate(value('дата акта')) || marketOperationDate(value('дата услуги')) : window.ddsDateKey(dated);
+      const operationDate = ym ? marketOperationDate(value('дата акта')) || marketOperationDate(value('дата услуги')) : marketOperationDate(dated);
+      if (ozon) {
+        if (operationDate) ozonMonths.add(operationDate.slice(0,7));
+        else ozonUndated = true;
+      }
       const operationRef = wb ? value('srid') : ozon ? value('номер отправления') : ymItems ? orderKey : '';
       const operation = operationId && operationId !== '/' ? operationId : 'без номера';
       const normalizedRow = row.map(cell => cell.trim());
@@ -5126,6 +5309,10 @@
       if (out.expectedPayout != null) out.expectedPayout += payout;
       out.items.push({bc, art, name, size, color, source: 'marketplace-csv', sQty: sold, rQty: returned, rev, fee: log + com + ads, log, com, ads, cogs, hasCost: !!(meta && meta.usd > 0), orderKey, importKey,
         operationDate,operationRef, ...(ozon ? {marketplacePoints} : {})});
+    }
+    if (ozonMonths.size === 1 && !ozonUndated && !ozonMonths.has(skuIdx.period)) {
+      const [month] = ozonMonths;
+      throw new Error('Все начисления Ozon в файле относятся к ' + month + '. Выберите этот месяц и загрузите файл снова.');
     }
     out.duplicates = duplicates;
     return out;

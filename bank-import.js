@@ -4,6 +4,13 @@
   const text = value => String(value || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
   const date = window.ddsDateKey;
   const cents = value => Math.round(num(value) * 100);
+  function statementCents(value) {
+    const raw = String(value ?? '').trim().replace(/\s/g,'').replace(/(?:₽|\$|руб\.?|RUB|USD)$/i,'').replace(/^−/,'-');
+    if (!raw || /^[-–—]$/.test(raw)) return 0;
+    if (!/^[+-]?(?:\d+(?:[.,]\d{1,2})?|[.,]\d{1,2})$/.test(raw)) return NaN;
+    const amount = Math.round(Number(raw.replace(',','.')) * 100);
+    return Number.isSafeInteger(amount) ? amount : NaN;
+  }
   const amountKey = row => JSON.stringify([date(row.date),cents(row.amt)]);
   const incoming = 'Поступление — Перевод между счетами';
   const outgoing = 'Выбытие — Перевод между счетами';
@@ -75,11 +82,11 @@
       const rawCurrency = values[iCurrency]?.trim().toUpperCase();
       const currency = ({643:'RUB',810:'RUB',RUR:'RUB','РУБ':'RUB',840:'USD'})[rawCurrency] || rawCurrency;
       if (currency && currency !== wallet.cur) throw new Error('Валюта выписки ' + currency + ', валюта счёта ' + wallet.cur + '.');
-      const credit = Math.abs(cents(values[iIn])), debit = Math.abs(cents(values[iOut]));
+      const credit = Math.abs(statementCents(values[iIn])), debit = Math.abs(statementCents(values[iOut]));
       const amount = iDirection >= 0 && iSum >= 0
-        ? ({D:-1,C:1})[String(values[iDirection]).toUpperCase()] * Math.abs(cents(values[iSum]))
-        : iIn >= 0 || iOut >= 0 ? credit - debit : cents(values[iSum]);
-      if (!Number.isFinite(amount) || !amount || (credit && debit)) throw new Error('Проверьте сумму в записи ' + (index - headerIndex) + '.');
+        ? ({D:-1,C:1})[String(values[iDirection]).toUpperCase()] * Math.abs(statementCents(values[iSum]))
+        : iIn >= 0 || iOut >= 0 ? credit - debit : statementCents(values[iSum]);
+      if (!Number.isSafeInteger(amount) || !amount || (credit && debit)) throw new Error('Проверьте сумму в записи ' + (index - headerIndex) + '.');
       const ownAccount = String(values[iAccount] || '').replace(/\s/g,'');
       if (/^\d{20}$/.test(ownAccount)) accountNumbers.add(ownAccount);
       const party = values[iParty] || '', note = values[iNote] || '';
@@ -163,8 +170,10 @@
     const uncertain = inspected.filter(item => item.ambiguous);
     const fresh = inspected.filter(item => !item.exact && !item.ambiguous && !item.repeated);
     const activeRows = [...uncertain,...fresh].sort((a,b) => a.row.date.localeCompare(b.row.date));
-    const grossIn = records.reduce((sum,row)=>sum+Math.max(0,cents(row.amt)),0) / 100;
-    const grossOut = records.reduce((sum,row)=>sum+Math.max(0,-cents(row.amt)),0) / 100;
+    const uniqueRows = inspected.filter(item=>!item.repeated).map(item=>item.row);
+    const lockedRows = activeRows.filter(({row})=>window.ddsClosingLock(row.date)).length;
+    const grossIn = uniqueRows.reduce((sum,row)=>sum+Math.max(0,cents(row.amt)),0) / 100;
+    const grossOut = uniqueRows.reduce((sum,row)=>sum+Math.max(0,-cents(row.amt)),0) / 100;
     const firstDate = range ? range[0] : records.reduce((earliest,row)=>row.date < earliest ? row.date : earliest, records[0].date);
     const lastDate = range ? range[1] : records.reduce((last,row)=>row.date > last ? row.date : last,firstDate);
     const movements = history.filter(row=>date(row.date)>=firstDate && date(row.date)<=lastDate);
@@ -180,7 +189,9 @@
     dialog.className = 'card report-column-dialog bank-statement-review';
     dialog.innerHTML = `<form><h2>Проверка банковской выписки</h2>
       <p>${esc(wallet.name)}${account ? ' · счёт …' + esc(account.slice(-4)) : ''} · ${firstDate} — ${lastDate}</p>
-      <p>${records.length} операций · Поступило ${money(grossIn,wallet.cur)} · Списано ${money(grossOut,wallet.cur)}</p>
+      <p>${uniqueRows.length} операций · Поступило ${money(grossIn,wallet.cur)} · Списано ${money(grossOut,wallet.cur)}</p>
+      ${uniqueRows.length < records.length ? `<p>Повторы внутри файла пропущены: ${records.length - uniqueRows.length}.</p>` : ''}
+      ${lockedRows ? `<p>Строки закрытых месяцев пропущены: ${lockedRows}. Откройте соответствующий месяц, чтобы исправить эти записи.</p>` : ''}
       <p>Расчётный остаток по выписке при начальном остатке SKOS ${money(opening/100,wallet.cur)} — <strong>${money(statementEnd,wallet.cur)}</strong>.</p>
       <p><strong>${definite.length}</strong> уже учтено · <strong>${uncertain.length}</strong> требует сверки · <strong>${fresh.length}</strong> новых строк</p>
       ${account && !linked ? '<label class="bank-account-approval"><input type="checkbox" required> Подтверждаю, что выписка относится к выбранному счёту.</label>' : ''}
@@ -220,6 +231,10 @@
         </td>`;
       const action = line.querySelector('[data-action]'), article = line.querySelector('[data-article]');
       const remember = line.querySelector('[data-remember]');
+      if (window.ddsClosingLock(row.date)) {
+        action.value = 'skip';
+        action.disabled = true;
+      }
       let priorAction;
       const refresh = () => {
         const matching = action.value === 'match' || action.value === 'match-cash';

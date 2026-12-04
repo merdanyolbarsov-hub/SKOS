@@ -455,12 +455,12 @@
   <div id="m-trf" class="modal-bg hidden"><div class="modal-box">
     <div class="card-header"><div class="card-title">🔄 Перевод / Конвертация валют</div><button class="btn" onclick="closeModals()">Закрыть</button></div>
     <form onsubmit="saveTransfer(event)" class="form-grid">
-      <div><label>Дата</label><input type="date" id="tr-date" class="input" required></div>
-      <div><label>Откуда (Списать)</label><select id="tr-from" class="select"></select></div>
-      <div><label>Куда (Зачислить)</label><select id="tr-to" class="select"></select></div>
-      <div><label>Сумма списания</label><input type="number" step="0.01" id="tr-amt" class="input" required oninput="calcTrf()"></div>
-      <div><label>Курс обмена (RUB↔USD)</label><input type="number" step="0.01" id="tr-rate" class="input" value="1" oninput="calcTrf()"></div>
-      <div><label>Комиссия (в валюте списания)</label><input type="number" step="0.01" id="tr-fee" class="input" value="0" oninput="calcTrf()"></div>
+      <div><label>Дата</label><input type="date" id="tr-date" class="input" required onchange="calcTrf()"></div>
+      <div><label>Откуда (Списать)</label><select id="tr-from" class="select" required onchange="calcTrf()"></select></div>
+      <div><label>Куда (Зачислить)</label><select id="tr-to" class="select" required onchange="calcTrf()"></select></div>
+      <div><label>Сумма списания</label><input type="number" step="0.01" min="0.01" id="tr-amt" class="input" required oninput="calcTrf()"></div>
+      <div><label>Курс обмена (₽ за 1 USD)</label><input type="number" step="any" min="0" id="tr-rate" class="input" oninput="calcTrf()"></div>
+      <div><label>Комиссия (в валюте списания)</label><input type="number" step="0.01" min="0" id="tr-fee" class="input" value="0" oninput="calcTrf()"></div>
       <div><label>Зачислится в кассу «Куда»</label><input type="text" id="tr-res" class="input" readonly style="background:#f1f5f9;font-weight:700"></div>
       <div><button type="submit" class="btn btn-primary" style="width:100%">Провести</button></div>
     </form>
@@ -511,7 +511,7 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261204-summary-cloud"></script>
+  <script src="app.js?v=20261204-accounting-checks"></script>
   <script src="unit.js?v=20261201-abc1"></script>
   <script src="directory-folders.js?v=20261203-market-check"></script>
   <script src="production-batches.js?v=20261204-stock-facts"></script>
@@ -520,11 +520,11 @@
   <script src="contractor-reconciliation.js?v=20261201-reader1"></script>
   <script src="financial-reports.js?v=20261204-stock-facts"></script>
   <script src="journal-folders.js?v=20261201-folders1"></script>
-  <script src="monthly-reconciliation.js?v=20261201-folders1"></script>
-  <script src="dds-journal.js?v=20261201-folders1"></script>
+  <script src="monthly-reconciliation.js?v=20261204-accounting-checks"></script>
+  <script src="dds-journal.js?v=20261204-accounting-checks"></script>
   <script src="sold-goods.js?v=20261201-folders1"></script>
   <script src="finished-stock-report.js?v=20261204-stock-facts"></script>
-  <script src="bank-import.js?v=20261201-dir2"></script>
+  <script src="bank-import.js?v=20261204-accounting-checks"></script>
   <script src="internal-trade.js?v=20261201-dir2"></script>
   <script src="sheets-transfer-2026.js?v=20261204-summary-cloud"></script>
   <template id="skos-month-picker-template">
@@ -542,12 +542,12 @@
     </dialog>
   </template>
   <script src="guide-reading.js?v=20261204-stock-date" defer></script>
-  <script src="guide-owner.js?v=20261204-summary-cloud" defer></script>
-  <script src="guide.js?v=20261204-summary-cloud" defer></script>
+  <script src="guide-owner.js?v=20261204-accounting-checks" defer></script>
+  <script src="guide.js?v=20261204-accounting-checks" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261204-cloud-size" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>
-  <script src="cloud-sync.js?v=20261204-summary-cloud" defer></script>
+  <script src="cloud-sync.js?v=20261204-accounting-checks" defer></script>
 </body>
 </html>
 

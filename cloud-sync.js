@@ -278,14 +278,20 @@
       return false;
     }
   }
-  window.archiveSkosImportDraft = async (data, folderNames) => {
+  window.archiveSkosImportDraft = async (data, folderNames, replacement = false) => {
     if (role !== 'owner' || window.__skosReadOnly || !ownerCloudReady) return false;
     const active = session;
     const snapshot = capture(data, folderNames);
     const key = await signature(snapshot);
     if (session !== active) return false;
-    await draftStore({id:user.uid + ':' + key, date:new Date().toISOString(), snapshot,baseVersion:draftBaseVersion});
+    await draftStore({id:user.uid + ':' + key, date:new Date().toISOString(), snapshot,
+      baseVersion:replacement ? null : draftBaseVersion,requiresReview:replacement});
     return session === active && !window.__skosReadOnly;
+  };
+  window.markSkosBackupReplacement = () => {
+    if (role !== 'owner' || window.__skosReadOnly || !ownerCloudReady) return;
+    draftBaseVersion = null;
+    openedArchive = true;
   };
   async function openOwnerLatest(latest, draft, active, working) {
     const revision = workingRevision;

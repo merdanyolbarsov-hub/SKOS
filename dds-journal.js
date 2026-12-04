@@ -157,8 +157,9 @@
                 <td>${row.source === 'bank-csv' || (row.batchId && !row.transferId) ? (row.source === 'bank-cash' || String(row.id).endsWith('_c') ? 'Касса по выписке' : 'Банковская выписка') : row.source === 'sheets-2026' || String(row.id).startsWith('gs26-') ? 'Google Таблицы' : row.source === 'manual' || String(row.id).startsWith('d_') ? 'Вручную' : row.transferId ? 'Перевод' : '—'}
                 ${row.documentNumber || row.bankOperationId ? '<small>№ ' + esc(row.documentNumber || row.bankOperationId) + '</small>' : ''}</td>
                 <td class="num">${formatMoney(amt,w.cur)}</td><td class="num">${formatMoney(w.cur==='USD'?amt*rate:amt,'RUB')}</td>
-                ${readOnly ? '' : `<td>${window.ddsClosingLock(date) ? 'Месяц закрыт' : `<button type="button" class="btn" data-edit-dds="${index}">Редактировать</button>
-                <button type="button" class="btn btn-danger" data-delete-dds="${index}">Удалить</button>`}</td>`}</tr>`;
+                ${readOnly ? '' : `<td>${window.ddsClosingLock(date) ? 'Месяц закрыт' :
+                  `${row.transferId ? '' : `<button type="button" class="btn" data-edit-dds="${index}">Редактировать</button>`}
+                <button type="button" class="btn btn-danger" data-delete-dds="${index}">${row.transferId ? 'Отменить перевод' : 'Удалить'}</button>`}</td>`}</tr>`;
             }).join('')}</tbody></table></div>`);
         };
         folder.ontoggle = () => {
@@ -195,11 +196,13 @@
         const row = ops[index]?.row;
         const current = window.db.dds || [];
         if (!row || !current.includes(row)) return;
-        const lock = window.ddsClosingLock(row.date);
+        const affected = row.transferId ? current.filter(entry=>entry.transferId===row.transferId) : [row];
+        const lock = affected.map(entry=>window.ddsClosingLock(entry.date)).find(Boolean);
         if (lock) return alert('Операция влияет на закрытый месяц ' + lock + '. Сначала откройте его для сверки.');
         if (edit) window.editDdsRow(row.id);
-        else if (confirm('Удалить операцию ДДС?')) {
-          window.db.dds = current.filter(entry=>entry!==row);
+        else if (confirm(row.transferId ? 'Отменить перевод? Списание и зачисление будут удалены из ДДС вместе.' : 'Удалить операцию ДДС?')) {
+          const removed = new Set(affected);
+          window.db.dds = current.filter(entry=>!removed.has(entry));
           window.save(true);
           window.renderDdsTab();
         }
