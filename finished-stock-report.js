@@ -59,7 +59,7 @@
     return {models,resolve,get,register,barcodes};
   }
 
-  function stockSources(store, date, catalog) {
+  function stockSources(store, date, catalog, historical) {
     const totals = new Map();
     const counted = new Map();
     const closures = store.stockClosures || {};
@@ -71,10 +71,12 @@
     for (const row of store.fgStocks) if (row.product && row.month) {
       remember(row.product,window.stockMonthEnd(row.month));
     }
+    for (const row of historical?.finished || []) remember(row.product,date);
     function asOf(day) {
       if (!totals.has(day)) {
         const month = day.slice(0,7);
-        const saved = day===window.stockMonthEnd(month) ? closures[month]?.finished : null;
+        const saved = day===date && historical ? historical.finished :
+          day===window.stockMonthEnd(month) ? closures[month]?.finished : null;
         const map = new Map();
         for (const row of saved || window.finishedGoodsByLocation(store,day)) {
           if (!row.product) continue;
@@ -169,10 +171,12 @@
   function buildReport(date) {
     const store = window.ensureStore();
     const catalog = catalogFor(date);
-    const stock = stockSources(store,date,catalog);
+    const month = date.slice(0,7);
+    const historical = date===window.stockMonthEnd(month) ? store.stockMonthFacts?.[month] : null;
+    const stock = stockSources(store,date,catalog,historical);
     const baseline = new Map();
     for (const row of store.finishedStockCounts || []) {
-      if (row.date>date) continue;
+      if (row.date>date || historical && row.date!==date) continue;
       const art = catalog.resolve(row.model) || row.model;
       if (!baseline.has(art) || baseline.get(art).date<row.date) baseline.set(art,{date:row.date,rows:[]});
       if (baseline.get(art).date===row.date) baseline.get(art).rows.push(row);
@@ -188,8 +192,11 @@
     const models = [];
     for (const model of catalog.models.values()) {
       const count = baseline.get(model.art);
-      if (model.arch) continue;
-      const fact = count?.rows ? count : null;
+      const currentQty = current.get(model.art);
+      if (model.arch && !(historical && currentQty)) continue;
+      const agrees = !historical || currentQty && count?.rows?.reduce((sum,row)=>add(sum,row.qty),fresh(0))
+        .every((qty,i)=>qty===currentQty[i]);
+      const fact = count?.rows && agrees ? count : null;
       project(model,fact,current.get(model.art),fact && stock.asOf(fact.date).get(model.art),changes.get(model.art));
       models.push({...model, factDate:count?.date || '', caption:window.directoryModelCaption(model)});
     }
@@ -394,6 +401,10 @@
     for (const month of Object.keys(store.stockClosures || {})) {
       const day = window.stockMonthEnd(month);
       if (day<=today) dates.set(day,'Закрытый месяц');
+    }
+    for (const month of Object.keys(store.stockMonthFacts || {})) {
+      const day = window.stockMonthEnd(month);
+      if (day<=today) dates.set(day,'Складская сверка');
     }
     root.innerHTML = `<div class="card finished-stock">
       <div class="card-header"><div><h1>Готовые товары на складах</h1><p class="section-hint">Остатки в штуках</p></div>

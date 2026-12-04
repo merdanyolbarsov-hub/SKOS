@@ -139,6 +139,8 @@
 
   window.stockMonthState = month => {
     const saved = window.db.erp?.stockClosures?.[month];
+    const fact = window.db.erp?.stockMonthFacts?.[month];
+    if (fact) return {...fact,openOrders:[],closedAt:saved?.closedAt};
     if (saved) return saved;
     const cutoff = window.stockMonthEnd(month);
     const stock = window.calcStockStats(cutoff);

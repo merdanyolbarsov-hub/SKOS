@@ -71,7 +71,7 @@
       if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(input.value)) return;
       const state = window.stockMonthState(input.value);
       target.querySelector('[data-balance-stock-results]').innerHTML = `
-        <p>${state.closedAt ? 'Остатки зафиксированы.' : 'Расчёт по внесённым операциям.'} Курс ${esc(state.rate)} ₽ за USD.</p>
+        <p>${state.source==='stock-sheet' ? 'Сверено по складской таблице.' : state.closedAt ? 'Остатки зафиксированы.' : 'Расчёт по внесённым операциям.'} Курс ${esc(state.rate)} ₽ за USD.</p>
         <table><thead><tr><th>Статья</th><th class="num">USD</th><th class="num">Рубли</th></tr></thead><tbody>
         ${[['Сырьё',state.rawUsd],['Незавершённое производство',state.wipUsd],['Готовая продукция',state.fgUsd],['Итого запасы',state.totalUsd]]
           .map(([label,usd])=>`<tr><td>${label}</td><td class="num">${window.fmtU(usd)}</td><td class="num">${rub(usd*state.rate)}</td></tr>`).join('')}

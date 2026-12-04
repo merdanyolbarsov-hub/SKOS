@@ -217,31 +217,84 @@
     if (!validMonth(closingMonth)) closingMonth = window.today().slice(0,7);
     const snapshot = window.stockMonthState(closingMonth);
     const locked = Boolean(snapshot.closedAt || window.db.locked?.[closingMonth]);
+    const fromSheet = snapshot.source==='stock-sheet';
     const canEdit = !window.__skosReadOnly && !window.stockClosingLock(closingMonth);
+    const canCount = canEdit && !fromSheet;
+    const importAction = window.__skosReadOnly ? '' :
+      '<label class="btn">Загрузить складскую сверку<input type="file" accept=".json,application/json" data-stock-facts-file hidden></label>';
     const closeAction = canEdit ? '<button type="button" class="btn btn-primary" data-freeze-stock>Зафиксировать остатки</button>' :
       snapshot.source==='warehouse' && !window.db.locked?.[closingMonth] && !window.__skosReadOnly
         ? '<button type="button" class="btn" data-unfreeze-stock>Открыть склад за месяц</button>' : '';
     return `<div class="card-header"><h3>Остатки на конец месяца</h3>
       <div class="row-actions"><label>Месяц <input class="input" type="month" data-stock-close-month value="${esc(closingMonth)}"></label>
-      ${closeAction}</div></div>
-      <p class="section-hint">${locked ? 'Период закрыт.' : 'Сверьте учётные остатки с фактом. Готовые изделия можно уточнить по каждому месту хранения.'}</p>
+      ${closeAction}${importAction}</div></div>
+      <p class="section-hint">${fromSheet ? 'Остатки из складской таблицы на конец месяца.' : locked ? 'Период закрыт.' : 'Сверьте учётные остатки с фактом. Готовые изделия можно уточнить по каждому месту хранения.'}</p>
       <div class="kpi-grid">${[['Материалы',snapshot.rawUsd],['Незавершённое производство',snapshot.wipUsd],
         ['Готовая продукция',snapshot.fgUsd],['Итого запасы',snapshot.totalUsd]].map(([label,value])=>
           `<div class="kpi-card"><div>${label}</div><div class="kpi-val">${money(value)}</div></div>`).join('')}</div>
       <h3>Готовая продукция по местам</h3>
-      ${canEdit ? '<p><button type="button" class="btn" data-count-finished>Внести остаток модели</button></p>' : ''}
-      ${table(['Модель','Склад РФ, шт.','Склад ТМ, шт.','В пути, шт.','Стоимость, USD',...(canEdit?['Действия']:[])],
+      ${canCount ? '<p><button type="button" class="btn" data-count-finished>Внести остаток модели</button></p>' : ''}
+      ${table(['Модель','Склад РФ, шт.','Склад ТМ, шт.','В пути, шт.','Стоимость, USD',...(canCount?['Действия']:[])],
         snapshot.finished.map(row=>{
           const output = cells([row.product,quantity(row.ruQty),quantity(row.tmQty),quantity(row.wayQty),money(row.usd)]);
-          return canEdit ? output.replace('</tr>',`<td><button type="button" class="btn" data-count-finished="${esc(row.product)}">Уточнить</button></td></tr>`) : output;
+          return canCount ? output.replace('</tr>',`<td><button type="button" class="btn" data-count-finished="${esc(row.product)}">Уточнить</button></td></tr>`) : output;
         }))}
       <details class="journal-details"><summary>Материалы · ${snapshot.matRows.length}</summary>
-        ${table(['Материал','Ед.','На руках','Не хватает заказам','Стоимость, USD'],snapshot.matRows.map(row=>
-          cells([row.name,row.unit,quantity(row.qty),quantity(row.queuedQty),money(row.usd)])))}</details>
-      <details class="journal-details"><summary>Заказы в работе · ${snapshot.openOrders.length}</summary>
+        ${table(['Материал','Ед.','На руках',...(fromSheet ? [] : ['Не хватает заказам']),'Стоимость, USD'],snapshot.matRows.map(row=>
+          cells([row.name,row.unit,row.qty===null ? '—' : quantity(row.qty),...(fromSheet ? [] : [quantity(row.queuedQty)]),money(row.usd)])))}</details>
+      ${fromSheet ? `<details class="journal-details"><summary>НЗП по материалам и услугам</summary>
+        ${table(['Материал или услуга','Стоимость, USD'],snapshot.wipRows.map(row=>cells([row.name,money(row.usd)])))}</details>` :
+      `<details class="journal-details"><summary>Заказы в работе · ${snapshot.openOrders.length}</summary>
         ${table(['Модель','Дата заказа','Заказано','Готово','Осталось','В НЗП, USD','Ждём материалы'],snapshot.openOrders.map(row=>
           cells([row.product,row.date,quantity(row.qty),quantity(row.ready),quantity(row.qty-row.ready),money(row.wipUsd),
-            row.shortages.map(item=>item.name+' '+quantity(item.shortage)).join(', ') || '—'])))}</details>`;
+            row.shortages.map(item=>item.name+' '+quantity(item.shortage)).join(', ') || '—'])))}</details>`}`;
+  }
+
+  async function importStockFacts(event) {
+    const file = event.target.files?.[0];
+    if (!file || window.__skosReadOnly) return;
+    event.target.value = '';
+    const db = window.db;
+    try {
+      const payload = JSON.parse(await file.text());
+      if (window.db !== db || window.__skosReadOnly) return;
+      if (payload?.format !== 'skos-stock-month-facts-v1' || !Array.isArray(payload.months) || !payload.months.length) {
+        throw new Error('Выберите файл складской сверки SKOS.');
+      }
+      const facts = Object.create(null);
+      const recorded = window.ensureStore().stockMonthFacts || {};
+      for (const row of payload.months) {
+        const {month,rate,rawUsd,wipUsd,fgUsd,matRows,wipRows,finished} = row;
+        const label = String(month || '');
+        if (!validMonth(label) || facts[label] || window.stockMonthEnd(label) > window.today() ||
+            ![rate,rawUsd,wipUsd,fgUsd].every(Number.isFinite) || rate <= 0 || [rawUsd,wipUsd,fgUsd].some(value=>value < 0)) {
+          throw new Error('Проверьте период, курс и суммы складской сверки.');
+        }
+        for (const [list,field,total] of [[matRows,'name',rawUsd],[wipRows,'name',wipUsd],[finished,'product',fgUsd]]) {
+          if (!Array.isArray(list) || !list.length || list.some(item=>typeof item?.[field]!=='string' || !item[field].trim() || !Number.isFinite(item.usd)) ||
+              new Set(list.map(item=>item[field])).size !== list.length || Math.abs(list.reduce((sum,item)=>sum+item.usd,0)-total)>0.01) {
+            throw new Error('Детализация и итог не сходятся за ' + label + '.');
+          }
+        }
+        if (matRows.some(item=>typeof item.unit!=='string' || item.qty!==null && !Number.isFinite(item.qty)) ||
+            finished.some(item=>[item.ruQty,item.tmQty,item.wayQty].some(qty=>!Number.isSafeInteger(qty) || qty<0) || item.usd<0)) {
+          throw new Error('Проверьте складские количества за ' + label + '.');
+        }
+        facts[label] = {source:'stock-sheet',rate,rawUsd,wipUsd,fgUsd,totalUsd:rawUsd+wipUsd+fgUsd,matRows,wipRows,finished};
+      }
+      const months = Object.keys(facts).sort();
+      const changed = months.filter(key=>JSON.stringify(facts[key])!==JSON.stringify(recorded[key]));
+      if (!changed.length) return window.showToastProgress('Эта складская сверка уже загружена.',4000);
+      if (!confirm('Загрузить складские остатки за ' + changed.join(', ') + '? В этих месяцах отчёты покажут суммы и количества из складской сверки.')) return;
+      window.ensureStore().stockMonthFacts = {...recorded,...facts};
+      closingMonth = months.at(-1);
+      window.saveViewFilter('stockClosingMonth',closingMonth);
+      window.save(true);
+      window.renderStkTab();
+      window.showToastProgress('Складская сверка загружена · месяцев: ' + changed.length,6500);
+    } catch (error) {
+      alert(error.message);
+    }
   }
 
   function renderMonthly(store) {
@@ -379,6 +432,7 @@
       button.onclick = () => window.undoProductionMove(Number(button.dataset.order),Number(button.dataset.batch),button.dataset.undoLotMove);
     }
     const closing = target.querySelector('[data-stock-close-month]');
+    target.querySelector('[data-stock-facts-file]')?.addEventListener('change',importStockFacts);
     if (closing) closing.onchange = () => {
       if (!validMonth(closing.value)) return;
       closingMonth = closing.value;

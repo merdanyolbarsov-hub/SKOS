@@ -1298,7 +1298,7 @@
       {...window.calcStockStats(today),rate:window.getRate(today.slice(0,7))};
     document.getElementById('k-frz').textContent = window.fmtR(stock.totalUsd * stock.rate);
     document.getElementById('k-stock-date').textContent = 'На ' + date.split('-').reverse().join('.') +
-      (stock.closedAt ? ' · зафиксировано' : ' · по данным учёта');
+      (stock.source==='stock-sheet' ? ' · по складской сверке' : stock.closedAt ? ' · зафиксировано' : ' · по данным учёта');
     return stock;
   }
 
