@@ -4,7 +4,7 @@ async function getExcelLibrary() {
   if (!library) {
     library = new Promise((resolve, reject) => {
       const script = document.createElement('script');
-      script.src = new URL('./vendor/sheetjs-0.20.3/xlsx.full.min.js', import.meta.url).href;
+      script.src = new URL('./vendor/sheetjs-0.20.3/xlsx.full.min.js?v=xml-string-decoding', import.meta.url).href;
       script.onload = () => window.XLSX?.read ? resolve(window.XLSX) : reject();
       script.onerror = () => reject();
       document.head.append(script);

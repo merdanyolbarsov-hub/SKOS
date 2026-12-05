@@ -5004,7 +5004,7 @@
   }
 
   async function excelReportTables(file, buffer, market, month) {
-    const {readMarketplaceWorkbook} = await import('./marketplace-excel.mjs?v=20261205');
+    const {readMarketplaceWorkbook} = await import('./marketplace-excel.mjs?v=20261205-ozon');
     const sheets = await readMarketplaceWorkbook(buffer, file.name);
     const wbSummarySheets = new Set(sheets.filter(sheet => sheet.rows.slice(0, 80).some(row => {
       const headers = row.map(normalizeReportHeading);
