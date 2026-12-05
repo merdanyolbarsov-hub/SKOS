@@ -1061,7 +1061,7 @@
       if (problems.length) return {...group,check,status:'attention',pdfMismatch,periodReview:pdfMismatch || undated,
         notes:problems.join(' · '),missingPayouts,missingCosts};
       const notes = verified ? '' : saved[group.key] ? 'Отчёты изменились после сверки с кабинетом' :
-        ozonCsv.length === group.reports.length ? 'Итог начислений по CSV сходится' : '';
+        ozonCsv.length === group.reports.length ? 'Итог начислений по файлу сходится' : '';
       return {...group,check,status:verified ? 'verified' : 'loaded',notes};
     }).sort((a,b) => b.period.localeCompare(a.period) || a.name.localeCompare(b.name,'ru') || a.mp.localeCompare(b.mp));
   }
@@ -2243,7 +2243,7 @@
     if (marketplace === 'YM') return ymDocumentFields;
     return [['fees','Расходы площадки за месяц','Итог услуг и удержаний без возвратов покупателей'],
       ['expectedPayout','Сумма к перечислению',marketDocumentSources[marketplace][1]],
-      ['compensation','Дополнительная компенсация','Введите, если сумма есть в документе и её ещё нет в CSV']];
+      ['compensation','Дополнительная компенсация','Введите, если сумма есть в документе и её ещё нет в исходном файле']];
   }
 
   function readReportAmount(value) {
@@ -2292,7 +2292,7 @@
         <p class="section-hint">Заполняйте по желанию. SKOS отнесёт остаток к прочим расходам площадки.</p>
         <div class="form-grid ym-doc-grid">${marketExpenseFields.map(field).join('')}</div></details>
       <details class="journal-details"${show(manualSalesFields) ? ' open' : ''}><summary>Исправить итоги продаж и возвратов</summary>
-        <p class="section-hint">Суммы по товарам останутся по CSV. Разница попадёт в общий итог по площадке.</p>
+        <p class="section-hint">Суммы по товарам останутся по исходному файлу. Разница попадёт в общий итог по площадке.</p>
         <div class="form-grid ym-doc-grid">${manualSalesFields.map(field).join('')}</div></details>
       <p class="section-hint">Пустое поле оставляет сумму из загрузки или реестра. Если в документе ноль, укажите 0.</p>
       <p role="alert" class="text-red" data-ym-doc-error hidden></p>`;
@@ -2334,7 +2334,7 @@
       const matches = statistics.sold === sold && statistics.returned === returned;
       rows.push({label:'Доставки и возвраты',state:matches ? 'match' : 'diff',
         note:matches ? `${sold} доставлено, ${returned} возвращено.` :
-          `В CSV ${sold} доставок и ${returned} возвратов. В своде Маркета ${statistics.sold} доставок и ${statistics.returned} возвратов.`});
+          `В исходном файле ${sold} доставок и ${returned} возвратов. В своде Маркета ${statistics.sold} доставок и ${statistics.returned} возвратов.`});
     }
     return rows;
   }
@@ -2452,7 +2452,7 @@
         }
         const hasCsv = form.dataset.ymSold != null && form.dataset.ymReturned != null;
         const matches = Number(form.dataset.ymSold) === summary.sold && Number(form.dataset.ymReturned) === summary.returned;
-        notices.push(`${summary.label} · доставлено ${summary.sold}, возвращено ${summary.returned} шт.${!hasCsv ? '' : matches ? ' Количество совпадает с CSV.' : ` В CSV доставлено ${form.dataset.ymSold}, возвращено ${form.dataset.ymReturned} шт.`}`);
+        notices.push(`${summary.label} · доставлено ${summary.sold}, возвращено ${summary.returned} шт.${!hasCsv ? '' : matches ? ' Количество совпадает с исходным файлом.' : ` В исходном файле доставлено ${form.dataset.ymSold}, возвращено ${form.dataset.ymReturned} шт.`}`);
       }
       if (parsed.some(document => document.type === 'fees' || document.type === 'statistics') &&
           !form.querySelector('[data-document-amount="expectedPayout"]').value.trim()) {
@@ -2738,8 +2738,8 @@
     const summaryComparison = ymHistory.blocked
       ? '<p role="status">У этого свода ЯМ уже есть детализация или за месяц сохранено несколько отчётов. Сначала сверяйте сохранённые отчёты в реестре.</p>'
       : ymHistory.summary && `<details class="journal-details"><summary>Сверка со сводом Яндекс Маркета</summary>
-        <p>CSV добавит детализацию к своду за этот аккаунт и месяц. Суммы в ОПиУ останутся по сохранённому своду. Разница будет видна в ЮЭ.</p>
-        <div style="overflow-x:auto"><table><thead><tr><th>Показатель</th><th class="num">Свод</th><th class="num">CSV до привязки товаров</th><th class="num">Разница</th></tr></thead>
+        <p>Загруженный файл добавит детализацию к своду за этот аккаунт и месяц. Суммы в ОПиУ останутся по сохранённому своду. Разница будет видна в ЮЭ.</p>
+        <div style="overflow-x:auto"><table><thead><tr><th>Показатель</th><th class="num">Свод</th><th class="num">Файл до привязки товаров</th><th class="num">Разница</th></tr></thead>
         <tbody>${ymReconciliationFields.map(([key,label]) => `<tr><td>${label}</td><td class="num">${window.fmtR(ymHistory.summary[key])}</td><td class="num">${window.fmtR(grp.YM[key])}</td><td class="num">${window.fmtR(grp.YM[key] - window.num(ymHistory.summary[key]))}</td></tr>`).join('')}</tbody></table></div></details>`;
     const draftMoney = new Intl.NumberFormat('ru-RU', {style:'currency',currency:'RUB',minimumFractionDigits:2});
     const draftDetails = Object.values(grp).map(group => {
@@ -2747,7 +2747,7 @@
       const fields = [['advertising','Реклама'],['log','Логистика'],['storage','Хранение'],['penalties','Штрафы'],
         ['commission','Комиссия'],['otherExpenses','Прочие начисления и удержания'],
         ['marketplacePoints',group.mp === 'YM' ? 'Баллы по доставленным товарам' : marketplacePointLabels.get(group.mp)],
-        ['expectedPayout','Расчёт к перечислению по CSV']];
+        ['expectedPayout','Расчёт к перечислению по файлу']];
       const values = fields.map(([field,label]) => {
         const relevant = files.filter(file => field === 'marketplacePoints' ? file.unitType !== 'services' : file.unitType !== 'items');
         const known = relevant.filter(file => file[field] != null);
@@ -2761,16 +2761,17 @@
         <dl class="kpi-breakdown kpi-sub">${values.map(([label, amount]) =>
           `<div><dt>${label}</dt><dd>${amount}</dd></div>`).join('')}
           <div><dt>После расходов площадки, до себестоимости</dt><dd>${draftMoney.format(net)}</dd></div>
-          ${reference == null ? '' : `<div><dt>Итог начислений CSV</dt><dd>${draftMoney.format(reference)}</dd></div>`}
+          ${reference == null ? '' : `<div><dt>Итог начислений по файлу</dt><dd>${draftMoney.format(reference)}</dd></div>`}
         </dl></details>`;
     }).join('');
     const unknownCosts = Object.values(grp).flatMap(group => [...new Set(group.items
       .filter(item => item.source === 'marketplace-csv' && (item.sQty || item.rQty) && !item.hasCost)
       .map(item => item.art || item.bc))].map(sku => group.mp + ': ' + sku));
+    const uploadedFileCount = new Set(mpBatch.files.map(file => file.source.hash)).size;
     box.classList.remove('hidden');
     box.innerHTML = `<div class="row-actions" style="justify-content:space-between;margin-bottom:8px">
-      <strong>📝 Черновик (${mpBatch.files.length} ф.) • ${window.esc(window.directoryName('orgs',mpBatch.org,reportMonth))} • ${mpBatch.mo}.${mpBatch.yr}</strong>
-      <button type="button" class="btn" data-clear-csv-draft>Очистить черновик CSV</button></div>` +
+      <strong>📝 Черновик (${uploadedFileCount} ф.) • ${window.esc(window.directoryName('orgs',mpBatch.org,reportMonth))} • ${mpBatch.mo}.${mpBatch.yr}</strong>
+      <button type="button" class="btn" data-clear-csv-draft>Очистить черновик</button></div>` +
       Object.values(grp).map(g => `<section class="draft-market-summary" aria-label="Проверка перед сохранением · ${marketplaceNames.get(g.mp)}">
         <b>В учёт · ${marketplaceNames.get(g.mp)}</b>
         <div class="draft-market-totals" data-draft-market="${g.mp}">
@@ -2783,7 +2784,7 @@
           <label for="draft-wb-payout">Итого к оплате в кабинете WB, ₽</label>
           <input id="draft-wb-payout" class="input" inputmode="decimal" maxlength="28" aria-describedby="draft-wb-payout-hint"
             value="${window.esc(mpBatch.wbPayoutInput || '')}" placeholder="Введите для сверки">
-          <small id="draft-wb-payout-hint">WB Partners → Финансовые отчёты → Отчёты реализации. Сложите «Итого к оплате» по тем же отчётам, чьи CSV загрузили.</small>
+          <small id="draft-wb-payout-hint">WB Partners → Финансовые отчёты → Отчёты реализации. Сложите «Итого к оплате» по тем же отчётам, чью детализацию загрузили.</small>
         </div>` : ''}<div aria-live="polite" data-draft-checks="${g.mp}"></div></section>`).join('') +
       (ymItemFiles.length ? `<p data-ym-raw-comparison>Цена доставленных товаров — ${formatReportAmount(ymGross)}. Денежные платежи — ${withPartialMarker(ymCash)}.
         Баллы Маркета и Плюса — ${withPartialMarker(ymPoints)}.
@@ -2799,7 +2800,7 @@
       (summaryComparison || '') +
       (overlappingMarkets.length ? `<p role="status">В этом месяце уже есть записи для ${overlappingMarkets.join(', ')}. Проверьте периоды и ручные итоги перед сохранением.</p>` : '') +
       (unknownCosts.length ? `<p role="status">Себестоимость не определена для товаров (${unknownCosts.length}): ${window.esc(unknownCosts.slice(0, 8).join(', '))}. Проверьте справочник перед сохранением.</p>` : '') +
-      (missingMarketFile ? `<p role="status" data-ym-missing-file>Добавьте CSV «${marketTypes.has('items') ? 'Услуги и маржа по заказам' : 'Транзакции по заказам и товарам'}» за тот же месяц${ymDocumentsAllowed ? ' или введите итог услуг по акту в «Суммах по документам»' : ''}.</p>` : '') +
+      (missingMarketFile ? `<p role="status" data-ym-missing-file>Добавьте файл «${marketTypes.has('items') ? 'Услуги и маржа по заказам' : 'Транзакции по заказам и товарам'}» за тот же месяц${ymDocumentsAllowed ? ' или введите итог услуг по акту в «Суммах по документам»' : ''}.</p>` : '') +
       (window.hasProductionLots() ? '<p class="section-hint">При сохранении продажи с датой будут сопоставлены с доступными партиями, для которых включено автосписание. Возвраты подтверждаются отдельно, после приёмки.</p>' : '') +
       `<div style="margin-top:8px"><button type="button" class="btn btn-primary" id="btn-ok-mp"${missingMarketFile || ymHistory.blocked ? " disabled" : ""}>${ymHistory.summary ? 'Сохранить детализацию' : '✅ Сохранить в учёт'}</button></div>`;
     box.querySelector('[data-clear-csv-draft]').onclick = () => {
@@ -2807,7 +2808,7 @@
       if (readingMpFiles) return alert('Дождитесь завершения текущей загрузки.');
       mpBatch = null;
       window.renderMpDraft();
-      window.showToastProgress('Черновик CSV очищен.', 1800);
+      window.showToastProgress('Черновик очищен.', 1800);
     };
     const saveButton = box.querySelector('#btn-ok-mp');
     const ymForm = box.querySelector('[data-ym-doc-draft]');
@@ -2851,8 +2852,8 @@
           const reference = groupFiles[mp].reduce((sum,file) => sum + file.sourceTotal,0);
           const calculated = values.revenue - values.fees;
           const difference = Math.abs(verificationCents(calculated) - verificationCents(reference));
-          rows.push({key:'fees',label:'Начисления Ozon',state:difference <= 1 ? 'match' : 'diff',note:difference <= 1 ? `Итог по CSV ${formatReportAmount(reference)}.` :
-            `По выручке и услугам ${formatReportAmount(calculated)}, в CSV ${formatReportAmount(reference)}. Разница ${formatReportAmount(difference/100)}.`});
+          rows.push({key:'fees',label:'Начисления Ozon',state:difference <= 1 ? 'match' : 'diff',note:difference <= 1 ? `Итог по файлу ${formatReportAmount(reference)}.` :
+            `По выручке и услугам ${formatReportAmount(calculated)}, в файле ${formatReportAmount(reference)}. Разница ${formatReportAmount(difference/100)}.`});
         }
         if (mp === 'WB') {
           const label = 'К перечислению · Wildberries';
@@ -2863,7 +2864,7 @@
         if (!error && values.expectedPayout == null && mp !== 'WB' && !(isYm && editor)) {
           rows.push({state:'pending',key:'expectedPayout',label:'К перечислению',note:'Возьмите сумму из финансового отчёта.'});
         }
-        if (isYm && ymUndatedItems) rows.push({state:'pending',label:'Даты товаров',note:'В CSV есть операции без даты.'});
+        if (isYm && ymUndatedItems) rows.push({state:'pending',label:'Даты товаров',note:'В исходном файле есть операции без даты.'});
         if (unknownCosts.some(item => item.startsWith(mp + ':'))) rows.push({state:'pending',label:'Себестоимость',note:'Проверьте товары из списка ниже.'});
         if (overlappingMarkets.includes(mp) || (isYm && ymHistory.blocked)) {
           rows.push({state:'pending',label:'Реестр',note:'Проверьте ранее сохранённые отчёты за этот месяц.'});
@@ -3186,7 +3187,7 @@
   window.clearMarketplaceReportsSinceJanuary = () => {
     if (window.__skosReadOnly) return;
     if (readingMpFiles || mpBatch?.files.length) {
-      return alert('Сначала завершите загрузку или нажмите «Очистить черновик CSV» в заголовке черновика.');
+      return alert('Сначала завершите загрузку или нажмите «Очистить черновик» в заголовке черновика.');
     }
     const {remainingReports,remainingItems,lockedPeriods,removedReports,removedItems} = window.planMarketplaceReportReset(window.db);
     const kept = new Set(remainingItems);
@@ -3283,7 +3284,7 @@
     panel.id = 'skos-report-upload';
     panel.setAttribute('data-owner-action','');
     panel.style.cssText = 'display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:14px;margin:10px 0;border:2px dashed #93c5fd;border-radius:10px;background:#f8faff';
-    panel.innerHTML = '<div><strong>Перетащите файлы отчёта сюда</strong><div style="font-size:12px;margin-top:4px">Один аккаунт и месяц. Для Яндекс Маркета можно выбрать CSV с товарами, акт и отчёт агента вместе.</div></div><button type="button" class="btn btn-primary">Выбрать файлы</button><input type="file" accept=".csv,text/csv,.pdf,application/pdf" multiple hidden>';
+    panel.innerHTML = '<div><strong>Перетащите файлы отчёта сюда</strong><div style="font-size:12px;margin-top:4px">Excel и CSV можно выбрать вместе для одного аккаунта, площадки и месяца. Для Яндекс Маркета можно добавить акт и отчёт агента в PDF.</div></div><button type="button" class="btn btn-primary">Выбрать файлы</button><input type="file" accept=".xlsx,.xls,.csv,text/csv,.pdf,application/pdf" multiple hidden>';
     const input = panel.querySelector('input');
     panel.querySelector('button').onclick = () => input.click();
     document.querySelector('[data-report-map-next]').onclick = () => {
@@ -4968,13 +4969,13 @@
   const normalizeReportHeading = value => value.toLowerCase().replace(/ё/g, 'е')
     .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
-  function detectReportColumns(lines, selectedMP) {
+  function detectReportColumns(lines, selectedMP, selectedOnly = false) {
     let best;
     const saved = window.loadViewFilter('mp_report_columns', {});
-    const options = Object.entries(reportColumns);
+    const options = Object.entries(reportColumns).filter(([type]) => !selectedOnly || type.startsWith(selectedMP));
     for (const [lineIndex, line] of lines.slice(0, 80).entries()) {
-      for (const sep of [';', '\t', ',']) {
-        const raw = splitCsvLine(line, sep);
+      for (const sep of Array.isArray(line) ? [null] : [';', '\t', ',']) {
+        const raw = sep == null ? line : splitCsvLine(line, sep);
         if (raw.length < 3) continue;
         const headers = raw.map(normalizeReportHeading);
         for (const [type, schema] of options) {
@@ -5000,6 +5001,60 @@
       }
     }
     return best;
+  }
+
+  async function excelReportTables(file, buffer, market, month) {
+    const {readMarketplaceWorkbook} = await import('./marketplace-excel.mjs?v=20261205');
+    const sheets = await readMarketplaceWorkbook(buffer, file.name);
+    const wbSummarySheets = new Set(sheets.filter(sheet => sheet.rows.slice(0, 80).some(row => {
+      const headers = row.map(normalizeReportHeading);
+      return ['тип отчета','дата начала','дата конца','итого к оплате'].every(label => headers.includes(label));
+    })));
+    const candidates = sheets.flatMap(sheet => {
+      if (wbSummarySheets.has(sheet)) return [];
+      const layout = detectReportColumns(sheet.rows, market, true);
+      return layout?.found >= 2 ? [{...sheet, layout}] : [];
+    });
+    const tables = [];
+    const preferredSheets = {YM_ITEMS:'Транзакции по заказам и товарам', YM_SERVICES:'Услуги и маржа по заказам'};
+    for (const type of new Set(candidates.map(table => table.layout.type))) {
+      const matches = candidates.filter(table => table.layout.type === type && !table.layout.missing.length);
+      const preferred = matches.find(table => table.name === preferredSheets[type]);
+      if (matches.length > 1 && !preferred) {
+        throw new Error('В Excel несколько листов с одинаковой детализацией. Оставьте нужный лист в копии файла и загрузите её.');
+      }
+      if (preferred || matches.length === 1) tables.push(preferred || matches[0]);
+    }
+    if (tables.length) {
+      if (market === 'YM') {
+        const accounts = new Set(tables.flatMap(({layout, rows}) => {
+          const index = layout.raw.map(normalizeReportHeading).indexOf('инн');
+          if (index < 0) return [];
+          return rows.slice(layout.lineIndex + 1).map(row => row[index]).filter(value => /^(\d{10}|\d{12})$/.test(value));
+        }));
+        if (accounts.size > 1) throw new Error('В отчёте Яндекс Маркета несколько ИНН. Скачайте отчёт отдельно по нужному юрлицу или загрузите детализацию по каждому договору отдельно.');
+        const periodLabel = sheets.flatMap(sheet => sheet.rows.slice(0, 8).flat())
+          .find(cell => /за период\s*:\s*\d{2}\.\d{2}\.\d{4}\s*[-–—]\s*\d{2}\.\d{2}\.\d{4}/i.test(cell || ''));
+        const months = periodLabel?.match(/\d{2}\.\d{2}\.\d{4}/g)?.map(day => marketOperationDate(day).slice(0, 7));
+        if (months?.length === 2 && months.every(Boolean)) {
+          if (months[0] === months[1] && months[0] !== month) {
+            throw new Error(`Отчёт Яндекс Маркета за ${months[0]}. Выберите этот месяц и загрузите файл снова.`);
+          }
+          if (months[0] !== months[1] && tables.some(({layout}) => layout.type === 'YM_SERVICES' &&
+            !layout.columns.has('дата акта') && !layout.columns.has('дата услуги'))) {
+            throw new Error('В Excel услуги за несколько месяцев без дат по строкам. Скачайте отчёт Яндекс Маркета за один месяц.');
+          }
+        }
+      }
+      return tables;
+    }
+
+    if (wbSummarySheets.size) {
+      throw new Error('Это сводка Wildberries по неделям. Откройте нужный номер отчёта в WB и нажмите «Скачать Excel» в блоке «Детализированный отчёт».');
+    }
+    if (candidates.length === 1) return candidates;
+    if (candidates.length) throw new Error('Не удалось определить лист с детализацией. Оставьте нужный лист в копии Excel, включите «Проверить столбцы» и загрузите её.');
+    throw new Error('В Excel не найдена детализация для выбранной площадки. Проверьте площадку и скачайте отчёт с операциями.');
   }
 
   function confirmReportColumns(file, layout) {
@@ -5052,6 +5107,16 @@
     return Number.isFinite(+date) && date.toISOString().slice(0,10) === day ? day : '';
   }
 
+  function stableReportCell(heading, cell) {
+    if (heading.startsWith('дата ')) {
+      const date = cell.match(/^(\d{1,2}[.-]\d{1,2}[.-]\d{4}|\d{4}-\d{2}-\d{2})(?:[ T]00:00(?::00)?)?$/);
+      if (date) return marketOperationDate(date[1]) || cell;
+    }
+    if (!/сумма|цена|количество|кол во|балл|стоимость|хранение|вознаграждение|реализовал|штраф|удержан|скидк|доставк|перечислению|расход|ндс|реклама/.test(heading)) return cell;
+    const decimal = cell.replace(/[\s₽]/g, '').replace(/(?:руб\.?|RUB)$/i, '').replace(',', '.').replace(/^−/, '-');
+    return /^[+-]?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(decimal) && Number.isFinite(Number(decimal)) ? String(Number(decimal)) : cell;
+  }
+
   function ymItemMovements(value, amount, payment) {
     const status = value('статус товара').toLowerCase();
     const isReturn = status.includes('возврат') && !status.includes('невыкуп');
@@ -5073,13 +5138,15 @@
     return movements;
   }
 
-  async function parseUnitReport(file, rate, skuIdx, previouslySaved = new Set(), buffer) {
-    buffer ||= await file.arrayBuffer();
-    let text = new TextDecoder('utf-8').decode(buffer);
-    if (text.includes('\uFFFD')) text = new TextDecoder('windows-1251').decode(buffer);
-    const lines = splitCsvRecords(text);
-    const layout = detectReportColumns(lines, document.getElementById('up-mp')?.value || 'WB');
-    if (!layout) throw new Error('Не найдена строка с заголовками CSV.');
+  async function parseUnitReport(file, rate, skuIdx, previouslySaved, buffer, table) {
+    let lines = table?.rows;
+    if (!lines) {
+      let text = new TextDecoder('utf-8').decode(buffer);
+      if (text.includes('\uFFFD')) text = new TextDecoder('windows-1251').decode(buffer);
+      lines = splitCsvRecords(text);
+    }
+    const layout = table?.layout || detectReportColumns(lines, document.getElementById('up-mp')?.value || 'WB');
+    if (!layout) throw new Error('Не найдена строка с заголовками отчёта.');
     const reviewColumns = document.getElementById('up-review-columns')?.checked;
     if (!layout.found && !reviewColumns) throw new Error('Формат столбцов не распознан. Выберите площадку и включите «Проверить столбцы».');
     const {lineIndex, sep, raw, type} = layout;
@@ -5141,8 +5208,8 @@
     const alreadyImported = key => previouslySaved.has(key) || previouslySaved.has(compactMarketplaceOperationKey(key));
     let duplicates = 0;
     for (const [offset,line] of lines.slice(lineIndex + 1).entries()) {
-      if (!line.trim()) continue;
-      const row = splitCsvLine(line, sep);
+      if (sep && !line.trim()) continue;
+      const row = sep ? splitCsvLine(line, sep) : line;
       const value = field => (row[columns.get(field)] || '').trim();
       const amount = field => {
         const raw = value(field).replace(/[\s₽]/g, '').replace(/(?:руб\.?|RUB)$/i, '');
@@ -5274,10 +5341,15 @@
       const operation = operationId && operationId !== '/' ? operationId : 'без номера';
       const normalizedRow = row.map(cell => cell.trim());
       if (wb && headers[0] === '№') normalizedRow.shift();
-      const canonicalRow = canonicalColumns.map(({field, index}) => JSON.stringify([field, row[index] || ''])).sort();
-      const legacyKey = await hashSignature(JSON.stringify([mp, out.unitType, operation, normalizedRow]));
-      const importKey = await hashSignature(JSON.stringify(['columns-v2', mp, out.unitType, operation, canonicalRow]));
-      if (alreadyImported(importKey) || previouslySaved.has(legacyKey)) { duplicates++; continue; }
+      const canonicalRow = canonicalColumns.map(({field, index}) => [field, row[index] || '']);
+      const stableRow = canonicalRow.map(([field, cell]) => JSON.stringify([field, stableReportCell(field, cell)])).sort();
+      const importKey = await hashSignature(JSON.stringify(['columns-v3', mp, out.unitType, operation, stableRow]));
+      if (previouslySaved.size) {
+        const oldRow = canonicalRow.map(pair => JSON.stringify(pair)).sort();
+        const oldKey = await hashSignature(JSON.stringify(['columns-v2', mp, out.unitType, operation, oldRow]));
+        const legacyKey = await hashSignature(JSON.stringify([mp, out.unitType, operation, normalizedRow]));
+        if (alreadyImported(importKey) || alreadyImported(oldKey) || previouslySaved.has(legacyKey)) { duplicates++; continue; }
+      }
       const meta = (art || bc) ? window.resolveMarketplaceMeta(skuIdx, bc, art, name, size, mp) : null;
       if (ymItems) {
         for (const movement of ymMovements) {
@@ -5319,9 +5391,9 @@
   }
 
   function reportPeriodFromFilename(name) {
-    const match = name.match(/(?:^|[ _])(\d{2})([.-])(\d{2})\2(\d{4})[_– -](\d{2})\2(\d{2})\2(\d{4})(?:\.csv)$/i);
+    const match = name.match(/(?:^|[ _])(\d{2})([.-])(\d{2})\2(\d{4})[_– -]+(\d{2})\2(\d{2})\2(\d{4})\.(?:csv|xlsx?)$/i);
     if (!match) {
-      const month = name.match(/(?:^|[ _])(\d{4})[-_.](0[1-9]|1[0-2])\.csv$/i);
+      const month = name.match(/(?:^|[ _])(\d{4})[-_.](0[1-9]|1[0-2])\.(?:csv|xlsx?)$/i);
       return month ? month[1] + '-' + month[2] : null;
     }
     const [, startDay,, startMonth,startYear,endDay,endMonth,endYear] = match;
@@ -5344,6 +5416,11 @@
       }
     }
     return sources;
+  }
+
+  function wbReportFileKey(name) {
+    const match = name?.match(/№\s*(\d+)_(\d+)(?:\s*-\s*(\d+))?\.(?:csv|xlsx?)$/i);
+    return match ? `${match[1]}_${match[2]}_${match[3] || '1'}` : '';
   }
 
   window.onRepFile = async function (ev) {
@@ -5383,7 +5460,7 @@
     const yr = yearField.value;
     const mo = monthField.value;
     if (autoPeriod && autoPeriod !== yr + '-' + mo) {
-      return alert('Период в имени CSV не совпадает с выбранным месяцем: ' + autoPeriod);
+      return alert('Период в имени файла не совпадает с выбранным месяцем: ' + autoPeriod);
     }
     if (!org || !yr || !mo) return alert('Выберите аккаунт, год и месяц.');
     if (!window.directoryRows('orgs',yr+'-'+mo).some(row=>row.name===org && !row.arch)) {
@@ -5398,7 +5475,7 @@
     const stageDocuments = () => {
       pendingYmPdfs = {org,period,files:documents};
       pending.querySelector('[data-pdf-pending-text]').textContent =
-        `PDF готовы к загрузке · ${window.directoryName('orgs',org,period)} · ${period}. Добавьте CSV с товарами Яндекс Маркета.`;
+        `PDF готовы к загрузке · ${window.directoryName('orgs',org,period)} · ${period}. Добавьте Excel или CSV с товарами Яндекс Маркета.`;
       pending.hidden = false;
     };
     const consumeDocuments = () => {
@@ -5424,6 +5501,8 @@
     const batch = samePeriod ? mpBatch : {org, yr, mo, files: []};
     const initialFileCount = batch.files.length;
     const seen = savedReportSources(org);
+    const wbSourceFiles = new Set(window.db.reports.filter(report => report.org === org && report.mp === 'WB')
+      .flatMap(report => (report.sources || []).map(source => wbReportFileKey(source.name))).filter(Boolean));
     const previousOperations = new Set((window.db.itemSales || []).filter(item => item.importKey &&
       item.org === org && String(item.yr) === yr && String(item.mo).padStart(2, '0') === mo).map(item => item.importKey));
     const skipped = [], failed = [];
@@ -5437,27 +5516,51 @@
       }
     }
     for (const file of batch.files) for (const item of file.items) if (item.importKey) previousOperations.add(item.importKey);
-    for (const file of batch.files) seen.add(file.source.hash);
+    for (const file of batch.files) {
+      seen.add(file.source.hash);
+      const wbKey = file.mp === 'WB' && wbReportFileKey(file.source.name);
+      if (wbKey) wbSourceFiles.add(wbKey);
+    }
     readingMpFiles = true;
     try {
       for (const file of files) {
         try {
-          if (!/\.csv$/i.test(file.name)) { failed.push(file.name + ' — нужен CSV'); continue; }
+          const excel = /\.xlsx?$/i.test(file.name);
+          if (!excel && !/\.csv$/i.test(file.name)) {
+            failed.push(file.name + (/\.zip$/i.test(file.name)
+              ? ' — извлеките Excel из ZIP и загрузите его' : ' — выберите файл Excel (.xlsx, .xls) или CSV'));
+            continue;
+          }
           const bytes = await file.arrayBuffer();
           const digest = await crypto.subtle.digest('SHA-256', bytes);
           const hash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,'0')).join('');
-          if (seen.has(hash)) { skipped.push(file.name); continue; }
-          const parsed = await parseUnitReport(file, rate, skuIdx, previousOperations, bytes) || await streamParseMpFile(file, rate, skuIdx);
-          skippedOperations += parsed?.duplicates || 0;
-          if (parsed?.duplicates && !parsed.items.length) { skipped.push(file.name); continue; }
-          if (!parsed || !(parsed.items.length || parsed.orderVariants?.length || parsed.rev || parsed.ret || parsed.log || parsed.com || parsed.ads)) {
-            failed.push(file.name + ' — нет распознанных операций');
+          const wbKey = wbReportFileKey(file.name);
+          if (seen.has(hash) || (wbKey && wbSourceFiles.has(wbKey))) { skipped.push(file.name); continue; }
+          const tables = excel ? await excelReportTables(file, bytes, market, period) : [null];
+          const reports = [];
+          let duplicates = 0;
+          for (const table of tables) {
+            const label = table && tables.length > 1 ? {name:`${file.name} · ${table.name}`} : file;
+            const parsed = await parseUnitReport(label, rate, skuIdx, previousOperations, bytes, table) ||
+              (!excel && await streamParseMpFile(file, rate, skuIdx));
+            duplicates += parsed?.duplicates || 0;
+            if (parsed && (parsed.items.length || parsed.orderVariants?.length || parsed.rev || parsed.ret || parsed.log || parsed.com || parsed.ads)) {
+              reports.push(parsed);
+            }
+          }
+          skippedOperations += duplicates;
+          if (!reports.length) {
+            if (duplicates) skipped.push(file.name);
+            else failed.push(file.name + ' — нет распознанных операций');
             continue;
           }
-          parsed.source = {name:file.name,hash,operationKeys:parsed.items.filter(item => item.importKey)
-            .map(item => compactMarketplaceOperationKey(item.importKey)).join(',')};
-          batch.files.push(parsed);
-          for (const item of parsed.items) if (item.importKey) previousOperations.add(item.importKey);
+          for (const parsed of reports) {
+            parsed.source = {name:file.name,hash,operationKeys:parsed.items.filter(item => item.importKey)
+              .map(item => compactMarketplaceOperationKey(item.importKey)).join(',')};
+            batch.files.push(parsed);
+            for (const item of parsed.items) if (item.importKey) previousOperations.add(item.importKey);
+            if (wbKey && parsed.mp === 'WB') wbSourceFiles.add(wbKey);
+          }
           seen.add(hash);
         } catch (error) {
           failed.push(file.name + ' — ' + (error.message || 'ошибка чтения'));
@@ -5488,7 +5591,7 @@
     if (documents.length) {
       if (await readDocuments(documents)) consumeDocuments();
       else if (market === 'YM' && !mpBatch) stageDocuments();
-      else messages.push('Для PDF нужен черновик Яндекс Маркета с CSV по товарам.');
+      else messages.push('Для PDF добавьте в черновик Яндекс Маркета Excel или CSV с товарами.');
     }
     if (messages.length) alert(messages.join('\n\n'));
     if (wbComparisonReset) window.showToastProgress('Добавлены файлы WB. Укажите итог по всем файлам в черновике заново.', 3500);
@@ -5810,7 +5913,7 @@
       if(!bc||!title||!Number.isFinite(cost)||cost<0)throw new Error('Проверьте штрихкод, название и себестоимость в строке '+(index+2)+'.');
       return {bc,name:title,usd:cost,art:values[art],col:values[color],siz:values[size],sku:values[sku]};
     });
-    if(!skus.length)throw new Error('В CSV нет товаров.');
+    if(!skus.length)throw new Error('В исходном файле нет товаров.');
     return {format:'skos-sheets-initial-2026-v1',groups:[],skus};
   }
 
