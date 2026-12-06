@@ -1,8 +1,10 @@
+import {readMarketplaceDocumentLines} from './marketplace-import-files.mjs?v=20261206-archives';
+
 const months = [
   'январ(?:ь|я|е)', 'феврал(?:ь|я|е)', 'март(?:а|е)?', 'апрел(?:ь|я|е)', 'ма[йяе]', 'июн(?:ь|я|е)',
   'июл(?:ь|я|е)', 'август(?:а|е)?', 'сентябр(?:ь|я|е)', 'октябр(?:ь|я|е)', 'ноябр(?:ь|я|е)', 'декабр(?:ь|я|е)'
 ];
-const monthPattern = '(' + months.join('|') + ')';
+export const monthPattern = '(' + months.join('|') + ')';
 const datedMonth = new RegExp(`${monthPattern} (20\\d{2})(?!\\d)`, 'gu');
 const agentMonth = new RegExp(`отчетный период[^\\p{L}\\d]{0,8}${monthPattern} (20\\d{2})(?!\\d)`, 'u');
 const statisticsMonth = new RegExp(`за период с \\d{1,2} по \\d{1,2} ${monthPattern} (20\\d{2})(?!\\d)`, 'u');
@@ -15,12 +17,12 @@ const expensePatterns = [
   ['penalties', /^штраф/u]
 ];
 
-const tidy = value => value.toLowerCase().replace(/ё/g,'е').replace(/\s+/gu,' ').trim();
+export const tidy = value => value.toLowerCase().replace(/ё/g,'е').replace(/\s+/gu,' ').trim();
 const numericMonth = value => String(value).padStart(2,'0');
-const periodFromWords = match => match[2] + '-' + numericMonth(months.findIndex(pattern => new RegExp(`^(?:${pattern})$`,'u').test(match[1])) + 1);
+export const periodFromWords = match => match[2] + '-' + numericMonth(months.findIndex(pattern => new RegExp(`^(?:${pattern})$`,'u').test(match[1])) + 1);
 const wholeWords = value => tidy(value).replace(/[^\p{L}\d]+/gu,' ').trim();
 
-function matchesSeller(text, org) {
+export function matchesSeller(text, org) {
   const name = wholeWords(org).replace(/^(?:ип|ооо|ао|пао|зао)\s+/u,'');
   if (!name) return false;
   const words = ' ' + wholeWords(text) + ' ';
@@ -37,7 +39,7 @@ function lastAmount(text) {
   return Number.isSafeInteger(Math.round(value * 100)) ? value : null;
 }
 
-function totalFromRow(lines, marker) {
+export function totalFromRow(lines, marker) {
   const matches = lines.flatMap((line,index) => {
     const found = marker.exec(line);
     if (!found) return [];
@@ -136,53 +138,6 @@ export function parseYmDocument(lines, {period,org}) {
   return {type:'fees',label:act ? 'Акт' : 'УПД',contract,values,statistics:salesStatistics};
 }
 
-export async function extractYmPdfs(file) {
-  if (!/\.zip$/i.test(file.name)) return [file];
-  const {unzipSync} = await import('./vendor/fflate-0.8.2.mjs');
-  let bytes = 0, count = 0;
-  const entries = unzipSync(new Uint8Array(await file.arrayBuffer()), {filter:entry => {
-    if (!/\.pdf$/i.test(entry.name)) return false;
-    bytes += entry.originalSize;
-    if (++count > 24 || bytes > 64 * 1024 * 1024) throw new Error('Архив слишком большой. Выберите нужные PDF отдельно.');
-    return true;
-  }});
-  if (!count) throw new Error('В архиве нет PDF закрывающих документов.');
-  return Object.entries(entries).map(([name,content]) => new File([content],name.split(/[\\/]/).at(-1),{type:'application/pdf'}));
-}
-
 export async function readYmDocument(file, selection) {
-  const {getDocument,GlobalWorkerOptions} = await import('./vendor/pdfjs-6.5.438/pdf.min.mjs');
-  GlobalWorkerOptions.workerSrc = new URL('./vendor/pdfjs-6.5.438/pdf.worker.min.mjs',import.meta.url).href;
-  const task = getDocument({data:await file.arrayBuffer(), disableFontFace:true, useWasm:false, enableXfa:false, isEvalSupported:false});
-  try {
-    const pdf = await task.promise;
-    const lines = [];
-    for (let index = 1; index <= pdf.numPages; index++) {
-      const page = await pdf.getPage(index);
-      const {items} = await page.getTextContent();
-      const fragments = items.filter(item => item.str?.trim()).map(item => ({
-        text:item.str.trim(), x:item.transform[4], y:item.transform[5], width:item.width
-      })).sort((a,b) => b.y - a.y || a.x - b.x);
-      let row = [];
-      const appendRow = () => {
-        row.sort((a,b) => a.x - b.x);
-        let right = 0, line = '';
-        for (const piece of row) {
-          line += (line ? (piece.x - right > 8 ? '  ' : ' ') : '') + piece.text;
-          right = piece.x + piece.width;
-        }
-        if (line) lines.push(line);
-        row = [];
-      };
-      for (const piece of fragments) {
-        if (row.length && row[0].y - piece.y > 2.2) appendRow();
-        row.push(piece);
-      }
-      appendRow();
-      page.cleanup();
-    }
-    return parseYmDocument(lines,selection);
-  } finally {
-    await task.destroy();
-  }
+  return parseYmDocument(await readMarketplaceDocumentLines(file),selection);
 }

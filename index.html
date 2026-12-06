@@ -213,7 +213,7 @@
             <div><label>Площадка</label><select id="up-mp" class="select"><option value="WB">Wildberries</option><option value="OZON">Ozon</option><option value="YM">Яндекс Маркет</option></select></div>
             <div><label>Год</label><select id="up-yr" class="select"></select></div>
             <div><label>Месяц</label><select id="up-mo" class="select"><option value="01">Янв</option><option value="02">Фев</option><option value="03">Мар</option><option value="04">Апр</option><option value="05">Май</option><option value="06">Июн</option><option value="07">Июл</option><option value="08">Авг</option><option value="09">Сен</option><option value="10">Окт</option><option value="11" selected>Ноя</option><option value="12">Дек</option></select></div>
-            <div><label>Файлы отчёта</label><input type="file" id="rep-file" accept=".xlsx,.xls,.csv,.pdf,.zip" multiple class="input" onchange="onRepFile(event)"></div>
+            <div><label>Файлы отчёта</label><input type="file" id="rep-file" accept=".xlsx,.xls,.csv,.pdf,.zip,.docx,.doc" multiple class="input" onchange="onRepFile(event)"></div>
           </div>
           <p id="market-sheet-details-status" class="kpi-sub" role="status"></p>
           <label><input type="checkbox" id="up-review-columns"> Проверить столбцы при загрузке</label>
@@ -224,7 +224,7 @@
           </div>
           <div id="report-pdf-pending" class="journal-details" hidden>
             <p class="section-hint" role="status" data-pdf-pending-text></p>
-            <button type="button" class="btn" data-clear-pending-pdfs>Очистить выбранные PDF</button>
+            <button type="button" class="btn" data-clear-pending-pdfs>Очистить выбранные документы</button>
           </div>
           <div id="report-import-help" class="journal-details" hidden>
             <p role="status" class="section-hint ym-pdf-status" data-report-failures></p>
@@ -516,7 +516,7 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261206-replace-yandex-report"></script>
+  <script src="app.js?v=20261206-market-archives"></script>
   <script src="unit.js?v=20261201-abc1"></script>
   <script src="directory-folders.js?v=20261203-market-check"></script>
   <script src="production-batches.js?v=20261204-stock-facts"></script>
@@ -547,8 +547,8 @@
     </dialog>
   </template>
   <script src="guide-reading.js?v=20261204-stock-date" defer></script>
-  <script src="guide-owner.js?v=20261206-replace-yandex-report" defer></script>
-  <script src="guide.js?v=20261206-replace-yandex-report" defer></script>
+  <script src="guide-owner.js?v=20261206-market-archives" defer></script>
+  <script src="guide.js?v=20261206-market-archives" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261204-cloud-size" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>
