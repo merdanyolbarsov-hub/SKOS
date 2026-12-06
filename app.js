@@ -901,6 +901,18 @@
 
   const hasReportPayout = report => report.expectedPayout != null && String(report.expectedPayout).trim() !== '';
 
+  function automatedMarketplaceCheck(report, ymChecks) {
+    if (report.mp === 'YM') {
+      return report.sQty != null && report.rQty != null && ymChecks.length > 0 && ymChecks.every(row=>row.state === 'match');
+    }
+    if (!['WB','OZON'].includes(report.mp) || !hasReportPayout(report) || !report.sources?.length || report.source === 'sheets-2026') return false;
+    const proofAmount = report.mp === 'WB' ? report.wbPayoutReference : report.marketplacePayoutReference;
+    if (!Number.isFinite(proofAmount) && reportDocumentAmounts(report).expectedPayout != null) return false;
+    const payout = verificationCents(window.num(report.expectedPayout));
+    const net = window.num(report.rev) - window.num(report.com) - window.num(report.log) - window.num(report.ads);
+    return Math.abs(verificationCents(net)-payout) <= 1 && (!Number.isFinite(proofAmount) || payout === verificationCents(proofAmount));
+  }
+
   function editDirectorPayout(row, title) {
     const reports = row.missingPayouts;
     const fields = reports.map((report, index) => {
@@ -1072,7 +1084,8 @@
       const ozonMismatch = group.mp === 'OZON' && group.reports.find(report =>
         Number.isFinite(report.marketplacePayoutReference) && (!hasReportPayout(report) ||
           verificationCents(report.expectedPayout) !== verificationCents(report.marketplacePayoutReference)));
-      const ymChecks = group.mp === 'YM' ? group.reports.flatMap(report => ymReportProofChecks(report)) : [];
+      const checksByReport = group.reports.map(report=>group.mp === 'YM' ? ymReportProofChecks(report) : []);
+      const ymChecks = checksByReport.flat();
       const pdfMismatch = ymChecks.some(row => row.state === 'diff');
       const unconfirmed = !verified && ymChecks.some(row => row.state === 'pending');
       const undated = !verified && group.reports.some(report => report.ymPeriodReview);
@@ -1083,9 +1096,10 @@
       if (undated) problems.push('Сверьте операции без даты с финансовым отчётом Яндекс Маркета');
       if (problems.length) return {...group,check,status:'attention',pdfMismatch,unconfirmed,periodReview:pdfMismatch || undated || unconfirmed,
         notes:problems.join(' · '),missingPayouts,missingCosts};
-      const notes = verified ? '' : saved[group.key] ? 'Отчёты изменились после сверки с кабинетом' :
-        ozonCsv.length === group.reports.length ? 'Итог начислений по файлу сходится' : '';
-      return {...group,check,status:verified ? 'verified' : 'loaded',notes};
+      const automatic = group.reports.every((report,index) => automatedMarketplaceCheck(report,checksByReport[index]));
+      const notes = verified ? '' : automatic ? group.mp === 'YM' ? 'Продажи, возвраты, услуги и выплата совпали с загруженными документами.' :
+        'Начисления сходятся по загруженным файлам.' : saved[group.key] ? 'Отчёты изменились после сверки с кабинетом' : '';
+      return {...group,check,status:verified ? 'verified' : automatic ? 'automatic' : 'loaded',notes};
     }).sort((a,b) => b.period.localeCompare(a.period) || a.name.localeCompare(b.name,'ru') || a.mp.localeCompare(b.mp));
   }
 
@@ -1100,6 +1114,7 @@
     const issues = rows.filter(row => row.status === 'missing' || row.status === 'attention');
     const loaded = rows.length - rows.filter(row => row.status === 'missing').length;
     const verified = rows.filter(row => row.status === 'verified').length;
+    const automatic = rows.filter(row => row.status === 'automatic').length;
     const closingCenter = window.isReconciliationMonth(period);
     const esc = window.esc;
     const dialog = document.createElement('dialog');
@@ -1107,7 +1122,7 @@
     dialog.className = 'card month-picker';
     dialog.setAttribute('aria-labelledby','skos-month-review-title');
     dialog.innerHTML = `<h2 id="skos-month-review-title">Проверка месяца · ${esc(monthName(period))} ${yr}</h2>
-      <p>Загружено <strong>${loaded}</strong> · Сверено с кабинетом <strong>${verified}</strong></p>
+      <p>Загружено <strong>${loaded}</strong> · Сошлось по файлам <strong>${automatic}</strong> · Сверено с кабинетом <strong>${verified}</strong></p>
       ${issues.length ? `<p>Осталось проверить ${issues.length}:</p><ul class="month-review-issues">${issues.map((row,index) => `<li>
         <strong>${esc(window.directoryName('orgs',row.name,period))} · ${esc(marketplaceNames.get(row.mp))}</strong>
         <div>${esc(row.notes)}${row.mp === 'YM' && row.missingPayouts?.length ? ' · Возьмите сумму «Подлежит перечислению» из отчёта агента.' : ''}</div>
@@ -1141,8 +1156,8 @@
   };
 
   function renderDirectorChecks(element, rows, yr, mo) {
-    const labels = {attention:'Нужно проверить',missing:'Без отчёта',loaded:'Загружено',verified:'Сверено с кабинетом'};
-    const colors = {attention:'badge-amber',missing:'badge-blue',loaded:'badge-blue',verified:'badge-green'};
+    const labels = {attention:'Нужно проверить',missing:'Без отчёта',loaded:'Загружено',automatic:'Сошлось по файлам',verified:'Сверено с кабинетом'};
+    const colors = {attention:'badge-amber',missing:'badge-blue',loaded:'badge-blue',automatic:'badge-green',verified:'badge-green'};
     const counts = Object.fromEntries(Object.keys(labels).map(status => [status,rows.filter(row => row.status === status).length]));
     const esc = window.esc;
     const controls = {all:'Все',...labels};
@@ -1153,10 +1168,10 @@
     let selected = element.dataset.checkSelection || (counts.attention ? 'attention' : counts.loaded ? 'loaded' : 'all');
     element.innerHTML = `<summary>Проверка отчётов маркетплейсов
       <span class="director-counts"><span class="badge ${counts.attention ? 'badge-amber' : 'badge-green'}">${counts.attention ?
-        'Нужно проверить · ' + counts.attention : counts.loaded || counts.verified ? 'Нет замечаний в загруженных' : 'Отчёты не загружены'}</span>
+        'Нужно проверить · ' + counts.attention : counts.loaded || counts.automatic || counts.verified ? 'Нет замечаний в загруженных' : 'Отчёты не загружены'}</span>
         <span class="badge badge-blue">Без отчёта · ${counts.missing}</span></span>
       </summary>
-      <p class="section-hint">SKOS сам проверяет загруженные данные. Сверка с кабинетом доступна отдельно.</p>
+      <p class="section-hint">SKOS сверяет итоги по загруженным файлам. Ручная проверка доступна для отчётов без подтверждённых итогов.</p>
       <div class="row-actions director-check-filters" role="group" aria-label="Действия по проверке отчётов">${Object.entries(controls).map(([filter,label]) =>
         `<button type="button" class="btn" data-check-filter="${filter}" aria-pressed="false">${label} · ${counts[filter] ?? rows.length}</button>`).join('')}
         ${canClose ? `<button type="button" class="btn" data-owner-action data-check-close title="${esc(period)}">${closeLabel}</button>` : ''}
@@ -1405,11 +1420,11 @@
     if (!hasReports) notes.push('За выбранный период отчёты МП отсутствуют.');
     if (missing) notes.push(`Аккаунтов и периодов без отчёта — ${missing}.`);
     if (attention) notes.push(`Групп отчётов с замечаниями — ${attention}.`);
-    if (pending) notes.push(`Групп отчётов без сверки с кабинетом — ${pending}.`);
+    if (pending) notes.push(`Групп отчётов без подтверждённых итогов — ${pending}.`);
     if (showNetProfit && !stats.hasOperatingExpenses) notes.push('За период нет записей операционных расходов.');
     if (showNetProfit && !stats.hasTaxAccruals) notes.push('За период нет записей налоговых начислений.');
     const verified = rows.length && !checkReports && hasReports;
-    badge.textContent = notes.length ? 'Предварительно' : verified ? 'Итоги МП сверены' : 'По данным учёта';
+    badge.textContent = notes.length ? 'Предварительно' : verified ? 'Итоги МП проверены' : 'По данным учёта';
     badge.className = 'badge ' + (notes.length ? 'badge-amber' : 'badge-blue');
     details.textContent = notes.join(' ') || (showNetProfit ? 'Расходы и налоги — по внесённым начислениям.' : 'Маржа по отчётам выбранной площадки.');
     const button = element.querySelector('button');
