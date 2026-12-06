@@ -3,6 +3,29 @@
   const num = window.num, rub = window.fmtReportRub, esc = window.esc;
   let stockPeriod = window.loadViewFilter('balanceStockMonth','');
 
+  const usd = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'USD',minimumFractionDigits:0,maximumFractionDigits:2});
+  window.renderSummaryCash = date => {
+    const target = document.getElementById('summary-cash');
+    target.querySelector('[data-cash-date]').textContent = 'На ' + date.split('-').reverse().join('.') + ' · по данным ДДС';
+    const bankIds = new Set(window.getBankWallets(date).map(wallet=>wallet.id));
+    const cashIds = new Set(window.getCashWallets(date).map(wallet=>wallet.id));
+    const groups = {bank:[],cash:[],other:[]};
+    for (const account of window.ddsBalancesAt(date)) {
+      if (account.arch && Math.abs(account.end) < 0.005) continue;
+      const key = bankIds.has(account.id) ? 'bank' : cashIds.has(account.id) ? 'cash' : 'other';
+      groups[key].push(account);
+    }
+    target.querySelector('[data-cash-groups]').innerHTML = [
+      ['bank','Банковские счета'], ['cash','Кассы'], ['other','Счета без карточки']
+    ].filter(([key])=>key !== 'other' || groups[key].length).map(([key,title]) => {
+      const rows = groups[key].map(account => {
+        const balance = account.hasEntries ? (account.cur === 'USD' ? usd.format(account.end) : rub(account.end)) : '—';
+        return `<div><dt>${esc(account.name)}${account.arch ? ' <small>Архив</small>' : ''}</dt><dd>${esc(balance)}</dd></div>`;
+      }).join('');
+      return `<div data-cash-group="${key}"><h3>${title}</h3>${rows ? `<dl class="kpi-breakdown">${rows}</dl>` : '<p class="kpi-sub">Нет счетов.</p>'}</div>`;
+    }).join('');
+  };
+
   window.renderOpiuTab = function () {
     const target = document.getElementById('tab-opiu');
     const fields = [['f-yr','Год'], ['f-mo','Месяц'], ['f-org','Юрлицо']];

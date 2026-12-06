@@ -1486,6 +1486,7 @@
 
     const stock = renderSummaryStock(yr, mo);
     const today = window.today();
+    window.renderSummaryCash(today);
     const receipts = marketplaceBankReceipts(window.db.dds || [],window.db.orgs || [],today);
     const currentPayout = renderSummaryBreakdowns(st,visibleReports,stock,{year:yr,month:mo,org:orgF,marketplace,receipts,today});
     const comparisonReports = prev ? filterMarketplaceReports(allReports,pYr,pMo,orgF,marketplace) : [];
@@ -1499,15 +1500,11 @@
     if (checks) renderDirectorChecks(checks,checkRows,yr,mo);
     renderProfitReview(st,checkRows,showNetProfit,visibleReports.length > 0);
         /* === Часть 6А: Таблицы ИП/МП и Каскад прибыли === */
-    const initB = window.db.initBalances || {};
-    const openingCorrections = yr === 'ALL' || Number(yr) >= 2027 ? window.ddsOpeningCorrections() : new Map();
     const directoryOrgs = window.directoryRows('orgs',yr + '-' + mo);
     const visNames = directoryOrgs.filter(row=>!row.arch).map(row=>row.name);
     document.getElementById('tb-orgs').innerHTML = (orgF === 'ALL' ? visNames : [orgF]).map(on => {
       const os = window.calcPeriodStats(yr, mo, on, marketplace);
-      const bIds = window.db.orgs.filter(o => o.name === on).map(o => o.id);
-      const bBal = bIds.reduce((s, id) => s + window.num(initB[id]) + (openingCorrections.get(id) || 0), 0) + (window.db.dds || []).filter(d => bIds.includes(d.wal)).reduce((s, d) => s + window.num(d.amt), 0);
-      return `<tr><td class="bold">${window.esc(directoryOrgs.find(row=>row.name===on)?.dirLabel || on)}</td><td class="num bold">${formatReportAmount(os.rev)}</td><td class="num text-red">${formatReportAmount(os.ret)}</td><td class="num">${formatReportAmount(os.mpFee)}</td><td class="num">${formatReportAmount(os.cogs)}</td><td class="num">${marketplace === 'ALL' ? formatReportAmount(os.taxMonth) : '—'}</td><td class="num">${marketplace === 'ALL' ? formatReportAmount(os.expRub) : '—'}</td><td class="num bold ${os.net >= 0 ? 'text-green' : 'text-red'}">${formatReportAmount(os.net)}</td><td class="num bold">${formatReportAmount(bBal)}</td></tr>`;
+      return `<tr><td class="bold">${window.esc(directoryOrgs.find(row=>row.name===on)?.dirLabel || on)}</td><td class="num bold">${formatReportAmount(os.rev)}</td><td class="num text-red">${formatReportAmount(os.ret)}</td><td class="num">${formatReportAmount(os.mpFee)}</td><td class="num">${formatReportAmount(os.cogs)}</td><td class="num">${marketplace === 'ALL' ? formatReportAmount(os.taxMonth) : '—'}</td><td class="num">${marketplace === 'ALL' ? formatReportAmount(os.expRub) : '—'}</td><td class="num bold ${os.net >= 0 ? 'text-green' : 'text-red'}">${formatReportAmount(os.net)}</td></tr>`;
     }).join('');
 
     const assetsBlock = document.getElementById('company-assets');
