@@ -60,18 +60,37 @@ function actPeriod(lines, text) {
   return numeric ? numeric[2] + '-' + numeric[1] : null;
 }
 
-function statisticsQuantity(lines, section, marker) {
+function statisticsRow(lines, section, marker) {
   const start = lines.findIndex(line => section.test(tidy(line)));
-  if (start < 0) return null;
+  if (start < 0) return {};
   for (const line of lines.slice(start + 1)) {
     const text = tidy(line);
     if (/^\d+[.] /u.test(text)) break;
     if (!marker.test(text)) continue;
     const columns = line.trim().split(/\s{2,}/u);
-    const value = columns.find(cell => /^\d+(?:[ \u00a0\u202f]\d{3})*$/u.test(cell));
-    return value ? Number(value.replace(/\s/gu,'')) : null;
+    const index = columns.findIndex(cell => /^\d+(?:[ \u00a0\u202f]\d{3})*$/u.test(cell));
+    if (index < 0) return {};
+    const quantity = Number(columns[index].replace(/\s/gu,''));
+    const money = columns.slice(index + 1).map(cell => lastAmount(tidy(cell)));
+    // The four columns are individuals and businesses, each before and after discounts.
+    const amount = money.length === 4 && money.every(value => value != null && value >= 0)
+      ? (Math.round(money[0] * 100) + Math.round(money[2] * 100)) / 100 : null;
+    return {quantity, amount};
   }
-  return null;
+  return {};
+}
+
+function readStatistics(lines, period) {
+  const start = lines.findIndex(line => /сводный отчет по данным статистики/u.test(tidy(line)));
+  if (start < 0) return null;
+  const section = lines.slice(start);
+  const month = section.map(tidy).join(' ').match(statisticsMonth);
+  if (!month || periodFromWords(month) !== period) return null;
+  const sold = statisticsRow(section,/^2[.] товары, доставленные/u,/^отгружено товаров/u);
+  const returned = statisticsRow(section,/^4[.] возвращенные товары/u,/^возвращено/u);
+  if (sold.quantity == null || returned.quantity == null) return null;
+  return {sold:sold.quantity, returned:returned.quantity,
+    ...(sold.amount == null ? {} : {gross:sold.amount}), ...(returned.amount == null ? {} : {refunds:returned.amount})};
 }
 
 export function parseYmDocument(lines, {period,org}) {
@@ -89,31 +108,46 @@ export function parseYmDocument(lines, {period,org}) {
   if (documentPeriod !== period) throw new Error(`В документе месяц ${documentPeriod}, а выбран ${period}.`);
   if (!matchesSeller(text,org)) throw new Error('Не удалось подтвердить, что документ относится к этому аккаунту. Проверьте юрлицо.');
   const contract = text.match(/(?:по договору(?: на оказание)?|договор на оказание)[^№]{0,120}№\s*([\d]+\/\d{2})/u)?.[1];
-  if (statistics) return {type:'statistics',label:'Сводный отчёт по статистике',contract,
-    sold:statisticsQuantity(lines,/^2[.] товары, доставленные/u,/^отгружено товаров/u),
-    returned:statisticsQuantity(lines,/^4[.] возвращенные товары/u,/^возвращено/u)};
+  const salesStatistics = readStatistics(lines, period);
+  if (statistics) return {type:'statistics',label:'Сводный отчёт по статистике',contract,statistics:salesStatistics};
   if (agent) {
     const expectedPayout = totalFromRow(normalized,/подлежит перечислению исполнителем на счет заказчика/u);
     const compensation = totalFromRow(normalized,/компенсации исполнителя в адрес заказчика по претензиям(?: в рамках договора)?/u);
     if (expectedPayout == null) throw new Error('Не нашлась сумма «Подлежит перечислению». Введите её из отчёта агента.');
     return {type:'agent',label:'Отчёт агента',contract,values:{expectedPayout,...(compensation == null ? {} : {compensation})}};
   }
-  const fees = totalFromRow(normalized,act ? /всего по акту/u : /всего к оплате/u);
+  const fees = totalFromRow(normalized,act ? /всего по акту|итого комплекс услуг маркетплейса/u : /всего к оплате/u);
   if (fees == null || fees < 0) throw new Error('Не нашёлся итог услуг. Введите его из акта или УПД.');
   const values = {fees};
-  for (const [index,line] of normalized.entries()) {
+  const servicesEnd = normalized.findIndex(line => /сводный отчет по данным статистики/u.test(line));
+  const serviceLines = servicesEnd < 0 ? normalized : normalized.slice(0,servicesEnd);
+  for (const [index,line] of serviceLines.entries()) {
     const description = line.replace(/^\d+ /u,'');
     const category = expensePatterns.find(([,pattern]) => pattern.test(description));
     if (!category) continue;
-    const next = normalized[index + 1] || '';
+    const next = serviceLines[index + 1] || '';
     const amount = lastAmount(line) ?? (/^\d+ +---/u.test(next) ? lastAmount(next) : null);
     if (amount != null && amount >= 0) values[category[0]] = Math.round(((values[category[0]] || 0) + amount) * 100)/100;
   }
   const detail = Object.entries(values).filter(([field]) => field !== 'fees');
   if (detail.reduce((total,[,amount]) => total + Math.round(amount * 100),0) > Math.round(fees * 100)) {
-    return {type:'fees',label:act ? 'Акт' : 'УПД',contract,values:{fees}};
+    return {type:'fees',label:act ? 'Акт' : 'УПД',contract,values:{fees},statistics:salesStatistics};
   }
-  return {type:'fees',label:act ? 'Акт' : 'УПД',contract,values};
+  return {type:'fees',label:act ? 'Акт' : 'УПД',contract,values,statistics:salesStatistics};
+}
+
+export async function extractYmPdfs(file) {
+  if (!/\.zip$/i.test(file.name)) return [file];
+  const {unzipSync} = await import('./vendor/fflate-0.8.2.mjs');
+  let bytes = 0, count = 0;
+  const entries = unzipSync(new Uint8Array(await file.arrayBuffer()), {filter:entry => {
+    if (!/\.pdf$/i.test(entry.name)) return false;
+    bytes += entry.originalSize;
+    if (++count > 24 || bytes > 64 * 1024 * 1024) throw new Error('Архив слишком большой. Выберите нужные PDF отдельно.');
+    return true;
+  }});
+  if (!count) throw new Error('В архиве нет PDF закрывающих документов.');
+  return Object.entries(entries).map(([name,content]) => new File([content],name.split(/[\\/]/).at(-1),{type:'application/pdf'}));
 }
 
 export async function readYmDocument(file, selection) {
