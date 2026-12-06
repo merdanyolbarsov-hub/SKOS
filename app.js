@@ -686,15 +686,20 @@
     const mpFee = ads + log + com, afterMp = rev - mpFee, mpProf = afterMp - cogs;
 
     let taxMonth = 0, expRub = 0, depMonth = 0, defectRub = 0;
+    let hasTaxAccruals = false, hasOperatingExpenses = false;
     if (window.db.mode === 'FULL' && mp === 'ALL') {
       (window.db.taxes || []).forEach(t => {
-        if ((yr === 'ALL' || String(t.yr) === String(yr)) && (orgF === 'ALL' || t.org === orgF)) {
-          if (t.per) { if (mo === 'ALL' || t.per === t.yr + '-' + mo) taxMonth += window.num(t.mSum ?? t.amt); }
-          else if (mo === 'ALL') taxMonth += window.num(t.amt);
-          else if ((quarterMonths[Number(t.kv)] || []).includes(mo)) taxMonth += window.num(t.amt) / 3;
-        }
+        if ((yr !== 'ALL' && String(t.yr) !== String(yr)) || (orgF !== 'ALL' && t.org !== orgF)) return;
+        if (t.per ? mo !== 'ALL' && t.per !== t.yr + '-' + mo : mo !== 'ALL' && !(quarterMonths[Number(t.kv)] || []).includes(mo)) return;
+        hasTaxAccruals = true;
+        taxMonth += t.per ? window.num(t.mSum ?? t.amt) : mo === 'ALL' ? window.num(t.amt) : window.num(t.amt) / 3;
       });
-      (window.db.expenses || []).forEach(ex => { if ((yr === 'ALL' || String(ex.yr) === String(yr)) && (mo === 'ALL' || expenseMonth(ex).slice(-2) === mo) && (orgF === 'ALL' || ex.org === orgF)) expRub += ex.cur === 'USD' ? window.num(ex.amt) * window.getRate(expenseMonth(ex)) : window.num(ex.amt); });
+      (window.db.expenses || []).forEach(ex => {
+        const period = expenseMonth(ex);
+        if ((yr !== 'ALL' && String(ex.yr) !== String(yr)) || (mo !== 'ALL' && period.slice(-2) !== mo) || (orgF !== 'ALL' && ex.org !== orgF)) return;
+        hasOperatingExpenses = true;
+        expRub += window.num(ex.amt) * (ex.cur === 'USD' ? window.getRate(period) : 1);
+      });
       const e = window.ensureStore();
       const months = mo === 'ALL' ? Array.from({length:12}, (_, index) => String(index + 1).padStart(2, '0')) : [mo];
       depMonth = e.osList.reduce((sum, asset) => {
@@ -715,7 +720,7 @@
         .reduce((sum,row)=>sum + window.num(row.qty)*window.num(row.priceUsd)*window.getRate(row.date?.slice(0,7)),0);
     }
     const net = window.db.mode === 'FULL' ? (mpProf - taxMonth - expRub - depMonth - defectRub) : mpProf;
-    return { rev, ret, ads, log, com, mpFee, afterMp, cogs, mpProf, taxMonth, expRub, depMonth, defectRub, net };
+    return { rev, ret, ads, log, com, mpFee, afterMp, cogs, mpProf, taxMonth, expRub, depMonth, defectRub, net, hasTaxAccruals, hasOperatingExpenses };
   };
 
   const marketplaceNames = new Map([['WB', 'Wildberries'], ['OZON', 'Ozon'], ['YM', 'Яндекс Маркет']]);
@@ -742,7 +747,11 @@
 
   const payoutFormat = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB'});
   const reportAmountFormat = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
-  const formatReportAmount = amount => reportAmountFormat.format(Math.abs(amount) < 0.005 ? 0 : amount) + ' ₽';
+  const formatReportAmount = amount => {
+    const rounded = verificationCents(amount) / 100;
+    return reportAmountFormat.format(rounded === 0 ? 0 : rounded) + ' ₽';
+  };
+  window.fmtReportRub = formatReportAmount;
 
   function summarizeReportAmount(reports, getValue, format = window.fmtR) {
     let total = 0, count = 0;
@@ -779,19 +788,27 @@
 
   const withPartialMarker = value => value.text + (value.partial ? ' *' : '');
 
-  function marketplacePayoutBalance(reports, visibleReports, dds, organizations, today) {
-    const normalize = value => String(value || '').trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ');
-    const cents = value => {
-      const amount = window.num(value);
-      return Math.sign(amount) * Math.round((Math.abs(amount) + Number.EPSILON * Math.abs(amount)) * 100);
-    };
-    const accountKey = (org, mp) => JSON.stringify([normalize(org), String(mp).toUpperCase()]);
+  const normalizePayoutText = value => String(value || '').trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ');
+  const payoutAccountKey = (org,mp) => JSON.stringify([normalizePayoutText(org),String(mp).toUpperCase()]);
+
+  function marketplaceBankReceipts(dds,organizations,today) {
     const categories = new Map([
       ['поступление от вб','WB'], ['поступление от wildberries','WB'], ['поступление от вайлдберриз','WB'],
       ['поступление от озон','OZON'], ['поступление от ozon','OZON'],
       ['поступление от ям','YM'], ['поступление от яндекс маркета','YM'], ['поступление от яндекс маркет','YM']
     ]);
     const wallets = new Map(organizations.filter(org => !org.directoryOnly).map(org => [String(org.id), org.name]));
+    return dds.flatMap(row => {
+      const date = window.ddsDateKey(row.date);
+      const org = wallets.get(String(row.wal));
+      const mp = categories.get(normalizePayoutText(row.cat));
+      const amount = verificationCents(window.num(row.amt));
+      if (!org || !mp || !date || date > today || (row.cur && row.cur !== 'RUB') || amount <= 0) return [];
+      return [{org,mp,period:date.slice(0,7),amount}];
+    });
+  }
+
+  function marketplacePayoutBalance(reports, visibleReports, receipts, today) {
     const selected = new Set(visibleReports);
     const groups = new Map();
     const result = {paid:0, remaining:0, adjusted:false, partial:false};
@@ -807,26 +824,21 @@
       const known = report.expectedPayout != null && String(report.expectedPayout).trim() !== '';
       if (!period || !report.org || !report.mp) {
         if (known && selected.has(report)) {
-          result.remaining += Math.max(0,cents(report.expectedPayout));
+          result.remaining += Math.max(0,verificationCents(window.num(report.expectedPayout)));
           result.partial = true;
         }
         continue;
       }
-      const key = accountKey(report.org, report.mp);
+      const key = payoutAccountKey(report.org, report.mp);
       if (!groups.has(key)) groups.set(key, new Map());
       const month = monthFor(groups.get(key), period);
-      month.expected += known ? cents(report.expectedPayout) : 0;
+      month.expected += known ? verificationCents(window.num(report.expectedPayout)) : 0;
       month.missing ||= !known;
       month.selected ||= selected.has(report);
     }
-    for (const row of dds) {
-      const date = window.ddsDateKey(row.date);
-      const org = wallets.get(String(row.wal));
-      const mp = categories.get(normalize(row.cat));
-      if (!org || !mp || !date || date > today || (row.cur && row.cur !== 'RUB')) continue;
-      const amount = cents(row.amt);
-      const group = groups.get(accountKey(org, mp));
-      if (group && amount > 0) monthFor(group, date.slice(0, 7)).incoming += amount;
+    for (const {org,mp,period,amount} of receipts) {
+      const group = groups.get(payoutAccountKey(org,mp));
+      if (group) monthFor(group,period).incoming += amount;
     }
     for (const group of groups.values()) {
       if (![...group.values()].some(month => month.selected)) continue;
@@ -873,7 +885,7 @@
   const verificationMetrics = [
     ['revenue', 'Чистая выручка'], ['fees', 'Расходы площадки'], ['payout', 'Сумма к выплате']
   ];
-  const verificationCents = amount => Math.sign(amount) * Math.round(Math.abs(amount) * 100);
+  const verificationCents = amount => Math.sign(amount) * Math.round((Math.abs(amount) + Number.EPSILON * Math.abs(amount)) * 100);
 
   function marketplaceVerification(reports) {
     const totals = {revenue:0, fees:0, payout:0};
@@ -1039,6 +1051,10 @@
       if (missingPayouts.length) problems.push('Не указана сумма к выплате');
       if (group.reports.some(report => quantities.get(report.id)?.missing)) problems.push('Нет детализации продаж в штуках');
       if (missingCosts.length) problems.push('Позиций без себестоимости: ' + missingCosts.length);
+      else if (group.reports.some(report => {
+        const count = quantities.get(report.id);
+        return count && count.sold > count.returned && window.num(report.rev) > 0 && window.num(report.cogs) <= 0;
+      })) problems.push('Проверьте нулевую или отрицательную себестоимость при продажах');
 
       // The Ozon CSV records the sum of accruals independently of their breakdown by type.
       const ozonCsv = group.mp === 'OZON' ? group.reports.filter(report =>
@@ -1124,9 +1140,7 @@
     dialog.showModal();
   };
 
-  function renderDirectorChecks(element, reports, yr, mo, org, marketplace) {
-    const rows = directorReportChecks(reports,yr,mo,org,marketplace);
-
+  function renderDirectorChecks(element, rows, yr, mo) {
     const labels = {attention:'Нужно проверить',missing:'Без отчёта',loaded:'Загружено',verified:'Сверено с кабинетом'};
     const colors = {attention:'badge-amber',missing:'badge-blue',loaded:'badge-blue',verified:'badge-green'};
     const counts = Object.fromEntries(Object.keys(labels).map(status => [status,rows.filter(row => row.status === status).length]));
@@ -1239,7 +1253,7 @@
     const margin = stats => stats?.rev > 0 ? 100*stats.net/stats.rev : null;
     const percent = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1});
     const rows = [
-      ['Прибыль',current.net,previous?.net,window.fmtR,window.fmtR],
+      ['Прибыль',current.net,previous?.net,formatReportAmount,formatReportAmount],
       ['Маржа',margin(current),margin(previous),value=>percent.format(value)+'%',value=>percent.format(value)+' п. п.'],
       ['Ожидаем к оплате',currentPayout?.remaining == null ? null : currentPayout.remaining/100,
         previousPayout?.remaining == null ? null : previousPayout.remaining/100,payoutFormat.format,payoutFormat.format]
@@ -1249,7 +1263,8 @@
         <th class="num">${window.esc(periodText || 'Период сравнения')}</th><th class="num">Изменение</th></tr></thead>
       <tbody>${rows.map(([label,value,prior,format,formatDiff]) => {
         const partial = label === 'Ожидаем к оплате' && (currentPayout?.partial || previousPayout?.partial);
-        const delta = value == null || prior == null || partial ? null : value-prior;
+        const delta = value == null || prior == null || partial ? null : label === 'Прибыль'
+          ? (verificationCents(value) - verificationCents(prior)) / 100 : value-prior;
         return `<tr><th scope="row">${label}</th><td class="num">${value == null ? '—' : format(value)}${value != null && currentPayout?.partial && label === 'Ожидаем к оплате' ? ' *' : ''}</td>
           <td class="num">${prior == null ? '—' : format(prior)}${prior != null && previousPayout?.partial && label === 'Ожидаем к оплате' ? ' *' : ''}</td>
           <td class="num bold">${delta == null ? '—' : (delta>0 ? '+' : '') + formatDiff(delta)}</td></tr>`;
@@ -1258,7 +1273,7 @@
       ${previous ? '' : '<p class="section-hint">За период сравнения отчёты не загружены.</p>'}`;
   }
 
-  function renderSummaryBreakdowns(stats, reports, stock, marketplace) {
+  function renderSummaryBreakdowns(stats, reports, stock, {year,month,org,marketplace,receipts,today}) {
     const {fmtR, fmtU, num} = window;
     const write = (id, rows) => {
       document.getElementById(id).innerHTML = rows.map(([label, value, market]) =>
@@ -1268,8 +1283,7 @@
     const payoutRows = [];
     let payoutHelp = '', payoutBalance = null;
     if (payout.text !== '—') {
-      const balance = marketplacePayoutBalance(window.db.reports || [], reports, window.db.dds || [],
-        window.db.orgs || [], window.today());
+      const balance = marketplacePayoutBalance(window.db.reports || [],reports,receipts,today);
       const partial = payout.partial || balance.partial;
       payoutBalance = {...balance,partial};
       payoutRows.push(
@@ -1278,7 +1292,7 @@
         ['Ожидаем к оплате', withPartialMarker({text:payoutFormat.format(balance.remaining / 100), partial})]
       );
       payoutHelp = [
-        'По ДДС сначала закрываются ранние начисления аккаунта и площадки.',
+        'Зачёт погашает ранние начисления аккаунта и площадки. Поступления показаны по дате в ДДС.',
         partial ? '* Расчёт по доступным данным.' : '',
         balance.adjusted ? 'Учтены удержания из отрицательных начислений.' : ''
       ].filter(Boolean).join(' ');
@@ -1287,18 +1301,22 @@
       if (reports.length) payoutHelp = 'Ожидаемая оплата в отчётах не указана.';
     }
     const compensation = reports.reduce((total,report) => total + num(reportDocumentAmounts(report).compensation),0);
+    const received = receipts.filter(entry => (year === 'ALL' || entry.period.slice(0,4) === year) &&
+      (month === 'ALL' || entry.period.slice(5) === month) && (org === 'ALL' || normalizePayoutText(org) === normalizePayoutText(entry.org)) &&
+      (marketplace === 'ALL' || marketplace === entry.mp));
     write('k-rev-breakdown', [
-      ['До возвратов', fmtR(stats.rev + stats.ret - compensation)], ['Возвраты', fmtR(stats.ret)],
+      ['До возвратов', formatReportAmount(stats.rev + stats.ret - compensation)], ['Возвраты', formatReportAmount(stats.ret)],
       ...(compensation ? [['Компенсации', formatReportAmount(compensation)]] : []),
-      ...payoutRows
+      ...payoutRows,
+      ['Поступило от МП по ДДС за период',received.length ? payoutFormat.format(received.reduce((sum,entry) => sum + entry.amount,0) / 100) : '—']
     ]);
     const payoutNote = document.getElementById('k-payout-note');
     payoutNote.textContent = payoutHelp;
     payoutNote.hidden = !payoutHelp;
-    const profit = [['Себестоимость', fmtR(stats.cogs)]];
+    const profit = [['Себестоимость', formatReportAmount(stats.cogs)]];
     if (window.db.mode === 'FULL' && marketplace === 'ALL') {
-      profit.push(['Налоги', fmtR(stats.taxMonth)], ['Операционные расходы', fmtR(stats.expRub)],
-        ['Амортизация', fmtR(stats.depMonth)], ['Брак', fmtR(stats.defectRub)]);
+      profit.push(['Налоги', formatReportAmount(stats.taxMonth)], ['Операционные расходы', formatReportAmount(stats.expRub)],
+        ['Амортизация', formatReportAmount(stats.depMonth)], ['Брак', formatReportAmount(stats.defectRub)]);
     }
     write('k-profit-breakdown', profit);
     const advertising = summarizeAdvertising(reports);
@@ -1375,6 +1393,34 @@
     return stock;
   }
 
+  function renderProfitReview(stats,rows,showNetProfit,hasReports) {
+    const element = document.getElementById('k-profit-review');
+    const badge = element.querySelector('strong');
+    const details = element.querySelector('span');
+    const missing = rows.filter(row => row.status === 'missing').length;
+    const attention = rows.filter(row => row.status === 'attention').length;
+    const pending = rows.filter(row => row.status === 'loaded').length;
+    const checkReports = missing || attention || pending;
+    const notes = [];
+    if (!hasReports) notes.push('За выбранный период отчёты МП отсутствуют.');
+    if (missing) notes.push(`Аккаунтов и периодов без отчёта — ${missing}.`);
+    if (attention) notes.push(`Групп отчётов с замечаниями — ${attention}.`);
+    if (pending) notes.push(`Групп отчётов без сверки с кабинетом — ${pending}.`);
+    if (showNetProfit && !stats.hasOperatingExpenses) notes.push('За период нет записей операционных расходов.');
+    if (showNetProfit && !stats.hasTaxAccruals) notes.push('За период нет записей налоговых начислений.');
+    const verified = rows.length && !checkReports && hasReports;
+    badge.textContent = notes.length ? 'Предварительно' : verified ? 'Итоги МП сверены' : 'По данным учёта';
+    badge.className = 'badge ' + (notes.length ? 'badge-amber' : 'badge-blue');
+    details.textContent = notes.join(' ') || (showNetProfit ? 'Расходы и налоги — по внесённым начислениям.' : 'Маржа по отчётам выбранной площадки.');
+    const button = element.querySelector('button');
+    button.hidden = !checkReports;
+    button.onclick = () => {
+      const checks = document.getElementById('director-checks');
+      checks.open = true;
+      checks.scrollIntoView({block:'start'});
+    };
+  }
+
   window.renderDashTab = function () {
     const yr = document.getElementById('f-yr')?.value || '2026', mo = document.getElementById('f-mo')?.value || '11', orgF = document.getElementById('f-org')?.value || 'ALL', cmp = document.getElementById('f-cmp')?.value || 'MOM';
     const marketplace = document.getElementById('f-mp').value || 'ALL';
@@ -1386,7 +1432,7 @@
     const prev = pYr !== yr || pMo !== mo ? window.calcPeriodStats(pYr, pMo, orgF, marketplace) : null;
     const diff = prev?.net ? ((st.net - prev.net) / Math.abs(prev.net)) * 100 : null;
 
-    document.getElementById('k-rev').textContent = window.fmtR(st.rev);
+    document.getElementById('k-rev').textContent = formatReportAmount(st.rev);
     const allReports = window.db.reports || [];
     const visibleReports = filterMarketplaceReports(allReports, yr, mo, orgF, marketplace);
     const buyout = reportBuyout(visibleReports);
@@ -1412,7 +1458,7 @@
     } else if (reportNotice) reportNotice.hidden = true;
     document.getElementById('k-bo').textContent = 'Выкуп ' + formatBuyout(buyout);
     document.getElementById('k-bo-note').hidden = !buyout.boPartial;
-    const kp = document.getElementById('k-prof'); kp.textContent = window.fmtR(st.net); kp.className = 'kpi-val ' + (st.net >= 0 ? 'text-green' : 'text-red');
+    const kp = document.getElementById('k-prof'); kp.textContent = formatReportAmount(st.net); kp.className = 'kpi-val ' + (st.net >= 0 ? 'text-green' : 'text-red');
     document.getElementById('k-mar').textContent = 'Маржа ' + (st.rev > 0 ? ((st.net / st.rev) * 100).toFixed(1) : '0.0') + '%';
     const showNetProfit = marketplace === 'ALL' && window.db.mode === 'FULL';
     const profitTitle = showNetProfit ? 'Чистая прибыль' : 'Маржинальная прибыль';
@@ -1422,22 +1468,26 @@
       (diff == null ? '—' : (diff >= 0 ? '+' : '') + diff.toFixed(1) + '%');
     const netTotal = document.getElementById('k-net-total');
     netTotal.hidden = !showNetProfit;
-    netTotal.querySelector('span').textContent = st.net < 0 ? 'Убыток после всех расходов' : 'На карман после всех расходов';
+    netTotal.querySelector('span').textContent = st.net < 0 ? 'Убыток по начислениям' : 'Итог по начислениям';
     const netAmount = netTotal.querySelector('strong');
     netAmount.textContent = kp.textContent;
     netAmount.className = st.net < 0 ? 'text-red' : 'text-green';
     document.getElementById('k-fee').textContent = formatReportAmount(st.log + st.com);
 
     const stock = renderSummaryStock(yr, mo);
-    const currentPayout = renderSummaryBreakdowns(st, visibleReports, stock, marketplace);
+    const today = window.today();
+    const receipts = marketplaceBankReceipts(window.db.dds || [],window.db.orgs || [],today);
+    const currentPayout = renderSummaryBreakdowns(st,visibleReports,stock,{year:yr,month:mo,org:orgF,marketplace,receipts,today});
     const comparisonReports = prev ? filterMarketplaceReports(allReports,pYr,pMo,orgF,marketplace) : [];
     const previousPayout = comparisonReports.some(report => report.expectedPayout != null)
-      ? marketplacePayoutBalance(allReports,comparisonReports,window.db.dds || [],window.db.orgs || [],window.today()) : null;
+      ? marketplacePayoutBalance(allReports,comparisonReports,receipts,today) : null;
     const comparison = document.getElementById('director-comparison');
     if (comparison) renderDirectorComparison(comparison,st,comparisonReports.length ? prev : null,currentPayout,previousPayout,
       prev ? [pYr === 'ALL' ? 'Все годы' : pYr,pMo === 'ALL' ? '' : pMo].filter(Boolean).join(' · ') : '');
     const checks = document.getElementById('director-checks');
-    if (checks) renderDirectorChecks(checks,visibleReports,yr,mo,orgF,marketplace);
+    const checkRows = directorReportChecks(visibleReports,yr,mo,orgF,marketplace);
+    if (checks) renderDirectorChecks(checks,checkRows,yr,mo);
+    renderProfitReview(st,checkRows,showNetProfit,visibleReports.length > 0);
         /* === Часть 6А: Таблицы ИП/МП и Каскад прибыли === */
     const initB = window.db.initBalances || {};
     const openingCorrections = yr === 'ALL' || Number(yr) >= 2027 ? window.ddsOpeningCorrections() : new Map();
@@ -1447,7 +1497,7 @@
       const os = window.calcPeriodStats(yr, mo, on, marketplace);
       const bIds = window.db.orgs.filter(o => o.name === on).map(o => o.id);
       const bBal = bIds.reduce((s, id) => s + window.num(initB[id]) + (openingCorrections.get(id) || 0), 0) + (window.db.dds || []).filter(d => bIds.includes(d.wal)).reduce((s, d) => s + window.num(d.amt), 0);
-      return `<tr><td class="bold">${window.esc(directoryOrgs.find(row=>row.name===on)?.dirLabel || on)}</td><td class="num bold">${window.fmtR(os.rev)}</td><td class="num text-red">${window.fmtR(os.ret)}</td><td class="num">${window.fmtR(os.mpFee)}</td><td class="num">${window.fmtR(os.cogs)}</td><td class="num">${marketplace === 'ALL' ? window.fmtR(os.taxMonth) : '—'}</td><td class="num">${marketplace === 'ALL' ? window.fmtR(os.expRub) : '—'}</td><td class="num bold ${os.net >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(os.net)}</td><td class="num bold">${window.fmtR(bBal)}</td></tr>`;
+      return `<tr><td class="bold">${window.esc(directoryOrgs.find(row=>row.name===on)?.dirLabel || on)}</td><td class="num bold">${formatReportAmount(os.rev)}</td><td class="num text-red">${formatReportAmount(os.ret)}</td><td class="num">${formatReportAmount(os.mpFee)}</td><td class="num">${formatReportAmount(os.cogs)}</td><td class="num">${marketplace === 'ALL' ? formatReportAmount(os.taxMonth) : '—'}</td><td class="num">${marketplace === 'ALL' ? formatReportAmount(os.expRub) : '—'}</td><td class="num bold ${os.net >= 0 ? 'text-green' : 'text-red'}">${formatReportAmount(os.net)}</td><td class="num bold">${formatReportAmount(bBal)}</td></tr>`;
     }).join('');
 
     const assetsBlock = document.getElementById('company-assets');
@@ -1494,17 +1544,23 @@
   };
 
   window.getOpiuRows = function (st) {
-    let wf = `<div class="wf-row"><span>1. Чистая выручка маркетплейсов</span><span class="bold">${window.fmtR(st.rev)}</span></div>
-      <div class="wf-row"><span>− Комиссия, логистика и услуги</span><span class="text-red">−${window.fmtR(st.com + st.log)}</span></div>
-      <div class="wf-row"><span>− Реклама и выкупы</span><span class="text-red">−${window.fmtR(st.ads)}</span></div>
-      <div class="wf-row"><span>− Себестоимость проданных товаров</span><span class="text-red">−${window.fmtR(st.cogs)}</span></div>
-      <div class="wf-row wf-sub"><span>= Маржинальная прибыль площадок</span><span>${window.fmtR(st.mpProf)}</span></div>`;
+    const roundingLine = (total, parts) => {
+      const delta = verificationCents(total) - parts.reduce((sum,amount) => sum + verificationCents(amount),0);
+      return delta ? `<div class="wf-row"><span>Округление до копеек</span><span>${formatReportAmount(delta / 100)}</span></div>` : '';
+    };
+    let wf = `<div class="wf-row"><span>1. Чистая выручка маркетплейсов</span><span class="bold">${formatReportAmount(st.rev)}</span></div>
+      <div class="wf-row"><span>− Комиссия, логистика и услуги</span><span class="text-red">${formatReportAmount(-(st.com + st.log))}</span></div>
+      <div class="wf-row"><span>− Реклама и выкупы</span><span class="text-red">${formatReportAmount(-st.ads)}</span></div>
+      <div class="wf-row"><span>− Себестоимость проданных товаров</span><span class="text-red">${formatReportAmount(-st.cogs)}</span></div>
+      ${roundingLine(st.mpProf,[st.rev,-(st.com + st.log),-st.ads,-st.cogs])}
+      <div class="wf-row wf-sub"><span>= Маржинальная прибыль площадок</span><span>${formatReportAmount(st.mpProf)}</span></div>`;
     if (window.db.mode === 'FULL') {
-      wf += `<div class="wf-row"><span>− Налоги (1/3 кв. / мес.)</span><span class="text-red">−${window.fmtR(st.taxMonth)}</span></div>
-        <div class="wf-row"><span>− Операционные расходы</span><span class="text-red">−${window.fmtR(st.expRub)}</span></div>
-        <div class="wf-row"><span>− Амортизация</span><span class="text-red">−${window.fmtR(st.depMonth)}</span></div>
-        <div class="wf-row"><span>− Списанный брак</span><span class="text-red">−${window.fmtR(st.defectRub)}</span></div>
-        <div class="wf-row wf-tot ${st.net < 0 ? 'neg' : ''}"><span>= ЧИСТАЯ ПРИБЫЛЬ КОМПАНИИ</span><span>${window.fmtR(st.net)}</span></div>`;
+      wf += `<div class="wf-row"><span>− Налоги (1/3 кв. / мес.)</span><span class="text-red">${formatReportAmount(-st.taxMonth)}</span></div>
+        <div class="wf-row"><span>− Операционные расходы</span><span class="text-red">${formatReportAmount(-st.expRub)}</span></div>
+        <div class="wf-row"><span>− Амортизация</span><span class="text-red">${formatReportAmount(-st.depMonth)}</span></div>
+        <div class="wf-row"><span>− Списанный брак</span><span class="text-red">${formatReportAmount(-st.defectRub)}</span></div>
+        ${roundingLine(st.net,[st.mpProf,-st.taxMonth,-st.expRub,-st.depMonth,-st.defectRub])}
+        <div class="wf-row wf-tot ${st.net < 0 ? 'neg' : ''}"><span>= ЧИСТАЯ ПРИБЫЛЬ ПО УЧЁТУ</span><span>${formatReportAmount(st.net)}</span></div>`;
     }
     return wf;
   };

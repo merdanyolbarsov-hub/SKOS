@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const num = window.num, rub = window.fmtR, esc = window.esc;
+  const num = window.num, rub = window.fmtReportRub, esc = window.esc;
   let stockPeriod = window.loadViewFilter('balanceStockMonth','');
 
   window.renderOpiuTab = function () {
@@ -12,8 +12,8 @@
     target.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">Отчёт о прибылях и убытках</div>
       <button type="button" class="btn" onclick="tab('exp')">Расходы и налоги</button></div>
       <div class="form-grid" data-opiu-filters style="margin-bottom:12px"></div>
-      <p style="margin-bottom:12px">Режим: ${window.db.mode==='FULL'?'Вся компания':'Только маркетплейсы'}.
-      Связанные продажи учитываются по себестоимости партии, остальные — по себестоимости модели. В ОПиУ также попадает списанный брак.</p>
+      <p style="margin-bottom:12px">${window.db.mode==='FULL'?'Вся компания':'Только маркетплейсы'}. Итог рассчитан по учтённым начислениям за период.
+      Связанные продажи учитываются по себестоимости партии, остальные — по себестоимости модели. Фактические поступления и оплаты смотрите в ДДС.</p>
       ${window.getOpiuRows(totals)}</div>${opiuChart(year,month,org)}`;
     const filters = target.querySelector('[data-opiu-filters]');
     selections.forEach((select,i)=>{
