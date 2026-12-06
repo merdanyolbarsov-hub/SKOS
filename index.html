@@ -217,6 +217,11 @@
           </div>
           <p id="market-sheet-details-status" class="kpi-sub" role="status"></p>
           <label><input type="checkbox" id="up-review-columns"> Проверить столбцы при загрузке</label>
+          <div id="report-replacement" class="journal-details" hidden>
+            <b data-replacement-target></b>
+            <p class="section-hint">Добавьте «По заказам», «По реализации» и закрывающие документы за этот месяц. Сравнение появится в черновике.</p>
+            <button type="button" class="btn" data-cancel-replacement>Отменить замену</button>
+          </div>
           <div id="report-pdf-pending" class="journal-details" hidden>
             <p class="section-hint" role="status" data-pdf-pending-text></p>
             <button type="button" class="btn" data-clear-pending-pdfs>Очистить выбранные PDF</button>
@@ -511,7 +516,7 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261206-market-reconciliation"></script>
+  <script src="app.js?v=20261206-replace-yandex-report"></script>
   <script src="unit.js?v=20261201-abc1"></script>
   <script src="directory-folders.js?v=20261203-market-check"></script>
   <script src="production-batches.js?v=20261204-stock-facts"></script>
@@ -542,8 +547,8 @@
     </dialog>
   </template>
   <script src="guide-reading.js?v=20261204-stock-date" defer></script>
-  <script src="guide-owner.js?v=20261206-market-reconciliation" defer></script>
-  <script src="guide.js?v=20261206-market-reconciliation" defer></script>
+  <script src="guide-owner.js?v=20261206-replace-yandex-report" defer></script>
+  <script src="guide.js?v=20261206-replace-yandex-report" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261204-cloud-size" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>

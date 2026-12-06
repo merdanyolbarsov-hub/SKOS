@@ -2103,7 +2103,7 @@
   let mpBatch = null;
   let pendingYmPdfs = null;
   let readingMpFiles = false;
-  window.hasMarketplaceDraft = () => Boolean(readingMpFiles || mpBatch?.files.length || pendingYmPdfs?.files.length);
+  window.hasMarketplaceDraft = () => Boolean(readingMpFiles || mpBatch?.files.length || mpBatch?.replacement || pendingYmPdfs?.files.length);
   async function streamParseMpFile(file, rate, skuIdx) {
     const buf = await file.arrayBuffer();
     let txt = new TextDecoder('utf-8').decode(buf);
@@ -2219,9 +2219,61 @@
     return {summary, blocked:reports.length !== 1 || alreadyDetailed};
   }
 
+  function sameReportItem(item, report) {
+    return String(reportItemId(item) ?? '') === String(report.id);
+  }
+
+  function ymReplacementError({report, original, period}) {
+    if (window.db.locked?.[period]) return 'Месяц закрыт. Откройте его перед заменой отчёта.';
+    if (!window.db.reports.includes(report) || JSON.stringify(report) !== original) {
+      return 'Сохранённый отчёт изменился. Начните замену заново из реестра.';
+    }
+    if ((window.db.itemSales || []).some(item => sameReportItem(item,report) && item.lotCosts?.length)) {
+      return 'У отчёта есть привязки к партиям. Перед заменой проверьте их в «Партии продаж» и снимите привязки.';
+    }
+    return '';
+  }
+
+  function startYmReplacement(id) {
+    if (window.__skosReadOnly) return;
+    if (window.hasMarketplaceDraft()) return alert('Сначала сохраните или очистите текущий черновик.');
+    const report = window.db.reports.find(row => String(row.id) === id && row.mp === 'YM');
+    if (!report) return;
+    const period = window.reportPeriod(report);
+    const replacement = {report, original:JSON.stringify(report), period};
+    const error = ymReplacementError(replacement);
+    if (error) return alert(error);
+    const [yr,mo] = period.split('-');
+    mpBatch = {org:report.org,yr,mo,files:[],replacement};
+    window.renderMpDraft();
+    document.getElementById('report-replacement').scrollIntoView({block:'center'});
+  }
+
+  function clearMarketplaceDraft() {
+    if (window.__skosReadOnly) return;
+    if (readingMpFiles || mpBatch?.replacement?.saving || document.querySelector('[data-ym-doc-draft][data-ym-reading]')) {
+      return alert('Дождитесь завершения текущей операции.');
+    }
+    const replacement = mpBatch?.replacement;
+    if (replacement && pendingYmPdfs?.period === replacement.period && pendingYmPdfs.org === mpBatch.org) {
+      pendingYmPdfs = null;
+      document.getElementById('report-pdf-pending').hidden = true;
+    }
+    document.getElementById('report-import-help').hidden = true;
+    mpBatch = null;
+    window.renderMpDraft();
+    window.showToastProgress(replacement ? 'Замена отменена.' : 'Черновик очищен.',1800);
+  }
+
   const ymReconciliationFields = [
     ['rev','Выручка'], ['ret','Возвраты'], ['log','Логистика'],
     ['com','Комиссия и услуги'], ['ads','Продвижение'], ['cogs','Себестоимость']
+  ];
+
+  const ymReplacementFields = [
+    ['revenue','Чистая выручка','rev'], ['returns','Возвраты','ret'],
+    ['fees','Услуги площадки'], ['expectedPayout','К перечислению','expectedPayout'],
+    ['sold','Доставлено, шт.','sQty'], ['returned','Возвращено, шт.','rQty']
   ];
 
   const ymDocumentFields = [
@@ -2410,6 +2462,7 @@
     const notices = [];
     const proof = form.ymPdfProof ||= {amounts:{}};
     proof.hasIssue = false;
+    delete proof.conflictingDocuments;
     picker.disabled = true;
     form.dataset.ymReading = 'true';
     form.dispatchEvent(new Event('ym-pdf-state'));
@@ -2444,6 +2497,7 @@
       const contracts = new Set([proof.contract,...parsed.map(document => document.contract)].filter(Boolean));
       if (contracts.size > 1) {
         proof.hasIssue = true;
+        proof.conflictingDocuments = true;
         notices.push('Документы относятся к разным договорам. Выберите документы одного договора.');
         return;
       }
@@ -2455,6 +2509,7 @@
         const comparedFields = type === 'fees' ? ['fees'] : ['expectedPayout','compensation'];
         if (matches.some(document => comparedFields.some(key => document.values[key] !== first.values[key]))) {
           proof.hasIssue = true;
+          proof.conflictingDocuments = true;
           notices.push(`В нескольких документах разные итоги. Выберите один файл для поля «${type === 'fees' ? 'Услуги' : 'К перечислению'}».`);
           continue;
         }
@@ -2480,6 +2535,7 @@
         }
         if (conflict) {
           proof.hasIssue = true;
+          proof.conflictingDocuments = true;
           notices.push('Свод и отчёт «По реализации» расходятся. Сверьте период, договор и итоги документов.');
         } else {
           proof.statistics = statistics;
@@ -2641,12 +2697,16 @@
     dialog.showModal();
   }
 
+  function ymShopIds(rows) {
+    return [...new Set(rows.map(row => row.orderKey.split('/')[0]).filter(Boolean))].sort();
+  }
+
   function ymDraftFiles(batch, catalog, month) {
     const realization = batch.ymRealization;
     if (!realization || batch.ymPdfProof?.hasIssue) return batch.files;
     const itemFiles = batch.files.filter(file => file.unitType === 'items');
     const rows = itemFiles.flatMap(file => file.orderVariants || []);
-    const shops = new Set(rows.map(row => row.orderKey.split('/')[0]).filter(Boolean));
+    const shops = new Set(ymShopIds(rows));
     const {statistics,returns} = realization;
     if (!shops.size || shops.size !== realization.shops.length || realization.shops.some(shop => !shops.has(shop)) ||
         itemFiles.reduce((sum,file) => sum + file.sQty,0) !== statistics.sold ||
@@ -2676,6 +2736,16 @@
 
   window.renderMpDraft = function () {
     const box = document.getElementById('map-box'); if (!box) return;
+    const replacement = mpBatch?.replacement;
+    const replacementPanel = document.getElementById('report-replacement');
+    replacementPanel.hidden = !replacement;
+    for (const [field,value] of Object.entries({'up-org':mpBatch?.org,'up-mp':'YM','up-yr':mpBatch?.yr,'up-mo':mpBatch?.mo})) {
+      const select = document.getElementById(field);
+      select.disabled = Boolean(replacement);
+      if (replacement && [...select.options].some(option => option.value === value)) select.value = value;
+    }
+    if (replacement) replacementPanel.querySelector('[data-replacement-target]').textContent =
+      `Замена отчёта ЯМ · ${window.directoryName('orgs',mpBatch.org,replacement.period)} · ${replacement.period}`;
     if (!mpBatch || !mpBatch.files.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
     const grp = {};
     const reportMonth = mpBatch.yr + '-' + mpBatch.mo;
@@ -2791,6 +2861,7 @@
           ${variantOptions.get(field).map(row=>`<option value="${window.esc('existing:'+row.name)}">${window.esc(row.dirLabel)}</option>`).join('')}
         </select></label></div>`).join('')}</details>` : '';
     const ymItemFiles = activeFiles.filter(file => file.unitType === 'items');
+    const ymShops = ymShopIds(ymItemFiles.flatMap(file => file.orderVariants || []));
     const ymServiceFiles = activeFiles.filter(file => file.unitType === 'services');
     const ymOutsideMonths = new Map();
     let ymOutside = 0;
@@ -2808,8 +2879,8 @@
     const ymCash = summarizeReportAmount(ymItemFiles, file => file.ymCash, formatReportAmount);
     const ymAmountsComparable = ymItemFiles.every(file => file.marketplacePoints != null && file.ymCash != null);
     const ymDifference = ymItemFiles.reduce((sum, file) => sum + window.num(file.marketplacePoints) + window.num(file.ymCash), 0) - ymGross;
-    const ymHistory = grp.YM ? ymSummaryForDraft() : {summary:null, blocked:false};
-    const overlaps = () => Object.keys(grp).filter(mp => !(mp === 'YM' && ymSummaryForDraft().summary) &&
+    const ymHistory = grp.YM && !replacement ? ymSummaryForDraft() : {summary:null, blocked:false};
+    const overlaps = () => Object.keys(grp).filter(mp => !(mp === 'YM' && (replacement || ymSummaryForDraft().summary)) &&
       reportsForPeriod(mpBatch.org, mp, mpBatch.yr, mpBatch.mo).length);
     const overlappingMarkets = overlaps();
     const groupFiles = Object.fromEntries(Object.keys(grp).map(marketplace =>
@@ -2890,26 +2961,53 @@
       documentEditors +
       draftDetails + productReview + variantReviewHtml +
       (summaryComparison || '') +
+      (replacement ? `<section class="journal-details"><b>Сравнение с текущим отчётом</b>
+        <div style="overflow-x:auto"><table><thead><tr><th>Показатель</th><th class="num">В реестре</th><th class="num">После замены</th></tr></thead>
+        <tbody>${ymReplacementFields.map(([key,label,field]) => {
+          const old = field ? replacement.report[field] : ['com','log','ads'].reduce((sum,name) => sum + window.num(replacement.report[name]),0);
+          return `<tr><td>${label}</td><td class="num">${old == null ? '—' : key === 'sold' || key === 'returned' ? window.esc(old) : formatReportAmount(old)}</td>
+            <td class="num" data-replacement-value="${key}"></td></tr>`;
+        }).join('')}</tbody></table></div></section>` : '') +
       (overlappingMarkets.length ? `<p role="status">В этом месяце уже есть записи для ${overlappingMarkets.join(', ')}. Проверьте периоды и ручные итоги перед сохранением.</p>` : '') +
       (unknownCosts.length ? `<p role="status">Себестоимость не определена для товаров (${unknownCosts.length}): ${window.esc(unknownCosts.slice(0, 8).join(', '))}. Проверьте справочник перед сохранением.</p>` : '') +
       (missingMarketFile ? `<p role="status" data-ym-missing-file>Добавьте файл «${marketTypes.has('items') ? 'Услуги и маржа по заказам' : 'Транзакции по заказам и товарам'}» за тот же месяц${ymDocumentsAllowed ? ' или введите итог услуг по акту в «Суммах по документам»' : ''}.</p>` : '') +
       (window.hasProductionLots() ? '<p class="section-hint">При сохранении продажи с датой будут сопоставлены с доступными партиями, для которых включено автосписание. Возвраты подтверждаются отдельно, после приёмки.</p>' : '') +
-      `<div style="margin-top:8px"><button type="button" class="btn btn-primary" id="btn-ok-mp"${missingMarketFile || ymHistory.blocked ? " disabled" : ""}>${ymHistory.summary ? 'Сохранить детализацию' : '✅ Сохранить в учёт'}</button></div>`;
-    box.querySelector('[data-clear-csv-draft]').onclick = () => {
-      if (window.__skosReadOnly) return;
-      if (readingMpFiles) return alert('Дождитесь завершения текущей загрузки.');
-      mpBatch = null;
-      window.renderMpDraft();
-      window.showToastProgress('Черновик очищен.', 1800);
-    };
+      `<div style="margin-top:8px"><button type="button" class="btn btn-primary" id="btn-ok-mp"${missingMarketFile || ymHistory.blocked ? " disabled" : ""}>${replacement ? 'Заменить отчёт' : ymHistory.summary ? 'Сохранить детализацию' : '✅ Сохранить в учёт'}</button></div>`;
+    box.querySelector('[data-clear-csv-draft]').onclick = clearMarketplaceDraft;
     const saveButton = box.querySelector('#btn-ok-mp');
     const ymForm = box.querySelector('[data-ym-doc-draft]');
     const wbPayoutField = box.querySelector('#draft-wb-payout');
     const forms = [...box.querySelectorAll('[data-document-draft]')];
     const checkForms = () => new Map(forms.map(form => [form.dataset.documentDraft,
       readDocumentAmounts(form.dataset.documentDraft,documentFormValues(form))]));
+    const replacementIssue = amounts => {
+      if (!replacement) return '';
+      const proof = ymForm?.ymPdfProof;
+      const stateError = ymReplacementError(replacement);
+      if (stateError) return stateError;
+      if (!ymItemFiles.length) return 'Добавьте отчёт «По заказам» с товарами.';
+      if (proof?.conflictingDocuments) return 'Загруженные документы расходятся. Проверьте договор и данные в файлах.';
+      const oldContract = replacement.report.ymPdfProof?.contract;
+      if (oldContract && proof?.contract && oldContract !== proof.contract) return 'Договор отличается от договора сохранённого отчёта.';
+      const oldShops = replacement.report.ymShops;
+      if (oldShops?.length && (oldShops.length !== ymShops.length || oldShops.some(shop => !ymShops.includes(shop)))) {
+        return 'Список магазинов отличается от сохранённого отчёта. Загрузите заказы по тем же магазинам.';
+      }
+      if (mpBatch.ymRealization && activeFiles === mpBatch.files) return 'Сверьте магазины, количество доставок и сумму продаж в заказах и реализации.';
+      const values = {revenue:(amounts.revenue ?? grp.YM.rev) + (amounts.compensation ?? 0), returns:amounts.returns ?? grp.YM.ret,
+        fees:amounts.fees ?? grp.YM.com + grp.YM.log + grp.YM.ads, expectedPayout:amounts.expectedPayout ?? draftAmounts.YM.detail.expectedPayout,
+        compensation:amounts.compensation ?? 0};
+      if (ymProofChecks(values,proof,grp.YM.sQty,grp.YM.rQty).some(check => check.state === 'diff')) {
+        return 'Исправьте расхождения с загруженными документами перед заменой.';
+      }
+      if (amounts.fees == null) return 'Добавьте акт или УПД либо введите из него итог услуг.';
+      if (amounts.expectedPayout == null) return 'Добавьте отчёт агента или введите из него сумму к перечислению.';
+      return '';
+    };
     const updateDocuments = () => {
       const byMarketplace = checkForms();
+      const ymAmounts = byMarketplace.get('YM')?.amounts;
+      const ymIssue = replacementIssue(ymAmounts || {});
       const wbReference = readReportAmount(wbPayoutField?.value);
       const invalidWbReference = Number.isNaN(wbReference);
       wbPayoutField?.setAttribute('aria-invalid',String(invalidWbReference));
@@ -2933,6 +3031,14 @@
           total.textContent = value != null ? (key === 'revenue' || key === 'returns' ? window.fmtR(value) : formatReportAmount(value)) : '—';
         }
         const rows = error ? [{state:'diff',label:'Ручной ввод',note:error}] : ymProofChecks(values,proof,group.sQty,group.rQty);
+        if (replacement && isYm) {
+          for (const cell of box.querySelectorAll('[data-replacement-value]')) {
+            const key = cell.dataset.replacementValue;
+            const value = key === 'sold' ? group.sQty : key === 'returned' ? group.rQty : values[key];
+            cell.textContent = value == null ? '—' : key === 'sold' || key === 'returned' ? value : formatReportAmount(value);
+          }
+          if (ymIssue) rows.push({state:'pending',label:'Для замены отчёта',note:ymIssue});
+        }
         if (!error && isYm && editor) {
           if (proof?.amounts?.fees == null) rows.push({state:'pending',key:'fees',label:'Услуги',note:amounts.fees == null
             ? 'Добавьте акт или УПД за этот месяц.' : 'Сверьте введённую сумму с актом или УПД.'});
@@ -2975,7 +3081,6 @@
         form.querySelector('[data-ym-doc-preview]').textContent = amounts?.fees != null
           ? `В учёт пойдёт ${formatReportAmount(amounts.fees)} расходов по документам.` : '';
       }
-      const ymAmounts = byMarketplace.get('YM')?.amounts;
       const replacesServices = ymAmounts?.fees != null;
       const missingFile = box.querySelector('[data-ym-missing-file]');
       if (missingFile) missingFile.hidden = replacesServices;
@@ -2983,7 +3088,7 @@
       if (undatedFees) undatedFees.hidden = replacesServices;
       const comparison = box.querySelector('[data-ym-raw-comparison]');
       if (comparison) comparison.hidden = replacesServices && ymAmounts.expectedPayout != null;
-      saveButton.disabled = ymHistory.blocked || !!ymForm?.dataset.ymReading ||
+      saveButton.disabled = ymHistory.blocked || !!ymForm?.dataset.ymReading || Boolean(replacement?.saving || ymIssue) ||
         (missingMarketFile && !replacesServices) || invalidWbReference || [...byMarketplace.values()].some(result => result.error);
     };
     if (wbPayoutField) wbPayoutField.oninput = () => {
@@ -3065,8 +3170,8 @@
       field.hidden = select.value !== 'new';
     });
     if (progress) updateProductChoices();
-    saveButton.onclick = () => {
-      if (readingMpFiles || !mpBatch || window.__skosReadOnly || ymForm?.dataset.ymReading) return;
+    saveButton.onclick = async () => {
+      if (readingMpFiles || !mpBatch || window.__skosReadOnly || ymForm?.dataset.ymReading || replacement?.saving) return;
       const byMarketplace = checkForms();
       const invalid = [...byMarketplace.values()].find(result => result.error);
       if (invalid) return alert(invalid.error);
@@ -3074,11 +3179,13 @@
       if (Number.isNaN(wbReference)) return;
       if (missingMarketFile && byMarketplace.get('YM')?.amounts.fees == null) return;
       if (window.db.locked?.[mpBatch.yr + '-' + mpBatch.mo]) return alert('Месяц закрыт!');
-      const saved = savedReportSources(mpBatch.org);
+      const issue = replacementIssue(byMarketplace.get('YM')?.amounts || {});
+      if (issue) return alert(issue);
+      const saved = savedReportSources(mpBatch.org,replacement?.report);
       if (mpBatch.files.some(f => saved.has(f.source.hash))) {
         return alert('Один из файлов уже сохранён. Очистите черновик и добавьте только новые файлы.');
       }
-      const currentHistory = grp.YM ? ymSummaryForDraft() : {summary:null, blocked:false};
+      const currentHistory = grp.YM && !replacement ? ymSummaryForDraft() : {summary:null, blocked:false};
       if (currentHistory.blocked || currentHistory.summary !== ymHistory.summary) {
         window.renderMpDraft();
         return alert('Сохранённые отчёты изменились. Проверьте сверку ещё раз.');
@@ -3119,7 +3226,6 @@
           assignments.set(row.key,folder);
         }
       }
-      const store=window.ensureStore();
       const assignedModels = new Set(assignments.values());
       const currentModels = window.directoryModels(reportMonth,true).filter(model=>!model.arch);
       const usableModels = new Set(currentModels.map(model=>model.art));
@@ -3139,120 +3245,171 @@
           return alert('Цвета или размеры в справочнике изменились. Проверьте сопоставления.');
         }
       }
-      for (const model of currentModels) {
-        if (!model.dirExists && assignedModels.has(model.art)) {
-          window.updateDirectoryRecord(store.directoryModels[model.art],reportMonth,{exists:true});
+      if (replacement) {
+        const oldSold = replacement.report.sQty;
+        const coverage = oldSold != null && Number(oldSold) !== grp.YM.sQty
+          ? `\nДоставок в реестре ${oldSold}, после замены ${grp.YM.sQty}. Проверьте, что в файлах все магазины этого отчёта.` : '';
+        if (!confirm(`Заменить выбранный отчёт Яндекс Маркета за ${reportMonth} и его товарные строки?${coverage}`)) return;
+      }
+      const writeDraft = () => {
+        const store = window.ensureStore();
+        if (replacement) {
+          window.db.itemSales = (window.db.itemSales || []).filter(item => !sameReportItem(item,replacement.report));
+          delete store.marketplaceDirectorChecks?.[JSON.stringify([reportMonth,mpBatch.org,'YM'])];
         }
-      }
-      if (additions.size) {
-        store.reportProductFolders = Object.fromEntries([...Object.entries(store.reportProductFolders || {}),...additions]);
-        for (const [art,name] of additions) {
-          const row = {name};
-          window.updateDirectoryRecord(row,reportMonth,{exists:true},true);
-          store.directoryModels = {...store.directoryModels,[art]:row};
-        }
-      }
-      const explicitAssignments = unresolved.flatMap(({key})=>assignments.has(key) ? [[key,assignments.get(key)]] : []);
-      if (explicitAssignments.length) {
-        store.marketArticleLinks = Object.fromEntries([...Object.entries(store.marketArticleLinks || {}),...explicitAssignments]);
-      }
-      const index=window.buildSkuIndex(reportMonth);
-      const reviewedKeys=new Set(unresolved.map(row=>row.key));
-      const barcodes=new Map((window.db.skus || []).map(row=>[window.normStr(row.bc),row]));
-      const rate=window.getRate(mpBatch.yr+'-'+mpBatch.mo);
-      const writtenAliases = new Set();
-      const registeredVariants = new Map(variantFields.map(([field,directory]) => {
-        const sources = store.customDictFolders.filter(folder=>window.directoryPurpose(folder,reportMonth) === directory)
-          .flatMap(folder=>store[folder.key] || []);
-        return [field,new Set([...store[directory],...sources].map(row=>normalizeMarketVariant(row.name,field)))];
-      }));
-      for (const group of Object.values(grp)) {
-        for (const item of group.items) {
-          const key=marketProductKey(group.mp,item.bc,item.art,item.name);
-          if (hidden.has(key)) item.omitFromProducts=true;
-          const art=assignments.get(key);
-          const original=window.resolveMarketplaceMeta(catalog,item.bc,item.art,item.name,item.size,group.mp);
-          const meta=window.resolveMarketplaceMeta(index,item.bc,item.art,item.name,item.size,group.mp,reportMonth,art);
-          if (item.sQty || item.rQty) {
-            const variants = variantFields.map(([field,directory])=>({...variantFor(group.mp,item,original,field),directory}));
-            for (const {field,directory,known,source,key,archived} of variants) {
-              const choice = variantChoices.get(key);
-              const target = choice?.startsWith('existing:') ? choice.slice(9) : '';
-              item[field] = known || target || source;
-              if (art && target && !writtenAliases.has(key)) {
-                const aliases = store.marketVariantAliases ||= {};
-                const previous = aliases[key];
-                const rule = previous || {name:source};
-                window.updateDirectoryRecord(rule,reportMonth,{exists:true,details:{target}},!previous);
-                aliases[key] = rule;
-                writtenAliases.add(key);
-              }
-              const code = normalizeMarketVariant(item[field],field);
-              if (art && code && !archived && !registeredVariants.get(field).has(code)) {
-                const row = {name:item[field]};
-                window.updateDirectoryRecord(row,reportMonth,{exists:true},true);
-                store[directory].push(row);
-                registeredVariants.get(field).add(code);
-              }
-            }
-            item.variantReviewed = true;
-          }
-          if (!art) continue;
-          item.folderArt = art;
-          const bc=window.normStr(item.bc);
-          if (group.mp==='WB' && (item.sQty || item.rQty) && /^\d{8,14}$/.test(bc)) {
-            const sku = barcodes.get(bc);
-            if (!sku) {
-              const usd = window.directoryModelCost(art,reportMonth) ? 0 : meta.usd;
-              const variant = {id:'sku-mp-'+bc,bc,art,name:meta.modelTitle,col:item.color || '—',siz:item.size || '—',
-                usd,isNew:!meta.usd,variantReviewed:true,marketplaceSince:reportMonth};
-              window.db.skus.push(variant);
-              barcodes.set(bc,variant);
-            } else if (sku.art===art && sku.marketplaceSince && sku.marketplaceSince>reportMonth) {
-              sku.marketplaceSince = reportMonth;
-            }
-          }
-          if ((item.sQty || item.rQty) && (meta.usd>0 || reviewedKeys.has(key))) {
-            const cost=(item.sQty-item.rQty)*meta.usd*rate;
-            group.cogs+=cost-window.num(item.cogs);
-            item.cogs=cost;
-            item.hasCost=meta.usd>0;
+        for (const model of currentModels) {
+          if (!model.dirExists && assignedModels.has(model.art)) {
+            window.updateDirectoryRecord(store.directoryModels[model.art],reportMonth,{exists:true});
           }
         }
-      }
-      let productionSales = 0;
-      Object.values(grp).forEach(g => {
-        const summary = g.mp === 'YM' ? currentHistory.summary : null;
-        const reportId = summary?.id || 'r_' + Date.now() + '_' + g.mp;
-        const {detail,partialDetails} = draftAmounts[g.mp];
-        const bo = g.sQty > 0 ? Math.max(0, 100 * (g.sQty - g.rQty) / g.sQty) : null;
-        let items = g.items;
-        if (summary) {
-          summary.sources = [...(summary.sources || []), ...g.sources];
-          const matchingExpenses = ['com', 'log', 'ads'].every(field => Math.abs(window.num(summary[field]) - g[field]) < 0.005);
-          for (const field of ['marketplacePoints', ...(matchingExpenses ? expenseBreakdownFields : [])]) {
-            if (summary[field] != null || detail[field] == null) continue;
-            summary[field] = detail[field];
-            if (partialDetails.includes(field)) (summary.partialDetails ||= []).push(field);
+        if (additions.size) {
+          store.reportProductFolders = Object.fromEntries([...Object.entries(store.reportProductFolders || {}),...additions]);
+          for (const [art,name] of additions) {
+            const row = {name};
+            window.updateDirectoryRecord(row,reportMonth,{exists:true},true);
+            store.directoryModels = {...store.directoryModels,[art]:row};
           }
-        } else {
-          const report = { id: reportId, per: mpBatch.yr + '-' + mpBatch.mo, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, rev: g.rev, ret: g.ret, ads: g.ads, log: g.log, com: g.com, cogs: g.cogs, sQty:g.sQty, rQty:g.rQty, bo, sources: g.sources, ...detail,
-            ...(partialDetails.length ? {partialDetails} : {}), ...(g.mp === 'YM' && ymPeriodReview ? {ymPeriodReview:true,ymUndatedItems:ymUndatedItems > 0} : {}) };
-          const amounts = byMarketplace.get(g.mp)?.amounts;
-          if (amounts && Object.keys(amounts).length) items = applyMarketplaceDocuments(report,items,amounts);
-          if (g.mp === 'WB' && wbReference != null) report.wbPayoutReference = wbReference;
-          const proof = g.mp === 'YM' ? ymForm?.ymPdfProof : null;
-          if (proof && (Object.keys(proof.amounts).length || proof.statistics)) report.ymPdfProof = proof;
-          window.db.reports.unshift(report);
         }
-        const stored = [...aggregateMarketplaceItems(items)].map(item=>({
-          ...item,repId:reportId,org:mpBatch.org,mp:g.mp,yr:mpBatch.yr,mo:mpBatch.mo,per:mpBatch.yr+'-'+mpBatch.mo
+        const explicitAssignments = unresolved.flatMap(({key})=>assignments.has(key) ? [[key,assignments.get(key)]] : []);
+        if (explicitAssignments.length) {
+          store.marketArticleLinks = Object.fromEntries([...Object.entries(store.marketArticleLinks || {}),...explicitAssignments]);
+        }
+        const index=window.buildSkuIndex(reportMonth);
+        const reviewedKeys=new Set(unresolved.map(row=>row.key));
+        const barcodes=new Map((window.db.skus || []).map(row=>[window.normStr(row.bc),row]));
+        const rate=window.getRate(mpBatch.yr+'-'+mpBatch.mo);
+        const writtenAliases = new Set();
+        const registeredVariants = new Map(variantFields.map(([field,directory]) => {
+          const sources = store.customDictFolders.filter(folder=>window.directoryPurpose(folder,reportMonth) === directory)
+            .flatMap(folder=>store[folder.key] || []);
+          return [field,new Set([...store[directory],...sources].map(row=>normalizeMarketVariant(row.name,field)))];
         }));
-        for (const item of stored) window.db.itemSales.push(item);
-        if (!summary) productionSales += window.allocateMarketplaceProductionLots(window.db.reports[0],stored);
-      });
+        for (const group of Object.values(grp)) {
+          for (const item of group.items) {
+            const key=marketProductKey(group.mp,item.bc,item.art,item.name);
+            if (hidden.has(key)) item.omitFromProducts=true;
+            const art=assignments.get(key);
+            const original=window.resolveMarketplaceMeta(catalog,item.bc,item.art,item.name,item.size,group.mp);
+            const meta=window.resolveMarketplaceMeta(index,item.bc,item.art,item.name,item.size,group.mp,reportMonth,art);
+            if (item.sQty || item.rQty) {
+              const variants = variantFields.map(([field,directory])=>({...variantFor(group.mp,item,original,field),directory}));
+              for (const {field,directory,known,source,key,archived} of variants) {
+                const choice = variantChoices.get(key);
+                const target = choice?.startsWith('existing:') ? choice.slice(9) : '';
+                item[field] = known || target || source;
+                if (art && target && !writtenAliases.has(key)) {
+                  const aliases = store.marketVariantAliases ||= {};
+                  const previous = aliases[key];
+                  const rule = previous || {name:source};
+                  window.updateDirectoryRecord(rule,reportMonth,{exists:true,details:{target}},!previous);
+                  aliases[key] = rule;
+                  writtenAliases.add(key);
+                }
+                const code = normalizeMarketVariant(item[field],field);
+                if (art && code && !archived && !registeredVariants.get(field).has(code)) {
+                  const row = {name:item[field]};
+                  window.updateDirectoryRecord(row,reportMonth,{exists:true},true);
+                  store[directory].push(row);
+                  registeredVariants.get(field).add(code);
+                }
+              }
+              item.variantReviewed = true;
+            }
+            if (!art) continue;
+            item.folderArt = art;
+            const bc=window.normStr(item.bc);
+            if (group.mp==='WB' && (item.sQty || item.rQty) && /^\d{8,14}$/.test(bc)) {
+              const sku = barcodes.get(bc);
+              if (!sku) {
+                const usd = window.directoryModelCost(art,reportMonth) ? 0 : meta.usd;
+                const variant = {id:'sku-mp-'+bc,bc,art,name:meta.modelTitle,col:item.color || '—',siz:item.size || '—',
+                  usd,isNew:!meta.usd,variantReviewed:true,marketplaceSince:reportMonth};
+                window.db.skus.push(variant);
+                barcodes.set(bc,variant);
+              } else if (sku.art===art && sku.marketplaceSince && sku.marketplaceSince>reportMonth) {
+                sku.marketplaceSince = reportMonth;
+              }
+            }
+            if ((item.sQty || item.rQty) && (meta.usd>0 || reviewedKeys.has(key))) {
+              const cost=(item.sQty-item.rQty)*meta.usd*rate;
+              group.cogs+=cost-window.num(item.cogs);
+              item.cogs=cost;
+              item.hasCost=meta.usd>0;
+            }
+          }
+        }
+        let productionSales = 0;
+        Object.values(grp).forEach(g => {
+          const summary = g.mp === 'YM' ? currentHistory.summary : null;
+          const reportId = replacement?.report.id || summary?.id || 'r_' + Date.now() + '_' + g.mp;
+          const {detail,partialDetails} = draftAmounts[g.mp];
+          const bo = g.sQty > 0 ? Math.max(0, 100 * (g.sQty - g.rQty) / g.sQty) : null;
+          let items = g.items;
+          let savedReport = summary;
+          if (summary) {
+            summary.sources = [...(summary.sources || []), ...g.sources];
+            const matchingExpenses = ['com', 'log', 'ads'].every(field => Math.abs(window.num(summary[field]) - g[field]) < 0.005);
+            for (const field of ['marketplacePoints', ...(matchingExpenses ? expenseBreakdownFields : [])]) {
+              if (summary[field] != null || detail[field] == null) continue;
+              summary[field] = detail[field];
+              if (partialDetails.includes(field)) (summary.partialDetails ||= []).push(field);
+            }
+          } else {
+            const report = { id: reportId, per: mpBatch.yr + '-' + mpBatch.mo, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, rev: g.rev, ret: g.ret, ads: g.ads, log: g.log, com: g.com, cogs: g.cogs, sQty:g.sQty, rQty:g.rQty, bo, sources: g.sources, ...detail,
+              ...(partialDetails.length ? {partialDetails} : {}), ...(g.mp === 'YM' && ymPeriodReview ? {ymPeriodReview:true,ymUndatedItems:ymUndatedItems > 0} : {}) };
+            const amounts = byMarketplace.get(g.mp)?.amounts;
+            if (amounts && Object.keys(amounts).length) items = applyMarketplaceDocuments(report,items,amounts);
+            if (g.mp === 'WB' && wbReference != null) report.wbPayoutReference = wbReference;
+            const proof = g.mp === 'YM' ? ymForm?.ymPdfProof : null;
+            if (proof && (Object.keys(proof.amounts).length || proof.statistics)) report.ymPdfProof = proof;
+            if (g.mp === 'YM' && ymShops.length) report.ymShops = ymShops;
+            if (replacement) window.db.reports = window.db.reports.map(row => String(row.id) === String(reportId) ? report : row);
+            else window.db.reports.unshift(report);
+            savedReport = report;
+          }
+          const stored = [...aggregateMarketplaceItems(items)].map(item=>({
+            ...item,repId:reportId,org:mpBatch.org,mp:g.mp,yr:mpBatch.yr,mo:mpBatch.mo,per:mpBatch.yr+'-'+mpBatch.mo
+          }));
+          for (const item of stored) window.db.itemSales.push(item);
+          if (!summary) productionSales += window.allocateMarketplaceProductionLots(savedReport,stored);
+        });
+        return productionSales;
+      };
+      let productionSales;
+      if (!replacement) productionSales = writeDraft();
+      else {
+        const original = window.db;
+        replacement.saving = true;
+        updateDocuments();
+        try {
+          const next = window.skosClone(original);
+          try {
+            window.db = next;
+            productionSales = writeDraft();
+            window.cleanSkus();
+          } finally {
+            window.db = original;
+          }
+          try {
+            localStorage.setItem(window._CFG.KEY,JSON.stringify(next));
+          } catch (error) {
+            if (error.name !== 'QuotaExceededError' || !window.archiveSkosImportDraft) throw error;
+            const revision = JSON.stringify(original);
+            if (!await window.archiveSkosImportDraft(next)) throw error;
+            if (window.__skosReadOnly || window.db !== original || JSON.stringify(original) !== revision) {
+              throw new Error('База изменилась во время сохранения. Проверьте реестр и повторите замену.');
+            }
+          }
+          Object.assign(original,next);
+        } catch (error) {
+          replacement.saving = false;
+          window.renderMpDraft();
+          return alert(error.name === 'QuotaExceededError' ? 'В браузере не хватило места. Отчёт в реестре сохранён в прежнем виде.' :
+            'Замена не сохранена. ' + (error.message || 'Повторите попытку.'));
+        }
+      }
       mpBatch = null; window.renderMpDraft(); window.save(true); window.render();
-      alert('✅ Отчёты сохранены!' + (productionSales ? '\nСебестоимость по партиям: ' + productionSales + ' шт.' : ''));
+      alert((replacement ? 'Отчёт Яндекс Маркета заменён.' : '✅ Отчёты сохранены!') + (productionSales ? '\nСебестоимость по партиям: ' + productionSales + ' шт.' : ''));
     };
   };
 
@@ -3286,8 +3443,8 @@
 
   window.clearMarketplaceReportsSinceJanuary = () => {
     if (window.__skosReadOnly) return;
-    if (readingMpFiles || mpBatch?.files.length) {
-      return alert('Сначала завершите загрузку или нажмите «Очистить черновик» в заголовке черновика.');
+    if (window.hasMarketplaceDraft()) {
+      return alert('Сначала завершите или отмените текущую загрузку.');
     }
     const {remainingReports,remainingItems,lockedPeriods,removedReports,removedItems} = window.planMarketplaceReportReset(window.db);
     const kept = new Set(remainingItems);
@@ -3395,6 +3552,7 @@
       pendingYmPdfs = null;
       document.getElementById('report-pdf-pending').hidden = true;
     };
+    document.querySelector('[data-cancel-replacement]').onclick = clearMarketplaceDraft;
     input.onchange = event => window.onRepFile(event);
     panel.ondragover = event => {
       if (!Array.from(event.dataTransfer.types).includes('Files')) return;
@@ -3455,11 +3613,13 @@
         <td class="num">${report.expectedPayout==null ? '—' : payoutFormat.format(report.expectedPayout)}</td>
         <td class="num bold ${profit>=0?'text-green':'text-red'}">${fmtR(profit)}</td><td style="white-space:nowrap">
         <button class="btn" type="button" data-owner-action data-edit-report="${esc(report.id)}">Редактировать</button>
-        ${report.mp === 'YM' ? `<button class="btn" type="button" data-owner-action data-ym-edit="${esc(report.id)}">По документам</button>` : ''}
+        ${report.mp === 'YM' ? `<button class="btn" type="button" data-owner-action data-ym-edit="${esc(report.id)}">По документам</button>
+          ${window.db.locked?.[period] ? '' : `<button class="btn" type="button" data-owner-action data-ym-replace="${esc(report.id)}">Заменить отчёт ЯМ</button>`}` : ''}
         ${lotAction}<button class="btn btn-danger" type="button" data-owner-action data-delete-report="${esc(report.id)}">Удалить</button></td></tr>`;
     }).join('') : '<tr><td colspan="12" style="text-align:center;padding:16px">Нет отчётов по выбранным фильтрам</td></tr>';
     for (const [attribute,action] of [
-      ['production-report',window.openProductionReportLink],['edit-report',window.editReportRow],['ym-edit',openYmDocumentEditor],['delete-report',window.deleteReport]
+      ['production-report',window.openProductionReportLink],['edit-report',window.editReportRow],['ym-edit',openYmDocumentEditor],
+      ['ym-replace',startYmReplacement],['delete-report',window.deleteReport]
     ]) for (const button of tb?.querySelectorAll('[data-'+attribute+']') || []) {
       button.onclick = () => action(button.getAttribute('data-'+attribute));
     }
@@ -5516,10 +5676,10 @@
     return null;
   }
 
-  function savedReportSources(org) {
+  function savedReportSources(org, except) {
     const sources = new Set();
     for (const report of window.db.reports || []) {
-      if (report.org !== org) continue;
+      if (report === except || report.org !== org) continue;
       for (const source of report.sources || []) {
         if (source.hash) sources.add(source.hash);
       }
@@ -5537,10 +5697,15 @@
     const selectedFiles = Array.from(ev?.target?.files || []);
     if (!selectedFiles.length) return;
     ev.target.value = '';
-    if (readingMpFiles || document.querySelector('[data-ym-doc-draft][data-ym-reading]')) return alert('Дождитесь завершения текущей загрузки.');
+    const replacement = mpBatch?.replacement;
+    if (readingMpFiles || replacement?.saving || document.querySelector('[data-ym-doc-draft][data-ym-reading]')) return alert('Дождитесь завершения текущей операции.');
+    if (replacement) {
+      const error = ymReplacementError(replacement);
+      if (error) return alert(error);
+    }
     const importHelp = document.getElementById('report-import-help');
     importHelp.hidden = true;
-    const market = document.getElementById('up-mp').value;
+    const market = replacement ? 'YM' : document.getElementById('up-mp').value;
     const pickedPdfs = selectedFiles.filter(file => /\.pdf$/i.test(file.name) ||
       (market === 'YM' && (/\.zip$/i.test(file.name) || /^united_statistics_report_.*\.xlsx?$/i.test(file.name))));
     const files = selectedFiles.filter(file => !pickedPdfs.includes(file));
@@ -5551,14 +5716,14 @@
       await fillYmPdfAmounts(form,documents,{org:mpBatch.org,period:mpBatch.yr + '-' + mpBatch.mo});
       return true;
     };
-    const org = document.getElementById('up-org').value;
+    const org = replacement ? mpBatch.org : document.getElementById('up-org').value;
     const yearField = document.getElementById('up-yr');
     const monthField = document.getElementById('up-mo');
     const detected = files.map(file => reportPeriodFromFilename(file.name));
     const knownPeriods = new Set(detected.filter(Boolean));
     if (knownPeriods.size > 1) return alert('В выбранных файлах разные месяцы. Загрузите каждый месяц отдельно.');
     const [autoPeriod] = knownPeriods;
-    const canAutoSelect = autoPeriod && detected.every(Boolean) && !mpBatch?.files.length;
+    const canAutoSelect = autoPeriod && detected.every(Boolean) && !mpBatch?.files.length && !replacement;
     if (canAutoSelect) {
       const [autoYear, autoMonth] = autoPeriod.split('-');
       if ([...yearField.options].some(option => option.value === autoYear) &&
@@ -5567,13 +5732,13 @@
         monthField.value = autoMonth;
       }
     }
-    const yr = yearField.value;
-    const mo = monthField.value;
+    const yr = replacement ? mpBatch.yr : yearField.value;
+    const mo = replacement ? mpBatch.mo : monthField.value;
     if (autoPeriod && autoPeriod !== yr + '-' + mo) {
       return alert('Период в имени файла не совпадает с выбранным месяцем: ' + autoPeriod);
     }
     if (!org || !yr || !mo) return alert('Выберите аккаунт, год и месяц.');
-    if (!window.directoryRows('orgs',yr+'-'+mo).some(row=>row.name===org && !row.arch)) {
+    if (!replacement && !window.directoryRows('orgs',yr+'-'+mo).some(row=>row.name===org && !row.arch)) {
       window.fillAllSelects();
       return alert('Аккаунт недоступен в справочнике за выбранный месяц.');
     }
@@ -5596,6 +5761,7 @@
     if (!files.length) {
       if (samePeriod && await readDocuments(documents)) { consumeDocuments(); return; }
       if (market !== 'YM') return alert('Для этих PDF выберите площадку «Яндекс Маркет».');
+      if (replacement) return stageDocuments();
       const reports = reportsForPeriod(org,'YM',yr,mo);
       if (reports.length === 1) {
         openYmDocumentEditor(reports[0].id);
@@ -5610,16 +5776,17 @@
     if (mpBatch?.files.length && !samePeriod) return alert('Сохраните или очистите текущий черновик перед сменой аккаунта или периода.');
     const batch = samePeriod ? mpBatch : {org, yr, mo, files: []};
     const initialFileCount = batch.files.length;
-    const seen = savedReportSources(org);
+    const seen = savedReportSources(org,replacement?.report);
     const wbSourceFiles = new Set(window.db.reports.filter(report => report.org === org && report.mp === 'WB')
       .flatMap(report => (report.sources || []).map(source => wbReportFileKey(source.name))).filter(Boolean));
     const previousOperations = new Set((window.db.itemSales || []).filter(item => item.importKey &&
+      !(replacement && sameReportItem(item,replacement.report)) &&
       item.org === org && String(item.yr) === yr && String(item.mo).padStart(2, '0') === mo).map(item => item.importKey));
     const skipped = [], failed = [];
     let skippedOperations = 0;
     let wbComparisonReset = false;
     for (const report of window.db.reports || []) {
-      if (report.org !== org || window.reportPeriod(report) !== yr + '-' + mo) continue;
+      if (report === replacement?.report || report.org !== org || window.reportPeriod(report) !== yr + '-' + mo) continue;
       for (const source of report.sources || []) {
         if (typeof source.operationKeys !== 'string' || !source.operationKeys) continue;
         for (const key of source.operationKeys.split(',')) previousOperations.add(key);
@@ -5656,7 +5823,8 @@
           for (const table of tables) {
             const label = table && tables.length > 1 ? {name:`${file.name} · ${table.name}`} : file;
             const parsed = await parseUnitReport(label, rate, skuIdx, previousOperations, bytes, table) ||
-              (!excel && await streamParseMpFile(file, rate, skuIdx));
+              (!replacement && !excel && await streamParseMpFile(file, rate, skuIdx));
+            if (replacement && parsed?.mp !== 'YM') throw new Error('Выберите отчёт «По заказам» Яндекс Маркета.');
             duplicates += parsed?.duplicates || 0;
             if (parsed && (parsed.items.length || parsed.orderVariants?.length || parsed.rev || parsed.ret || parsed.log || parsed.com || parsed.ads)) {
               reports.push(parsed);
@@ -5687,7 +5855,7 @@
         delete batch.wbPayoutInput;
         wbComparisonReset = true;
       }
-      mpBatch = batch.files.length ? batch : null;
+      mpBatch = batch.files.length || replacement ? batch : null;
     } finally {
       readingMpFiles = false;
       window.renderMpDraft();
@@ -5698,13 +5866,13 @@
     if (failed.length) {
       messages.push('Файлы не добавлены:\n' + failed.join('\n'));
       importHelp.querySelector('[data-report-failures]').textContent = failed.join('\n');
-      importHelp.querySelector('[data-report-manual-next]').hidden = !!mpBatch;
-      importHelp.querySelector('[data-report-draft-next]').hidden = !mpBatch;
+      importHelp.querySelector('[data-report-manual-next]').hidden = Boolean(mpBatch);
+      importHelp.querySelector('[data-report-draft-next]').hidden = !mpBatch?.files.length;
       importHelp.hidden = false;
     }
     if (documents.length) {
       if (await readDocuments(documents)) consumeDocuments();
-      else if (market === 'YM' && !mpBatch) stageDocuments();
+      else if (market === 'YM' && !mpBatch?.files.length) stageDocuments();
       else messages.push('Для сверки добавьте отчёт о заказах Яндекс Маркета.');
     }
     if (messages.length) alert(messages.join('\n\n'));
