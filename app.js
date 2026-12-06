@@ -668,6 +668,15 @@
   const expenseMonth = expense => expense.yr+'-'+String(expense.mo).padStart(2,'0');
   const quarterMonths = {1:['01','02','03'],2:['04','05','06'],3:['07','08','09'],4:['10','11','12']};
   const taxPeriods = tax => tax.per ? [tax.per] : (quarterMonths[Number(tax.kv)] || []).map(month=>tax.yr + '-' + month);
+  window.taxAccrualsAt = date => (window.db.taxes || []).flatMap(tax => {
+    const periods = taxPeriods(tax).filter(isAccountingMonth);
+    const recorded = window.ddsDateKey(tax.date);
+    if (!periods.length || (recorded && recorded > date)) return [];
+    const months = periods.filter(month => month <= date.slice(0,7)).length;
+    if (!months) return [];
+    const amount = tax.per ? window.num(tax.mSum ?? tax.amt) : window.num(tax.amt) * months / periods.length;
+    return [{org:tax.org,type:tax.type,amount}];
+  });
   const lockedTaxMonth = tax => taxPeriods(tax).find(period=>window.db.locked?.[period]);
   const lockedMonthMessage = month => 'Месяц ' + month + ' закрыт. Откройте его для исправления.';
 
@@ -1487,6 +1496,7 @@
     const netAmount = netTotal.querySelector('strong');
     netAmount.textContent = kp.textContent;
     netAmount.className = st.net < 0 ? 'text-red' : 'text-green';
+    window.renderPocketCash(yr, mo, showNetProfit && orgF === 'ALL');
     document.getElementById('k-fee').textContent = formatReportAmount(st.log + st.com);
 
     const stock = renderSummaryStock(yr, mo);
@@ -4538,6 +4548,30 @@
     return payrollMoney(amount, currency) + ' ≈ ' + payrollMoney(payrollConvert(amount, currency, other, rate), other);
   };
 
+  function payrollBalances(employees, operations) {
+    const currencies = new Map(employees.map(employee => [employee.name,payrollCurrency(employee.cur)]));
+    const movements = new Map();
+    for (const op of operations) {
+      const base = currencies.get(op.emp);
+      if (!base) continue;
+      const amount = window.num(op.amt);
+      const converted = op.convertForBalance && Number(op.rate) > 0
+        ? payrollConvert(amount, payrollCurrency(op.cur), base, op.rate) : amount;
+      const delta = (op.kind === 'Начислено' ? 1 : -1) * converted;
+      movements.set(op.emp, (movements.get(op.emp) || 0) + delta);
+    }
+    return employees.map(employee => ({...employee,cur:currencies.get(employee.name),
+      balance:Math.round((window.num(employee.initDebt) + (movements.get(employee.name) || 0)) * 100) / 100}));
+  }
+
+  window.payrollBalancesAt = date => {
+    const operations = window.ensureStore().payrollOps.filter(op => {
+      const day = window.ddsDateKey(op.date);
+      return day && day <= date;
+    });
+    return payrollBalances(window.directoryRows('staffList',date),operations);
+  };
+
   window.p4ZpAdd = () => {
     if (window.__skosReadOnly) return;
     const field = id => document.getElementById(id);
@@ -4637,17 +4671,8 @@
     if (!box) { box = document.createElement('div'); box.id = 'p4-exp-box'; sec.appendChild(box); }
     const stAct = window.directoryRows('staffList',window.today()).filter(s => !s.arch);
     const tdRows = e.taxDebts.map((t, i) => `<tr><td>${window.esc(t.org)}</td><td>${window.esc(t.tax)}</td><td class="num bold">${window.fmtR(t.debt)}</td><td class="num" style="white-space:nowrap"><button class="btn" onclick="p4TdEdit(${i})">Редактировать</button> <button class="btn btn-danger" onclick="p4DelRow('taxDebts',${i})">Удалить</button></td></tr>`).join('');
-    const baseCurrencies = new Map(stAct.map(employee => [employee.name, payrollCurrency(employee.cur)]));
-    const payrollBalances = new Map();
-    for (const op of e.payrollOps) {
-      const base = baseCurrencies.get(op.emp);
-      const amount = window.num(op.amt);
-      const converted = base && op.convertForBalance && Number(op.rate) > 0 ? payrollConvert(amount, payrollCurrency(op.cur), base, op.rate) : amount;
-      const delta = (op.kind === 'Начислено' ? 1 : -1) * converted;
-      payrollBalances.set(op.emp, (payrollBalances.get(op.emp) || 0) + delta);
-    }
-    const zpRows = stAct.map(employee => {
-      const balance = Math.round((window.num(employee.initDebt) + (payrollBalances.get(employee.name) || 0)) * 100) / 100;
+    const zpRows = payrollBalances(stAct,e.payrollOps).map(employee => {
+      const {balance} = employee;
       const status = balance > 0 ? 'Мы должны' : balance < 0 ? 'Аванс / переплата' : 'Расчёты закрыты';
       return `<tr><td class="bold">${window.esc(employee.dirLabel)}</td><td>${window.esc(employee.role)}</td>
         <td class="num">${window.num(employee.initDebt)} ${window.esc(employee.cur)}</td>

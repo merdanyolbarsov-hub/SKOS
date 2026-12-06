@@ -3,6 +3,71 @@
   const num = window.num, rub = window.fmtReportRub, esc = window.esc;
   let stockPeriod = window.loadViewFilter('balanceStockMonth','');
 
+  function unpaidTaxesAt(date) {
+    const taxKey = value => window.normStr(value).toLocaleLowerCase('ru').replace(/ё/g,'е');
+    const unifiedPayment = new Set(['енп','единый налоговый платеж']);
+    const taxNames = window.directoryRows('dictTaxTypes',date).flatMap(row=>[row.name,row.dirLabel]);
+    const types = new Set([...unifiedPayment,...taxNames.map(taxKey).filter(Boolean)]);
+    const balances = new Map();
+    const add = (org,amount) => balances.set(org,(balances.get(org) || 0) + num(amount));
+    const accrue = (org,type,amount) => {
+      const key = taxKey(type);
+      if (!org || !key) return;
+      types.add(key);
+      // The unified tax account is credited through cash payments.
+      if (!unifiedPayment.has(key)) add(org,amount);
+    };
+    for (const row of window.ensureStore().taxDebts) accrue(row.org,row.tax,row.debt);
+    for (const row of window.taxAccrualsAt(date)) accrue(row.org,row.type,row.amount);
+
+    const bankOwners = new Map((window.db.orgs || []).filter(row=>!row.directoryOnly).map(row=>[row.id,row.name]));
+    for (const row of window.db.dds || []) {
+      const day = window.ddsDateKey(row.date), owner = bankOwners.get(row.wal);
+      if (day && day <= date && balances.has(owner) && types.has(taxKey(row.cat))) add(owner,row.amt);
+    }
+    return [...balances.values()].reduce((total,value)=>total+Math.max(0,value),0);
+  }
+
+  window.renderPocketCash = (year, month, visible) => {
+    const target = document.getElementById('k-pocket-cash');
+    target.hidden = !visible;
+    if (!visible) return;
+
+    const today = window.today();
+    const monthEnd = year === 'ALL' ? today : window.stockMonthEnd(year + '-' + (month === 'ALL' ? '12' : month));
+    const date = monthEnd < today ? monthEnd : today;
+    const amount = target.querySelector('[data-pocket-amount]');
+    const rows = target.querySelector('[data-pocket-values]');
+    const note = target.querySelector('[data-pocket-note]');
+    const accounts = window.ddsBalancesAt(date);
+    target.querySelector('[data-pocket-date]').textContent = 'На ' + date.split('-').reverse().join('.');
+    if (!accounts.length) {
+      amount.textContent = '—';
+      rows.replaceChildren();
+      note.textContent = 'На эту дату в ДДС нет остатков или операций.';
+      return;
+    }
+
+    const rate = window.getRate(date.slice(0,7));
+    const toRub = (value, cur) => value * (cur === 'USD' ? rate : 1);
+    const cash = accounts.reduce((total,account)=>total + toRub(account.end,account.cur),0);
+    const unavailable = accounts.filter(account=>account.arch).reduce((total,account)=>
+      total + toRub(Math.max(0,account.end),account.cur),0);
+    const payroll = window.payrollBalancesAt(date).reduce((total,row)=>total + toRub(Math.max(0,row.balance),row.cur),0);
+    const suppliers = window.contractorBalancesAt(date).reduce((total,row)=>
+      total + toRub(Math.max(0,row.opening + row.accrued - row.paid),row.cur),0);
+    const taxes = unpaidTaxesAt(date);
+    const remaining = cash - unavailable - payroll - suppliers - taxes;
+
+    amount.textContent = rub(Math.max(0,remaining));
+    const breakdown = [['На счетах и в кассах',cash]];
+    if (unavailable >= 0.005) breakdown.push(['Из них на архивных счетах',unavailable]);
+    breakdown.push(['Зарплата к выплате',payroll], ['Долг контрагентам',suppliers], ['Налоги к уплате',taxes]);
+    if (remaining < -0.005) breakdown.push(['Не хватает',-remaining]);
+    rows.innerHTML = breakdown.map(([label,value])=>`<div><dt>${label}</dt><dd>${rub(value)}</dd></div>`).join('');
+    note.textContent = 'Расчёт по ДДС и учтённым обязательствам. Перед выводом проверьте прочие неоплаченные счета и резервы.';
+  };
+
   window.renderOpiuTab = function () {
     const target = document.getElementById('tab-opiu');
     const fields = [['f-yr','Год'], ['f-mo','Месяц'], ['f-org','Юрлицо']];
