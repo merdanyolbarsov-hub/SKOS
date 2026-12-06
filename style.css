@@ -126,22 +126,6 @@ tbody tr:hover > td { background-color: #f6f9fd; }
 #tab-dash .kpi-card.highlight { display: flex; flex-direction: column; }
 #k-cmp { margin-bottom: 8px; }
 .profit-review { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; margin-bottom: 8px; }
-.profit-net-total:not([hidden]) {
-  display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  margin-top: auto;
-  border-top: 1px solid var(--line);
-  padding-top: 8px;
-}
-.profit-net-total strong { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
-.pocket-cash { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
-.pocket-cash > summary { display: flex; align-items: baseline; gap: 5px; cursor: pointer; color: var(--ink); }
-.pocket-cash > summary::before { content: '▸'; }
-.pocket-cash[open] > summary::before { content: '▾'; }
-.pocket-cash summary strong { margin-inline-start: auto; text-align: right; font-variant-numeric: tabular-nums; }
-.pocket-cash p { margin: 6px 0 0; }
 
 
 .btn, .nav-btn, .input, .select, .filter-select, summary {

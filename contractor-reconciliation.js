@@ -39,14 +39,6 @@
     return [...groups.values()].sort((a,b)=>a.party.localeCompare(b.party,'ru') || a.cur.localeCompare(b.cur));
   }
 
-  window.contractorBalancesAt = date => {
-    const operations = window.ensureStore().contractorOps.filter(op => {
-      const day = window.ddsDateKey(op.date);
-      return day && day <= date;
-    });
-    return summarize(window.directoryRows('contractors',date), operations, '', '');
-  };
-
   window.renderContractorReconciliation = function (target) {
     const store = window.ensureStore();
     const referenceMonth = filters.year + '-' + filters.month;

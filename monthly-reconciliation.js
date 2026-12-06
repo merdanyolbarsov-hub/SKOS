@@ -27,12 +27,12 @@
     return window.isReconciliationMonth(month) ? lockedMonths().find(closed => closed >= month) : undefined;
   };
 
-  function ledger(month, cutoff = month + '-31') {
+  function ledger(month) {
     const totals = new Map(Object.entries(window.db.initBalances || {}).map(([id, value]) =>
       [id, {history:window.num(value), previous:0, movement:0, hasHistory:true, activity:false}]));
     for (const operation of window.db.dds || []) {
       const date = window.ddsDateKey(operation.date);
-      if (!date || !operation.wal || date > cutoff) continue;
+      if (!date || !operation.wal || date.slice(0,7) > month) continue;
       if (!totals.has(operation.wal)) {
         totals.set(operation.wal, {history:0, previous:0, movement:0, hasHistory:false, activity:false});
       }
@@ -58,9 +58,9 @@
     return new Map(opening.map(([id,value]) => [id,value - (totals.get(id)?.history || 0)]));
   };
 
-  function cashChecks(month, opening, cutoff) {
+  function cashChecks(month, opening) {
     const accounts = new Map(window.directoryWallets(month).map(account => [account.id,account]));
-    const amounts = ledger(month, cutoff);
+    const amounts = ledger(month);
     for (const id of amounts.keys()) {
       if (!accounts.has(id)) accounts.set(id,{id,name:id,cur:'RUB',arch:true});
     }
@@ -72,16 +72,9 @@
       const start = (hasOpening ? entered : historical) + (recorded?.previous || 0);
       const end = start + (recorded?.movement || 0);
       const inUse = !account.arch || Boolean(cents(start) || cents(end) || recorded?.activity);
-      return {...account, historical, start, end, inUse, needsOpening:inUse && Boolean(recorded?.hasHistory), hasOpening,
-        hasEntries:Boolean(recorded) || hasOpening};
+      return {...account, historical, start, end, inUse, needsOpening:inUse && Boolean(recorded?.hasHistory), hasOpening};
     });
   }
-
-  window.ddsBalancesAt = date => {
-    const month = date.slice(0,7);
-    const opening = window.isReconciliationMonth(month) ? recordedOpening() : {};
-    return cashChecks(month, opening, date).filter(account => account.hasEntries);
-  };
 
   function marketChecks(month) {
     const reports = (window.db.reports || []).filter(report => window.reportPeriod(report) === month);
