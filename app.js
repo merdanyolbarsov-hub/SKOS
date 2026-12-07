@@ -1321,7 +1321,9 @@
       (marketplace === 'ALL' || marketplace === entry.mp));
     write('k-rev-breakdown', [
       ['До возвратов', formatReportAmount(stats.rev + stats.ret - compensation)], ['Возвраты', formatReportAmount(stats.ret)],
-      ...(compensation ? [['Компенсации', formatReportAmount(compensation)]] : []),
+      ...(compensation ? [['Компенсации', formatReportAmount(compensation)]] : [])
+    ]);
+    write('k-payout-breakdown', [
       ...payoutRows,
       ['Поступило от МП по ДДС за период',received.length ? payoutFormat.format(received.reduce((sum,entry) => sum + entry.amount,0) / 100) : '—']
     ]);

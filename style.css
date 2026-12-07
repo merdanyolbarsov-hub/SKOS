@@ -126,6 +126,10 @@ tbody tr:hover > td { background-color: #f6f9fd; }
 #tab-dash .kpi-card.highlight { display: flex; flex-direction: column; }
 #k-cmp { margin-bottom: 8px; }
 .profit-review { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; margin-bottom: 8px; }
+.summary-payout-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(180px,100%),1fr)); gap: 8px 20px; }
+.summary-payout-grid > div { display: grid; gap: 3px; }
+.summary-payout-grid dd { margin-inline-start: 0; }
+.summary-payouts .section-hint { margin-bottom: 0; }
 .summary-cash .card-header { flex-wrap: wrap; }
 .summary-cash .section-hint { margin: 0; }
 .summary-cash-groups { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(320px,100%),1fr)); gap: 12px 24px; }
