@@ -6477,7 +6477,7 @@
 
   window.renderRepTab = function () {
     render.apply(this, arguments);
-    mountImport(document.getElementById('skos-report-upload'));
+    mountImport(document.getElementById('market-sheet-details-status'));
   };
 
   window.renderDictTab = function () {

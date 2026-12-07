@@ -217,9 +217,7 @@
             <div class="row-actions">
               <button type="button" class="btn" onclick="openMonthReconciliation(document.getElementById('up-yr').value + '-' + document.getElementById('up-mo').value)">Сверка месяца</button>
               <button class="btn" onclick="openMan(true)">✍️ Внести итоги вручную</button>
-              <button type="button" class="btn btn-danger" data-owner-action onclick="clearMarketplaceReportsSinceJanuary()">Очистить отчёты МП с января 2026</button>
-              <button type="button" class="btn" id="market-sheet-details-button" data-owner-action onclick="document.getElementById('market-sheet-details-file').click()">Загрузить детализацию из Google CSV</button>
-              <input type="file" id="market-sheet-details-file" accept=".csv,text/csv" hidden onchange="importMarketplaceSheetDetails(event)">
+              <button type="button" class="btn" data-owner-action onclick="clearSkosDraftArchive(this)">Очистить старые черновики</button>
             </div>
           </div>
           <div class="form-grid">
@@ -229,7 +227,6 @@
             <div><label>Месяц</label><select id="up-mo" class="select"><option value="01">Янв</option><option value="02">Фев</option><option value="03">Мар</option><option value="04">Апр</option><option value="05">Май</option><option value="06">Июн</option><option value="07">Июл</option><option value="08">Авг</option><option value="09">Сен</option><option value="10">Окт</option><option value="11" selected>Ноя</option><option value="12">Дек</option></select></div>
             <div><label>Файлы отчёта</label><input type="file" id="rep-file" accept=".xlsx,.xls,.csv,.pdf,.zip,.docx,.doc" multiple class="input" onchange="onRepFile(event)"></div>
           </div>
-          <p id="market-sheet-details-status" class="kpi-sub" role="status"></p>
           <label><input type="checkbox" id="up-review-columns"> Проверить столбцы при загрузке</label>
           <div id="report-replacement" class="journal-details" hidden>
             <b data-replacement-target></b>
@@ -252,6 +249,12 @@
             <div class="form-grid" id="map-fields"></div>
             <div style="margin-top:10px;display:flex;gap:8px"><button class="btn btn-primary" onclick="runRepImport()">✅ Обработать и загрузить</button><button class="btn" onclick="document.getElementById('map-box').classList.add('hidden')">Отмена</button></div>
           </div>
+          <details class="journal-details">
+            <summary>Перенос из Google Таблиц</summary>
+            <button type="button" class="btn" id="market-sheet-details-button" onclick="document.getElementById('market-sheet-details-file').click()">Загрузить детализацию из Google CSV</button>
+            <input type="file" id="market-sheet-details-file" accept=".csv,text/csv" hidden onchange="importMarketplaceSheetDetails(event)">
+            <p id="market-sheet-details-status" class="kpi-sub" role="status"></p>
+          </details>
         </div>
       </section>
 
@@ -530,7 +533,7 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261207-summary-payouts"></script>
+  <script src="app.js?v=20261207-clean-local-drafts"></script>
   <script src="unit.js?v=20261201-abc1"></script>
   <script src="directory-folders.js?v=20261203-market-check"></script>
   <script src="production-batches.js?v=20261204-stock-facts"></script>
@@ -561,12 +564,12 @@
     </dialog>
   </template>
   <script src="guide-reading.js?v=20261207-summary-payouts" defer></script>
-  <script src="guide-owner.js?v=20261206-profit-auto" defer></script>
-  <script src="guide.js?v=20261207-cloud-parts" defer></script>
+  <script src="guide-owner.js?v=20261207-clean-local-drafts" defer></script>
+  <script src="guide.js?v=20261207-clean-local-drafts" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261207-cloud-parts" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>
-  <script src="cloud-sync.js?v=20261207-cloud-parts" defer></script>
+  <script src="cloud-sync.js?v=20261207-clean-local-drafts" defer></script>
 </body>
 </html>
 

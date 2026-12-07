@@ -239,15 +239,25 @@
       const open = indexedDB.open('skos-local-recovery',1);
       open.onupgradeneeded = () => open.result.createObjectStore('drafts',{keyPath:'id'});
       open.onerror = () => { clearTimeout(timeout); reject(open.error); };
-      const timeout = setTimeout(() => reject(new Error('Хранилище черновиков недоступно.')),3000);
+      let timedOut = false;
+      const timeout = setTimeout(() => {
+        timedOut = true;
+        reject(new Error('Хранилище черновиков недоступно.'));
+      },3000);
       open.onsuccess = () => {
         const database = open.result;
-        const transaction = database.transaction('drafts',action ? 'readwrite' : 'readonly');
+        clearTimeout(timeout);
+        if (timedOut) { database.close(); return; }
+        const transaction = database.transaction('drafts',action && action !== 'keys' ? 'readwrite' : 'readonly');
         const store = transaction.objectStore('drafts');
-        const result = action === 'delete' ? store.delete(id) : action ? store.put(action) : id ? store.get(id) : store.getAll();
-        transaction.oncomplete = () => { clearTimeout(timeout); database.close(); resolve(result.result); };
+        let result;
+        if (action === 'delete-many') {
+          for (const key of id) store.delete(key);
+        } else if (action === 'keys') result = store.getAllKeys();
+        else result = action === 'delete' ? store.delete(id) : action ? store.put(action) : id ? store.get(id) : store.getAll();
+        transaction.oncomplete = () => { database.close(); resolve(result?.result); };
         transaction.onerror = transaction.onabort = () => {
-          clearTimeout(timeout); database.close(); reject(transaction.error);
+          database.close(); reject(transaction.error);
         };
       };
     });
@@ -278,6 +288,31 @@
       return false;
     }
   }
+  window.clearSkosDraftArchive = async button => {
+    if (role !== 'owner' || window.__skosReadOnly || button.disabled) return;
+    const active = session;
+    const revision = workingRevision;
+    const prefix = user.uid + ':';
+    button.disabled = true;
+    try {
+      const [keys,currentKey] = await Promise.all([draftStore('keys'),signature(capture())]);
+      if (active !== session || revision !== workingRevision || window.__skosReadOnly) return;
+      const archives = keys.filter(key => typeof key === 'string' && key.startsWith(prefix) &&
+        /^[a-f0-9]{64}$/.test(key.slice(prefix.length)) && key !== prefix + currentKey);
+      if (!archives.length) {
+        window.showToastProgress('Старых черновиков для очистки нет.',3500);
+        return;
+      }
+      if (!confirm('Удалить старые резервные черновики этого браузера? Количество: ' + archives.length +
+        '.\nЕсли нужна копия для восстановления, сначала скачайте её в «Управление → Версии и восстановление».')) return;
+      await draftStore('delete-many',archives);
+      if (active === session) window.showToastProgress('Удалено старых черновиков: ' + archives.length + '.',4000);
+    } catch {
+      if (active === session) window.showToastProgress('Не удалось очистить старые черновики. Повторите попытку.',4000);
+    } finally {
+      button.disabled = false;
+    }
+  };
   window.archiveSkosImportDraft = async (data, folderNames, replacement = false) => {
     if (role !== 'owner' || window.__skosReadOnly || !ownerCloudReady) return false;
     const active = session;
