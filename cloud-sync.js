@@ -360,11 +360,11 @@
   };
   window.addEventListener('beforeunload',window.flushLocalSave);
   let firestore;
-  async function readCloud(operation) {
+  async function readCloud(operation, timeoutMs = 12000) {
     let timeout;
     try {
       return await Promise.race([operation, new Promise((_, reject) => {
-        timeout = setTimeout(() => reject(new Error('Облако отвечает слишком долго.')), 12000);
+        timeout = setTimeout(() => reject(new Error('Облако отвечает слишком долго.')), timeoutMs);
       })]);
     } finally { clearTimeout(timeout); }
   }
@@ -374,7 +374,7 @@
       if (path === '/latest') return await readCloud(firestore.latest());
       if (path === '/history') return await readCloud(firestore.history());
       if (path === '/publish') return await firestore.publish(body.snapshot, body.expected);
-      return await readCloud(firestore.version(decodeURIComponent(path.slice('/version/'.length))));
+      return await readCloud(firestore.version(decodeURIComponent(path.slice('/version/'.length))), 60000);
     } catch (error) {
       if (error.code === 'permission-denied') error.status = 403;
       throw error;
@@ -770,7 +770,7 @@
       status.textContent = 'Не удалось измерить размер черновика.';
       return;
     }
-    const {raw,packed,chunks,maxBytes,maxPackedBytes} = size.value;
+    const {raw,packed,chunks,maxBytes,maxPackedBytes,multipart} = size.value;
     const number = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
     const bytes = value => value >= 1024**2 ? number.format(value/(1024**2))+' МиБ' :
       number.format(value/1024)+' КиБ';
@@ -778,7 +778,7 @@
     const similarCopies = Math.floor(1024**3 / (packed+1024*(chunks+1)));
     const remaining = count===null ? null : Math.max(0,similarCopies-count);
     status.textContent = raw>maxBytes || packed>maxPackedBytes ? 'Черновик превышает лимит одной публикации.' :
-      'Черновик укладывается в лимит одной публикации.';
+      multipart ? 'Черновик будет загружен частями при нажатии «Облако».' : 'Черновик укладывается в лимит одной публикации.';
     dialog.querySelector('[data-cloud-usage]').innerHTML = `
       <dl class="cloud-usage-values"><div><dt>Черновик без сжатия</dt><dd>${bytes(raw)} из ${bytes(maxBytes)}</dd></div>
       <div><dt>Размер после сжатия</dt><dd>${bytes(packed)} из ${bytes(maxPackedBytes)}</dd></div>
