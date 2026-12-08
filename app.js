@@ -626,7 +626,10 @@
         detail.sold = window.num(report.sQty);
         detail.returned = window.num(report.rQty);
       }
-      detail.missing = !detail.sold && !detail.returned && Boolean(window.num(report.rev) || window.num(report.ret));
+      const proof = report.mp === 'YM' ? report.ymPdfProof?.statistics : null;
+      const compensationOnly = proof?.gross === 0 && proof.refunds === 0 && proof.sold === 0 && proof.returned === 0 &&
+        !window.num(report.ret) && verificationCents(report.rev) === verificationCents(reportDocumentAmounts(report).compensation ?? 0);
+      detail.missing = !compensationOnly && !detail.sold && !detail.returned && Boolean(window.num(report.rev) || window.num(report.ret));
     }
     return quantities;
   };
@@ -1335,9 +1338,15 @@
     payoutNote.textContent = payoutHelp;
     payoutNote.hidden = !payoutHelp;
     const profit = [['Себестоимость', formatReportAmount(stats.cogs)]];
+    const ymPricingNote = document.getElementById('k-profit-basis');
+    ymPricingNote.hidden = !reports.some(report => report.mp === 'YM' && report.ymPdfProof?.statistics?.gross > 0);
     if (window.db.mode === 'FULL' && marketplace === 'ALL') {
       profit.push(['Налоги', formatReportAmount(stats.taxMonth)], ['Операционные расходы', formatReportAmount(stats.expRub)],
         ['Амортизация', formatReportAmount(stats.depMonth)], ['Брак', formatReportAmount(stats.defectRub)]);
+    }
+    if (marketplace === 'YM' && payout.total != null) {
+      const payoutCogs = reports.reduce((sum, report) => sum + (report.expectedPayout == null ? 0 : num(report.cogs)), 0);
+      profit.push(['К выплате за вычетом себестоимости', formatReportAmount(payout.total - payoutCogs) + (payout.partial ? ' *' : '')]);
     }
     write('k-profit-breakdown', profit);
     const advertising = summarizeAdvertising(reports);
