@@ -660,10 +660,10 @@
 
   const isHistoricalWb = report => report.mp === 'WB' && report.source === 'sheets-2026' &&
     window.reportPeriod(report).startsWith('2026-');
-  const wbAdvertisingTransfer = report => isHistoricalWb(report) ? window.num(report.otherExpenses) : 0;
-  const readOtherMarketplaceExpenses = report => isHistoricalWb(report)
-    ? report.otherExpenses == null ? null : 0
-    : report.otherExpenses;
+  // The remainder of a manually entered document total can contain several kinds of fees.
+  const useWbOtherAsAdvertising = report => report.mp === 'WB' && reportDocumentAmounts(report).fees == null;
+  const wbAdvertisingTransfer = report => useWbOtherAsAdvertising(report) ? window.num(report.otherExpenses) : 0;
+  const readOtherMarketplaceExpenses = report => useWbOtherAsAdvertising(report) ? 0 : report.otherExpenses;
 
   const expenseMonth = expense => expense.yr+'-'+String(expense.mo).padStart(2,'0');
   const quarterMonths = {1:['01','02','03'],2:['04','05','06'],3:['07','08','09'],4:['10','11','12']};
@@ -746,6 +746,9 @@
   ]);
 
   const payoutFormat = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB'});
+  const shareFormat = new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1});
+  const formatShare = (amount, base, partial = false) => amount == null || !(base > 0)
+    ? '—' : shareFormat.format(amount / base) + (partial ? ' *' : '');
   const reportAmountFormat = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
   const formatReportAmount = amount => {
     const rounded = verificationCents(amount) / 100;
@@ -761,22 +764,23 @@
       total += window.num(value);
       count++;
     }
-    return {text: count ? format(total) : '—', partial: count > 0 && count < reports.length};
+    return {total: count ? total : null, text: count ? format(total) : '—', partial: count > 0 && count < reports.length};
   }
 
   function readAdvertising(report) {
     const numbers = reportDocumentAmounts(report);
     if (numbers.fees != null && numbers.ads == null) return null;
     if (report.mp !== 'WB') return report.ads;
-    if (isHistoricalWb(report)) return window.num(report.advertising ?? report.ads) + wbAdvertisingTransfer(report);
-    if (report.advertising != null) return report.advertising;
-    // The initial Sheets transfer used the promotion column, while marketplace CSV totals can include all WB withholdings.
-    return report.source === 'sheets-2026' || (!report.source && !report.sources?.length) ? report.ads : null;
+    const other = useWbOtherAsAdvertising(report) ? report.otherExpenses : null;
+    const ads = report.advertising ?? (window.num(report.ads) || isHistoricalWb(report) ||
+      (!report.source && !report.sources?.length) ? report.ads : null);
+    return ads == null && other == null ? null : window.num(ads) + window.num(other);
   }
 
   function summarizeAdvertising(reports) {
-    const amount = summarizeReportAmount(reports, readAdvertising);
-    amount.partial ||= reports.some(report => isHistoricalWb(report) && report.otherExpenses == null);
+    const amount = summarizeReportAmount(reports, readAdvertising, formatReportAmount);
+    if (amount.total != null) amount.partial ||= reports.some(report => report.partialDetails?.includes('advertising') ||
+      (useWbOtherAsAdvertising(report) && (report.otherExpenses == null || report.partialDetails?.includes('otherExpenses'))));
     return amount;
   }
 
@@ -1291,8 +1295,8 @@
   function renderSummaryBreakdowns(stats, reports, stock, {year,month,org,marketplace,receipts,today}) {
     const {fmtR, fmtU, num} = window;
     const write = (id, rows) => {
-      document.getElementById(id).innerHTML = rows.map(([label, value, market]) =>
-        `<div><dt>${market ? marketplaceLabel(market, label) : window.esc(label)}</dt><dd>${window.esc(value)}</dd></div>`).join('');
+      document.getElementById(id).innerHTML = rows.map(([label, value, market, share]) =>
+        `<div><dt>${market ? marketplaceLabel(market, label) : window.esc(label)}</dt><dd>${window.esc(value)}${share && share !== '—' ? ` <small class="kpi-share">${window.esc(share)}</small>` : ''}</dd></div>`).join('');
     };
     const payout = summarizeReportAmount(reports, report => report.expectedPayout, payoutFormat.format);
     const payoutRows = [];
@@ -1338,21 +1342,21 @@
     write('k-profit-breakdown', profit);
     const advertising = summarizeAdvertising(reports);
     document.getElementById('k-ads').textContent = withPartialMarker(advertising);
-    const adTotal = reports.reduce((sum, report) => sum + num(readAdvertising(report)), 0);
     const drr = document.getElementById('k-drr');
-    drr.textContent = 'ДРР ' + (advertising.partial || advertising.text === '—' || stats.rev <= 0
-      ? '—' : ((adTotal / stats.rev) * 100).toFixed(1) + '%');
+    drr.textContent = 'ДРР ' + formatShare(advertising.total, stats.rev, advertising.partial);
     const platforms = marketplace === 'ALL'
       ? [...marketplaceNames, ...(reports.some(r => !marketplaceNames.has(r.mp)) ? [['OTHER', 'Другие площадки']] : [])]
       : [[marketplace, marketplaceNames.get(marketplace)]];
     write('k-ads-breakdown', platforms.map(([key, name]) => {
       const selected = reports.filter(report => (marketplaceNames.has(report.mp) ? report.mp : 'OTHER') === key);
-      return [name, selected.length ? withPartialMarker(summarizeAdvertising(selected)) : fmtR(0), key];
+      const amount = summarizeAdvertising(selected);
+      const revenue = selected.reduce((sum, report) => sum + num(report.rev), 0);
+      return [key === 'WB' ? 'Реклама ВБ' : name, withPartialMarker(amount), key, formatShare(amount.total, revenue, amount.partial)];
     }));
     const adNote = document.getElementById('k-ads-note');
-    adNote.textContent = advertising.partial ? '* Реклама по отчётам с детализацией.' :
-      advertising.text === '—' && reports.length ? 'Реклама отдельно не указана в отчётах.' : '';
-    adNote.hidden = !adNote.textContent;
+    adNote.textContent = advertising.total == null ? 'Реклама отдельно не указана в отчётах.' :
+      'ДРР от чистой выручки. По строкам — от выручки площадки.' + (advertising.partial ? ' * По доступной детализации.' : '');
+    adNote.hidden = !reports.length;
 
     const commission = summarizeReportDetail(reports, 'commission');
     const logistics = summarizeReportDetail(reports, 'log', report => {
@@ -1361,7 +1365,9 @@
     });
     const storage = summarizeReportDetail(reports, 'storage');
     const penalties = summarizeReportDetail(reports, 'penalties');
-    const other = summarizeReportDetail(reports, 'otherExpenses', readOtherMarketplaceExpenses);
+    const otherReports = reports.filter(report => !useWbOtherAsAdvertising(report));
+    const other = summarizeReportDetail(otherReports.length ? otherReports : reports, 'otherExpenses', readOtherMarketplaceExpenses);
+    if (!otherReports.length) other.partial = false;
     const expenseDetails = [commission, storage, penalties, other];
     const bundled = reports.length && expenseDetails.every(amount => amount.text === '—');
     const points = [...marketplacePointLabels].flatMap(([key, label]) => {
@@ -1369,18 +1375,22 @@
       if (marketplace !== key && !selected.length) return [];
       return [[label, summarizeReportDetail(selected, 'marketplacePoints')]];
     });
+    const fees = stats.log + stats.com;
+    document.getElementById('k-fee').textContent = formatReportAmount(fees);
+    document.getElementById('k-fee-share').textContent = formatShare(fees, stats.rev);
     write('k-fee-breakdown', [
-      [bundled ? 'Комиссия и услуги' : 'Комиссия', bundled ? formatReportAmount(stats.com) : withPartialMarker(commission)],
-      ['Логистика', reports.length ? withPartialMarker(logistics) : formatReportAmount(stats.log)],
-      ['Хранение', withPartialMarker(storage)],
-      ['Штрафы', withPartialMarker(penalties)],
-      ['Прочие расходы', withPartialMarker(other)]
-    ]);
+      [bundled ? 'Комиссия и услуги' : 'Комиссия', bundled ? {text:formatReportAmount(stats.com),total:stats.com} : commission],
+      ['Логистика', reports.length ? logistics : {text:formatReportAmount(stats.log),total:stats.log}],
+      ['Хранение', storage],
+      ['Штрафы', penalties],
+      ['Прочие расходы', other]
+    ].map(([label, amount]) => [label, withPartialMarker(amount), null, formatShare(amount.total, stats.rev, amount.partial)]));
     write('k-fee-points', points.map(([label, amount]) => [label, withPartialMarker(amount)]));
     document.getElementById('k-fee-points').hidden = !points.length;
     const feeNote = document.getElementById('k-fee-note');
     const amounts = [...expenseDetails, logistics, ...points.map(([, amount]) => amount)];
     feeNote.textContent = [
+      'Доли от чистой выручки.',
       amounts.some(amount => amount.partial) ? '* По отчётам с детализацией.' : '',
       amounts.some(amount => amount.text === '—') ? 'Прочерк — нет отдельной суммы.' : '',
       points.some(([, amount]) => amount.text !== '—') ? 'Баллы показаны справочно.' : ''
@@ -1388,9 +1398,8 @@
     feeNote.hidden = !reports.length || !feeNote.textContent;
 
     write('k-stock-breakdown', [
-      ['Сырьё', fmtR(stock.rawUsd * stock.rate)],
-      ['В производстве', fmtR(stock.wipUsd * stock.rate)],
-      ['Готовая продукция', fmtR(stock.fgUsd * stock.rate)],
+      ...[['Сырьё', stock.rawUsd], ['В производстве', stock.wipUsd], ['Готовая продукция', stock.fgUsd]]
+        .map(([label, usd]) => [label, fmtR(usd * stock.rate), null, formatShare(usd, stock.totalUsd)]),
       ['Всего в валюте', fmtU(stock.totalUsd)]
     ]);
     return payoutBalance;
@@ -1484,8 +1493,6 @@
     document.getElementById('market-profit-heading').textContent = profitTitle;
     document.getElementById('k-cmp').textContent = (cmp === 'MOM' && mo !== 'ALL' ? 'К прошл. мес.: ' : 'К прошл. году: ') +
       (diff == null ? '—' : (diff >= 0 ? '+' : '') + diff.toFixed(1) + '%');
-    document.getElementById('k-fee').textContent = formatReportAmount(st.log + st.com);
-
     const stock = renderSummaryStock(yr, mo);
     const today = window.today();
     window.renderSummaryCash(today);
@@ -1531,10 +1538,10 @@
       const r = sub.reduce((a, b) => a + window.num(b.rev), 0), rt = sub.reduce((a, b) => a + window.num(b.ret), 0), ad = sub.reduce((a, b) => a + window.num(b.ads), 0), lg = sub.reduce((a, b) => a + window.num(b.log), 0), cm = sub.reduce((a, b) => a + window.num(b.com), 0), cg = sub.reduce((a, b) => a + window.num(b.cogs), 0);
       const pr = r - ad - lg - cm - cg, buyout = reportBuyout(sub);
       const advertising = summarizeAdvertising(sub);
-      const otherExpenses = summarizeReportAmount(sub, readOtherMarketplaceExpenses);
+      const otherExpenses = summarizeReportAmount(sub, readOtherMarketplaceExpenses, formatReportAmount);
       const correctedCommission = cm - sub.reduce((sum, report) => sum + wbAdvertisingTransfer(report), 0);
       const bo = formatBuyout(buyout) + (buyout.boPartial ? ' *' : '');
-      return `<tr><th class="bold" scope="row">${marketplaceLabel(m)}</th><td class="num bold">${window.fmtR(r)}</td><td class="num text-red">${window.fmtR(rt)}</td><td class="num">${withPartialMarker(advertising)}</td><td class="num">${withPartialMarker(otherExpenses)}</td><td class="num">${window.fmtR(lg)}</td><td class="num">${window.fmtR(correctedCommission)}</td><td class="num">${window.fmtR(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(pr)}</td></tr>`;
+      return `<tr><th class="bold" scope="row">${marketplaceLabel(m)}</th><td class="num bold">${window.fmtR(r)}</td><td class="num text-red">${window.fmtR(rt)}</td><td class="num">${withPartialMarker(advertising)}</td><td class="num">${formatShare(advertising.total, r, advertising.partial)}</td><td class="num">${withPartialMarker(otherExpenses)}</td><td class="num">${window.fmtR(lg)}</td><td class="num">${window.fmtR(correctedCommission)}</td><td class="num">${window.fmtR(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(pr)}</td></tr>`;
     }).join('');
 
     const dash = document.getElementById('tab-dash');

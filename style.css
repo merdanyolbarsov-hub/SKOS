@@ -117,12 +117,14 @@ tbody tr:hover > td { background-color: #f6f9fd; }
 #summary-marketplace-icon:empty { display: none; }
 .summary-marketplace { max-width: 100%; }
 .summary-marketplace .filter-select { min-width: 0; }
+.kpi-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; color: var(--muted); font-size: 11.5px; font-weight: 600; }
 .kpi-breakdown { margin: 7px 0 3px; padding-top: 5px; border-top: 1px solid var(--line); }
 .kpi-breakdown > div { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; }
 .kpi-breakdown > div + div { margin-top: 3px; }
 .kpi-breakdown dt, .kpi-breakdown dd { margin: 0; }
 #tab-dash > .kpi-grid .kpi-sub { font-size: 12.5px; font-weight: 600; line-height: 1.4; }
 .kpi-breakdown dd { margin-inline-start: auto; color: var(--ink); font-weight: 700; font-variant-numeric: tabular-nums; }
+.kpi-share { margin-inline-start: 6px; color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
 #tab-dash .kpi-card.highlight { display: flex; flex-direction: column; }
 #k-cmp { margin-bottom: 8px; }
 .profit-review { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; margin-bottom: 8px; }
