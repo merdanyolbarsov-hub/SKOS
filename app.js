@@ -1774,26 +1774,23 @@
   window.renderAbcTab = window.renderAbc = function () {
     const sec = document.getElementById('tab-abc');
     if (!sec || !window.db) return;
-    const card = sec.querySelector('.card'), header = card?.querySelector('.card-header');
-    if (header && !document.getElementById('skos-abc-filters')) {
-      const fp = document.createElement('div'); fp.id = 'skos-abc-filters';
-      fp.style.cssText = 'background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px;margin-bottom:12px;';
-      fp.innerHTML = `<div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px">
-        <div><label for="abc-f-yr">Год</label><select id="abc-f-yr" class="select" onchange="renderAbcTab()"><option value="ALL">Все годы</option>${Array.from({ length: 31 }, (_, i) => 2020 + i).map(y => `<option value="${y}">${y}</option>`).join('')}</select></div>
-        <div><label>Месяц</label><select id="abc-f-mo" class="select" onchange="renderAbcTab()"><option value="ALL">Все месяцы</option>${['Янв','Фев','Мар','Апр','Май','Июн','Июл','Авг','Сен','Окт','Ноя','Дек'].map((m, i) => `<option value="${String(i + 1).padStart(2, '0')}">${m}</option>`).join('')}</select></div>
-        <div><label>Юрлицо</label><select id="abc-f-org" class="select" onchange="renderAbcTab()"></select></div>
-        <div><label>Маркетплейс</label><select id="abc-f-mp" class="select" onchange="renderAbcTab()"><option value="ALL">Все МП</option><option value="WB">Wildberries</option><option value="OZON">Ozon</option><option value="YM">Яндекс Маркет</option></select></div>
-        <div><label>Артикул / Папка</label><select id="abc-f-art" class="select" onchange="renderAbcTab()"></select></div>
-        <div><label>Цвет</label><select id="abc-f-col" class="select" onchange="renderAbcTab()"></select></div>
-        <div><label>Размер</label><select id="abc-f-siz" class="select" onchange="renderAbcTab()"></select></div>
-      </div><div class="abc-search-panel">
-        <label for="abc-search">Найти товар</label>
-        <input id="abc-search" class="input" type="search" placeholder="Название, артикул, ШК или SKU" autocomplete="off" aria-controls="tb-abc">
-        <span id="abc-search-status" role="status"></span>
-      </div><div id="skos-abc-summary" style="margin-top:8px"></div>`;
-      header.insertAdjacentElement('afterend', fp);
+    if (!document.getElementById('skos-abc-filters')) {
+      const currentYear = window.today().slice(0, 4);
+      const yearOptions = Array.from({length:31}, (_, index) => 2020 + index)
+        .map(year => `<option value="${year}" ${String(year) === currentYear ? 'selected' : ''}>${year}</option>`).join('');
+      document.getElementById('abc-year-filter').innerHTML = `<select id="abc-f-yr" class="select" aria-label="Год анализа" onchange="renderAbcTab()"><option value="ALL">Все годы</option>${yearOptions}</select>`;
+      const filters = document.createElement('div');
+      filters.id = 'skos-abc-filters';
+      filters.innerHTML = `<div class="form-grid abc-period-filters">
+        <label>Месяц<select id="abc-f-mo" class="select" onchange="renderAbcTab()"><option value="ALL">Все месяцы</option>${['Янв','Фев','Мар','Апр','Май','Июн','Июл','Авг','Сен','Окт','Ноя','Дек'].map((month, index) => `<option value="${String(index + 1).padStart(2, '0')}">${month}</option>`).join('')}</select></label>
+        <label>Юрлицо<select id="abc-f-org" class="select" onchange="renderAbcTab()"></select></label>
+        <label>Маркетплейс<select id="abc-f-mp" class="select" onchange="renderAbcTab()"><option value="ALL">Все МП</option><option value="WB">Wildberries</option><option value="OZON">Ozon</option><option value="YM">Яндекс Маркет</option></select></label>
+        <label>Артикул / Папка<select id="abc-f-art" class="select" onchange="renderAbcTab()"></select></label>
+        <label>Цвет<select id="abc-f-col" class="select" onchange="renderAbcTab()"></select></label>
+        <label>Размер<select id="abc-f-siz" class="select" onchange="renderAbcTab()"></select></label>
+      </div><div id="skos-abc-summary"></div>`;
+      document.getElementById('abc-heading').after(filters);
     }
-    /* === Часть 7Б: Расчёт и таблица Двойного ABC-анализа === */
     const fYr = document.getElementById('abc-f-yr')?.value || 'ALL', fMo = document.getElementById('abc-f-mo')?.value || 'ALL';
     const selectorPeriod = fYr + '-' + fMo;
     const setFilter = (id, label, rows) => {
@@ -1813,6 +1810,8 @@
     const skuIdx = window.buildSkuIndex();
     const modelLookup = window.directoryModelLookup();
     const groups = Object.create(null);
+    const assortment = new Map(), detailedMonths = new Map();
+    const currentMonth = window.today().slice(0, 7);
     const unassigned = {sq:0,rq:0,rev:0,cog:0,pr:0,fee:0};
     let tS = 0, tR = 0, tRev = 0, tCog = 0, tPr = 0;
 
@@ -1830,11 +1829,19 @@
       meta.col = color || '—';
       meta.siz = size || '—';
 
-      const [year,month]=window.reportPeriod(it).split('-');
+      const period = window.reportPeriod(it);
+      const [year,month] = period.split('-');
       if (fYr !== 'ALL' && year !== fYr) return;
       if (fMo !== 'ALL' && month !== fMo) return;
       if (fOrg !== 'ALL' && String(it.org) !== fOrg) return;
       if (fMp !== 'ALL' && String(it.mp) !== fMp) return;
+      const channel = JSON.stringify([it.org, it.mp]);
+      const sq = window.num(it.sQty), rq = window.num(it.rQty);
+      if (!unlinked && (sq || rq) && period && (period < currentMonth ||
+        (period === currentMonth && window.db.locked?.[period]))) {
+        if (!detailedMonths.has(channel)) detailedMonths.set(channel, new Set());
+        detailedMonths.get(channel).add(period);
+      }
       if (fArt !== 'ALL' && meta.art !== fArt) return;
       if (fCol !== 'ALL' && normalizeMarketVariant(meta.col,'color') !== normalizeMarketVariant(fCol,'color')) return;
       if (fSiz !== 'ALL' && normalizeMarketVariant(meta.siz,'size') !== normalizeMarketVariant(fSiz,'size')) return;
@@ -1842,8 +1849,8 @@
         modelLookup(meta.art,window.reportPeriod(it));
       if (model) meta.modelTitle = model.dirLabel;
 
-      const rate = window.getRate(window.reportPeriod(it));
-      const sq = window.num(it.sQty), rq = window.num(it.rQty), rev = window.num(it.rev), fee = window.num(it.fee);
+      const rate = window.getRate(period);
+      const rev = window.num(it.rev), fee = window.num(it.fee);
       const cost = meta.usd * rate * (sq - rq);
       const cog = it.source === 'sheets-2026' || (marketItem && (it.hasCost || it.lotCosts?.length))
         ? window.num(it.cogs) : marketItem ? cost : Math.max(0, cost);
@@ -1857,6 +1864,33 @@
       }
 
       const article = model ? model.articleCode : meta.art;
+      const missingCost = Boolean((sq || rq) && !it.hasCost && !(meta.usd > 0) &&
+        !(it.source === 'sheets-2026' && Number.isFinite(it.cogs)));
+      if (sq || rq || rev || fee || cog) {
+        const catalogBarcode = skuIdx.byExact.has(meta.bc) ? meta.bc : '';
+        const sourceBarcode = window.normStr(it.mp === 'WB' ? it.bc : '');
+        const sourceCode = window.normStr(it.art || it.bc);
+        const sku = catalogBarcode || sourceBarcode || sourceCode || [meta.art, meta.col, meta.siz].join(' · ');
+        const key = catalogBarcode ? JSON.stringify(['catalogue', sku]) :
+          sourceBarcode ? JSON.stringify(['WB', sourceBarcode]) :
+          JSON.stringify([channel, sku.toLocaleLowerCase('ru'), meta.col, meta.siz]);
+        if (!assortment.has(key)) {
+          assortment.set(key, {title:meta.modelTitle, article, sku, rev:0, pr:0, qty:0, missingCost:false,
+            channels:new Set(), monthlyBuyouts:new Map(), aliases:new Set()});
+        }
+        const row = assortment.get(key);
+        row.rev += rev;
+        row.pr += pr;
+        row.qty += sq - rq;
+        row.missingCost ||= missingCost;
+        if (sq || rq || rev) {
+          row.channels.add(channel);
+          if (period) row.monthlyBuyouts.set(period, (row.monthlyBuyouts.get(period) || 0) + sq);
+        }
+        for (const alias of [it.art, it.name, it.bc, meta.col, meta.siz]) {
+          if (alias) row.aliases.add(alias);
+        }
+      }
       let gk = meta.art, gTit = window.directoryModelCaption({articleCode:article,dirLabel:meta.modelTitle});
       let gSub = article;
       if (mode === 'COLOR') { gk = meta.art + '||' + meta.col; gTit = `${meta.modelTitle} (${meta.col})`; gSub = [article,meta.col].filter(Boolean).join(' · '); }
@@ -1867,8 +1901,7 @@
       const g = groups[gk];
       for (const value of [it.art,it.name,it.bc,meta.art,meta.bc]) if (value) g.aliases.add(value);
       g.sq += sq; g.rq += rq; g.rev += rev; g.cog += cog; g.pr += pr; g.fee += fee;
-      g.missingCost ||= Boolean((sq || rq) && !it.hasCost && !(meta.usd > 0) &&
-        !(it.source === 'sheets-2026' && Number.isFinite(it.cogs)));
+      g.missingCost ||= missingCost;
       if (mode === 'MODEL') {
         g.variants ||= new Map();
         const key = JSON.stringify([meta.col, meta.siz]);
@@ -1891,21 +1924,11 @@
       sortBy==='quantity'?(b.sq-b.rq)-(a.sq-a.rq):b.pr-a.pr);
     const posP = list.reduce((a, x) => a + Math.max(0, x.pr), 0);
     const netQty = row => Math.max(0, row.sq - row.rq);
-    function classify(rows, amount) {
-      const rank = new Map();
-      const sorted = [...rows].sort((a,b)=>amount(b)-amount(a));
-      const total = sorted.reduce((sum,row)=>sum + amount(row),0);
-      let cumulative = 0;
-      for (const row of sorted) {
-        const contribution = amount(row);
-        const before = total ? cumulative / total : 1;
-        rank.set(row, contribution <= 0 ? 'C' : before < .8 ? 'A' : before < .95 ? 'B' : 'C');
-        cumulative += contribution;
-      }
-      return rank;
-    }
-    const byProfit = classify(list, row=>Math.max(0,row.pr));
-    const bySales = classify(list, netQty);
+    const byProfit = new Map(window.rankAbcProducts(list, row => row.pr).map(entry => [entry.row, entry.abc]));
+    const bySales = new Map(window.rankAbcProducts(list, netQty).map(entry => [entry.row, entry.abc]));
+    const periodLabel = [fYr === 'ALL' ? '' : fYr, fMo === 'ALL' ? '' :
+      document.getElementById('abc-f-mo').selectedOptions[0].textContent].filter(Boolean).join(' · ');
+    window.renderAbcAssortment(sec, [...assortment.values()], detailedMonths, periodLabel);
     const badge = (label,value) => `<span class="badge ${value==='A'?'badge-green':value==='B'?'badge-amber':'badge-red'}" title="${label}">${value}</span>`;
 
     const sumBox = document.getElementById('skos-abc-summary');

@@ -1,6 +1,6 @@
 let library;
 
-async function getExcelLibrary() {
+export async function getExcelLibrary() {
   if (!library) {
     library = new Promise((resolve, reject) => {
       const script = document.createElement('script');
@@ -10,7 +10,7 @@ async function getExcelLibrary() {
       document.head.append(script);
     }).catch(() => {
       library = null;
-      throw new Error('Не удалось запустить чтение Excel. Обновите страницу и попробуйте ещё раз.');
+      throw new Error('Не удалось загрузить обработчик Excel. Обновите страницу и попробуйте ещё раз.');
     });
   }
   return library;
