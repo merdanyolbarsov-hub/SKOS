@@ -1859,8 +1859,9 @@
       else if (mode === 'SIZE') { gk = meta.art + '||' + meta.siz; gTit = `${meta.modelTitle} • Разм. ${meta.siz}`; gSub = [article,meta.siz].filter(Boolean).join(' · '); }
       else if (mode === 'SKU') { gk = meta.bc; gTit = `${meta.modelTitle} (${meta.bc})`; gSub = [article,meta.col,meta.siz].filter(Boolean).join(' · '); }
 
-      if (!groups[gk]) groups[gk] = {tit:gTit, sub:gSub, sq:0, rq:0, rev:0, cog:0, pr:0, fee:0, missingCost:false};
+      if (!groups[gk]) groups[gk] = {tit:gTit, sub:gSub, sq:0, rq:0, rev:0, cog:0, pr:0, fee:0, missingCost:false, aliases:new Set()};
       const g = groups[gk];
+      for (const value of [it.art,it.name,it.bc,meta.art,meta.bc]) if (value) g.aliases.add(value);
       g.sq += sq; g.rq += rq; g.rev += rev; g.cog += cog; g.pr += pr; g.fee += fee;
       g.missingCost ||= Boolean((sq || rq) && !it.hasCost && !(meta.usd > 0) &&
         !(it.source === 'sheets-2026' && Number.isFinite(it.cogs)));
@@ -1932,6 +1933,42 @@
       const nq = x.sq - x.rq;
       return `<tr><td>${badge('По прибыли',byProfit.get(x))} / ${badge('По чистым продажам',bySales.get(x))}</td><td class="bold">${x.variants ? `<button type="button" class="btn" data-view-action data-abc-variant="${index}" aria-expanded="false" aria-controls="abc-variants-${index}" style="max-width:100%;text-align:left">▸ ${window.esc(x.tit)}</button>` : window.esc(x.tit)}</td><td>${window.esc(x.sub)}</td><td class="num bold">${x.sq - x.rq}</td><td class="num text-red">${x.rq}</td><td class="num">${window.fmtR(x.rev)}</td><td class="num">${window.fmtR(x.cog)}</td><td class="num bold ${x.pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(x.pr)}</td><td class="num">${sh}%</td><td class="num">${nq > 0 ? window.fmtR(x.rev / nq) : '0 ₽'}</td><td class="num bold ${x.pr >= 0 ? 'text-green' : 'text-red'}">${nq > 0 ? window.fmtR(x.pr / nq) : '0 ₽'}</td></tr>`;
     }).join('') : '<tr><td colspan="11" style="text-align:center;padding:16px;color:#64748b">За выбранный период нет товаров для рейтинга</td></tr>';
+    const search = document.getElementById('abc-search');
+    const status = document.getElementById('abc-search-status');
+    if (search && status && tbody) {
+      const rows = [...tbody.rows];
+      let aliases, empty;
+      const filter = () => {
+        const query = normalizeMarketVariant(search.value);
+        const terms = query ? query.split(' ') : [];
+        if (terms.length && !aliases) aliases = list.map(group =>
+          normalizeMarketVariant([group.tit,group.sub,...group.aliases].join(' ')));
+        let found = 0;
+        for (let index = 0; index < list.length; index++) {
+          const matches = terms.every(term => aliases[index].includes(term));
+          rows[index].hidden = !matches;
+          const detail = rows[index].nextElementSibling;
+          if (detail?.id === 'abc-variants-' + index) detail.hidden = !matches;
+          if (matches) found++;
+        }
+        status.textContent = terms.length ? `Найдено ${found} из ${list.length}` : '';
+        if (list.length && !found && !empty) {
+          empty = tbody.insertRow();
+          const message = empty.insertCell();
+          message.colSpan = hdrRow.cells.length;
+          message.textContent = 'По этому запросу товаров нет.';
+        } else if (found && empty) {
+          empty.remove();
+          empty = null;
+        }
+      };
+      if (!search.oninput) search.value = window.loadViewFilter(search.id, '');
+      search.oninput = () => {
+        window.saveViewFilter(search.id, search.value);
+        filter();
+      };
+      filter();
+    }
     for (const button of tbody?.querySelectorAll('[data-abc-variant]') || []) {
       button.onclick = () => {
         const index = Number(button.dataset.abcVariant);

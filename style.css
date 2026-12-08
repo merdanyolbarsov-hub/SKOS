@@ -449,6 +449,9 @@ table tbody tr.journal-collapsed { display: none !important; }
 .director-scroll { max-height: 360px; overflow: auto; }
 .director-status { margin-top: 3px; display: block; color: #53657d; }
 #abc-review, #abc-unassigned { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.abc-search-panel { display: grid; grid-template-columns: minmax(0, 360px) 1fr; align-items: center; gap: 4px 12px; margin: 12px 0; }
+.abc-search-panel label { grid-column: 1 / -1; }
+#abc-search-status { color: var(--muted); font-size: 12px; }
 .abc-unassigned-title {
   display: inline-flex;
   width: calc(100% - 1.5em);
