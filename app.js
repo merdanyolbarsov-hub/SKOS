@@ -1786,6 +1786,10 @@
         <div><label>Артикул / Папка</label><select id="abc-f-art" class="select" onchange="renderAbcTab()"></select></div>
         <div><label>Цвет</label><select id="abc-f-col" class="select" onchange="renderAbcTab()"></select></div>
         <div><label>Размер</label><select id="abc-f-siz" class="select" onchange="renderAbcTab()"></select></div>
+      </div><div class="abc-search-panel">
+        <label for="abc-search">Найти товар</label>
+        <input id="abc-search" class="input" type="search" placeholder="Название, артикул, ШК или SKU" autocomplete="off" aria-controls="tb-abc">
+        <span id="abc-search-status" role="status"></span>
       </div><div id="skos-abc-summary" style="margin-top:8px"></div>`;
       header.insertAdjacentElement('afterend', fp);
     }

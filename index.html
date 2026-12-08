@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/png" href="skos-mark.png?v=20261130-5" />
-  <link rel="stylesheet" href="style.css?v=20261208-abc-search" />
+  <link rel="stylesheet" href="style.css?v=20261208-abc-search-panel" />
 </head>
 <body>
   <noscript>
@@ -189,11 +189,6 @@
           </div>
           <details id="abc-unassigned" class="director-checks" hidden></details>
           <details id="abc-review" class="director-checks"></details>
-          <div class="abc-search-panel">
-            <label for="abc-search">Найти товар</label>
-            <input id="abc-search" class="input" type="search" placeholder="Название, артикул, ШК или SKU" autocomplete="off" aria-controls="tb-abc">
-            <span id="abc-search-status" role="status"></span>
-          </div>
           <div style="overflow-x:auto"><table><thead><tr><th>Прибыль / Продажи</th><th>Товар / Группа</th><th>Детали</th><th class="num">Чист. шт</th><th class="num">Возвр. шт</th><th class="num">Выручка</th><th class="num">Себест.</th><th class="num">Прибыль</th><th class="num" title="Доля в сумме положительной прибыли товаров">Доля приб.</th></tr></thead><tbody id="tb-abc"></tbody></table></div>
         </div>
       </section>
@@ -538,7 +533,7 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="app.js?v=20261208-abc-search"></script>
+  <script src="app.js?v=20261208-abc-search-panel"></script>
   <script src="unit.js?v=20261201-abc1"></script>
   <script src="directory-folders.js?v=20261203-market-check"></script>
   <script src="production-batches.js?v=20261204-stock-facts"></script>
