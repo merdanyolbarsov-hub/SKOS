@@ -1623,11 +1623,16 @@
     const pCol = cm ? cm[1].charAt(0).toUpperCase() + cm[1].slice(1).toLowerCase() : '—';
     const pSiz = sm ? sm[1].toUpperCase() : '—';
 
+    const modelUsd = model => {
+      const month = period || idx.period;
+      const rub = month && window.directoryModelRubCost?.(model,month);
+      return rub > 0 ? rub / window.getRate(month) : undefined;
+    };
     if (found) {
       const fCode = window.normStr(found.art) || 'Без артикула';
-      return { bc: bc || found.bc, art: fCode, modelTitle: idx.fNames[fCode] || found.name || fCode, usd: window.directoryModelCost?.(fCode, period) ?? window.num(found.usd), col: (found.col && found.col !== '—' && found.col !== 'Базовый') ? found.col : pCol, siz: (found.siz && found.siz !== '—') ? found.siz : pSiz };
+      return { bc: bc || found.bc, art: fCode, modelTitle: idx.fNames[fCode] || found.name || fCode, usd: modelUsd(fCode) ?? window.num(found.usd), col: (found.col && found.col !== '—' && found.col !== 'Базовый') ? found.col : pCol, siz: (found.siz && found.siz !== '—') ? found.siz : pSiz };
     }
-    return { bc: bc || art || 'Неизвестный ШК', art: art || 'Без папки', modelTitle: name || art || bc || 'Товар', usd: window.directoryModelCost?.(art, period) ?? 0, col: pCol, siz: pSiz };
+    return { bc: bc || art || 'Неизвестный ШК', art: art || 'Без папки', modelTitle: name || art || bc || 'Товар', usd: modelUsd(art) ?? 0, col: pCol, siz: pSiz };
   };
 
   const marketProductKey = (mp,bc,art,name) => JSON.stringify([
@@ -2095,7 +2100,7 @@
       const its = (window.db.itemSales || []).filter(i => i.org === r.org && i.mp === r.mp && String(i.yr) === String(r.yr) && String(i.mo) === String(r.mo));
       if (its.length) {
         r.cogs = Math.max(0, its.reduce((sum, it) => {
-          const m = window.resolveMetaFast(skuIdx, it.bc, it.art, it.name);
+          const m = window.resolveMetaFast(skuIdx, it.bc, it.art, it.name,period);
           return sum + (window.num(it.sQty) - window.num(it.rQty)) * (m.usd * rate);
         }, 0));
       }
