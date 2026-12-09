@@ -54,8 +54,6 @@
   const management = document.getElementById('skos-management');
   const links = management.querySelector('.management-links');
   const status = document.getElementById('skos-cloud-status');
-  const summaryStatus = document.getElementById('skos-summary-cloud-status');
-  const cloudLabel = cloud.querySelector('[data-cloud-label]');
   const viewerMode = document.querySelector('.viewer-mode');
   const archiveBar = document.querySelector('.cloud-archive-bar');
   const archiveDate = archiveBar.querySelector('[data-cloud-archive-date]');
@@ -95,12 +93,9 @@
     window.openSkosCloudUsage();
   };
   links.append(versions,usage,changePassword,changeEmail,logout);
-  let savedLabelTimer;
   function cloudPresentation(state = '') {
-    clearTimeout(savedLabelTimer);
     cloud.dataset.state = state;
-    cloudLabel.textContent = ({saving:'Сохраняем…',saved:'Сохранено'})[state] || 'Облако';
-    if (state==='saved') savedLabelTimer = setTimeout(cloudPresentation,4500);
+    cloud.setAttribute('aria-label','Облако' + (({saving:' · Сохраняем',saved:' · Сохранено',draft:' · Есть черновик'})[state] || ''));
   }
   cloud.disabled = true;
 
@@ -115,8 +110,6 @@
     if (settings) settings.textContent = text;
     status.textContent = text;
     status.hidden = !role || !text;
-    summaryStatus.textContent = role === 'owner' ? text : '';
-    summaryStatus.hidden = role !== 'owner' || !text;
     cloud.title = text;
   };
   const format = date => new Date(date).toLocaleString('ru-RU');
@@ -368,6 +361,7 @@
     await baseline;
     if (active !== session) return;
     ownerCloudReady = true;
+    cloudPresentation(resume || savedRecovery || protectLocal ? 'draft' : latest ? 'saved' : '');
     if (!resume && !protectLocal) persistWorkingDraft(null);
     cloud.disabled = false;
     startupActions.hidden = true;
@@ -392,7 +386,7 @@
     if (!protectLocal) localSave();
     if (role === 'owner' && ownerCloudReady && !window.__skosReadOnly && !applyingOwner) {
       workingRevision++;
-      if (cloud.dataset.state === 'saved') cloudPresentation();
+      if (!publishing) cloudPresentation('draft');
       persistWorkingDraft(window.skosClone(capture()));
     }
   };
@@ -587,7 +581,7 @@
       }
     } finally {
       publishing = false;
-      cloudPresentation(published && !hasNewEdits ? 'saved' : '');
+      cloudPresentation(published && !hasNewEdits ? 'saved' : hasNewEdits ? 'draft' : '');
       cloud.removeAttribute('aria-busy');
       cloud.disabled = role !== 'owner' || window.__skosReadOnly;
       if (active === session && notice) {
@@ -1045,7 +1039,6 @@
       currentVersion = '';
       startupActions.hidden = true;
       status.hidden = true;
-      summaryStatus.hidden = true;
       versions.hidden = usage.hidden = changePassword.hidden = changeEmail.hidden = true;
       cloudPresentation();
       window.__skosReadOnly = true;

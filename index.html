@@ -9,9 +9,9 @@
     #skos-startup h1{font-size:24px;margin:12px 0}
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
-  <link rel="icon" type="image/png" href="skos-mark.png?v=20261130-5" />
-  <link rel="stylesheet" href="style.css?v=20261209-finance" />
-  <link rel="stylesheet" href="themes.css?v=20261209-finance" />
+  <link rel="icon" type="image/svg+xml" href="assets/skos-finance.svg" />
+  <link rel="stylesheet" href="style.css?v=20261209-polish" />
+  <link rel="stylesheet" href="themes.css?v=20261209-polish" />
   <script src="themes.js?v=20261209-tables"></script>
 </head>
 <body>
@@ -21,7 +21,7 @@
     <p>Для работы SKOS включите JavaScript в настройках браузера.</p>
   </noscript>
   <div id="skos-startup" role="status">
-    <div><img width="44" height="44" alt="" src="skos-mark.png?v=20261130-5"><h1>SKOS Finance</h1><p data-startup-message>Проверяем доступ…</p><progress aria-label="Загрузка SKOS"></progress></div>
+    <div><img width="44" height="44" alt="" src="assets/skos-finance.svg"><h1>SKOS Finance</h1><p data-startup-message>Проверяем доступ…</p><progress aria-label="Загрузка SKOS"></progress></div>
   </div>
   <svg class="nav-symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
     <symbol id="nav-icon-overview" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 16v-4m5 4V8m5 8v-6"/></symbol>
@@ -41,12 +41,8 @@
   </svg>
   <aside class="sidebar" id="skos-sidebar" aria-label="Разделы SKOS">
     <div>
-      <div class="brand">
-        <img class="brand-logo" width="34" height="34" alt="" src="skos-mark.png?v=20261130-5">
-        <div>
-          <div class="brand-name">SKOS <span>Finance</span></div>
-          <div style="font-size:10px;color:#94a3b8">Управленческий контур</div>
-        </div>
+      <div class="brand mobile-drawer-heading">
+        <strong>Разделы</strong>
         <button type="button" class="mobile-drawer-close" aria-label="Закрыть меню">×</button>
       </div>
       <nav class="nav-section" aria-label="Меню SKOS">
@@ -88,30 +84,17 @@
     <header class="topbar">
       <div class="topbar-heading">
         <button type="button" class="btn mobile-menu-toggle" aria-controls="skos-sidebar" aria-expanded="false" aria-label="Открыть меню">☰</button>
+        <div class="topbar-brand">
+          <img width="34" height="34" src="assets/skos-finance.svg" alt="">
+          <h1>SKOS <span>Finance</span></h1><span class="topbar-brand-caption">Управленческий отчёт</span>
+        </div>
         <span class="viewer-mode badge badge-blue" hidden>Только просмотр</span>
       </div>
       <div class="topbar-actions" id="skos-topbar-actions">
-        <span class="badge badge-blue" id="skos-api-status" role="status">○ API не настроено</span>
-        <details id="skos-themes">
-          <summary class="btn">Тема</summary>
-          <div class="card theme-settings">
-            <label>Оформление<select class="select" id="skos-theme-select">
-              <option value="slate">Тёмная графитовая</option><option value="day">Мягкая дневная</option>
-              <option value="winter">Зима</option><option value="spring">Весна</option>
-              <option value="summer">Лето</option><option value="autumn">Осень</option>
-              <option value="auto">Авто-сезон</option>
-            </select></label>
-            <label><input type="checkbox" id="skos-theme-motion"> Анимация</label>
-          </div>
-        </details>
-        <button type="button" class="btn" id="nav-help" onclick="tab('help')">
-          <svg class="topbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.8m0 3h.01"/></svg> Инструкция
-        </button>
         <div class="account-actions" id="skos-account-actions" role="group" aria-label="Действия с отчётом">
           <button type="button" class="btn btn-success" id="skos-cloud-button" data-owner-action onclick="syncCloud()" hidden>
-            <svg class="topbar-icon cloud-idle-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h11a4 4 0 0 0 .4-8 6 6 0 0 0-11.5 1A3.5 3.5 0 0 0 7 18Z"/></svg>
-            <svg class="topbar-icon cloud-saved-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
-            <span data-cloud-label aria-live="polite">Облако</span>
+            <span class="cloud-status-dot" aria-hidden="true"></span>
+            <span data-cloud-label>Облако</span>
           </button>
           <button type="button" class="btn month-state" id="lock-btn" data-owner-action aria-pressed="false" onclick="reviewAccountingMonth()">
             <svg class="topbar-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path class="lock-open" d="M8 10V7a4 4 0 0 1 8 0"/><path class="lock-closed" d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
@@ -130,6 +113,22 @@
             </div>
           </details>
         </div>
+        <span class="badge badge-blue" id="skos-api-status" role="status">○ API не настроено</span>
+        <details id="skos-themes">
+          <summary class="btn">Тема</summary>
+          <div class="card theme-settings">
+            <label>Оформление<select class="select" id="skos-theme-select">
+              <option value="slate">Тёмная графитовая</option><option value="day">Мягкая дневная</option>
+              <option value="winter">Зима</option><option value="spring">Весна</option>
+              <option value="summer">Лето</option><option value="autumn">Осень</option>
+              <option value="auto">Авто-сезон</option>
+            </select></label>
+            <label><input type="checkbox" id="skos-theme-motion"> Анимация</label>
+          </div>
+        </details>
+        <button type="button" class="btn" id="nav-help" onclick="tab('help')">
+          <svg class="topbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.8m0 3h.01"/></svg> Инструкция
+        </button>
       </div>
     </header>
 
@@ -139,14 +138,6 @@
     <main class="content">
       <section id="tab-help" class="hidden" aria-label="Инструкция SKOS Finance"></section>
       <section id="tab-dash">
-        <div class="hero summary-hero">
-          <div class="summary-brand">
-            <img class="summary-brand-mark" src="skos-mark.png?v=20261130-5" width="54" height="54" alt="">
-            <div><h1>SKOS <span>Finance</span></h1><p>Управленческий отчёт</p></div>
-          </div>
-          <div id="skos-summary-actions" class="summary-action-slot"></div>
-        </div>
-        <p id="skos-summary-cloud-status" class="section-hint" role="status" data-owner-action hidden></p>
         <div class="filters-box summary-filters" role="group" aria-label="Фильтры сводки">
             <div><label for="f-yr">ГОД</label><select id="f-yr" class="filter-select" onchange="onPerChange()"></select></div>
             <div><label for="f-mo">МЕСЯЦ</label><select id="f-mo" class="filter-select" onchange="onPerChange()"><option value="ALL">Весь год</option><option value="01">Янв</option><option value="02">Фев</option><option value="03">Мар</option><option value="04">Апр</option><option value="05">Май</option><option value="06">Июн</option><option value="07">Июл</option><option value="08">Авг</option><option value="09">Сен</option><option value="10">Окт</option><option value="11" selected>Ноя</option><option value="12">Дек</option></select></div>
@@ -182,7 +173,7 @@
         <details class="card director-checks" id="director-checks"></details>
 
         <div class="card">
-          <div class="card-header"><div class="card-title">Разрез по юрлицам</div><button class="btn btn-primary" data-owner-action onclick="tab('rep')">📥 Загрузить отчёт МП</button></div>
+          <div class="card-header"><div class="card-title">Разрез по юрлицам</div></div>
           <div style="overflow-x:auto"><table><thead><tr><th>Юрлицо (ИП / ООО)</th><th class="num">Выручка</th><th class="num">Возвраты</th><th class="num">Услуги и рекл. МП</th><th class="num">Себестоимость</th><th class="num">Налоги (1/3 кв.)</th><th class="num">Расходы юрлица</th><th id="market-profit-heading" class="num">Чистая прибыль</th></tr></thead><tbody id="tb-orgs"></tbody></table></div>
           <section class="company-assets" id="company-assets" aria-labelledby="company-assets-title">
             <h2 id="company-assets-title">Общие ОС компании</h2>
@@ -195,8 +186,8 @@
         </div>
 
         <div class="card">
-          <div class="card-header"><div class="card-title">🛒 Разрез по маркетплейсам (WB / Ozon / Яндекс Маркет)</div><button class="btn" data-owner-action onclick="openMan()">+ Внести итоги вручную</button></div>
-          <div style="overflow-x:auto"><table><thead><tr><th>Площадка</th><th class="num">Выручка (чист.)</th><th class="num">Возвраты</th><th class="num">Реклама</th><th class="num" title="Доля рекламы от чистой выручки площадки">ДРР</th><th class="num">Прочие расходы</th><th class="num">Логистика</th><th class="num">Комиссия и усл.</th><th class="num">Себестоимость</th><th class="num">Выкуп %</th><th class="num">Прибыль МП</th></tr></thead><tbody id="tb-mps"></tbody></table></div>
+          <div class="card-header"><div class="card-title">🛒 Разрез по маркетплейсам (WB / Ozon / Яндекс Маркет)</div></div>
+          <div style="overflow-x:auto"><table><thead><tr><th>Площадка</th><th class="num">Заказано</th><th class="num">Выкуплено</th><th class="num">Невыкуп</th><th class="num">Возвраты</th><th class="num">Чистая выручка</th><th class="num">Реклама / ДРР</th><th class="num">Прочие расходы</th><th class="num">Логистика</th><th class="num">Комиссия и усл.</th><th class="num">Себестоимость</th><th class="num">Выкуп %</th><th class="num">Прибыль МП</th></tr></thead><tbody id="tb-mps"></tbody></table></div>
           <p class="kpi-sub" data-summary-footnote>Прочерк — нет отдельной суммы. * Сумма по отчётам с детализацией.</p>
         </div>
 
@@ -274,6 +265,8 @@
           <div class="card-header">
             <div class="card-title">Реестр загруженных отчётов</div>
             <div class="row-actions">
+              <button type="button" class="btn btn-primary" data-owner-action id="report-api-sync">Синхронизировать по API</button>
+              <button type="button" class="btn" data-owner-action id="report-manual-toggle" aria-controls="report-manual-import" aria-expanded="false">Резервный импорт вручную</button>
               <button type="button" class="btn" id="report-month-review">Сверка месяца</button>
               <span class="badge badge-blue" id="rep-cnt">0 отчётов</span>
             </div>
@@ -286,7 +279,7 @@
           <div style="overflow-x:auto"><table><thead><tr><th>Период</th><th>Юрлицо</th><th>МП</th><th class="num">Выручка</th><th class="num">Возвраты</th><th class="num">Реклама</th><th class="num">Логистика</th><th class="num">Комиссия/Усл.</th><th class="num">Себест.</th><th class="num">Ожидаем к оплате</th><th class="num">Прибыль</th><th></th></tr></thead><tbody id="tb-reps"></tbody></table></div>
           <div id="reports-pagination" hidden></div>
         </div>
-        <div class="card" data-owner-action>
+        <div class="card" data-owner-action id="report-manual-import" hidden>
           <div class="card-header">
             <div><div class="card-title">📥 Загрузка отчётов WB, Ozon и Яндекс Маркета</div><div style="font-size:11.5px;color:#64748b">Распознаёт отчёты WB, Ozon и ЯМ. Неизвестные столбцы и папки товаров можно сопоставить при загрузке.</div></div>
             <div class="row-actions">
@@ -503,7 +496,7 @@
       <section id="tab-trade" class="hidden">
         <div class="card">
           <div class="card-header"><div class="card-title">Купля-продажа между организациями</div></div>
-          <p class="section-hint">Внутренний журнал долгов и оплат между организациями.</p>
+          <p class="section-hint">Внутренний учёт долгов и оплат между своими организациями. Фактические движения по счетам ведутся в ДДС.</p>
           <div data-internal-trade></div>
         </div>
       </section>
@@ -613,8 +606,8 @@
   
   <script src="browser-compat.js?v=20261130-4"></script>
   <script src="abc-xyz.js?v=20261209-tables"></script>
-  <script src="app.js?v=20261209-finance"></script>
-  <script type="module" src="marketplace-workspace.mjs?v=20261209-finance"></script>
+  <script src="app.js?v=20261209-polish"></script>
+  <script type="module" src="marketplace-workspace.mjs?v=20261209-polish"></script>
   <script src="unit.js?v=20261209-tables"></script>
   <script src="directory-folders.js?v=20261209-1"></script>
   <script src="production-batches.js?v=20261204-stock-facts"></script>
@@ -628,7 +621,7 @@
   <script src="sold-goods.js?v=20261209-tables"></script>
   <script src="finished-stock-report.js?v=20261204-stock-facts"></script>
   <script src="bank-import.js?v=20261204-accounting-checks"></script>
-  <script src="internal-trade.js?v=20261201-dir2"></script>
+  <script src="internal-trade.js?v=20261209-polish"></script>
   <script src="sheets-transfer-2026.js?v=20261204-summary-cloud"></script>
   <template id="skos-month-picker-template">
     <dialog class="card month-picker" id="skos-month-picker" aria-labelledby="month-picker-title">
@@ -650,7 +643,7 @@
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261207-cloud-parts" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>
-  <script src="cloud-sync.js?v=20261209-1" defer></script>
+  <script src="cloud-sync.js?v=20261209-polish" defer></script>
 </body>
 </html>
 

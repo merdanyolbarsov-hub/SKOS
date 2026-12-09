@@ -1,4 +1,5 @@
 import {accountKey, mergeAccount, number, shiftDays, startDate, sum} from './marketplace-operations.mjs?v=20261209-finance';
+import {reconcileFbsReturns} from './marketplace-fbs-fifo.mjs?v=20261209-polish';
 
 const sleep = ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const backoff = [5000,15000,30000,60000];
@@ -96,8 +97,10 @@ async function fetchWb({account, request, from, today}) {
   for (const row of orderRows) {
     const key = JSON.stringify([row.srid,code(row.barcode)]);
     if (!row.srid || !row.barcode || !day(row.date)) continue;
+    const scheme = wbScheme(row.warehouseType), cancelled = row.isCancel===true && day(row.cancelDate)>=day(row.date);
     orders.set(key,{id:code(row.srid),sku:code(row.barcode),bc:code(row.barcode),title:code(row.subject),
-      art:code(row.supplierArticle),size:code(row.techSize),scheme:wbScheme(row.warehouseType),date:day(row.date),
+      art:code(row.supplierArticle),size:code(row.techSize),scheme,date:day(row.date),
+      ...(scheme==='FBS' ? {fbsReturnQty:cancelled ? 1 : 0, fbsReturnAt:cancelled ? code(row.cancelDate) : ''} : {}),
       ordered:1,orderedRub:number(row.finishedPrice),wbOps:[]});
   }
   const sales = await load('wb-sales');
@@ -109,7 +112,7 @@ async function fetchWb({account, request, from, today}) {
     if (!sale && !refund) continue;
     const line = order || {id:code(row.srid),sku:code(row.barcode),bc:code(row.barcode),art:code(row.supplierArticle),
       title:code(row.subject),size:code(row.techSize),scheme:wbScheme(row.warehouseType),date:day(row.date),wbOps:[]};
-    line.wbOps.push([code(row.saleID),day(row.date),number(row.finishedPrice)==null ? null : Math.abs(Number(row.finishedPrice))]);
+    line.wbOps.push([code(row.saleID),day(row.date),number(row.finishedPrice)==null ? null : Math.abs(Number(row.finishedPrice)),code(row.date)]);
     if (line.date) orders.set(key,line);
   }
   const raw = check(await request(account,'wb-stock',{dateFrom:'2019-06-20'}),'остатки WB');
@@ -139,7 +142,9 @@ async function fetchOzon({account,request,from,today}) {
           if (!sku || !product.quantity) continue;
           const ordered = positive(product.quantity);
           const delivered = order.status==='delivered';
+          const unredeemed = order.status==='cancelled' && order.cancellation?.cancelled_after_ship===true;
           orders.push({id:code(order.posting_number),sku,art:code(product.offer_id),title:code(product.name),date:placed,
+            ...(scheme==='FBS' ? {fbsReturnQty:unredeemed ? ordered : 0} : {}),
             scheme,ordered,orderedRub:multiply(product.currency_code && !['RUB','RUR'].includes(product.currency_code) ? null : number(product.price),ordered),
             sold:delivered ? ordered : 0,soldRub:delivered ? multiply(product.currency_code && !['RUB','RUR'].includes(product.currency_code) ? null : number(product.price),ordered) : 0});
         }
@@ -166,7 +171,7 @@ function ymPrice(prices) {
   return payment==null ? null : payment + (number(prices.cashback?.value) ?? 0);
 }
 
-async function fetchYandex({account,request,from,today}) {
+async function fetchYandex({account,request,from,today,cached}) {
   const campaigns = await tokenPages(
     token=>request(account,'ym-campaigns',{page_token:token || undefined}),
     payload=>[check(payload.campaigns,'магазины Яндекс Маркета'),payload.paging?.nextPageToken]
@@ -190,12 +195,14 @@ async function fetchYandex({account,request,from,today}) {
         const sold = complete ? units('DELIVERED_TO_BUYER')+units('RETURNED') :
           order.status==='DELIVERED' ? positive(item.count) : null;
         const orderAmount = ymPrice(item.prices);
+        const shipped = day(order.delivery?.shipments?.find(shipment=>shipment.shipmentDate)?.shipmentDate);
         orders.push({id:code(order.orderId),line:code(item.id),sku:code(item.offerId),art:code(item.offerId),
           title:code(item.offerName),date:day(order.creationDate),scheme:order.programType==='FBY' ? 'FBO' : order.programType==='FBS' ? 'FBS' : '',
           ordered:positive(item.count),orderedRub:orderAmount,sold,soldRub:sold===item.count ? orderAmount : sold===0 ? 0 : null,
           refused:complete ? units('REJECTED') : null,returned:complete ? units('RETURNED') : null,
           returnedRub:complete && !units('RETURNED') ? 0 : null,
-          shippedAt:order.programType==='FBS' ? day(order.delivery?.shipments?.find(shipment=>shipment.shipmentDate)?.shipmentDate) : ''});
+          ...(order.programType==='FBS' && complete ? {fbsReturnQty:units('REJECTED'),fbsReturnAt:code(order.updateDate)} : {}),
+          shippedAt:order.programType==='FBS' ? shipped : ''});
       }
     }
   }
@@ -209,6 +216,40 @@ async function fetchYandex({account,request,from,today}) {
       sku:code(row.offerId),art:code(row.offerId),warehouse:code(warehouse.warehouseId),
       qty:sum(check(row.stocks,'тип остатка').filter(stock=>stock.type==='FIT'),stock=>positive(stock.count)),inWayToClient:null,inWayFromClient:null
     }] : []));
+  }
+  if (campaign.placementType==='FBS' && (orders.some(row=>row.fbsReturnQty>0) || cached?.fbsReturnBuffer?.length)) {
+    try {
+      const picked = await tokenPages(
+        token=>request(account,'ym-picked-returns',{limit:50,pageToken:token || undefined,fromDate:from}),
+        payload=>[check(payload.result?.returns,'выданные невыкупы Яндекс Маркета'),payload.result.paging?.nextPageToken]
+      );
+      const byItem = new Map();
+      for (const row of new Map(picked.map(row=>[row.id,row])).values()) {
+        if (row.returnType!=='UNREDEEMED' || row.shipmentStatus!=='PICKED') continue;
+        for (const item of row.items || []) {
+          const key = JSON.stringify([code(row.orderId),code(item.shopSku)]);
+          byItem.set(key,(byItem.get(key) || 0)+positive(item.count));
+        }
+      }
+      const identity = row=>JSON.stringify([row.id,row.sku,row.line || '']);
+      const present = new Set(orders.map(identity));
+      for (const old of cached?.orders || []) {
+        const key = JSON.stringify([old.id,old.sku]);
+        if (old.fbsReturnQty>0 && byItem.has(key) && !present.has(identity(old))) {
+          orders.push({...old});
+        }
+      }
+      for (const row of orders.filter(row=>row.fbsReturnQty>0).sort((a,b)=>identity(a).localeCompare(identity(b)))) {
+        const key = JSON.stringify([row.id,row.sku]);
+        const count = Math.min(byItem.get(key) || 0,row.fbsReturnQty);
+        if (count>0) {
+          row.returnedToSellerQty = count;
+          byItem.set(key,byItem.get(key)-count);
+        }
+      }
+    } catch {
+      // Older relays and read-only keys may lack the return endpoint.
+    }
   }
   return {orders,stock,since:from,returnCoverage:false};
 }
@@ -237,6 +278,7 @@ export async function testMarketplaceConnection(config, account, today, dependen
 export async function synchronize(config, previous, today, onProgress, dependencies) {
   const request = makeRequester(config,dependencies);
   const next = {...previous};
+  const fresh = new Map();
   const failed = [];
   let success = 0;
   for (const account of config.accounts) {
@@ -244,17 +286,20 @@ export async function synchronize(config, previous, today, onProgress, dependenc
     const from = cached?.through ? [startDate,shiftDays(cached.through,-44)].sort().at(-1) : startDate;
     onProgress(account);
     try {
-      const result = await connectors[account.market]({account,request,from,today});
+      const result = await connectors[account.market]({account,request,from,today,cached});
       const orders = result.orders.filter(row=>row.date>=startDate);
       const since = cached?.since && cached.through>=shiftDays(result.since,-1) ?
         [cached.since,result.since].sort()[0] : result.since;
       const {org,market,store} = account;
-      next[key] = mergeAccount(cached,{org,market,store:store || '',orders,stock:result.stock,since,through:today,
+      const catalog = market==='YM' ? account.business : market==='OZON' ? account.client : '';
+      next[key] = mergeAccount(cached,{org,market,store:store || '',...(catalog ? {catalog} : {}),orders,stock:result.stock,since,through:today,
         stockDay:result.stock ? today : '',returnCoverage:result.returnCoverage});
+      fresh.set(key,orders);
       success++;
     } catch (error) {
       failed.push({org:account.org,market:account.market,message:error.message});
     }
   }
+  reconcileFbsReturns(previous,next,fresh,today);
   return {next,failed,success};
 }

@@ -424,13 +424,8 @@
       for (const folder of section?.querySelectorAll('details[open]') || []) folder.open = false;
       document.dispatchEvent(new Event('skos-section-change'));
     }
-    const accountActions = document.getElementById('skos-account-actions');
-    const actionSlot = document.getElementById(id==='dash' ? 'skos-summary-actions' : 'skos-topbar-actions');
     document.getElementById('skos-cloud-button').hidden = id !== 'dash';
-    if (accountActions.parentElement!==actionSlot) {
-      document.getElementById('skos-management').open = false;
-      actionSlot.prepend(accountActions);
-    }
+    if (previous !== id) document.getElementById('skos-management').open = false;
     if ((previous === 'help') !== (id === 'help')) document.querySelector('.content').scrollTop = 0;
     updateModeControls();
     ['dash', 'abc', 'unit', 'sold', 'rep', 'sku', 'stk', 'finished', 'fbo', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance', 'help'].forEach(t => {
@@ -1496,7 +1491,7 @@
         reportNotice = document.createElement('div');
         reportNotice.id = 'skos-report-filter-notice';
         reportNotice.className = 'row-actions';
-        document.querySelector('#tab-dash .hero').after(reportNotice);
+        document.querySelector('#tab-dash .summary-filters').before(reportNotice);
       }
       reportNotice.hidden = false;
       reportNotice.innerHTML = '<span>По выбранным фильтрам отчётов МП нет.</span><button type="button" class="btn">Показать ' + latestYear + ' год</button>';
@@ -1568,7 +1563,12 @@
       const otherExpenses = summarizeReportAmount(sub, readOtherMarketplaceExpenses, formatReportAmount);
       const correctedCommission = cm - sub.reduce((sum, report) => sum + wbAdvertisingTransfer(report), 0);
       const bo = formatBuyout(buyout) + (buyout.boPartial ? ' *' : '');
-      return `<tr><th class="bold" scope="row">${marketplaceLabel(m)}</th><td class="num bold">${window.fmtR(r)}</td><td class="num text-red">${window.fmtR(rt)}</td><td class="num">${withPartialMarker(advertising)}</td><td class="num">${formatShare(advertising.total, r, advertising.partial)}</td><td class="num">${withPartialMarker(otherExpenses)}</td><td class="num">${window.fmtR(lg)}</td><td class="num">${window.fmtR(correctedCommission)}</td><td class="num">${window.fmtR(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(pr)}</td></tr>`;
+      const [ordered,sold,refused,returned] = window.marketplaceOrderSummary?.({year:yr,month:mo,org:orgF,market:m}) || [];
+      return `<tr><th class="bold" scope="row">${marketplaceLabel(m)}</th>
+        ${[ordered,sold,refused].map(value=>`<td class="num">${value ?? '—'}</td>`).join('')}
+        <td class="num">${returned == null ? '' : `${returned} шт.`}<small class="market-report-amount text-red">${window.fmtR(rt)}</small></td>
+        <td class="num bold">${window.fmtR(r)}</td><td class="num">${withPartialMarker(advertising)}<small class="market-report-amount">${formatShare(advertising.total, r, advertising.partial)}</small></td>
+        <td class="num">${withPartialMarker(otherExpenses)}</td><td class="num">${window.fmtR(lg)}</td><td class="num">${window.fmtR(correctedCommission)}</td><td class="num">${window.fmtR(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${window.fmtR(pr)}</td></tr>`;
     }).join('');
 
     const dash = document.getElementById('tab-dash');
@@ -2239,9 +2239,18 @@
     if (error) return alert(error);
     const [yr,mo] = period.split('-');
     mpBatch = {org:report.org,shop:report.marketplaceShop || '',yr,mo,files:[],replacement};
+    setReportManualImport(true);
     window.renderMpDraft();
     document.getElementById('report-replacement').scrollIntoView({block:'center'});
   }
+
+  function setReportManualImport(open) {
+    document.getElementById('report-manual-import').hidden = !open;
+    document.getElementById('report-manual-toggle').setAttribute('aria-expanded',String(open));
+  }
+  document.getElementById('report-manual-toggle').addEventListener('click',event=>{
+    if (!window.__skosReadOnly) setReportManualImport(event.currentTarget.getAttribute('aria-expanded')!=='true');
+  });
 
   function clearMarketplaceDraft() {
     if (window.__skosReadOnly) return;

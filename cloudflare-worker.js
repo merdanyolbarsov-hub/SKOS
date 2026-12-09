@@ -12,6 +12,7 @@ const operations = {
   'ozon-stock':['https://api-seller.ozon.ru','/v2/analytics/stock_on_warehouses','POST'],
   'ym-campaigns':['https://api.partner.market.yandex.ru','/v2/campaigns','GET'],
   'ym-orders':['https://api.partner.market.yandex.ru','/v1/businesses/{id}/orders','POST'],
+  'ym-picked-returns':['https://api.partner.market.yandex.ru','/v2/campaigns/{id}/returns','GET'],
   'ym-stock':['https://api.partner.market.yandex.ru','/v2/campaigns/{id}/offers/stocks','POST']
 };
 
@@ -47,6 +48,11 @@ export default {
       if (path.includes('{id}') && !/^\d{1,16}$/.test(pathId || '')) return answer(400,'Некорректный ID магазина.');
       if (operation.startsWith('ozon-') && !/^\d{1,16}$/.test(client || '')) return answer(400,'Некорректный Client ID.');
       const url = new URL(path.replace('{id}',pathId),base);
+      if (operation==='ym-picked-returns') {
+        url.searchParams.set('type','UNREDEEMED');
+        url.searchParams.set('shipmentStatuses','PICKED');
+        if (/^\d{4}-\d{2}-\d{2}$/.test(params?.fromDate || '')) url.searchParams.set('fromDate',params.fromDate);
+      }
       for (const key of ['dateFrom','flag','page_token','pageToken','limit','page_size']) {
         if (params?.[key]!=null) url.searchParams.set(key,String(params[key]).slice(0,2000));
       }

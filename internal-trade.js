@@ -11,6 +11,7 @@
     const container = document.querySelector('#tab-trade [data-internal-trade]');
     if (!container) return;
     const store = window.ensureStore();
+    // Internal settlements only. Bank postings are recorded separately in DDS.
     const entries = store.internalTrade || [];
     const writable = !window.__skosReadOnly;
     const nameKey = name => String(name).toLocaleLowerCase('ru').replace(/[«»"\s]+/g,'');

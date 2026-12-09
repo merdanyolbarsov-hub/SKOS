@@ -1,5 +1,5 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-finance';
-import {synchronize, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-finance';
+import {synchronize, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-polish';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -108,22 +108,14 @@ async function exportExcel(rows,name) {
   writeFile(book,name+'.xlsx');
 }
 
-function renderMarketSplit(host, scope) {
-  const rows = Object.keys(marketNames).filter(key=>scope.market==='ALL' || scope.market===key).map(key=>{
-    const item = funnel(data(),{...scope,market:key});
-    return [marketNames[key],...item.stages.map(row=>row[1])];
-  });
-  host.innerHTML = `<table><thead><tr><th>Площадка</th><th class="num">Заказано</th><th class="num">Выкуплено</th>
-    <th class="num">Невыкуп</th><th class="num">Возвраты</th><th class="num">Чистые продажи</th></tr></thead>
-    <tbody>${rows.map(([label,...values])=>`<tr><th scope="row">${esc(label)}</th>${values.map(n=>`<td class="num">${display(n,integer)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
-}
+const marketScope = scope=>({...scope,scheme,org:[...names()].find(([,name])=>name===scope.org)?.[0] || scope.org});
+window.marketplaceOrderSummary = scope => funnel(data(),marketScope(scope)).stages
+  .slice(0,4).map(([,value])=>value == null ? null : integer(value));
 
 window.renderMarketplaceFunnel = (scope, stats) => {
   const host = document.getElementById('skos-market-funnel');
   if (!host) return;
-  const current = {...scope,scheme};
-  const organization = [...names()].find(([,name])=>name===scope.org)?.[0] || scope.org;
-  current.org = organization;
+  const current = marketScope(scope);
   const official = scheme==='ALL' && stats.rev>0 && !isDemo() ?
     {rev:stats.rev,profit:stats.mpProf,cost:stats.cogs,ads:stats.ads,log:stats.log,com:stats.com} : null;
   const {stages,costs,count} = funnel(data(),current,official);
@@ -136,12 +128,10 @@ window.renderMarketplaceFunnel = (scope, stats) => {
         <td class="num">${display(value,amount)}</td><td class="num">${display(unitsPct,fraction)}</td><td class="num">${display(rubPct,fraction)}</td></tr>`).join('')}</tbody></table></div>
     ${count ? '<p class="section-hint">По дате заказа. Доля возвратов — от выкупов.</p>' : ''}
     ${costs.length ? `<div class="market-cost-shares" aria-label="Доли от чистой выручки">${costs.map(({name,share})=>
-      `<div><span>${name}</span><strong>${display(share,fraction)}</strong></div>`).join('')}</div>` : ''}
-    <details><summary>Разрез по маркетплейсам · ${scheme==='ALL' ? 'Все схемы' : scheme}</summary><div class="market-table-scroll" data-market-split></div></details>`;
-  renderMarketSplit(host.querySelector('[data-market-split]'),current);
+      `<div><span>${name}</span><strong>${display(share,fraction)}</strong></div>`).join('')}</div>` : ''}`;
   const label = document.getElementById('market-accounting-scope');
   label.hidden = scheme==='ALL';
-  label.textContent = 'Учётные карточки и ОПиУ · все схемы';
+  label.textContent = 'Финансовые суммы · все схемы';
   updateStatus();
 };
 const schemeFilter = document.getElementById('market-scheme');
@@ -229,14 +219,21 @@ window.renderMarketplaceStock = () => {
       'Запас в днях рассчитан по чистым продажам FBO за последние 30 дней.';
     button.disabled = !details.length;
     const transport = stockRoot.querySelector('[data-fbo-tracking]');
-    const rawMoves = accounts.filter(a=>(criteria.market==='ALL' || criteria.market===a.market) && (criteria.org==='ALL' || criteria.org===a.org))
-      .flatMap(a=>tracking(a.orders,a.fboTransfers,isDemo() ? undefined : a.through)
+    const scoped = accounts.filter(a=>(criteria.market==='ALL' || criteria.market===a.market) && (criteria.org==='ALL' || criteria.org===a.org));
+    const rawMoves = scoped.flatMap(a=>tracking(a.orders,a.fboTransfers,isDemo() ? undefined : a.through)
         .map(row=>({...row,market:a.market,org:a.org}))).sort((a,b)=>b.date.localeCompare(a.date));
-    transport.hidden = !rawMoves.length;
-    transport.innerHTML = rawMoves.length ? `<details><summary>Движения FBS → FBO · ${rawMoves.length}</summary>
-      <div class="market-table-scroll"><table><thead><tr><th>Дата</th><th>Отправление</th><th>SKU</th><th>Откуда</th><th>Куда</th><th>Шт.</th></tr></thead><tbody>
+    const waiting = scoped.flatMap(account=>(account.fbsReturnBuffer || []).map(row=>({...row,market:account.market,org:account.org})))
+      .sort((a,b)=>a.at.localeCompare(b.at));
+    transport.hidden = !rawMoves.length && !waiting.length;
+    transport.innerHTML = (waiting.length ? `<details><summary>Возврат FBS на приёмку МП · ${integer(sum(waiting,row=>row.qty))} шт.</summary>
+      <div class="market-table-scroll"><table><thead><tr><th>Дата</th><th>Отправление</th><th>ШК / SKU</th><th>Шт.</th></tr></thead><tbody>
+      ${waiting.slice(0,150).map(row=>`<tr><td>${esc(row.at.slice(0,10))}</td><td>${esc(row.id)} · ${esc(row.market)} · ${esc(orgName(row.org))}</td>
+      <td>${esc(row.sku)}</td><td>${integer(row.qty)}</td></tr>`).join('')}</tbody></table></div></details>` : '') +
+      (rawMoves.length ? `<details><summary>Движения FBS → FBO · ${rawMoves.length}</summary>
+      <div class="market-table-scroll"><table><thead><tr><th>Дата</th><th>Отправление</th><th>ШК / SKU</th><th>Откуда</th><th>Куда</th><th>Шт.</th><th>Основание</th></tr></thead><tbody>
       ${rawMoves.slice(0,150).map(row=>`<tr><td>${esc(row.date)}</td><td>${esc(row.id)} · ${esc(row.market)} · ${esc(orgName(row.org))}</td>
-      <td>${esc(row.sku)}</td><td>${esc(row.from)}</td><td>${esc(row.to)}</td><td>${integer(row.qty)}</td></tr>`).join('')}</tbody></table></div></details>` : '';
+      <td>${esc(row.sku)}</td><td>${esc(row.from)}</td><td>${esc(row.to)}</td><td>${integer(row.qty)}</td>
+      <td>${row.method==='fifo' ? (row.source==='sale' ? 'FIFO · продажа FBO' : 'FIFO · прирост остатков') : row.stage==='received' ? 'Приёмка' : 'Отправка'}</td></tr>`).join('')}</tbody></table></div></details>` : '');
   }
   form.addEventListener('change',event=>{
     const {name,value} = event.target;
@@ -318,7 +315,7 @@ function validProxy(value) {
   } catch { return false; }
 }
 function storeSettings(settings) { localStorage.setItem(settingsKey,JSON.stringify(settings)); }
-function openSettings() {
+function openSettings(startSync = false) {
   if (!canManage() || document.getElementById('skos-api-dialog')) return;
   const settings = getSettings();
   const dialog = document.createElement('dialog');
@@ -600,7 +597,9 @@ function openSettings() {
   };
   document.body.append(dialog);
   dialog.showModal();
+  if (startSync) by('[data-sync]').click();
 }
-document.getElementById('skos-api-settings').addEventListener('click',openSettings);
+document.getElementById('skos-api-settings').addEventListener('click',()=>openSettings());
+document.getElementById('report-api-sync').addEventListener('click',()=>openSettings(true));
 document.addEventListener('skos-section-change',updateStatus);
 document.addEventListener('skos-cloud-role-change',updateStatus);
