@@ -30,7 +30,7 @@
       <label>Контрагент<select class="select" data-trade-party><option value="">Все контрагенты</option>${names.map(name=>`<option value="${esc(name)}">${esc(partyLabel(name,selectorDate))}</option>`).join('')}</select></label>
       <label>Год<select class="select" data-trade-year><option value="">Вся история</option>${selectOptions(years)}</select></label>
       ${writable ? '<button type="button" class="btn btn-primary" data-trade-add>Добавить операцию</button>' : ''}
-      </div><div data-trade-summary></div>
+      </div><dl class="trade-totals" data-trade-totals aria-label="Итоги внутренних договоров"></dl><div data-trade-summary></div>
       <div class="row-actions" role="group" aria-label="Операции журнала" style="margin:14px 0">
         ${[...historyKinds].map(([kind,label])=>`<button type="button" class="btn" data-trade-kind="${kind}">${label}</button>`).join('')}
       </div><div data-trade-history></div>`;
@@ -75,7 +75,15 @@
           history.push({row,index});
         }
       }
-      container.querySelector('[data-trade-summary]').innerHTML = groups.size ? `<div style="overflow-x:auto;margin:12px 0"><table>
+      const totals = [...groups.values()].reduce((total,group)=>({
+        sales:total.sales+group.sales,paid:total.paid+group.paid,
+        balance:total.balance+group.opening+group.sales-group.paid
+      }),{sales:0,paid:0,balance:0});
+      container.querySelector('[data-trade-totals]').innerHTML = [
+        ['Всего начислено по договорам',totals.sales],['Всего оплачено',totals.paid],
+        ['Текущий остаток долга / переплаты',totals.balance]
+      ].map(([label,amount])=>`<div><dt>${label}</dt><dd>${rub(amount)}</dd></div>`).join('');
+      container.querySelector('[data-trade-summary]').innerHTML = groups.size ? `<div style="overflow-x:auto;margin:12px 0"><table class="trade-summary-table">
         <thead><tr><th>Контрагент</th><th class="num">Входящий остаток</th><th class="num">Долг</th>
           <th class="num">Оплачено</th><th class="num">Остаток</th><th>Статус</th></tr></thead>
         <tbody>${[...groups].sort(([a],[b])=>a.localeCompare(b,'ru')).map(([name,t]) => {

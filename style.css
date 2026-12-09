@@ -960,3 +960,75 @@ table tbody tr.journal-collapsed { display: none !important; }
   .unit-kpi,.unit-chart { padding:10px; }
   .unit-donut { grid-template-columns:minmax(85px,104px) minmax(0,1fr); gap:8px; }
 }
+
+.unit-charts { align-items:stretch; }
+.unit-donut { grid-template-columns:minmax(105px,190px) minmax(0,1fr); }
+.unit-price-summary,.trade-totals { display:grid; gap:8px; margin-block:12px 0; }
+.unit-price-summary { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.unit-price-summary > div,.trade-totals > div {
+  padding:10px 12px; border:1px solid var(--line,#e2e8f0); border-radius:9px; background:var(--surface,#fff);
+}
+.unit-price-summary dt,.trade-totals dt { color:var(--muted,#506579); font-size:12px; }
+.unit-price-summary dd,.trade-totals dd { font-weight:750; font-variant-numeric:tabular-nums; margin-top:4px; }
+.unit-price-summary small { display:block; font-size:11px; color:var(--muted,#506579); }
+.unit-report-table .unit-total td small { display:block; margin-top:3px; }
+.finance-balance-table th,.finance-balance-table td { padding:12px 14px; font-size:13px; }
+.finance-balance-table .finance-child th { padding-inline-start:28px; }
+.finance-donut-layout { grid-template-columns:minmax(95px,175px) minmax(0,1fr); }
+.finance-donut text { font-size:13px; }
+.finance-donut .finance-donut-caption { font-size:9.5px; }
+.finance-donut-legend div { font-size:13px; padding-block:6px; }
+.trade-totals { grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-block:12px; }
+.trade-totals > div { background:var(--inside,#f1f5f9); padding:14px; }
+.trade-totals dd { font-size:clamp(20px,2.4vw,27px); overflow-wrap:anywhere; }
+.trade-summary-table th,.trade-summary-table td { padding:12px 14px; font-size:13px; }
+.trade-summary-table .num { white-space:nowrap; }
+@media (max-width:760px) {
+  .finance-donut-layout,.unit-donut { grid-template-columns:minmax(95px,145px) minmax(0,1fr); }
+  .trade-totals { grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); }
+}
+.journal-calendar-month button { padding-inline-start:25px; }
+
+.directory-search { max-width:32rem; margin-bottom:16px; }
+.directory-bento-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+.directory-bento-card {
+  --directory-accent:#94a3b8;
+  min-width:0; border:1px solid var(--line,#e2e8f0);
+  border-inline-start:3px solid var(--directory-accent); border-radius:12px;
+  padding:13px; background:var(--inside,#f1f5f9);
+}
+.directory-tone-catalog,.directory-tone-models {
+  grid-column:span 2; border-inline-start-width:4px;
+  background:color-mix(in srgb,var(--directory-accent) 9%,var(--surface,#fff));
+}
+.directory-tone-catalog { --directory-accent:#2dd4bf; }
+.directory-tone-models { --directory-accent:#818cf8; }
+.directory-tone-finance { --directory-accent:#60a5fa; }
+.directory-tone-stock { --directory-accent:#34d399; }
+.directory-tone-people { --directory-accent:#fbbf24; }
+.directory-card-open {
+  display:grid; grid-template-columns:24px minmax(0,1fr); align-items:center; gap:5px 9px;
+  text-align:start; width:100%; min-height:68px; border:0; padding:0;
+  background:transparent; color:inherit; font:inherit; cursor:pointer;
+}
+.directory-card-open:hover .directory-card-title { text-decoration:underline; text-underline-offset:3px; }
+.directory-card-open:focus-visible { outline:2px solid var(--accent,#2563eb); outline-offset:3px; }
+.directory-card-open::-webkit-details-marker { display:none; }
+.directory-card-icon { width:21px; height:21px; fill:none; stroke:var(--directory-accent); stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+.directory-card-title { font-size:14px; font-weight:700; overflow-wrap:anywhere; }
+.directory-tone-catalog .directory-card-title,.directory-tone-models .directory-card-title { font-size:17px; }
+.directory-card-count { grid-column:2; display:flex; flex-wrap:wrap; gap:4px; align-items:baseline; color:var(--muted,#506579); font-size:11px; }
+.directory-card-count strong { color:var(--ink,#182637); font-size:23px; font-variant-numeric:tabular-nums; }
+.directory-card-actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; }
+.directory-bento-card ul { margin:8px 0 8px 18px; }
+.directory-bento-grid [hidden],#tab-dict [data-directory-archive][hidden] { display:none; }
+@media (max-width:1180px) {
+  .directory-bento-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .directory-tone-catalog,.directory-tone-models { grid-column:auto; }
+}
+@media (max-width:920px) {
+  .directory-bento-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width:400px) {
+  .directory-bento-grid { grid-template-columns:1fr; }
+}

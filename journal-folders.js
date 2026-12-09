@@ -51,16 +51,81 @@
   }
 
   const stockRules = [
-    ['Месяц|Дата|Норма|Цена USD|Итого USD|Материал / услуга', byMonth(0), true],
-    ['Месяц|Дата|Количество|Цена USD|Итого USD', byMonth(0), true],
-    ['Материал|Кат.', byName(1)],
-    ['Материал|Категория', byName(1)],
-    ['Дата|Сырьё', byMonth(0), true],
-    ['Дата|Модель', byMonth(0), true],
-    ['Мес|Модель', byMonth(0), true],
-    ['Дата|Материал', byMonth(0), true],
-    ['Дата выпуска|Модель', byMonth(0), true]
+    ['Материал|Кат.', byName(1)], ['Материал|Категория', byName(1)]
   ];
+
+  const calendarTables = new WeakMap();
+  const periodLabel = new Intl.DateTimeFormat('ru-RU',{month:'long',timeZone:'UTC'});
+  function calendarPeriod(value) {
+    const raw = String(value || '').trim();
+    const period = (window.ddsDateKey(raw) || raw).match(/^(\d{4})-(\d{1,2})(?:\D|$)/);
+    if (period && +period[2]>=1 && +period[2]<=12) {
+      const month = period[2].padStart(2,'0');
+      return [period[1],month,periodLabel.format(new Date(period[1]+'-'+month+'-01T00:00:00Z'))];
+    }
+    const quarter = raw.match(/^(\d{4})\s*•\s*([1-4])\s*кв\./);
+    if (quarter) return [quarter[1], 'Q'+quarter[2], 'Квартал '+quarter[2]];
+    const year = raw.match(/^\d{4}$/)?.[0];
+    return [year || 'Без даты','', 'Без месяца'];
+  }
+
+  function groupCalendarTable(table, scope, getPeriod) {
+    const body = table?.tBodies[0], columns = table?.tHead?.rows[0]?.cells.length;
+    if (!body || !columns || body.dataset.journalGrouped) return;
+    const years = new Map();
+    for (const row of body.rows) {
+      if (row.cells.length<2) continue;
+      const [year,key,label] = calendarPeriod(getPeriod(row));
+      if (!years.has(year)) years.set(year,new Map());
+      const months = years.get(year);
+      if (!months.has(key)) months.set(key,{label,rows:[]});
+      months.get(key).rows.push(row);
+    }
+    if (!years.size) return;
+    body.dataset.journalGrouped = 'true';
+    const tree = [], fragment = document.createDocumentFragment();
+    const folder = (level,key,caption,count) => {
+      const row = document.createElement('tr');
+      row.className = 'journal-folder journal-calendar-'+level;
+      const cell = row.insertCell();
+      cell.colSpan = columns;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = caption+' · '+count;
+      cell.append(button);
+      fragment.append(row);
+      const id = JSON.stringify([scope,key]);
+      button.onclick = () => {expanded.set(id,!expanded.get(id));refresh();};
+      return {row,button,id};
+    };
+    for (const [year,months] of [...years].sort(([a],[b])=>a==='Без даты' ? 1 : b==='Без даты' ? -1 : b.localeCompare(a))) {
+      const entries = [...months].sort(([a],[b])=>b.localeCompare(a));
+      const node = folder('year',year,year,entries.reduce((sum,[,m])=>sum+m.rows.length,0));
+      node.months = entries.map(([key,{label,rows}])=>{
+        const child = folder('month',year+'/'+key,label,rows.length);
+        for (const row of rows) fragment.append(row);
+        return {...child,rows};
+      });
+      tree.push(node);
+    }
+    function refresh() {
+      for (const year of tree) {
+        const open = expanded.get(year.id) || false;
+        year.button.setAttribute('aria-expanded',String(open));
+        for (const month of year.months) {
+          const monthOpen = expanded.get(month.id) || false;
+          month.button.setAttribute('aria-expanded',String(monthOpen));
+          month.row.hidden = month.rows.every(row=>row.hidden);
+          month.row.classList.toggle('journal-collapsed',!open);
+          for (const row of month.rows) row.classList.toggle('journal-collapsed',!open || !monthOpen);
+        }
+        year.row.hidden = year.months.every(month=>month.row.hidden);
+      }
+    }
+    calendarTables.set(table,refresh);
+    body.append(fragment);
+    refresh();
+  }
 
   function wrap(name, after) {
     const render = window[name];
@@ -198,36 +263,34 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     wrap('renderStkTab', () => {
-      for (const table of document.querySelectorAll('#tab-stk table')) {
-        const headings = [...(table.tHead?.rows[0]?.cells || [])].map(th => th.textContent.trim()).join('|');
+      for (const [index,table] of [...document.querySelectorAll('#tab-stk table')].entries()) {
+        const columns = [...(table.tHead?.rows[0]?.cells || [])].map(th=>th.textContent.trim());
+        const headings = columns.join('|');
+        const date = columns.findIndex(label=>/^(?:Мес|Месяц|Период|Дата(?: заказа| выпуска)?)$/.test(label));
+        if (date!==-1 || table.querySelector('[data-journal-period]')) {
+          groupCalendarTable(table,'stock:'+window.db.erp?.stkSub+':'+index,row=>row.dataset.journalPeriod || cell(row,date));
+          continue;
+        }
         const rule = stockRules.find(([prefix]) => headings.startsWith(prefix));
-        if (rule) groupTable(table, 'stock:' + headings, rule[1], rule[2]);
+        if (rule) groupTable(table, 'stock:' + headings, rule[1]);
       }
     });
     wrap('renderContractorReconciliation', target => {
       const tables = target?.querySelectorAll('table');
       groupTable(tables?.[0], 'contractor-balances', byName(0));
-      groupTable(tables?.[1], 'contractor-history', byMonth(0), true);
+      groupCalendarTable(tables?.[1], 'contractor-history', row=>cell(row,0));
     });
     wrap('renderSupTab', () => {
-      groupTable(document.querySelector('#fixed-assets-panel table'), 'assets', byName(6));
+      groupCalendarTable(document.querySelector('#fixed-assets-panel table'), 'assets',row=>row.dataset.journalPeriod);
     });
     wrap('p4FilterAssets', () => {
-      let header;
-      for (const row of document.querySelectorAll('#fixed-assets-panel tbody tr')) {
-        if (row.classList.contains('journal-folder')) {
-          header = row;
-          header.hidden = true;
-        } else if (header && row.dataset.assetStatus && !row.hidden) {
-          header.hidden = false;
-        }
-      }
+      calendarTables.get(document.querySelector('#fixed-assets-panel table'))?.();
     });
     wrap('renderExpTab', () => {
       for (const id of ['tb-exp', 'tb-tax']) {
         const body = document.getElementById(id);
         if (body) delete body.dataset.journalGrouped;
-        groupTable(body?.closest('table'), id, id === 'tb-tax' ? row => cell(row, 0)?.slice(0, 4) || 'Без года' : byMonth(0), true);
+        groupCalendarTable(body?.closest('table'), id, row=>cell(row,0));
       }
     });
   });

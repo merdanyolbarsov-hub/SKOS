@@ -184,11 +184,11 @@
   ].some(list => Array.isArray(list) && list.length) || Object.values(data.initBalances || {}).some(value => window.num(value) !== 0);
 
   function canPublishMarketplaceReset(previous, draft) {
-    const matches = legacy => {
-      const reset = window.planMarketplaceReportReset({...previous, locked:draft.locked}, previous.locked, legacy);
+    const matches = (legacy,manualOnly) => {
+      const reset = window.planMarketplaceReportReset({...previous, locked:draft.locked}, previous.locked, legacy, manualOnly);
       return !reset.remainingReports.length && JSON.stringify(reset.remainingItems) === JSON.stringify(draft.itemSales);
     };
-    if (!matches(false) && !matches(true)) return false;
+    if (!matches(false) && !matches(true) && !matches(true,true)) return false;
 
     // The full reset also clears these non-marketplace journals. Keep its effects out of this exception.
     const preservesCounts = (before, after, keys) => keys.every(key =>
@@ -382,13 +382,17 @@
   };
   const localSave = window.flushLocalSave;
   window.removeEventListener('beforeunload',localSave);
-  window.flushLocalSave = () => {
-    if (!protectLocal) localSave();
+  function recordWorkingDraft() {
     if (role === 'owner' && ownerCloudReady && !window.__skosReadOnly && !applyingOwner) {
       workingRevision++;
       if (!publishing) cloudPresentation('draft');
       persistWorkingDraft(window.skosClone(capture()));
     }
+  }
+  window.saveMarketplaceResetDraft = recordWorkingDraft;
+  window.flushLocalSave = () => {
+    if (!protectLocal) localSave();
+    recordWorkingDraft();
   };
   window.addEventListener('beforeunload',window.flushLocalSave);
   let firestore;

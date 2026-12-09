@@ -242,7 +242,7 @@
       </section>
       <div class="finance-balance-grid"><section class="card finance-panel">
         <div class="card-header"><h2 class="card-title">Структура баланса</h2></div>
-        <div class="finance-scroll"><table class="finance-table"><thead><tr><th>Статья</th><th class="num">Сумма (₽)</th><th class="num">Доля (%)</th><th class="num">Изменение</th></tr></thead>
+        <div class="finance-scroll"><table class="finance-table finance-balance-table"><thead><tr><th>Статья</th><th class="num">Сумма (₽)</th><th class="num">Доля (%)</th><th class="num">Изменение</th></tr></thead>
         <tbody>${rows.map(([key,label,child])=>`<tr class="${child ? 'finance-child' : ['assets','net'].includes(key) ? 'finance-total' : ''}">
           <th scope="row">${label}</th><td class="num">${asRub(values[key])}</td>
           <td class="num">${asPercent(share(values[key],values.assets))}</td>
@@ -275,7 +275,7 @@
       return dash;
     }).join('');
     return `<div class="finance-donut-layout">
-      <svg class="finance-donut" viewBox="0 0 136 136" role="img" aria-label="Кольцевая диаграмма активов">
+      <svg class="finance-donut" viewBox="7 7 122 122" role="img" aria-label="Кольцевая диаграмма активов">
         <circle class="finance-donut-track" cx="68" cy="68" r="51"/><g transform="rotate(-90 68 68)">${segments}</g>
         <text x="68" y="67" text-anchor="middle">${esc(shortRub.format(values.assets))} ₽</text>
         <text class="finance-donut-caption" x="68" y="83" text-anchor="middle">Итого активы</text>

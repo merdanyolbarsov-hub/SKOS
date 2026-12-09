@@ -1662,16 +1662,17 @@
     const pCol = cm ? cm[1].charAt(0).toUpperCase() + cm[1].slice(1).toLowerCase() : '—';
     const pSiz = sm ? sm[1].toUpperCase() : '—';
 
-    const modelUsd = model => {
-      const month = period || idx.period;
-      const rub = month && window.directoryModelRubCost?.(model,month);
-      return rub > 0 ? rub / window.getRate(month) : undefined;
-    };
+    const month = period || idx.period;
+    const modelRub = model => month ? window.directoryModelRubCost?.(model,month) : undefined;
     if (found) {
       const fCode = window.normStr(found.art) || 'Без артикула';
-      return { bc: bc || found.bc, art: fCode, modelTitle: idx.fNames[fCode] || found.name || fCode, usd: modelUsd(fCode) ?? window.num(found.usd), col: (found.col && found.col !== '—' && found.col !== 'Базовый') ? found.col : pCol, siz: (found.siz && found.siz !== '—') ? found.siz : pSiz };
+      const rub = modelRub(fCode);
+      return { bc: bc || found.bc, art: fCode, modelTitle: idx.fNames[fCode] || found.name || fCode, rub,
+        usd: rub == null ? window.num(found.usd) : rub/window.getRate(month), col: (found.col && found.col !== '—' && found.col !== 'Базовый') ? found.col : pCol, siz: (found.siz && found.siz !== '—') ? found.siz : pSiz };
     }
-    return { bc: bc || art || 'Неизвестный ШК', art: art || 'Без папки', modelTitle: name || art || bc || 'Товар', usd: modelUsd(art) ?? 0, col: pCol, siz: pSiz };
+    const rub = modelRub(art);
+    return { bc: bc || art || 'Неизвестный ШК', art: art || 'Без папки', modelTitle: name || art || bc || 'Товар', rub,
+      usd: rub == null ? 0 : rub/window.getRate(month), col: pCol, siz: pSiz };
   };
 
   const marketProductKey = (mp,bc,art,name) => JSON.stringify([
@@ -1790,6 +1791,7 @@
       art,
       knownFolder: Boolean(variant || knownModel || Object.hasOwn(idx.reportFolders || {},art) || linkedArticle(sku) || linkedArticle(inputModel)),
       modelTitle: idx.fNames[art] || variant?.name || knownModel?.name || (Object.hasOwn(idx.reportFolders || {},art) ? idx.reportFolders[art] : '') || name || art,
+      rub: window.directoryModelRubCost?.(art,period),
       usd: modelCost ?? (variant ? window.num(variant.usd) || commonCost(modelCandidates)
         : commonCost(!savedFolder && candidates?.costs.size ? candidates : modelCandidates)),
       col: color ? color[0].toUpperCase() + color.slice(1) : variantColor || '—',
@@ -1883,7 +1885,7 @@
         if (!rates.has(period)) rates.set(period,window.getRate(period));
         rev = window.num(item.rev);
         fee = window.num(item.fee);
-        const cost = meta.usd * rates.get(period) * (sq-rq);
+        const cost = (meta.rub ?? meta.usd * rates.get(period)) * (sq-rq);
         cog = item.source==='sheets-2026' || (marketItem && (item.hasCost || item.lotCosts?.length))
           ? window.num(item.cogs) : marketItem ? cost : Math.max(0,cost);
         margin = rev-fee-cog;
@@ -1941,7 +1943,7 @@
       const month = window.reportPeriod(report);
       const meta = window.resolveImportedMarketplaceItem(index,{...row,per:month},report.mp);
       if ((article && meta.art !== article) || meta.usd <= 0) continue;
-      const modelUnit = meta.usd * window.getRate(month);
+      const modelUnit = meta.rub ?? meta.usd * window.getRate(month);
       if (window.repriceProductionLotRow(row,report,modelUnit)) continue;
       const cost = (window.num(row.sQty) - window.num(row.rQty)) * modelUnit;
       report.cogs = window.num(report.cogs) + (cost - window.num(row.cogs));
@@ -1962,7 +1964,7 @@
       if (its.length) {
         r.cogs = Math.max(0, its.reduce((sum, it) => {
           const m = window.resolveMetaFast(skuIdx, it.bc, it.art, it.name,period);
-          return sum + (window.num(it.sQty) - window.num(it.rQty)) * (m.usd * rate);
+          return sum + (window.num(it.sQty) - window.num(it.rQty)) * (m.rub ?? m.usd * rate);
         }, 0));
       }
     });
@@ -2162,7 +2164,7 @@
     const items = [];
     const addCost = (bc, art, name, q, isRet) => {
       const m = window.resolveMetaFast(skuIdx, bc, art, name);
-      if (m.usd > 0) { const rub = m.usd * rate * q; if (isRet) cogs -= rub; else cogs += rub; }
+      if (m.usd > 0) { const rub = (m.rub ?? m.usd * rate) * q; if (isRet) cogs -= rub; else cogs += rub; }
     };
 
     const iArt = col([/^артикул поставщика$/i, /^артикул$/i, /артикул/i]), iSiz = col([/^размер$/i]), iBc = col([/^баркод$/i, /^sku$/i, /^ваш sku$/i, /штрих|баркод|sku/i]);
@@ -2821,7 +2823,7 @@
       const meta = window.resolveMarketplaceMeta(catalog,'',sku,name,original?.size,'YM');
       const day = marketOperationDate(date || '');
       return {art:sku,bc:'',name,color:original?.color || '',size:original?.size || '',source:'marketplace-csv',
-        sQty:0,rQty:qty,rev:-amount,fee:0,log:0,com:0,ads:0,cogs:-qty * (meta?.usd || 0) * rate,hasCost:meta?.usd > 0,
+        sQty:0,rQty:qty,rev:-amount,fee:0,log:0,com:0,ads:0,cogs:-qty * (meta?.rub ?? (meta?.usd || 0) * rate),hasCost:meta?.usd > 0,
         orderKey,operationRef:orderKey,...(day.startsWith(month + '-') ? {operationDate:day} : {})};
     });
     return batch.files.map(file => {
@@ -3453,7 +3455,7 @@
               }
             }
             if ((item.sQty || item.rQty) && (meta.usd>0 || reviewedKeys.has(key))) {
-              const cost=(item.sQty-item.rQty)*meta.usd*rate;
+              const cost=(item.sQty-item.rQty)*(meta.rub ?? meta.usd*rate);
               group.cogs+=cost-window.num(item.cogs);
               item.cogs=cost;
               item.hasCost=meta.usd>0;
@@ -3538,11 +3540,12 @@
 
   const marketplaceRebuildStart = '2026-01';
 
-  window.planMarketplaceReportReset = (data, publishedLocks = {}, legacyOnly = false) => {
+  window.planMarketplaceReportReset = (data, publishedLocks = {}, legacyOnly = false, manualOnly = false) => {
     const inScope = row => {
       const period = window.reportPeriod(row);
       return Boolean(period) && (legacyOnly ? period < marketplaceRebuildStart : period >= marketplaceRebuildStart) &&
-        marketplaceNames.has(String(row.mp).toUpperCase());
+        marketplaceNames.has(String(row.mp).toUpperCase()) &&
+        (!manualOnly || !/(?:^|[-_])api(?:$|[-_])|^sync/i.test(String(row.source || '')));
     };
     const locked = row => {
       const period = window.reportPeriod(row);
@@ -3550,53 +3553,82 @@
     };
     const allReports = data.reports || [];
     const allItems = data.itemSales || [];
+    const linked = new Set(manualOnly ? allItems.filter(row=>row.lotCosts?.length).map(row=>String(reportItemId(row) || '')) : []);
     const existingIds = new Set(allReports.map(row => row.id).filter(Boolean).map(String));
-    const removableReports = allReports.filter(row => inScope(row) && !locked(row));
+    const removableReports = allReports.filter(row => inScope(row) && !locked(row) && !linked.has(String(row.id)));
     const removed = new Set(removableReports);
     const removableIds = new Set(removableReports.map(row => row.id).filter(Boolean).map(String));
     const removeItem = row => {
       const reportId = String(reportItemId(row) || '');
-      return !locked(row) && (removableIds.has(reportId) || (!existingIds.has(reportId) && inScope(row)));
+      return !locked(row) && !(manualOnly && row.lotCosts?.length) &&
+        (removableIds.has(reportId) || (!existingIds.has(reportId) && inScope(row)));
     };
     const remainingItems = allItems.filter(row => !removeItem(row));
     const remainingReports = allReports.filter(row => !removed.has(row));
     const lockedPeriods = [...new Set(allReports.filter(row => inScope(row) && locked(row)).map(window.reportPeriod))].sort();
-    return {remainingReports, remainingItems, lockedPeriods, removedReports:removableReports.length,
+    const linkedReports = allReports.filter(row=>inScope(row) && linked.has(String(row.id))).length;
+    return {remainingReports, remainingItems, lockedPeriods, linkedReports, removedReports:removableReports.length,
       removedItems:allItems.length - remainingItems.length};
   };
 
-  window.clearMarketplaceReportsSinceJanuary = (legacyOnly = false) => {
-    if (window.__skosReadOnly) return;
+  window.clearMarketplaceReportsSinceJanuary = async (legacyOnly = false, purgeOldDrafts = false) => {
+    if (window.__skosReadOnly || (purgeOldDrafts && window.isSkosCloudOwner?.()!==true)) return;
     const scope = legacyOnly ? 'до 01.01.2026' : 'с января 2026 года';
-    if (window.hasMarketplaceDraft()) {
+    const busy = readingMpFiles || mpBatch?.readingReferences || mpBatch?.replacement?.saving || document.querySelector('[data-ym-doc-draft][data-ym-reading]');
+    if (busy || (!purgeOldDrafts && window.hasMarketplaceDraft())) {
       return alert('Сначала завершите или отмените текущую загрузку.');
     }
-    const {remainingReports,remainingItems,lockedPeriods,removedReports,removedItems} = window.planMarketplaceReportReset(window.db, {}, legacyOnly);
+    const currentBatch = mpBatch, currentDocuments = pendingReportDocuments;
+    const old = period => /^\d{4}-\d{2}$/.test(period || '') && period < marketplaceRebuildStart;
+    const dropBatch = Boolean(purgeOldDrafts && currentBatch && old(currentBatch.yr+'-'+currentBatch.mo));
+    const dropDocuments = Boolean(purgeOldDrafts && old(currentDocuments?.period));
+    const db = window.db, reports = db.reports, items = db.itemSales;
+    const {remainingReports,remainingItems,lockedPeriods,linkedReports,removedReports,removedItems} = window.planMarketplaceReportReset(db, {}, legacyOnly, purgeOldDrafts);
     const kept = new Set(remainingItems);
     if ((window.db.itemSales || []).some(row=>row.lotCosts?.length && !kept.has(row))) {
       return alert('В отчётах есть складские списания. Снимите привязки партий перед очисткой.');
     }
-    const closedNotice = lockedPeriods.length ? '\nЗакрытые периоды будут пропущены: ' + lockedPeriods.join(', ') + '.' : '';
-    if (!removedReports && !removedItems) {
+    const closedNotice = (lockedPeriods.length ? '\nЗакрытые периоды будут пропущены: ' + lockedPeriods.join(', ') + '.' : '') +
+      (linkedReports ? '\nОтчёты с привязками к партиям будут пропущены: '+linkedReports+'.' : '');
+    if (!removedReports && !removedItems && !dropBatch && !dropDocuments) {
       return alert('В открытых периодах ' + scope + ' нет отчётов МП для очистки.' + closedNotice);
     }
-    if (!confirm('Удалить сохранённые отчёты из рабочей базы ' + scope + '?\n' +
+    if (!confirm('Удалить '+(purgeOldDrafts ? 'ручные ' : '')+'отчёты МП из рабочей базы ' + scope + '?\n' +
       'Отчёты WB, Ozon и Яндекс Маркета: ' + removedReports + '. Товарные строки: ' + removedItems + '.' +
-      closedNotice + '\nSKOS скачает резервную копию. Кнопка «Облако» опубликует текущую базу и сохранит предыдущую версию в архиве.')) return;
-    try {
+      (dropBatch || dropDocuments ? '\nСтарые незавершённые загрузки будут очищены.' : '') + closedNotice +
+      (removedReports || removedItems ? '\nSKOS скачает резервную копию. Кнопка «Облако» опубликует текущую базу и сохранит предыдущую версию в архиве.' : ''))) return;
+    if (removedReports || removedItems) try {
       // Use the normal backup format so the owner can recover with the existing backup importer.
       const {cloud,tab,...data} = window.db;
       const backup = new Blob([JSON.stringify({schema:1,data,folderNames:window.getFolderNames()})], {type:'application/json;charset=utf-8'});
       window.skosDownload(backup, 'SKOS-до-перезагрузки-МП-' + window.today() + '.json');
-      localStorage.setItem(window._CFG.KEY, JSON.stringify({...window.db, reports:remainingReports, itemSales:remainingItems}));
+      const next = {...db,reports:remainingReports,itemSales:remainingItems};
+      try {
+        localStorage.setItem(window._CFG.KEY, JSON.stringify(next));
+      } catch (error) {
+        if (!purgeOldDrafts || error.name!=='QuotaExceededError' || !await window.archiveSkosImportDraft?.(next)) throw error;
+      }
+      if (window.db!==db || db.reports!==reports || db.itemSales!==items || window.__skosReadOnly) {
+        return alert('База обновилась. Повторите очистку.');
+      }
+      db.reports = remainingReports;
+      db.itemSales = remainingItems;
+      if (purgeOldDrafts) window.saveMarketplaceResetDraft?.();
+      else window.save(true);
     } catch (error) {
       return alert('Не удалось подготовить копию или сохранить черновик. Отчёты не удалены.');
     }
-    window.db.reports = remainingReports;
-    window.db.itemSales = remainingItems;
-    window.save(true);
+    if (dropBatch && mpBatch===currentBatch) {
+      mpBatch = null;
+      document.getElementById('report-import-help').hidden = true;
+      window.renderMpDraft();
+    }
+    if (dropDocuments && pendingReportDocuments===currentDocuments) {
+      pendingReportDocuments = null;
+      document.getElementById('report-pdf-pending').hidden = true;
+    }
     window.render();
-    alert('Черновик очищен. Можно загружать отчёты МП по аккаунтам и месяцам.' + closedNotice);
+    alert('Очистка завершена. Для публикации рабочей базы нажмите «Облако» на Сводке.' + closedNotice);
   };
 
   window.deleteReport = id => {
@@ -3785,7 +3817,8 @@
     const models = new Map(window.directoryModels(period).map(row=>[row.art,row]));
     const modelName = (art,title) => models.has(art) ? window.directoryModelCaption(models.get(art)) : title;
     const matchesModel = (art,title) => [art,modelName(art,title)].some(value=>value?.toLocaleLowerCase('ru').includes(q));
-    const skuCost = sku => (window.directoryModelCost(sku.art,period) ?? window.num(sku.usd)) * rate;
+    const skuCost = sku => window.directoryModelRubCost(sku.art,period) ??
+      (window.directoryModelCost(sku.art,period) ?? window.num(sku.usd)) * rate;
     const modelButton = art => models.has(art)
       ? `<button type="button" class="btn" data-sku-model-card="${window.esc(art)}">Карточка модели</button>` : '';
     const ymAliases = new Map();
@@ -4904,7 +4937,7 @@
     const osField = (key, label, value, attrs='') => `<label>${label}<input class="input" name="${key}" value="${window.esc(activeEdit?.[key] ?? value)}" ${attrs}></label>`;
     const oRows = e.osList.map((asset,index) => {
       const {full, months, passed, monthly, remaining} = window.fixedAssetAmounts(asset);
-      return `<tr data-asset-status="${asset.arch ? 'archived' : 'active'}" data-asset-search="${window.esc(asset.name + ' ' + (asset.room || 'Цех'))}"><td class="bold">${window.esc(asset.name)}</td><td>${window.esc(asset.room || 'Цех')}</td>
+      return `<tr data-journal-period="${window.esc(asset.assetStart || '')}" data-asset-status="${asset.arch ? 'archived' : 'active'}" data-asset-search="${window.esc(asset.name + ' ' + (asset.room || 'Цех'))}"><td class="bold">${window.esc(asset.name)}</td><td>${window.esc(asset.room || 'Цех')}</td>
         <td class="num">${window.fmtR(full)}</td><td class="num">${passed} / ${months}</td>
         <td class="num">${window.fmtR(monthly)}</td><td class="num">${window.fmtR(remaining)}</td><td>${asset.arch?'В архиве':'Активно'}</td>
         ${window.__skosReadOnly?'':`<td><button class="btn" onclick="p4OsEdit(${index})">Редактировать</button>
@@ -5827,7 +5860,7 @@
           if (!inReportPeriod(operationDate)) continue;
           const key = await hashSignature(JSON.stringify(['ym-item-event-v1',orderKey,window.marketplaceArticleKey(art),kind,operationDate]));
           if (alreadyImported(key)) { duplicates++; continue; }
-          const cogs = meta && meta.usd > 0 ? (sold - returned) * meta.usd * rate : 0;
+          const cogs = meta && meta.usd > 0 ? (sold - returned) * (meta.rub ?? meta.usd * rate) : 0;
           out.rev += rev; out.ret += refunds; out.sQty += sold; out.rQty += returned; out.cogs += cogs;
           if (out.marketplacePoints != null) out.marketplacePoints += points;
           if (out.ymCash != null) out.ymCash += payment;
@@ -5838,7 +5871,7 @@
         continue;
       }
       if (ym && !inReportPeriod(operationDate)) continue;
-      const cogs = meta && meta.usd > 0 ? (sold - returned) * meta.usd * rate : 0;
+      const cogs = meta && meta.usd > 0 ? (sold - returned) * (meta.rub ?? meta.usd * rate) : 0;
       out.rev += rev; out.ret += refunds; out.sQty += sold; out.rQty += returned;
       out.log += log; out.com += com; out.ads += ads; out.cogs += cogs;
       if (out.storage != null) out.storage += storage;
@@ -6217,7 +6250,7 @@
         const usd = window.num(meta?.usd || s.usd);
         const historical = window.num(s.cogs ?? s.cost);
         const cost = s.source === 'sheets-2026' || (marketItem && (s.hasCost || s.lotCosts?.length))
-          ? historical : usd > 0 ? net * usd * window.getRate(per) : historical;
+          ? historical : usd > 0 ? net * (meta?.rub ?? usd * window.getRate(per)) : historical;
         const variant = byVariant && meta ? window.salesVariant(s,meta) : {};
         const row = getRow(name, per, title, meta?.art || '', variant.color, variant.size,model?.articleCode ?? meta?.art ?? '');
         row.qS += sold; row.qR += returned; row.netQty += net;

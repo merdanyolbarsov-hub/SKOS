@@ -171,6 +171,15 @@
     const parts = [['Чистая маржа',m,'margin'],['Логистика',l,'log'],['Себестоимость',cN,'cost'],
       ['Комиссия МП',cm,'fee'],['Реклама и продвижение',ad,'ads']];
     const sum = parts.reduce((total,[,amount])=>total+Math.max(0,amount),0);
+    const expenses = l+cN+cm+ad;
+    const variableShare = (cm+ad)/rN;
+    const breakEven = variableShare<1 ? Math.ceil(Math.max(0,(cN+l)/quantity/(1-variableShare))*100-1e-8)/100 : null;
+    const unitSummary = [
+      ['Цена реализации (100%)',rN/quantity],
+      ['Полные затраты на 1 шт.',expenses/quantity,share(expenses,rN)],
+      ['Чистая прибыль на 1 шт.',m/quantity,share(m,rN)],
+      ['Цена безубыточности',breakEven,'0% маржи','Себестоимость и логистика на штуку фиксированы. Комиссия и реклама сохраняют долю от цены.']
+    ];
     let offset = 0;
     const arcs = parts.map(([label,amount,code])=>{
       const size = Math.max(0,amount)/sum*100;
@@ -182,14 +191,16 @@
       return arc;
     }).join('');
     return `<div class="unit-donut">
-      <svg viewBox="0 0 154 154" role="img" aria-label="Доли составляющих цены товара">
+      <svg viewBox="10 10 134 134" role="img" aria-label="Доли составляющих цены товара">
         <circle cx="77" cy="77" r="58"/><g transform="rotate(-90 77 77)">${arcs}</g>
         <text x="77" y="76" text-anchor="middle">${rub(rN/quantity)}</text>
         <text x="77" y="94" text-anchor="middle" class="unit-donut-caption">за продажу</text>
       </svg>
       <dl>${parts.map(([label,amount,code])=>`<div><dt class="unit-slice-${code} ${amount<0 ? 'unit-negative' : ''}">${label}</dt>
         <dd>${rub(amount/quantity)} <small>${share(amount,rN)}</small></dd></div>`).join('')}</dl>
-    </div>${parts.some(([,amount])=>amount<0) ? '<p class="section-hint">Кольцо показывает положительные статьи. Отрицательные суммы указаны в легенде.</p>' : ''}`;
+    </div>${parts.some(([,amount])=>amount<0) ? '<p class="section-hint">Кольцо показывает положительные статьи. Отрицательные суммы указаны в легенде.</p>' : ''}
+    <dl class="unit-price-summary" aria-label="Итоги на одну продажу">${unitSummary.map(([label,amount,detail,hint])=>`<div${hint ? ` title="${hint}"` : ''}>
+      <dt>${label}</dt><dd>${rub(amount)}${detail ? `<small>${detail}</small>` : ''}</dd></div>`).join('')}</dl>`;
   }
 
   function modelRanking(rows) {
@@ -209,7 +220,7 @@
       return `<li><strong title="${window.esc(row.title)}">${window.esc(row.code)}</strong>
         <span class="unit-bar" aria-hidden="true"><i class="${row.profit<0 ? 'unit-negative' : ''}" style="left:${left}%;width:${width}%"></i></span>
         <span class="unit-ranking-value">${rub(row.profit)}</span></li>`;
-    }).join('')}</ol>${rows.some(row=>!row.article && row.margin) ? '<p class="section-hint">Общие суммы без привязки к товару отражены в таблице.</p>' : ''}`;
+    }).join('')}</ol>`;
   }
 
   window.renderUnitTab = function () {
@@ -223,7 +234,7 @@
       const modelEntries = window.directoryModels().filter(row=>!row.arch);
       if (!modelEntries.some(row=>row.art===c.model)) c.model = '';
       const usd = c.model ? window.resolveMarketplaceMeta(window.buildSkuIndex(window.directoryMonth()),'',c.model,'').usd : 0;
-      const costRub = usd * rate, bRate = Math.max(0.1, Math.min(1, window.num(c.buyout) / 100));
+      const costRub = window.directoryModelRubCost(c.model,window.directoryMonth()) ?? usd * rate, bRate = Math.max(0.1, Math.min(1, window.num(c.buyout) / 100));
       const realLog = (window.num(c.logTo) + (1 - bRate) * window.num(c.logBack)) / bRate;
       const varPct = (window.num(c.commPct) + window.num(c.acqPct) + window.num(c.taxPct) + window.num(c.drrPct)) / 100;
       const fixRub = costRub + realLog + window.num(c.pack), profit = window.num(c.price) * (1 - varPct) - fixRub;

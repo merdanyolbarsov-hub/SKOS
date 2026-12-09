@@ -152,10 +152,12 @@ tbody tr:hover > td { background-color: var(--hover); }
 #skos-api-dialog [data-connection-tab][aria-pressed="true"] { background: var(--blue-fill); color: var(--blue-ink); }
 
 
-:is(#tab-rep,#tab-dds,#tab-exp,#tab-sup,#tab-trade,#tab-dict) .journal-folder button,
-:is(#tab-rep,#tab-dds,#tab-exp,#tab-sup,#tab-trade,#tab-dict) details > summary:not(.btn) {
+:is(#tab-rep,#tab-dds,#tab-exp,#tab-sup,#tab-trade,#tab-dict,#tab-stk) .journal-folder button,
+:is(#tab-rep,#tab-dds,#tab-exp,#tab-sup,#tab-trade,#tab-dict,#tab-stk) details > summary:not(.btn) {
   background:#1e293b; color:#f1f5f9; border-color:#334155;
 }
-:is(#tab-rep,#tab-dds,#tab-exp,#tab-sup,#tab-trade,#tab-dict) details > summary:not(.btn) {
+:is(#tab-rep,#tab-dds,#tab-exp,#tab-sup,#tab-trade,#tab-dict,#tab-stk) details > summary:not(.btn) {
   padding:7px 10px; border-radius:7px;
 }
+
+:is(#tab-rep,#tab-dds,#tab-exp,#tab-sup,#tab-trade,#tab-dict,#tab-stk) .journal-folder td { padding:0; background:#1e293b; }

@@ -74,7 +74,7 @@ function displayStockCost(stock,account,date,index) {
   const meta = window.resolveMarketplaceMeta(index,stock.bc || '', stock.art || stock.sku,stock.title,stock.size,
     account.market,date.slice(0,7));
   return {art:meta.art,title:meta.modelTitle,color:window.marketVariantValue(meta.col),size:window.marketVariantValue(meta.siz),
-    cost:(meta.usd || 0) * window.getRate(date.slice(0,7))};
+    cost:meta.rub ?? (meta.usd || 0) * window.getRate(date.slice(0,7))};
 }
 
 function fboStockValue(accounts,date) {
@@ -322,8 +322,8 @@ function openSettings(startSync = false) {
   dialog.className = 'card market-api-dialog';
   dialog.id = 'skos-api-dialog';
   dialog.innerHTML = `<div class="card-header"><h2>API настройки</h2><button type="button" class="btn" data-close>Закрыть</button></div>
-    <form data-relay class="form-grid">
-      <label>Proxy / Worker URL<input type="url" class="input" name="proxy" value="${esc(settings.proxy)}" placeholder="https://…workers.dev"></label>
+    <form data-relay class="form-grid" autocomplete="off">
+      <label>Proxy / Worker URL<input type="url" class="input" name="skos-worker-url" autocomplete="off" value="${esc(settings.proxy)}" placeholder="https://…workers.dev"></label>
       <label>Ключ Worker<input type="password" class="input" name="relayKey" autocomplete="off" value="${esc(settings.relayKey)}"></label>
       <label>Пауза, мс<input class="input" type="number" min="2000" max="60000" step="100" name="pause" value="${esc(settings.pause)}"></label>
       <button class="btn" type="submit">Сохранить Worker</button>
@@ -354,6 +354,7 @@ function openSettings(startSync = false) {
       <button class="btn btn-primary" type="button" data-sync>Синхронизировать с 01.01.2026</button>
       <button class="btn" type="button" data-demo>Загрузить тестовые данные 2026</button>
       <button class="btn" type="button" data-clean-demo>Очистить тестовые данные</button>
+      <button class="btn btn-danger" type="button" data-clear-old-reports>Очистить старые отчёты МП (старт с 2026 по API)</button>
     </div>
     <p class="section-hint">Ключи хранятся в этом браузере. WB отдаёт доступный период статистики. Расчёт выплат и ОПиУ использует финансовые отчёты.</p>
     <p role="status"></p>`;
@@ -457,6 +458,7 @@ function openSettings(startSync = false) {
     if (!rows.length) host.textContent = view==='archive' ? 'Архивных кабинетов нет.' : 'Кабинеты пока не добавлены.';
     by('[data-sync]').disabled = syncing || pendingCheck || !activeAccounts(settings).length;
     by('[data-clean-demo]').disabled = !isDemo();
+    by('[data-clear-old-reports]').disabled = syncing || pendingCheck;
   };
   for (const tab of dialog.querySelectorAll('[data-connection-tab]')) tab.onclick = ()=>{
     view = tab.dataset.connectionTab;
@@ -468,7 +470,7 @@ function openSettings(startSync = false) {
   relay.onsubmit = event => {
     event.preventDefault();
     if (!canManage() || syncing) return;
-    const proxy = relay.elements.proxy.value.trim();
+    const proxy = relay.elements.namedItem('skos-worker-url').value.trim();
     if (!validProxy(proxy) || !relay.elements.relayKey.value.trim()) return tell('Укажите HTTPS-адрес Worker и его ключ.');
     Object.assign(settings,{proxy,relayKey:relay.elements.relayKey.value.trim(),pause:Number(relay.elements.pause.value) || 2000});
     if (saveSettings()) tell('Настройки Worker сохранены в браузере.');
@@ -549,6 +551,13 @@ function openSettings(startSync = false) {
     window.render();
     dialog.close();
     window.showToastProgress('Показаны тестовые данные 2026.',3500);
+  };
+  by('[data-clear-old-reports]').onclick = async event => {
+    if (!canManage() || syncing || pendingCheck) return;
+    const button = event.currentTarget;
+    button.disabled = true;
+    try { await window.clearMarketplaceReportsSinceJanuary(true,true); }
+    finally { button.disabled = false; }
   };
   by('[data-clean-demo]').onclick = () => {
     if (!canManage()) return;

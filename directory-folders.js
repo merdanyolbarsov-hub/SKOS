@@ -488,30 +488,91 @@
       period,{arch:archive},'folderHistory')) saveFolders();
   }
 
+  let directoryQuery = '';
   function renderFolders(target, store, all, period) {
     const esc = window.esc;
     const canEdit = window.directoryCanChange(period);
     const visible = all.filter(folder => !folder.hidden && !folder.arch);
     const hidden = all.filter(folder => folder.hidden || folder.arch);
-    target.innerHTML = `<section class="card"><div class="card-header"><div class="card-title">Справочники SKOS</div>
+    const symbols = {
+      sku:['parcel','catalog'], 'skos-models':['warehouse','models'], 'skos-legal-entities':['supplier','people'],
+      'skos-dds-bank-accounts':['wallet','finance'], dds:['wallet','finance'], cash:['wallet','finance'],
+      opiu:['trend','finance'], taxes:['expense','finance'], materials:['warehouse','stock'],
+      cats:['warehouse','stock'], sups:['supplier','people'], ctrs:['supplier','people'], staff:['supplier','people']
+    };
+    const icon = name=>`<svg class="directory-card-icon" aria-hidden="true"><use href="#nav-icon-${name}"/></svg>`;
+    const count = new Intl.NumberFormat('ru-RU');
+    const card = folder=>{
+      const [symbol,tone] = symbols[folder.id] || ['catalog','default'];
+      const size = folder.count ?? records(store,folder).map(row=>window.directoryRecordView(row,period))
+        .filter(row=>row.dirExists && !row.arch).length;
+      return `<article class="directory-bento-card directory-tone-${tone}" data-directory-card="${esc(folder.id)}">
+        <button type="button" class="directory-card-open" data-open-folder="${esc(folder.id)}">
+          ${icon(symbol)}<span class="directory-card-title">${esc(folder.label)}</span>
+          <span class="directory-card-count"><strong>${count.format(size)}</strong> позиций</span>
+        </button>
+        ${canEdit ? `<div class="directory-card-actions">
+          <button type="button" class="btn" data-rename-folder="${esc(folder.id)}" aria-label="Настроить: ${esc(folder.label)}">Настроить →</button>
+          ${folder.custom ? `<button type="button" class="btn" data-archive-folder="${esc(folder.id)}">В архив</button>` : ''}
+        </div>` : ''}
+      </article>`;
+    };
+    target.innerHTML = `<section class="card"><div class="card-header"><h2 class="card-title">Справочники SKOS</h2>
       ${canEdit ? '<button type="button" class="btn btn-primary" id="skos-add-folder">+ Новая папка</button>' : ''}</div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));gap:10px">
-        ${visible.map(folder => `<div style="border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;padding:10px">
-          <button type="button" class="btn" data-open-folder="${esc(folder.id)}" style="width:100%;text-align:left;white-space:normal;min-height:46px">📁 ${esc(folder.label)} (${folder.count ?? records(store,folder)
-            .map(row=>window.directoryRecordView(row,period)).filter(row=>row.dirExists&&!row.arch).length})</button>
-          ${canEdit ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
-            <button type="button" class="btn" data-rename-folder="${esc(folder.id)}">Настроить</button>
-            ${folder.custom ? `<button type="button" class="btn" data-archive-folder="${esc(folder.id)}">В архив</button>` : ''}
-          </div>` : ''}
-        </div>`).join('')}
-        <details class="journal-details"><summary>Площадки маркетплейсов (${window.directoryMarketplaces().length})</summary>
+      <input type="search" class="input directory-search" data-directory-search value="${esc(directoryQuery)}"
+        aria-label="Поиск по справочникам" placeholder="Поиск по справочникам...">
+      <div class="directory-bento-grid">
+        ${visible.map(card).join('')}
+        <details class="directory-bento-card directory-tone-people" data-directory-card="marketplaces">
+          <summary class="directory-card-open">${icon('sold')}<span class="directory-card-title">Площадки маркетплейсов</span>
+            <span class="directory-card-count"><strong>${window.directoryMarketplaces().length}</strong> позиций</span></summary>
           <ul>${window.directoryMarketplaces().map(([,label])=>`<li>${esc(label)}</li>`).join('')}</ul>
           ${window.__skosReadOnly ? '' : '<button type="button" class="btn" data-market-directory-settings>Кабинеты и магазины</button>'}</details>
-        ${window.__skosReadOnly ? '' : '<div style="border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;padding:10px"><button type="button" class="btn" data-open-settings style="width:100%;text-align:left;white-space:normal;min-height:46px">⚙️ Облако и настройки</button></div>'}
+        ${window.__skosReadOnly ? '' : `<article class="directory-bento-card" data-directory-card="settings">
+          <button type="button" class="directory-card-open" data-open-settings>${icon('catalog')}
+            <span class="directory-card-title">Облако и настройки</span></button></article>`}
       </div>
-      ${hidden.length ? `<details style="margin-top:12px"><summary>Архив папок (${hidden.length})</summary>
-        ${hidden.map(folder => `<div style="margin-top:8px">${esc(folder.label)} ${canEdit ? `<button type="button" class="btn" data-restore-folder="${esc(folder.id)}">Восстановить</button>` : ''}</div>`).join('')}
+      <p class="section-hint" data-directory-empty role="status" hidden>Ничего не найдено.</p>
+      ${hidden.length ? `<details class="journal-details"><summary>Архив папок (${hidden.length})</summary>
+        ${hidden.map(folder=>`<div data-directory-archive="${esc(folder.id)}">${esc(folder.label)}
+          ${canEdit ? `<button type="button" class="btn" data-restore-folder="${esc(folder.id)}">Восстановить</button>` : ''}</div>`).join('')}
       </details>` : ''}</section>`;
+    const search = target.querySelector('[data-directory-search]');
+    const index = new Map();
+    const searchCards = [...target.querySelectorAll('[data-directory-card],[data-directory-archive]')];
+    const folders = new Map(all.map(folder=>[folder.id,folder]));
+    const rowTexts = (row,keys)=>keys.map(key=>row[key] ?? '').join(' ');
+    const contents = id=>{
+      if (id==='sku') return (window.db.skus || []).map(row=>rowTexts(row,['art','name','bc','col','siz']));
+      if (id==='skos-models') return window.directoryModels(period).map(row=>rowTexts(row,['art','articleCode','dirLabel']));
+      if (id==='skos-legal-entities') return window.directoryRows('orgs',period).map(row=>rowTexts(row,['name','dirLabel']));
+      if (id==='skos-dds-bank-accounts') return window.getBankWallets(period).map(row=>row.name);
+      if (id==='marketplaces') return window.directoryMarketplaces().map(([code,label])=>code+' '+label);
+      const folder = folders.get(id);
+      return folder ? records(store,folder).map(row=>rowTexts(window.directoryRecordView(row,period),['name','dirLabel','grp'])) : [];
+    };
+    const normalize = value=>String(value || '').toLocaleLowerCase('ru').replace(/ё/g,'е');
+    const filter = () => {
+      directoryQuery = search.value;
+      const terms = normalize(directoryQuery).trim().split(/\s+/).filter(Boolean);
+      let matched = false;
+      for (const card of searchCards) {
+        const id = card.dataset.directoryCard || card.dataset.directoryArchive;
+        const title = normalize(folders.get(id)?.label || card.querySelector('.directory-card-title')?.textContent);
+        let show = !terms.length || terms.every(term=>title.includes(term));
+        if (!show) {
+          if (!index.has(id)) index.set(id,contents(id).map(normalize));
+          show = index.get(id).some(text=>terms.every(term=>text.includes(term) || title.includes(term)));
+        }
+        card.hidden = !show;
+        matched ||= show;
+      }
+      const archive = target.querySelector('[data-directory-archive]')?.parentElement;
+      if (archive) archive.hidden = [...archive.querySelectorAll('[data-directory-archive]')].every(row=>row.hidden);
+      target.querySelector('[data-directory-empty]').hidden = matched;
+    };
+    search.oninput = filter;
+    filter();
     const byId = new Map(all.map(folder => [folder.id,folder]));
     for (const button of target.querySelectorAll('[data-open-folder]')) button.onclick = () => {
       const id = button.dataset.openFolder;
@@ -680,9 +741,9 @@
     const currentMonth = window.today().slice(0,7);
     const futureMonth = nextMonth(currentMonth);
     const canPrice = !row.arch && (canEdit || window.directoryCanChange(futureMonth));
-    const effectiveCost = newModel ? 0 : window.resolveMarketplaceMeta(window.buildSkuIndex(),'',
-      article,'','','',period,article).usd * window.getRate(period);
     const enteredCost = newModel ? undefined : window.directoryModelRubCost(article,period);
+    const effectiveCost = newModel ? 0 : enteredCost ?? window.resolveMarketplaceMeta(window.buildSkuIndex(),'',
+      article,'','','',period,article).usd * window.getRate(period);
     const scheduledCost = newModel ? undefined : window.directoryModelRubCost(article,futureMonth);
     const articleKey = window.marketplaceArticleKey(row.articleCode);
     const aliases = newModel ? [] : [...window.directoryArticleLinks(period)]
@@ -786,7 +847,8 @@
     const store = window.ensureStore();
     const catalog = window.buildSkuIndex();
     const rows = window.directoryModels(period).sort((a,b)=>a.dirLabel.localeCompare(b.dirLabel,'ru',{numeric:true}))
-      .map(row=>({...row,cost:window.resolveMarketplaceMeta(catalog,'',row.art,'','','',period,row.art).usd * window.getRate(period)}));
+      .map(row=>({...row,cost:window.directoryModelRubCost(row.art,period) ??
+        window.resolveMarketplaceMeta(catalog,'',row.art,'','','',period,row.art).usd * window.getRate(period)}));
     const canEdit = window.directoryCanChange(period);
     const editable = (row,index,field,value) => canEdit && !row.arch
       ? `<button type="button" class="btn" data-model-card="${index}" data-model-field="${field}">${esc(value)}</button>`

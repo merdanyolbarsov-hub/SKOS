@@ -165,6 +165,7 @@
     const rows = list.filter(row=>(!costModel || row.product===costModel) && (!month || period(row.date)===month)).sort((a,b)=>String(b.date || '').localeCompare(String(a.date || '')));
     const groups = new Map();
     const cutoff = month ? month + '-31' : window.today();
+    const fixedRub = costModel ? window.directoryModelRubCost(costModel,cutoff) : undefined;
     for (const row of effectiveCosts(list, cutoff, costModel)) {
       groups.set(row.product, (groups.get(row.product) || 0) + num(row.qty) * num(row.price));
     }
@@ -174,6 +175,7 @@
         <label>Модель <select class="select" data-stock-cost-model>
           <option value="">Все модели</option>${modelOptions}
         </select></label></div>
+      ${fixedRub == null ? '' : `<p class="section-hint">Зафиксировано в каталоге <strong>${window.fmtReportRub(fixedRub)} за шт.</strong></p>`}
       ${writable?costForm(store, selected):''}
       ${table(['Месяц','Дата','Норма','Цена USD','Итого USD','Материал / услуга','Товар','Комментарий',
           ...(writable?['Действия']:[])],rows.map(row=>{
@@ -315,7 +317,7 @@
     });
     return `<div class="card" style="margin-top:12px"><div class="card-header"><div class="card-title">Движение по месяцам, USD</div>
       <label>Год <input type="number" class="input" data-stock-year min="2000" max="2100" value="${esc(year)}" style="width:100px"></label></div>
-      ${table(['Операция',...months.map(key=>key.slice(5))],rows)}</div>`;
+      <details class="journal-details"><summary>${esc(year)}</summary>${table(['Операция',...months.map(key=>key.slice(5))],rows)}</details></div>`;
   }
 
   window.renderStkTab = function () {

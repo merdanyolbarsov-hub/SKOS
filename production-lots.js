@@ -651,7 +651,7 @@
               ${writable && entry.from && entry.to && !window.stockClosingLock(entry.date) ?
                 `<button class="btn" type="button" data-undo-lot-move="${esc(entry.id)}" data-order="${orderIndex}" data-batch="${batchIndex}">Отменить</button>` : ''}</li>`;
           }).join('')}</ul></details>` : '';
-        return `<tr><td><strong>${esc(nameOf(product))}</strong><br>${esc(lotLabel(batch))}${history}</td>
+        return `<tr data-journal-period="${esc(batch.date)}"><td><strong>${esc(nameOf(product))}</strong><br>${esc(lotLabel(batch))}${history}</td>
           <td>${units(batch.qty)}</td><td>${state ? units(state.tm) : blocked ? '—' : units(window.productionBatchRemainder(batch))}</td>
           <td>${state ? units(state.way) : '—'}</td><td>${state ? units(state.ru) : '—'}</td><td>${fmtU(lotUnitUsd(batch))}</td>
           <td>${batch.tracking ? esc(mode(batch)) : '—'}</td><td>${actions}</td></tr>`;
