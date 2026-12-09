@@ -134,6 +134,16 @@ tbody tr:hover > td { background-color: var(--hover); }
 .market-api-dialog :is([data-relay],[data-market-account]) label[hidden] { display: none; }
 .market-api-dialog label:not([hidden]) { display: block; }
 .market-api-dialog::backdrop { background: #08111e9c; }
+.market-api-dialog [data-queue-progress] {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--inside);
+  overflow-wrap: anywhere;
+}
+.market-api-dialog [data-queue-progress] p:not(:empty) { margin-bottom: 6px; }
+.market-api-dialog [data-queue-last], .market-api-dialog [data-queue-countdown] { font-weight: 700; }
+.market-api-dialog [data-queue-countdown] { font-variant-numeric: tabular-nums; }
 @media (min-width: 1050px) {
   #tab-dash .summary-filters { grid-template-columns: .65fr .8fr .93fr 1.45fr 1.1fr .67fr; }
 }

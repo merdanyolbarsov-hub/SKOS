@@ -81,7 +81,7 @@ export function reconcileFbsReturns(previous,next,fresh,today) {
     const refreshed = new Set();
     const priorOrders = new Map((before?.orders || []).map(row=>[orderKey(row),row]));
     const currentOrders = new Map(after.orders.map(row=>[orderKey(row),row]));
-    const pending = new Map((before?.fbsReturnBuffer || []).map(row=>[row.key,{...row}]));
+    const pending = new Map((before?.fbsReturnBuffer || []).map(row=>[row.key,{...row,accountId}]));
     const transfers = removeSellerReturns(recordedTransfers(after.fboTransfers || []),batch,priorOrders);
     const transferred = transferQuantities(transfers), priorTransferred = transferQuantities(before?.fboTransfers || []);
 

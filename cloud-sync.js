@@ -504,11 +504,85 @@
   }
 
   window.isSkosCloudOwner = ()=>role==='owner' && ownerCloudReady && !window.__skosReadOnly;
+  const apiRevision = data => data?.erp?.marketplaceApi?.revision ?? null;
+  const publishedApiRevision = () => apiRevision(ownerLatest?.snapshot.data);
+  const marketplaceCheckpointId = () => user.uid+':marketplace-api';
+  function checkMarketplaceOwner(active = session) {
+    if (active!==session || !window.isSkosCloudOwner() || openedArchive) {
+      throw new Error('Для загрузки API откройте текущую базу под аккаунтом владельца.');
+    }
+  }
+  function applyMarketplaceCheckpoint(checkpoint) {
+    if (apiRevision(window.db)===checkpoint.api.revision) return;
+    const api = window.skosClone(checkpoint.api);
+    window.ensureStore().marketplaceApi = api;
+    window.registerMarketplaceColors(window.db,api);
+    window.flushLocalSave();
+    window.render();
+  }
+  window.readSkosMarketplaceCheckpoint = async () => {
+    const active = session;
+    checkMarketplaceOwner(active);
+    const id = marketplaceCheckpointId();
+    const saved = await draftStore(null,id);
+    checkMarketplaceOwner(active);
+    const published = publishedApiRevision();
+    if (!saved) {
+      if (ownerLatest && apiRevision(window.db)!==published) {
+        throw new Error('В текущем черновике другая версия данных API. Откройте актуальную версию базы.');
+      }
+      return null;
+    }
+    if (published===saved.api.revision) {
+      await draftStore('delete',id);
+      return null;
+    }
+    if (published!==saved.baseRevision ||
+        ![saved.baseRevision,saved.localRevision,saved.api.revision].includes(apiRevision(window.db))) {
+      const snapshot = window.skosClone(capture());
+      snapshot.data.erp.marketplaceApi = saved.api;
+      window.registerMarketplaceColors(snapshot.data,saved.api);
+      const key = await signature(snapshot);
+      checkMarketplaceOwner(active);
+      await draftStore({id:user.uid+':'+key,date:new Date().toISOString(),snapshot,requiresReview:true});
+      await draftStore('delete',id);
+      throw new Error('В облаке обновлены данные API. Локальный месяц доступен в «Версии и восстановление». Запустите очередь из актуальной версии.');
+    }
+    applyMarketplaceCheckpoint(saved);
+    return saved;
+  };
+  window.saveSkosMarketplaceCheckpoint = async (api,localRevision,info) => {
+    const active = session;
+    checkMarketplaceOwner(active);
+    const baseRevision = publishedApiRevision();
+    if (apiRevision(window.db)!==localRevision || (ownerLatest && baseRevision!==localRevision)) {
+      throw new Error('Данные API изменились во время загрузки. Запустите очередь из текущей версии.');
+    }
+    const checkpoint = {id:marketplaceCheckpointId(),api,baseRevision,localRevision,info};
+    await draftStore(checkpoint);
+    checkMarketplaceOwner(active);
+    if (publishedApiRevision()!==baseRevision || apiRevision(window.db)!==localRevision) {
+      throw new Error('Данные API изменились. Загруженный месяц сохранён в браузере.');
+    }
+    applyMarketplaceCheckpoint(checkpoint);
+    return checkpoint;
+  };
+  window.publishSkosMarketplaceCheckpoint = async checkpoint => {
+    const active = session;
+    checkMarketplaceOwner(active);
+    if (!ownerLatest?.snapshot) return 'local';
+    const published = publishedApiRevision()===checkpoint.api.revision ||
+      await window.syncCloud({marketplaceApi:checkpoint.api,marketplaceBaseRevision:checkpoint.baseRevision});
+    if (!published) return 'pending';
+    if (active===session) await draftStore('delete',checkpoint.id).catch(()=>{});
+    return 'published';
+  };
+
   window.syncCloud = async (options = {}) => {
     const apiPatch = options.marketplaceApi;
     if (role !== 'owner' || (!apiPatch && cloud.hidden) || window.__skosReadOnly || !ownerCloudReady || publishing || updating) return false;
-    if (apiPatch && (openedArchive || !ownerLatest?.snapshot || ownerLatest.snapshot.data.erp?.marketplaceApi?.accounts &&
-      window.db.erp?.marketplaceApi?.revision !== ownerLatest.snapshot.data.erp.marketplaceApi.revision)) return false;
+    if (apiPatch && (openedArchive || !ownerLatest?.snapshot || publishedApiRevision()!==options.marketplaceBaseRevision ||
+      apiRevision(window.db)!==apiPatch.revision)) return false;
     if (navigator.onLine === false) {
       window.showToastProgress('Нет сети. Изменения не опубликованы.', 3500);
       return;
@@ -563,12 +637,7 @@
       ownerLatest = {...result,snapshot};
       draftBaseVersion = result.id;
       openedArchive = false;
-      if (apiPatch) {
-        window.db.erp.marketplaceApi = window.skosClone(apiPatch);
-        window.registerMarketplaceColors(window.db,apiPatch);
-        window.flushLocalSave();
-        window.render();
-      } else updatePublishedRateDrafts(snapshot.data);
+      if (!apiPatch) updatePublishedRateDrafts(snapshot.data);
       published = true;
       notice = 'База опубликована ' + format(result.date) + ' · ' + countsText(snapshot);
       const revision = workingRevision;
@@ -783,7 +852,7 @@
         showCurrentInfo();
       }
       if (cloudVersions.status === 'fulfilled') for (const title of cloudVersions.value) addVersion(title);
-      if (localDrafts.status === 'fulfilled') local.push(...localDrafts.value.filter(row => row.id.startsWith(user.uid + ':')));
+      if (localDrafts.status === 'fulfilled') local.push(...localDrafts.value.filter(row => row.snapshot && row.id.startsWith(user.uid + ':')));
       if (canManage && protectLocal) {
         try {
           const raw = JSON.parse(localStorage.getItem(window._CFG.KEY));

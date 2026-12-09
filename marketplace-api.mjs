@@ -1,9 +1,21 @@
 import {accountKey, mergeAccount, number, shiftDays, startDate, sum} from './marketplace-operations.mjs?v=20261209-unit-margin';
-import {reconcileFbsReturns} from './marketplace-fbs-fifo.mjs?v=20261209-polish';
+import {reconcileFbsReturns} from './marketplace-fbs-fifo.mjs?v=20261209-api-months';
 import './marketplace-colors.js?v=20261209-guide-colors';
+import {coverageBounds,recentStart,syncedMonthRanges} from './marketplace-months.mjs?v=20261209-api-months';
 
-const sleep = ms=>new Promise(resolve=>setTimeout(resolve,ms));
-const backoff = [5000,15000,30000,60000];
+const transientStatuses = new Set([429,502,503,504]);
+function sleep(ms,signal) {
+  return new Promise((resolve,reject)=>{
+    signal?.throwIfAborted();
+    const complete = () => {
+      signal?.removeEventListener('abort',cancel);
+      resolve();
+    };
+    const timer = setTimeout(complete,ms);
+    const cancel = () => { clearTimeout(timer); reject(signal.reason); };
+    signal?.addEventListener('abort',cancel,{once:true});
+  });
+}
 const day = value=>String(value || '').match(/^\d{4}-\d{2}-\d{2}/)?.[0] || '';
 const code = value=>String(value ?? '').trim();
 const colorFields = row => {
@@ -18,35 +30,39 @@ const check = (value, label) => {
   return value;
 };
 
-export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,random=Math.random}={}) {
-  let lastRequest = 0;
-  const timestamps = new Map();
+export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,random=Math.random,signal,timing={}}={}) {
+  const timestamps = timing.routes ||= new Map();
   return async function request(account,operation,params={},body) {
-    for (let attempt=0; attempt<=backoff.length; attempt++) {
+    for (let attempt=0; attempt<=3; attempt++) {
+      signal?.throwIfAborted();
       const scope = accountKey(account)+'/'+operation;
       const perRoute = operation.startsWith('wb-') ? 61000 : 0;
       const pause = Math.max(2000, Number(config.pause) || 0) + 300 + Math.round(random()*500);
-      const spacing = Math.max(lastRequest ? lastRequest+pause-now() : 0,
+      const spacing = Math.max(timing.lastRequest!=null ? timing.lastRequest+pause-now() : 0,
         timestamps.has(scope) ? timestamps.get(scope)+perRoute-now() : 0);
-      if (spacing>0) await wait(spacing);
-      lastRequest = now();
-      timestamps.set(scope,lastRequest);
+      if (spacing>0) await wait(spacing,signal);
+      signal?.throwIfAborted();
+      timing.lastRequest = now();
+      timestamps.set(scope,timing.lastRequest);
       let response;
       try {
+        const timeout = AbortSignal.timeout(40000);
         response = await fetcher(config.proxy,{method:'POST',cache:'no-store',redirect:'error',credentials:'omit',
-          signal:AbortSignal.timeout(40000),
+          signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
           headers:{'Content-Type':'application/json','X-SKOS-Relay-Key':config.relayKey},
           body:JSON.stringify({operation,params,body,token:account.token,client:account.client,store:account.store,business:account.business})});
+        if (response.ok) return await response.json();
       } catch {
-        throw new Error('Worker недоступен. Проверьте HTTPS-адрес и разрешённый источник.');
+        signal?.throwIfAborted();
+        if (attempt===3) throw new Error('Worker недоступен. Проверьте HTTPS-адрес и разрешённый источник.');
       }
-      if (response.ok) return response.json();
-      const transient = response.status===429 || response.status>=500;
-      if (!transient || attempt===backoff.length) throw new Error(`${operation}: HTTP ${response.status}.`);
-      const value = response.headers.get('Retry-After') || response.headers.get('X-Ratelimit-Retry');
+      if (response && !response.ok && (!transientStatuses.has(response.status) || attempt===3)) {
+        throw new Error(`${operation}: HTTP ${response.status}.`);
+      }
+      const value = response?.headers.get('Retry-After') || response?.headers.get('X-Ratelimit-Retry');
       const seconds = value && Number(value);
       const retryAfter = !value ? 0 : Number.isFinite(seconds) ? seconds*1000 : Date.parse(value)-now();
-      await wait(Math.max(backoff[attempt],retryAfter || 0));
+      await wait(Math.max(10000,retryAfter || 0),signal);
     }
   };
 }
@@ -89,16 +105,18 @@ function wbScheme(warehouseType) {
   return '';
 }
 
-async function fetchWb({account, request, from, today}) {
-  const actual = [from,shiftDays(today,-89)].sort().at(-1);
-  const load = operation=>tokenPages(
-    cursor=>request(account,operation,{dateFrom:cursor || actual,flag:0}),
-    json=>{
-      const items = check(json,'WB');
-      return [items,items.length>=80000 ? items.at(-1).lastChangeDate : ''];
-    }
-  );
-  const orderRows = await load('wb-orders');
+async function fetchWb({account,request,from,through,liveStock,onProgress}) {
+  const load = async (operation,date)=>{
+    const rows = check(await request(account,operation,{dateFrom:date,flag:1}),'WB');
+    if (rows.length>=80000) throw new Error('WB вернул предельное число записей за '+date+'.');
+    return rows.filter(row=>day(row.date)===date);
+  };
+  const orderRows = [], sales = [];
+  for (let date=from; date<=through; date=shiftDays(date,1)) {
+    onProgress(date);
+    orderRows.push(...await load('wb-orders',date));
+    sales.push(...await load('wb-sales',date));
+  }
   const orders = new Map();
   for (const row of orderRows) {
     const key = JSON.stringify([row.srid,code(row.barcode)]);
@@ -109,7 +127,6 @@ async function fetchWb({account, request, from, today}) {
       ...(scheme==='FBS' ? {fbsReturnQty:cancelled ? 1 : 0, fbsReturnAt:cancelled ? code(row.cancelDate) : ''} : {}),
       ordered:1,orderedRub:number(row.finishedPrice),wbOps:[]});
   }
-  const sales = await load('wb-sales');
   const unique = new Map(sales.filter(row=>row.saleID && row.srid && row.barcode).map(row=>[row.saleID,row]));
   for (const row of unique.values()) {
     const key = JSON.stringify([row.srid,code(row.barcode)]);
@@ -122,16 +139,17 @@ async function fetchWb({account, request, from, today}) {
     line.wbOps.push([code(row.saleID),day(row.date),number(row.finishedPrice)==null ? null : Math.abs(Number(row.finishedPrice)),code(row.date)]);
     if (line.date) orders.set(key,line);
   }
-  const raw = check(await request(account,'wb-stock',{dateFrom:'2019-06-20'}),'остатки WB');
-  const stock = raw.flatMap(row=>row.barcode && row.warehouseName ? [{sku:code(row.barcode),bc:code(row.barcode),art:code(row.supplierArticle),
+  const raw = liveStock ? check(await request(account,'wb-stock',{dateFrom:'2019-06-20'}),'остатки WB') : null;
+  const stock = raw?.flatMap(row=>row.barcode && row.warehouseName ? [{sku:code(row.barcode),bc:code(row.barcode),art:code(row.supplierArticle),
     title:code(row.subject),size:code(row.techSize),...colorFields(row),warehouse:code(row.warehouseName),qty:positive(row.quantity),
     inWayToClient:number(row.inWayToClient),inWayFromClient:number(row.inWayFromClient)}] : []);
-  return {orders:[...orders.values()],stock,since:actual,returnCoverage:unique.size>0 && [...orders.values()].every(row=>row.scheme)};
+  return {orders:[...orders.values()],stock};
 }
 
-async function fetchOzon({account,request,from,today}) {
+async function fetchOzon({account,request,from,through,liveStock,onProgress}) {
   const orders = [];
-  for (const [since,to] of ranges(from,today,30)) {
+  for (const [since,to] of ranges(from,through,10)) {
+    onProgress(since,to);
     for (const [scheme,operation] of [['FBO','ozon-fbo'],['FBS','ozon-fbs']]) {
       const limit = 100;
       const rows = await offsetPages(offset=>request(account,operation,{},{
@@ -143,7 +161,7 @@ async function fetchOzon({account,request,from,today}) {
       },limit);
       for (const order of rows) {
         const placed = day(order.in_process_at || order.created_at);
-        if (!order.posting_number || !placed) continue;
+        if (!order.posting_number || !placed || placed<since || placed>to) continue;
         for (const product of check(order.products,'товары Ozon')) {
           const sku = code(product.sku || product.offer_id);
           if (!sku || !product.quantity) continue;
@@ -160,16 +178,16 @@ async function fetchOzon({account,request,from,today}) {
     }
   }
   const limit = 100;
-  const raw = await offsetPages(offset=>request(account,'ozon-stock',{},{
+  const raw = liveStock ? await offsetPages(offset=>request(account,'ozon-stock',{},{
     limit,offset,warehouse_type:'ALL'
   }),payload=>{
     const items = check(payload.result?.rows,'остатки Ozon');
     return {items,more:items.length===limit};
-  },limit);
-  const stock = raw.flatMap(row=>row.sku && row.warehouse_name ? [{sku:code(row.sku),art:code(row.item_code),
+  },limit) : null;
+  const stock = raw?.flatMap(row=>row.sku && row.warehouse_name ? [{sku:code(row.sku),art:code(row.item_code),
     title:code(row.item_name),...colorFields(row),warehouse:code(row.warehouse_name),qty:positive(row.free_to_sell_amount),
     inWayToClient:null,inWayFromClient:null}] : []);
-  return {orders,stock,since:from,returnCoverage:false};
+  return {orders,stock};
 }
 
 function ymPrice(prices) {
@@ -179,22 +197,19 @@ function ymPrice(prices) {
   return payment==null ? null : payment + (number(prices.cashback?.value) ?? 0);
 }
 
-async function fetchYandex({account,request,from,today,cached}) {
-  const campaigns = await tokenPages(
-    token=>request(account,'ym-campaigns',{page_token:token || undefined}),
-    payload=>[check(payload.campaigns,'магазины Яндекс Маркета'),payload.paging?.nextPageToken]
-  );
-  const campaign = campaigns.find(row=>code(row.id)===account.store && code(row.business?.id)===account.business);
-  if (!campaign) throw new Error('ID бизнеса и магазина Яндекс Маркета не совпадают с ответом API.');
+async function fetchYandex({account,request,from,through,liveStock,recent,cached,yandexCampaign,signal,onProgress}) {
+  const campaign = await yandexCampaign(account);
   const orders = [];
-  for (const [since,to] of ranges(from,today,30)) {
+  for (const [since,to] of ranges(from,through,30)) {
+    onProgress(since,to);
     const batch = await tokenPages(
       token=>request(account,'ym-orders',{limit:50,pageToken:token || undefined},
         {campaignIds:[Number(account.store)],dates:{creationDateFrom:since,creationDateTo:to},fake:false}),
       payload=>[check(payload.orders,'заказы Яндекс Маркета'),payload.paging?.nextPageToken]
     );
     for (const order of batch) {
-      if (order.fake || code(order.campaignId)!==account.store || !order.orderId || !day(order.creationDate)) continue;
+      const placed = day(order.creationDate);
+      if (order.fake || code(order.campaignId)!==account.store || !order.orderId || !placed || placed<since || placed>to) continue;
       for (const item of check(order.items,'товары Яндекс Маркета')) {
         if (!item.offerId || !item.count) continue;
         const unitStates = Array.isArray(item.itemStatuses) ? item.itemStatuses : [];
@@ -205,7 +220,7 @@ async function fetchYandex({account,request,from,today,cached}) {
         const orderAmount = ymPrice(item.prices);
         const shipped = day(order.delivery?.shipments?.find(shipment=>shipment.shipmentDate)?.shipmentDate);
         orders.push({id:code(order.orderId),line:code(item.id),sku:code(item.offerId),art:code(item.offerId),
-          title:code(item.offerName),...colorFields(item),date:day(order.creationDate),scheme:order.programType==='FBY' ? 'FBO' : order.programType==='FBS' ? 'FBS' : '',
+          title:code(item.offerName),...colorFields(item),date:placed,scheme:order.programType==='FBY' ? 'FBO' : order.programType==='FBS' ? 'FBS' : '',
           ordered:positive(item.count),orderedRub:orderAmount,sold,soldRub:sold===item.count ? orderAmount : sold===0 ? 0 : null,
           refused:complete ? units('REJECTED') : null,returned:complete ? units('RETURNED') : null,
           returnedRub:complete && !units('RETURNED') ? 0 : null,
@@ -214,8 +229,8 @@ async function fetchYandex({account,request,from,today,cached}) {
       }
     }
   }
-  let stock = null;
-  if (campaign.placementType==='FBY') {
+  let stock;
+  if (liveStock && campaign.placementType==='FBY') {
     const raw = await tokenPages(
       token=>request(account,'ym-stock',{limit:200,pageToken:token || undefined},{}),
       payload=>[check(payload.result?.warehouses,'остатки Яндекс Маркета'),payload.result.paging?.nextPageToken]
@@ -225,7 +240,7 @@ async function fetchYandex({account,request,from,today,cached}) {
       qty:sum(check(row.stocks,'тип остатка').filter(stock=>stock.type==='FIT'),stock=>positive(stock.count)),inWayToClient:null,inWayFromClient:null
     }] : []));
   }
-  if (campaign.placementType==='FBS' && (orders.some(row=>row.fbsReturnQty>0) || cached?.fbsReturnBuffer?.length)) {
+  if (recent && campaign.placementType==='FBS' && (orders.some(row=>row.fbsReturnQty>0) || cached?.fbsReturnBuffer?.length)) {
     try {
       const picked = await tokenPages(
         token=>request(account,'ym-picked-returns',{limit:50,pageToken:token || undefined,fromDate:from}),
@@ -256,10 +271,11 @@ async function fetchYandex({account,request,from,today,cached}) {
         }
       }
     } catch {
-      // Older relays and read-only keys may lack the return endpoint.
+      signal?.throwIfAborted();
+      // Older relays and keys without returns access can still load orders.
     }
   }
-  return {orders,stock,since:from,returnCoverage:false};
+  return {orders,stock};
 }
 
 const connectors = {WB:fetchWb,OZON:fetchOzon,YM:fetchYandex};
@@ -283,31 +299,57 @@ export async function testMarketplaceConnection(config, account, today, dependen
   }
 }
 
-export async function synchronize(config, previous, today, onProgress, dependencies) {
+export function createMarketplaceMonthLoader(config,dependencies) {
   const request = makeRequester(config,dependencies);
-  const next = {...previous};
-  const fresh = new Map();
-  const failed = [];
-  let success = 0;
-  for (const account of config.accounts) {
-    const key = accountKey(account), cached = previous[key];
-    const from = cached?.through ? [startDate,shiftDays(cached.through,-44)].sort().at(-1) : startDate;
-    onProgress(account);
-    try {
-      const result = await connectors[account.market]({account,request,from,today,cached});
-      const orders = result.orders.filter(row=>row.date>=startDate);
-      const since = cached?.since && cached.through>=shiftDays(result.since,-1) ?
-        [cached.since,result.since].sort()[0] : result.since;
-      const {org,market,store} = account;
-      const catalog = market==='YM' ? account.business : market==='OZON' ? account.client : '';
-      next[key] = mergeAccount(cached,{org,market,store:store || '',...(catalog ? {catalog} : {}),orders,stock:result.stock,since,through:today,
-        stockDay:result.stock ? today : '',returnCoverage:result.returnCoverage});
-      fresh.set(key,orders);
-      success++;
-    } catch (error) {
-      failed.push({org:account.org,market:account.market,message:error.message});
-    }
+  const active = new Set(config.accounts.map(accountKey));
+  const campaigns = new Map();
+  async function yandexCampaign(account) {
+    const key = accountKey(account);
+    if (campaigns.has(key)) return campaigns.get(key);
+    const rows = await tokenPages(
+      token=>request(account,'ym-campaigns',{page_token:token || undefined}),
+      payload=>[check(payload.campaigns,'магазины Яндекс Маркета'),payload.paging?.nextPageToken]
+    );
+    const campaign = rows.find(row=>code(row.id)===account.store && code(row.business?.id)===account.business);
+    if (!campaign) throw new Error('ID бизнеса и магазина Яндекс Маркета не совпадают с ответом API.');
+    campaigns.set(key,campaign);
+    return campaign;
   }
-  reconcileFbsReturns(previous,next,fresh,today);
-  return {next,failed,success};
+  return async (previous,{account,month,from,through},today,onProgress = ()=>{}) => {
+    const key = accountKey(account), cached = previous[key];
+    const liveStock = month===today.slice(0,7), recent = through>=recentStart(today);
+    const result = await connectors[account.market]({account,request,from,through,cached,liveStock,recent,yandexCampaign,
+      signal:dependencies?.signal,onProgress});
+    const orders = result.orders.filter(row=>row.date>=startDate);
+    const syncedMonths = {...syncedMonthRanges(cached)};
+    const prior = syncedMonths[month];
+    syncedMonths[month] = {
+      from:prior && prior.from<from ? prior.from : from,
+      through:prior && prior.through>through ? prior.through : through,
+      checked:today
+    };
+    const {org,market,store} = account;
+    const catalog = market==='YM' ? account.business : market==='OZON' ? account.client : '';
+    const updated = mergeAccount(cached,{...cached,org,market,store:store || '',...(catalog ? {catalog} : {}),
+      orders,syncedMonths,...coverageBounds(syncedMonths),
+      stock:result.stock ?? cached?.stock ?? null,stockDay:result.stock ? today : cached?.stockDay || ''});
+    updated.returnCoverage = false;
+    if (market==='WB') {
+      const recentFrom = shiftDays(today,-29);
+      const hasRecentOp = row=>row.wbOps?.some(([,date])=>date>=recentFrom && date<=today);
+      const relevant = updated.orders.filter(row=>row.date>=recentFrom || hasRecentOp(row));
+      updated.returnCoverage = relevant.some(hasRecentOp) && relevant.every(row=>row.scheme);
+    }
+    const next = {...previous,[key]:updated};
+    if (recent) {
+      const fresh = new Map([[key,orders]]);
+      for (const [id,sibling] of Object.entries(previous)) {
+        if (id!==key && active.has(id) && market==='YM' && sibling.market===market && sibling.org===org && sibling.catalog===catalog) {
+          fresh.set(id,[]);
+        }
+      }
+      reconcileFbsReturns(previous,next,fresh,today);
+    }
+    return next;
+  };
 }

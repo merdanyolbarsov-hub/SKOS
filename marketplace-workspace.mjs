@@ -1,5 +1,6 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-unit-margin';
-import {synchronize, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-guide-colors';
+import {createMarketplaceMonthLoader, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-api-months';
+import {planMarketplaceMonths,wbAvailableFrom} from './marketplace-months.mjs?v=20261209-api-months';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -12,6 +13,10 @@ const fraction = n=>percent.format(n);
 const amount = n=>rub(n);
 const settingsKey = 'skos_private_marketplace_settings_v1';
 let demo = null, demoAbc = null, syncing = false;
+let queue = null, queueView = {}, refreshQueueDialog = () => {};
+const queueDelay = 300000;
+const queueDelayKey = 'skos_marketplace_next_month';
+const requestTiming = {};
 let scopeStock = window.loadViewFilter('marketplace-stock-filters',{});
 let scheme = window.loadViewFilter('marketplace-api-scheme','ALL');
 if (!['ALL','FBO','FBS'].includes(scheme)) scheme = 'ALL';
@@ -64,6 +69,14 @@ document.addEventListener('change',event=>{
 
 function updateStatus() {
   const status = document.getElementById('skos-api-status');
+  if (syncing && canManage()) {
+    const text = queueView.compact || 'API · очередь';
+    if (status.textContent!==text) status.textContent = text;
+    status.title = queueView.detail || queueView.last || '';
+    status.className = 'badge badge-amber';
+    return;
+  }
+  status.removeAttribute('title');
   const accounts = Object.values(live().accounts || {});
   status.textContent = isDemo() ? 'Демо API' : accounts.length ? '● API подключено' :
     canManage() && managedConnections(getSettings()).length ? '◌ API настроено' : '○ API не настроено';
@@ -317,6 +330,132 @@ function validProxy(value) {
   } catch { return false; }
 }
 function storeSettings(settings) { localStorage.setItem(settingsKey,JSON.stringify(settings)); }
+
+const queueLabel = ({account,month}) =>
+  marketNames[account.market]+' / '+orgName(account.org)+(account.name ? ' · '+account.name : '')+' · '+month;
+function setQueueView(view) {
+  queueView = {...queueView,...view};
+  updateStatus();
+  refreshQueueDialog();
+}
+function nextMonthAt() {
+  try { return Number(localStorage.getItem(queueDelayKey)) || 0; }
+  catch { return 0; }
+}
+function rememberQueueDelay(time) {
+  try { localStorage.setItem(queueDelayKey,String(time)); } catch {}
+}
+function waitForNextMonth(run,task,until) {
+  return new Promise(resolve=>{
+    const finish = () => {
+      clearTimeout(timer);
+      clearInterval(ticker);
+      run.controller.signal.removeEventListener('abort',finish);
+      run.skip = null;
+      resolve();
+    };
+    const timer = setTimeout(finish,Math.max(0,until-Date.now()));
+    const ticker = setInterval(()=>refreshQueueDialog(),1000);
+    run.skip = () => { rememberQueueDelay(0); finish(); };
+    run.controller.signal.addEventListener('abort',finish,{once:true});
+    setQueueView({compact:'API · пауза · '+task.month,detail:'Следующий шаг · '+queueLabel(task),until,nextMonth:task.month});
+  });
+}
+function monthlyApiPatch(baseline, accounts, settings, connections, task, today) {
+  const stockValueMonths = {...baseline.stockValueMonths};
+  const allCurrent = task.month===today.slice(0,7) && settings.accounts.every(account=>
+    accounts[accountKey(account)]?.syncedMonths?.[task.month]?.checked===today);
+  if (allCurrent && window.db.erp?.marketplaceStockInAssets && today===window.stockMonthEnd(task.month)) {
+    const archived = new Set(connections.filter(account=>account.archived).map(accountKey));
+    const stockAccounts = Object.entries(accounts)
+      .filter(([key,row])=>row.stockDay && (!archived.has(key) || row.stockDay===today)).map(([,row])=>row);
+    if (stockAccounts.length && stockAccounts.every(row=>row.stockDay===today)) {
+      stockValueMonths[today] = fboStockValue(stockAccounts,today);
+    }
+  }
+  return {...baseline,accounts,stockValueMonths,revision:crypto.randomUUID()};
+}
+async function syncMarketplaceMonths(settings) {
+  const accounts = activeAccounts(settings);
+  if (!accounts.length || syncing) return;
+  const run = queue = {controller:new AbortController(),skip:null};
+  const {signal} = run.controller;
+  const failed = new Map();
+  let done = 0, localOnly = false, delayUntil = nextMonthAt();
+  syncing = true;
+  queueView = {};
+  setQueueView({detail:'Проверяем сохранённые месяцы…'});
+  const start = () => planMarketplaceMonths(accounts.filter(account=>!failed.has(accountKey(account))),
+    live().accounts || {},window.today())[0];
+  const persist = async checkpoint=>{
+    const marker = checkpoint.info;
+    setQueueView({compact:'API · облако · '+marker.month,detail:'Сохраняем месяц · '+marker.label,until:0});
+    const status = await window.publishSkosMarketplaceCheckpoint(checkpoint);
+    if (status==='pending') {
+      setQueueView({last:'В браузере сохранено: '+marker.label});
+      throw new Error('Запустите очередь снова для публикации сохранённого месяца.');
+    }
+    demo = null;
+    demoAbc = null;
+    localOnly = status==='local';
+    done++;
+    delayUntil = Date.now()+queueDelay;
+    rememberQueueDelay(delayUntil);
+    setQueueView({last:'Готово: '+marker.label+(localOnly ? ' · сохранено в браузере' : ' · сохранено в облаке')});
+  };
+  try {
+    const prepared = await window.readSkosMarketplaceCheckpoint();
+    signal.throwIfAborted();
+    if (prepared) await persist(prepared);
+    const config = {...settings,accounts};
+    const loadMonth = createMarketplaceMonthLoader(config,{signal,timing:requestTiming});
+    while (!signal.aborted && canManage()) {
+      let task = start();
+      if (!task) break;
+      if (Date.now()<delayUntil) await waitForNextMonth(run,task,delayUntil);
+      if (signal.aborted) break;
+      task = start();
+      if (!task) break;
+      const label = queueLabel(task);
+      const baseline = live(), today = window.today(), base = window.db;
+      const revision = baseline.revision ?? null;
+      setQueueView({compact:'API · '+task.month,detail:'Загружаем · '+label,until:0});
+      let next;
+      try {
+        next = await loadMonth(baseline.accounts || {},task,today,(from,through)=>{
+          setQueueView({detail:'Загружаем · '+label+' · '+from+(through && through!==from ? ' — '+through : '')});
+        });
+      } catch (error) {
+        if (signal.aborted) break;
+        const note = label+' · '+error.message;
+        failed.set(accountKey(task.account),note);
+        delayUntil = Date.now()+queueDelay;
+        rememberQueueDelay(delayUntil);
+        setQueueView({error:'Ошибка · '+note});
+        continue;
+      }
+      if (signal.aborted) break;
+      if (!canManage() || window.db!==base || (live().revision ?? null)!==revision) {
+        throw new Error('База изменилась во время загрузки. Откройте текущую версию и запустите очередь снова.');
+      }
+      const patch = monthlyApiPatch(baseline,next,config,managedConnections(settings),task,today);
+      const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month:task.month,label});
+      await persist(checkpoint);
+    }
+    const noWork = 'Доступные месяцы уже загружены и проверены на сегодня.';
+    const complete = 'Загружено месяцев: '+done+'.';
+    const detail = signal.aborted ? 'Очередь остановлена.' : failed.size ? (done ? complete+' ' : '')+
+      'Кабинетов с ошибками: '+failed.size+'. '+[...failed.values()].join(' / ') : done ? complete : noWork;
+    setQueueView({detail:detail+(localOnly ? ' Первая публикация доступна по кнопке «Облако».' : '')});
+  } catch (error) {
+    setQueueView({detail:signal.aborted ? 'Очередь остановлена.' : error.message});
+  } finally {
+    syncing = false;
+    queue = null;
+    setQueueView({compact:'',until:0,nextMonth:''});
+  }
+}
+
 function openSettings(startSync = false) {
   if (!canManage() || document.getElementById('skos-api-dialog')) return;
   const settings = getSettings();
@@ -327,7 +466,7 @@ function openSettings(startSync = false) {
     <form data-relay class="form-grid" autocomplete="off">
       <label>Proxy / Worker URL<input type="url" class="input" name="skos-worker-url" autocomplete="off" value="${esc(settings.proxy)}" placeholder="https://…workers.dev"></label>
       <label>Ключ Worker<input type="password" class="input" name="relayKey" autocomplete="off" value="${esc(settings.relayKey)}"></label>
-      <label>Пауза, мс<input class="input" type="number" min="2000" max="60000" step="100" name="pause" value="${esc(settings.pause)}"></label>
+      <label>Пауза между запросами, мс<input class="input" type="number" min="2000" max="60000" step="100" name="pause" value="${esc(settings.pause)}"></label>
       <button class="btn" type="submit">Сохранить Worker</button>
     </form>
     <div class="row-actions">
@@ -353,15 +492,27 @@ function openSettings(startSync = false) {
     </form>
     <label data-stock-accounting><input type="checkbox"> Включать сверенные остатки FBO в активы. Склад РФ учитывается отдельно.</label>
     <div class="row-actions">
-      <button class="btn btn-primary" type="button" data-sync>Синхронизировать с 01.01.2026</button>
+      <button class="btn btn-primary" type="button" data-sync>Синхронизировать по месяцам</button>
       <button class="btn" type="button" data-demo>Загрузить тестовые данные 2026</button>
       <button class="btn" type="button" data-clean-demo>Очистить тестовые данные</button>
       <button class="btn btn-danger" type="button" data-clear-old-reports>Очистить старые отчёты МП (старт с 2026 по API)</button>
     </div>
+    <div data-queue-progress hidden>
+      <p data-queue-last></p>
+      <p data-queue-detail role="status"></p>
+      <p data-queue-error class="text-red" hidden></p>
+      <p data-queue-countdown hidden></p>
+      <div class="row-actions" data-queue-controls hidden>
+        <button class="btn" type="button" data-queue-skip>Загрузить следующий месяц сейчас</button>
+        <button class="btn btn-danger" type="button" data-queue-stop>Остановить очередь</button>
+      </div>
+    </div>
+    <p class="section-hint">Пауза между месяцами 5 минут. Загруженную историю пропускаем. При ежедневном запуске обновляем текущий и прошлый месяц.</p>
+    <p class="section-hint" data-wb-period hidden>Для новой загрузки WB доступна история с ${wbAvailableFrom(window.today())}. Ранее сохранённые данные доступны в отчётах.</p>
     <p class="section-hint">Ключи хранятся в этом браузере. WB отдаёт доступный период статистики. Расчёт выплат и ОПиУ использует финансовые отчёты.</p>
-    <p role="status"></p>`;
+    <p role="status" data-api-notice></p>`;
   const by = selector=>dialog.querySelector(selector);
-  const status = by('[role=status]');
+  const status = by('[data-api-notice]');
   const relay = by('[data-relay]');
   const cabinet = by('[data-market-account]');
   const stockFlag = by('[data-stock-accounting] input');
@@ -371,7 +522,7 @@ function openSettings(startSync = false) {
     try { storeSettings(settings); updateStatus(); return true; }
     catch { tell('Браузер не сохранил настройки.'); return false; }
   }
-  let editing = null, view = 'current', pendingCheck = false;
+  let editing = null, view = 'current', pendingCheck = false, startingQueue = false;
   const updateOrg = selected => {
     const orgs = window.directoryRows('orgs',window.today()).filter(row=>!row.arch);
     const field = cabinet.elements.org;
@@ -413,7 +564,10 @@ function openSettings(startSync = false) {
   by('[data-cancel-connection]').onclick = ()=>{cabinet.hidden = true; editing = null;};
   by('[data-quick-org]').onclick = ()=>window.addDirectoryOrganization?.(orgId=>updateOrg(orgId),window.today());
   by('[data-close]').onclick = ()=>dialog.close();
-  dialog.onclose = ()=>dialog.remove();
+  dialog.onclose = ()=>{
+    if (refreshQueueDialog===paintQueue) refreshQueueDialog = ()=>{};
+    dialog.remove();
+  };
   const renderAccounts = () => {
     for (const tab of dialog.querySelectorAll('[data-connection-tab]')) tab.setAttribute('aria-pressed',String(tab.dataset.connectionTab===view));
     const host = by('[data-accounts]');
@@ -458,9 +612,43 @@ function openSettings(startSync = false) {
       return row;
     }));
     if (!rows.length) host.textContent = view==='archive' ? 'Архивных кабинетов нет.' : 'Кабинеты пока не добавлены.';
-    by('[data-sync]').disabled = syncing || pendingCheck || !activeAccounts(settings).length;
+    by('[data-sync]').disabled = syncing || startingQueue || pendingCheck || !activeAccounts(settings).length;
     by('[data-clean-demo]').disabled = !isDemo();
     by('[data-clear-old-reports]').disabled = syncing || pendingCheck;
+    by('[data-wb-period]').hidden = !entries.some(row=>row.market==='WB' && !row.archived);
+  };
+  let wasSyncing;
+  const putText = (selector,text) => {
+    const element = by(selector);
+    if (element.textContent!==text) element.textContent = text;
+  };
+  function paintQueue() {
+    if (wasSyncing!==syncing) {
+      wasSyncing = syncing;
+      renderAccounts();
+    }
+    const {last = '',detail = '',error = '',until,nextMonth} = queueView;
+    by('[data-queue-progress]').hidden = !syncing && !detail && !last;
+    putText('[data-queue-last]',last);
+    putText('[data-queue-detail]',detail);
+    putText('[data-queue-error]',error);
+    by('[data-queue-error]').hidden = !error || !syncing;
+    const waiting = Boolean(queue?.skip);
+    const seconds = waiting ? Math.max(0,Math.ceil((until-Date.now())/1000)) : 0;
+    const clock = [Math.floor(seconds/60),seconds%60].map(value=>String(value).padStart(2,'0')).join(':');
+    by('[data-queue-countdown]').hidden = !waiting;
+    putText('[data-queue-countdown]',waiting ? 'Пауза перед следующим месяцем ('+nextMonth+'): '+clock : '');
+    by('[data-queue-controls]').hidden = !syncing;
+    by('[data-queue-skip]').disabled = !waiting;
+    by('[data-queue-stop]').disabled = Boolean(queue?.controller.signal.aborted);
+  }
+  refreshQueueDialog = paintQueue;
+  paintQueue();
+  by('[data-queue-skip]').onclick = ()=>queue?.skip?.();
+  by('[data-queue-stop]').onclick = ()=>{
+    if (!queue) return;
+    queue.controller.abort();
+    setQueueView({compact:'API · остановка',detail:'Останавливаем очередь…'});
   };
   for (const tab of dialog.querySelectorAll('[data-connection-tab]')) tab.onclick = ()=>{
     view = tab.dataset.connectionTab;
@@ -523,7 +711,7 @@ function openSettings(startSync = false) {
       button.disabled = true;
       renderAccounts();
       tell('Проверяем доступ к кабинету…');
-      await testMarketplaceConnection(settings,{...account,token},window.today());
+      await testMarketplaceConnection(settings,{...account,token},window.today(),{timing:requestTiming});
       tell('Соединение подтверждено.');
     } catch (error) { tell(error.message); }
     finally {
@@ -571,39 +759,21 @@ function openSettings(startSync = false) {
     tell('Тестовый набор очищен.');
   };
   by('[data-sync]').onclick = async () => {
-    if (!canManage() || syncing) return;
+    if (!canManage() || syncing || startingQueue || pendingCheck) return;
     if (!validProxy(settings.proxy) || !settings.relayKey) return tell('Сначала сохраните адрес и ключ Worker.');
-    const base = window.db;
-    const baseline = live();
-    syncing = true;
-    renderAccounts();
+    startingQueue = true;
+    by('[data-sync]').disabled = true;
+    tell('');
     try {
-      const accounts = activeAccounts(settings);
-      if (!accounts.length) return tell('Нет активных кабинетов с ключом.');
-      const result = await synchronize({...settings,accounts},baseline.accounts || {},window.today(),
-        account=>tell('Получаем данные · '+marketNames[account.market]+' · '+orgName(account.org)));
-      if (!canManage() || window.db!==base || live().revision!==baseline.revision) return tell('База изменилась. Запустите синхронизацию ещё раз.');
-      const failed = result.failed.map(row=>marketNames[row.market]+' / '+orgName(row.org)+' · '+row.message).join(' ');
-      if (!result.success) return tell(failed || 'Обновлений нет.');
-      const stockValueMonths = {...baseline.stockValueMonths};
-      const day = window.today();
-      if (window.db.erp?.marketplaceStockInAssets && day === window.stockMonthEnd(day.slice(0,7))) {
-        const archived = new Set(managedConnections(settings).filter(row=>row.archived).map(accountKey));
-        const stockAccounts = Object.entries(result.next)
-          .filter(([key,row])=>row.stockDay && (!archived.has(key) || row.stockDay===day)).map(([,row])=>row);
-        if (stockAccounts.length && stockAccounts.every(row=>row.stockDay===day)) stockValueMonths[day] = fboStockValue(stockAccounts,day);
-      }
-      const published = await window.syncCloud({marketplaceApi:{...baseline,accounts:result.next,stockValueMonths,revision:crypto.randomUUID()}});
-      if (!published) return tell('Облако не подтвердило запись. Проверьте текущую версию базы и повторите. '+failed);
-      demo = null;
-      demoAbc = null;
-      updateStatus();
-      tell('Опубликовано кабинетов: '+result.success+'. '+failed);
+      if (navigator.locks) {
+        await navigator.locks.request('skos-marketplace-sync',{ifAvailable:true},lock=>
+          lock ? syncMarketplaceMonths(settings) : tell('Очередь уже запущена в другой вкладке браузера.'));
+      } else await syncMarketplaceMonths(settings);
     } catch {
-      tell('Синхронизация прервалась. Повторите после проверки связи.');
+      tell('Не удалось запустить очередь. Повторите попытку.');
     } finally {
-      syncing = false;
-      renderAccounts();
+      startingQueue = false;
+      if (dialog.open) renderAccounts();
     }
   };
   document.body.append(dialog);
@@ -613,4 +783,7 @@ function openSettings(startSync = false) {
 document.getElementById('skos-api-settings').addEventListener('click',()=>openSettings());
 document.getElementById('report-api-sync').addEventListener('click',()=>openSettings(true));
 document.addEventListener('skos-section-change',updateStatus);
-document.addEventListener('skos-cloud-role-change',updateStatus);
+document.addEventListener('skos-cloud-role-change',()=>{
+  if (!canManage()) queue?.controller.abort();
+  updateStatus();
+});
