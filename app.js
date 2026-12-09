@@ -705,6 +705,16 @@
   const lockedTaxMonth = tax => taxPeriods(tax).find(period=>window.db.locked?.[period]);
   const lockedMonthMessage = month => 'Месяц ' + month + ' закрыт. Откройте его для исправления.';
 
+  function taxAccruals(tax) {
+    if (tax.per) return [[tax.per,verificationCents(window.num(tax.mSum ?? tax.amt))]];
+    const total = verificationCents(window.num(tax.amt));
+    const portion = Math.trunc(total/3);
+    return taxPeriods(tax).map((period,index)=>[period,index===2 ? total-2*portion : portion]);
+  }
+
+  window.taxAccrualThrough = (from,through) => (window.db.taxes || []).reduce((sum,tax)=>sum + taxAccruals(tax)
+    .reduce((total,[period,cents])=>isAccountingMonth(period) && period>=from && period<=through ? total+cents : total,0),0)/100;
+
   window.calcPeriodStats = function (yr, mo, orgF, mp = 'ALL', scheme = 'ALL') {
     const reps = filterMarketplaceReports(window.db.reports || [], yr, mo, orgF, mp, scheme);
     let rev = 0, ret = 0, ads = 0, log = 0, com = 0, cogs = 0;
@@ -727,12 +737,16 @@
     let taxMonth = 0, expRub = 0, depMonth = 0, defectRub = 0;
     let hasTaxAccruals = false, hasOperatingExpenses = false;
     if (window.db.mode === 'FULL' && mp === 'ALL' && scheme === 'ALL') {
-      (window.db.taxes || []).forEach(t => {
-        if ((yr !== 'ALL' && String(t.yr) !== String(yr)) || (orgF !== 'ALL' && t.org !== orgF)) return;
-        if (t.per ? mo !== 'ALL' && t.per !== t.yr + '-' + mo : mo !== 'ALL' && !(quarterMonths[Number(t.kv)] || []).includes(mo)) return;
-        hasTaxAccruals = true;
-        taxMonth += t.per ? window.num(t.mSum ?? t.amt) : mo === 'ALL' ? window.num(t.amt) : window.num(t.amt) / 3;
-      });
+      let taxCents = 0;
+      for (const tax of window.db.taxes || []) {
+        if ((yr !== 'ALL' && String(tax.yr) !== String(yr)) || (orgF !== 'ALL' && tax.org !== orgF)) continue;
+        for (const [period,cents] of taxAccruals(tax)) {
+          if (mo !== 'ALL' && period.slice(-2) !== mo) continue;
+          hasTaxAccruals = true;
+          taxCents += cents;
+        }
+      }
+      taxMonth = taxCents/100;
       (window.db.expenses || []).forEach(ex => {
         const period = expenseMonth(ex);
         if ((yr !== 'ALL' && String(ex.yr) !== String(yr)) || (mo !== 'ALL' && period.slice(-2) !== mo) || (orgF !== 'ALL' && ex.org !== orgF)) return;
@@ -4502,15 +4516,23 @@
     event.preventDefault();
     if (window.__skosReadOnly) return;
     const field = name => document.getElementById('tx-' + name).value;
-    const tax = {id:'t_' + crypto.randomUUID(),org:field('org'),type:field('type'),yr:field('yr'),kv:Number(field('kv')),
-      amt:readReportAmount(field('amt'))};
+    const tax = {org:field('org'),type:field('type'),yr:field('yr'),kv:Number(field('kv')),amt:readReportAmount(field('amt'))};
     const periods = taxPeriods(tax);
-    if (!tax.org || !tax.type || !periods.length || !periods.every(isAccountingMonth) || !tax.amt) {
+    if (!tax.org || !tax.type || !periods.length || !periods.every(isAccountingMonth) || !Number.isFinite(tax.amt)) {
       return alert('Выберите юрлицо, налог и квартал. Введите сумму.');
     }
-    const locked = lockedTaxMonth(tax);
-    if (locked) return alert(lockedMonthMessage(locked));
-    window.db.taxes.unshift(tax);
+    const locked = periods.filter(period=>window.db.locked?.[period]);
+    if (locked.length===periods.length) return alert('Все месяцы квартала закрыты. Откройте месяц для исправления.');
+    const matching = window.db.taxes.filter(row=>row.org===tax.org && row.type===tax.type);
+    const quarterly = matching.filter(row=>!row.per && String(row.yr)===tax.yr && Number(row.kv)===tax.kv);
+    if (quarterly.length>1) return alert('Найдено несколько квартальных начислений по этому налогу. Проверьте записи в журнале.');
+    const existing = quarterly[0];
+    if (!existing && !tax.amt) return alert('Введите сумму начисления за квартал.');
+    if (locked.length && !confirm('Часть месяцев квартала уже закрыта. Обновить только налоговое начисление в закрытых месяцах, не затрагивая продажи, остатки и себестоимость?')) return;
+    if (!existing && matching.some(row=>periods.includes(row.per)) &&
+      !confirm('За этот квартал уже есть отдельные помесячные начисления по этому налогу. Добавить квартальную сумму отдельно? Суммы будут сложены.')) return;
+    if (existing) existing.amt = tax.amt;
+    else window.db.taxes.unshift({id:'t_' + crypto.randomUUID(),...tax});
     event.target.reset(); window.save(true); window.renderExpTab();
   };
   window.p4TaxFullMonth = () => {
@@ -4673,10 +4695,12 @@
     const taxTable = document.getElementById('tb-tax'), expenseTable = document.getElementById('tb-exp');
     taxTable.innerHTML = (window.db.taxes || []).map(tax => {
       const period = taxPeriods(tax)[0];
+      const amounts = taxAccruals(tax).map(([,cents])=>window.fmtReportRub(cents/100));
+      const monthly = amounts[0]===amounts.at(-1) ? amounts[0] ?? '—' : amounts.join(' · ');
       return `<tr><td>${window.esc(tax.per || (tax.yr + ' • ' + tax.kv + ' кв.'))}</td>
         <td class="bold">${window.esc(window.directoryName('orgs',tax.org,period))}</td>
         <td>${window.esc(window.directoryName('dictTaxTypes',tax.type,period))}</td>
-        <td class="num">${window.fmtR(tax.amt)}</td><td class="num bold text-red">${window.fmtR(tax.per ? tax.mSum ?? tax.amt : tax.amt / 3)} / мес.</td>
+        <td class="num">${window.fmtReportRub(tax.amt)}</td><td class="num bold text-red">${monthly}</td>
         <td>${accrualActions(tax,lockedTaxMonth(tax))}</td></tr>`;
     }).join('');
     expenseTable.innerHTML = (window.db.expenses || []).map(expense => {

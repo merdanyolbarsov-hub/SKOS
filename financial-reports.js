@@ -156,7 +156,10 @@
     </svg>`;
   }
 
-  function balanceValues(day,today,{store,currency,opening,entries}) {
+  const taxBalanceStart = '2026-01';
+  const taxCategory = value => String(value || '').trim().toLocaleLowerCase('ru');
+
+  function balanceValues(day,today,{store,currency,opening,entries,taxPayments,taxOpening}) {
     const current = day === today;
     const month = day.slice(0,7);
     const rate = current ? window.getRate() : window.getRate(month);
@@ -171,7 +174,8 @@
       (store.marketplaceStockInAssets && Object.values(store.marketplaceApi?.accounts || {}).some(row=>row.stockDay) ? null : 0);
     const fixed = current ? store.osList.reduce((sum,item)=>sum+(item.arch ? 0 : window.fixedAssetAmounts(item).remaining),0) :
       historicalFixedAssets(store.osList,month);
-    const tax = store.taxDebts.reduce((sum,item)=>sum+num(item.debt),0);
+    const tax = taxOpening + window.taxAccrualThrough(taxBalanceStart,month) +
+      taxPayments.reduce((sum,{date,cents})=>date<=day ? sum+cents : sum,0)/100;
     const stock = fbo == null ? null : inventory.totalUsd*stockRate + fbo;
     const assets = stock == null || fixed == null ? null : cash+stock+fixed;
     return {cash,stock,raw:inventory.rawUsd*stockRate,wip:inventory.wipUsd*stockRate,
@@ -198,11 +202,24 @@
   window.renderBalanceTab = () => {
     const target = document.getElementById('tab-balance');
     const today = window.today(), now = today.slice(0,7);
-    const first = '2026-01';
+    const first = taxBalanceStart;
     const period = /^\d{4}-(0[1-9]|1[0-2])$/.test(stockPeriod) && stockPeriod >= first && stockPeriod <= now ? stockPeriod : now;
     const cutoff = month => month === now ? today : window.stockMonthEnd(month);
+    const store = window.ensureStore();
+    const currency = new Map(window.getCashWallets().map(wallet=>[wallet.id,wallet.cur]));
+    const taxCategories = new Set([...store.dictTaxTypes.map(row=>row.name), ...store.taxDebts.map(row=>row.tax),
+      ...(window.db.taxes || []).map(row=>row.type)].map(taxCategory).filter(Boolean));
+    const taxPayments = [];
+    for (const row of window.db.dds || []) {
+      if (!taxCategories.has(taxCategory(row.cat))) continue;
+      const date = window.ddsDateKey(row.date || row.dt);
+      if (!date || date.slice(0,7)<first) continue;
+      const usdPayment = row.cur==='USD' || currency.get(row.wal)==='USD';
+      taxPayments.push({date,cents:window.reportCents(num(row.amt)*(usdPayment ? window.getRate(date.slice(0,7)) : 1))});
+    }
     const context = {
-      store:window.ensureStore(), currency:new Map(window.getCashWallets().map(wallet=>[wallet.id,wallet.cur])),
+      store,currency,taxPayments,
+      taxOpening:store.taxDebts.reduce((sum,item)=>sum+window.reportCents(num(item.debt)),0)/100,
       opening:[...window.ddsOpeningCorrections()],
       entries:(window.db.dds || []).map(({date,wal,amt})=>({date:window.ddsDateKey(date),wal,amt}))
     };

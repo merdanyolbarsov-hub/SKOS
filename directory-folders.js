@@ -221,9 +221,10 @@
   }
 
   window.migrateSkosModelCosts = () => {
-    const period = window.today().slice(0,7);
+    const day = window.today(), period = day.slice(0,7);
     if (!window.directoryCanChange(period)) return;
-    const store = window.ensureStore(), rate = window.getRate(period);
+    const store = window.ensureStore(), rate = 82, from = '2026-01';
+    const recipeCosts = window.inventoryModelCostTotals(store,day);
     const costs = new Map();
     for (const sku of window.db.skus || []) {
       if (!sku.art || !(Number(sku.usd)>0)) continue;
@@ -232,16 +233,23 @@
     }
     const plans = [];
     let conflicts = 0;
-    for (const {art} of window.directoryModels(period)) {
+    const models = window.directoryModels(period);
+    const modelKeys = new Set(models.map(row=>row.art));
+    const byName = new Map();
+    for (const {name,art} of models) byName.set(name,byName.has(name) ? null : art);
+    for (const {art,name} of models) {
       if (modelPrices(art).some(row=>!row.monthOnly)) continue;
-      const legacy = legacyModelCost(art,period), variants = costs.get(art);
-      if (!legacy && variants?.size>1) { conflicts++; continue; }
-      const value = legacy || variants?.values().next().value;
-      if (value>0) plans.push([art,Math.round(value * rate * 100)/100]);
+      const recipeName = !modelKeys.has(name) && byName.get(name)===art ? name : art;
+      const recipe = recipeCosts.get(art) ?? recipeCosts.get(recipeName);
+      const modelUsd = recipe ?? legacyModelCost(art,period);
+      const variants = costs.get(art);
+      if (modelUsd == null && variants?.size>1) { conflicts++; continue; }
+      const rub = window.reportCents((modelUsd ?? variants?.values().next().value) * rate) / 100;
+      if (Number.isFinite(rub) && rub>0) plans.push([art,rub]);
     }
     if (!plans.length) return window.showToastProgress(conflicts ? 'У моделей разные цены. Укажите единую цену в карточке.' : 'Новых цен для переноса нет.', 4000);
-    if (!confirm(`Зафиксировать ${plans.length} цен в рублях по курсу ${rate} ₽/USD с ${nextMonth(period)}? Моделей с разными ценами: ${conflicts}.`)) return;
-    for (const [art,rub] of plans) saveModelPrice(store,art,nextMonth(period),rub,false);
+    if (!confirm(`Зафиксировать ${plans.length} цен в рублях по курсу ${rate} ₽ за 1 $ с 01.01.2026?${conflicts ? ` Моделей с разными ценами: ${conflicts}.` : ''}`)) return;
+    for (const [art,rub] of plans) saveModelPrice(store,art,from,rub,false);
     window.save(true);
     window.render();
     window.showToastProgress(`Перенесено моделей: ${plans.length}.`,4000);

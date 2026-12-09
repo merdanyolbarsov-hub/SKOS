@@ -435,9 +435,9 @@
             <div><label>Год</label><select id="tx-yr" class="select"></select></div>
             <div><label>Квартал</label><select id="tx-kv" class="select"><option value="1">1 кв. (Янв-Мар)</option><option value="2">2 кв. (Апр-Июн)</option><option value="3">3 кв. (Июл-Сен)</option><option value="4">4 кв. (Окт-Дек)</option></select></div>
             <div><label>Сумма за квартал (₽)</label><input type="number" step="0.01" id="tx-amt" class="input" required placeholder="300000"></div>
-            <div><button type="submit" class="btn btn-primary" style="width:100%">+ Разнести по мес.</button></div>
+            <div><button type="submit" class="btn btn-primary" style="width:100%">Разделить по кварталу</button></div>
           </form>
-          <div style="overflow-x:auto;margin-top:10px"><table><thead><tr><th>Год / КВ</th><th>Юрлицо</th><th>Налог</th><th class="num">Сумма за КВ</th><th class="num">В месяц (ОПиУ 1/3)</th><th></th></tr></thead><tbody id="tb-tax"></tbody></table></div>
+          <div style="overflow-x:auto;margin-top:10px"><table><thead><tr><th>Год / КВ</th><th>Юрлицо</th><th>Налог</th><th class="num">Сумма начисления</th><th class="num">По месяцам (ОПиУ)</th><th></th></tr></thead><tbody id="tb-tax"></tbody></table></div>
         </div>
 
         <div class="card">
@@ -606,15 +606,15 @@
   
   <script src="browser-compat.js?v=20261130-4"></script>
   <script src="abc-xyz.js?v=20261209-tables"></script>
-  <script src="app.js?v=20261209-journals"></script>
+  <script src="app.js?v=20261209-tax-cost"></script>
   <script type="module" src="marketplace-workspace.mjs?v=20261209-journals"></script>
   <script src="unit.js?v=20261209-journals"></script>
-  <script src="directory-folders.js?v=20261209-journals"></script>
+  <script src="directory-folders.js?v=20261209-tax-cost"></script>
   <script src="production-batches.js?v=20261204-stock-facts"></script>
   <script src="production-lots.js?v=20261209-journals"></script>
-  <script src="inventory-workbook.js?v=20261209-journals"></script>
+  <script src="inventory-workbook.js?v=20261209-tax-cost"></script>
   <script src="contractor-reconciliation.js?v=20261201-reader1"></script>
-  <script src="financial-reports.js?v=20261209-journals"></script>
+  <script src="financial-reports.js?v=20261209-tax-cost"></script>
   <script src="journal-folders.js?v=20261209-journals"></script>
   <script src="monthly-reconciliation.js?v=20261206-summary-dds"></script>
   <script src="dds-journal.js?v=20261209-tables"></script>

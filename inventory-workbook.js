@@ -65,6 +65,16 @@
     return [...active.values()];
   }
 
+  function costTotals(rows) {
+    const totals = new Map();
+    for (const row of rows) {
+      totals.set(row.product, (totals.get(row.product) || 0) + num(row.qty) * num(row.price));
+    }
+    return totals;
+  }
+
+  window.inventoryModelCostTotals = (store, cutoff) => costTotals(effectiveCosts(costRows(store),cutoff));
+
   window.inventoryCostRecipe = (store, product, date) => {
     if (!product) return [];
     return effectiveCosts(costRows(store), date, product).map(row => ({
@@ -163,12 +173,10 @@
     if (costModel && !window.directoryModels(month).some(row=>!row.arch&&row.name===costModel) &&
       !window.directoryRows('models',month).some(row=>!row.arch&&row.name===costModel)) costModel = '';
     const rows = list.filter(row=>(!costModel || row.product===costModel) && (!month || period(row.date)===month)).sort((a,b)=>String(b.date || '').localeCompare(String(a.date || '')));
-    const groups = new Map();
     const cutoff = month ? month + '-31' : window.today();
     const fixedRub = costModel ? window.directoryModelRubCost(costModel,cutoff) : undefined;
-    for (const row of effectiveCosts(list, cutoff, costModel)) {
-      groups.set(row.product, (groups.get(row.product) || 0) + num(row.qty) * num(row.price));
-    }
+    const effective = effectiveCosts(list,cutoff,costModel);
+    const groups = costTotals(effective);
     const writable = !window.__skosReadOnly;
     return `<p style="margin:8px 0">Здесь задаётся состав модели на одно изделие. Новый заказ берёт последнюю норму и цену каждого материала или услуги на дату заказа. Для изменения нормы или цены добавьте строку с новой датой либо исправьте существующую.</p>
       <div class="row-actions" style="margin:10px 0">${monthField()}
@@ -184,7 +192,7 @@
           <button type="button" class="btn btn-danger" data-delete-stock-cost="${esc(row.id)}">Удалить</button></td></tr>`):output;
       }))}
       ${costModel ? `<h3>Действующий состав на ${esc(month || cutoff)}</h3>
-        ${table(['Материал / услуга','Норма','Цена USD','Итого USD'],effectiveCosts(list,cutoff,costModel).map(row=>
+        ${table(['Материал / услуга','Норма','Цена USD','Итого USD'],effective.map(row=>
           cells([row.material,row.qty,money(row.price),money(num(row.qty)*num(row.price))]))) }` : ''}
       <h3 style="margin:16px 0 8px">Себестоимость на 1 изделие по моделям</h3>${table(['Товар','Итого USD'],[...groups].map(([name,total])=>cells([name,money(total)]))) }`;
   }
