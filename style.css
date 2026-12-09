@@ -128,11 +128,20 @@ tbody tr:hover > td { background-color: #f6f9fd; }
 .summary-payouts .section-hint { margin-bottom: 0; }
 .summary-cash .card-header { flex-wrap: wrap; }
 .summary-cash .section-hint { margin: 0; }
-.summary-cash-groups { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(320px,100%),1fr)); gap: 12px 24px; }
+.summary-cash-groups { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(270px,100%),1fr)); gap: 14px 24px; align-items:start; }
 .summary-cash-groups h3 { margin: 0 0 4px; font-size: 13px; }
 .summary-cash-groups .kpi-breakdown > div { padding: 4px 0; }
 .summary-cash-groups dd { white-space: nowrap; }
 .summary-cash-groups small { color: var(--muted); }
+.summary-cash-unregistered { margin-top:12px; }
+.summary-cash-unregistered h4 { font-size:12px; color:var(--muted); }
+.summary-cash-totals { border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:var(--inside); }
+.summary-cash-totals .kpi-breakdown > div { display:grid; grid-template-columns:minmax(0,1fr) max-content; }
+.summary-cash-totals dd { text-align:end; }
+.summary-cash-totals dd small { display:block; font-weight:500; }
+.summary-cash-totals .kpi-breakdown > .summary-cash-grand { border-top:1px solid var(--line); padding-top:9px; }
+.summary-cash-grand { font-weight:750; }
+.summary-cash-grand dd { color:var(--profit); }
 
 
 .btn, .nav-btn, .input, .select, .filter-select, summary {
@@ -1092,7 +1101,6 @@ table tbody tr.journal-collapsed { display: none !important; }
   background:color-mix(in srgb,var(--account-accent,#64748b) 14%,var(--surface,#fff));
   border:1px solid color-mix(in srgb,var(--account-accent,#64748b) 45%,var(--line,#e2e8f0));
 }
-.summary-cash-groups { grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),455px)); }
 .summary-cash-groups .kpi-breakdown > .cash-summary-row {
   display:grid; grid-template-columns:auto minmax(8px,1fr) max-content; column-gap:6px; align-items:baseline;
   padding:3px 4px 3px 7px; border-radius:3px; max-width:455px;

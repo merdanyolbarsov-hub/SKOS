@@ -19,22 +19,42 @@
     const banks = new Map(window.getBankWallets(date).map(wallet=>[wallet.id,wallet]));
     const cashIds = new Set(window.getCashWallets(date).map(wallet=>wallet.id));
     const groups = {bank:[],cash:[],other:[]};
+    const totals = {bank:0,rub:0,usd:0,other:0};
     for (const account of window.ddsBalancesAt(date)) {
       if (account.arch && Math.abs(account.end) < 0.005) continue;
       const key = banks.has(account.id) ? 'bank' : cashIds.has(account.id) ? 'cash' : 'other';
       groups[key].push(account);
+      const totalKey = key==='cash' ? (account.cur==='USD' ? 'usd' : 'rub') : key;
+      totals[totalKey] += window.reportCents(num(account.end));
     }
-    target.querySelector('[data-cash-groups]').innerHTML = [
-      ['bank','Банковские счета'], ['cash','Кассы'], ['other','Счета без карточки']
-    ].filter(([key])=>key !== 'other' || groups[key].length).map(([key,title]) => {
+    const list = key => {
       const rows = groups[key].map(account => {
         const [mark,badge] = window.cashAccountMark(banks.get(account.id) || account,key==='cash');
         const balance = account.hasEntries ? (account.cur === 'USD' ? usd.format(account.end) : rub(account.end)) : '—';
         return `<div class="cash-summary-row" data-account-mark="${mark}"><dt>${esc(account.name)} <span class="cash-account-badge">${esc(badge)}</span>
           ${account.arch ? '<small>Архив</small>' : ''}</dt><dd>${esc(balance)}</dd></div>`;
       }).join('');
-      return `<div data-cash-group="${key}"><h3>${title}</h3>${rows ? `<dl class="kpi-breakdown">${rows}</dl>` : '<p class="kpi-sub">Нет счетов.</p>'}</div>`;
-    }).join('');
+      return rows ? `<dl class="kpi-breakdown">${rows}</dl>` : '<p class="kpi-sub">Нет счетов.</p>';
+    };
+    const rate = window.getRate(date.slice(0,7));
+    const displayedRate = rate.toLocaleString('ru-RU',{maximumFractionDigits:8});
+    const usdRub = window.reportCents(totals.usd * rate / 100);
+    const total = totals.bank + totals.rub + usdRub + totals.other;
+    const money = cents => esc(rub(cents / 100));
+    target.querySelector('[data-cash-groups]').innerHTML = `
+      <div data-cash-group="bank"><h3>Банковские счета</h3>${list('bank')}
+        ${groups.other.length ? `<div class="summary-cash-unregistered"><h4>Счета без карточки</h4>${list('other')}</div>` : ''}</div>
+      <div data-cash-group="cash"><h3>Кассы</h3>${list('cash')}</div>
+      <div class="summary-cash-totals" data-cash-group="totals"><h3>Итого по средствам</h3>
+        <dl class="kpi-breakdown">
+          <div><dt>Итого на банковских счетах</dt><dd>${money(totals.bank)}</dd></div>
+          <div><dt>Итого наличные (RUB)</dt><dd>${money(totals.rub)}</dd></div>
+          <div><dt>Итого валюта (USD)</dt><dd>${esc(usd.format(totals.usd / 100))}
+            <small title="Курс на дату остатков ${esc(displayedRate)} ₽ за $1">≈ ${money(usdRub)}</small></dd></div>
+          ${totals.other ? `<div><dt>По счетам без карточки</dt><dd>${money(totals.other)}</dd></div>` : ''}
+          <div class="summary-cash-grand"><dt>Всего средств в обороте</dt><dd>${money(total)}</dd></div>
+        </dl>
+      </div>`;
   };
 
   const monthLabel = new Intl.DateTimeFormat('ru-RU',{month:'short',timeZone:'UTC'});
