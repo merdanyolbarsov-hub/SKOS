@@ -90,7 +90,7 @@
         ...[...choices].filter(([value])=>value).map(([value,label])=>new Option(label,value)));
       input.value = choices.has(selected) ? selected : '';
     };
-    for (const [name, label, value, type] of fields) {
+    for (const [name, label, value, type, directory] of fields) {
       const field = document.createElement('label');
       field.textContent = label;
       const dynamic = typeof type === 'function';
@@ -106,8 +106,18 @@
         if (type === 'number') input.step = 'any';
       }
       input.value = value ?? '';
-      input.required = type !== 'optional';
+      input.required = type !== 'optional' && !directory?.optional;
       field.append(input);
+      if (directory?.key && options) {
+        const add = document.createElement('button');
+        add.type = 'button';
+        add.className = 'btn';
+        add.textContent = '+';
+        add.setAttribute('aria-label','Добавить в справочник: '+label);
+        input.id = 'skos-edit-select-'+crypto.randomUUID();
+        add.onclick = () => window.openQuickDirectory(directory.key,directory.label || label,input.id,date?.value || directory.date);
+        field.append(add);
+      }
       grid.append(field);
       controls.push(input);
     }

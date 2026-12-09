@@ -1,0 +1,152 @@
+:root {
+  color-scheme: dark;
+  --canvas: #0f172a;
+  --surface: #1e293b;
+  --ink: #f1f5f9;
+  --muted: #94a3b8;
+  --line: rgba(148,163,184,.14);
+  --accent: #3b82f6;
+  --inside: #162032;
+  --hover: #26354a;
+  --blue-ink: #38bdf8;
+  --blue-fill: rgba(56,189,248,.15);
+  --profit: #34d399;
+  --profit-fill: rgba(16,185,129,.15);
+  --loss: #fb7185;
+  --loss-fill: rgba(244,63,94,.15);
+  --amber-ink: #facc78;
+  --amber-fill: rgba(250,204,120,.15);
+  --surface-shadow: 0 2px 6px #0002;
+}
+:root[data-theme="day"] {
+  color-scheme: light;
+  --canvas: #f4f6f9;
+  --surface: #fff;
+  --inside: #eef2f7;
+  --hover: #eaf0f7;
+  --ink: #182637;
+  --muted: #506579;
+  --line: rgba(70,95,126,.17);
+  --accent: #1d4ed8;
+  --blue-ink: #075985;
+  --blue-fill: #e0f2fe;
+  --profit: #08734d;
+  --profit-fill: #e4f4eb;
+  --loss: #aa1d3e;
+  --loss-fill: #ffe4e9;
+  --amber-ink: #854d0e;
+  --amber-fill: #fef3cd;
+  --surface-shadow: 0 3px 10px #2338500c;
+}
+:root[data-theme="winter"] { --canvas: #0b192c; --surface: #182844; --inside: #122039; --hover: #213756; --accent: #60a5fa; }
+:root[data-theme="spring"] { --canvas: #0d1f1c; --surface: #1c302d; --inside: #122622; --hover: #254039; --accent: #2dd4bf; }
+:root[data-theme="summer"] { --canvas: #1c1917; --surface: #302a25; --inside: #261f1b; --hover: #3d342b; --accent: #f5bd68; }
+:root[data-theme="autumn"] { --canvas: #1e1614; --surface: #322522; --inside: #271e1b; --hover: #43302a; --accent: #fb9c72; }
+
+#skos-theme-canvas { position: fixed; inset: 0; z-index: 0; width: 100%; height: 100%; pointer-events: none; }
+#skos-theme-canvas[hidden] { display: none; }
+.main-wrap, .sidebar { position: relative; }
+@media (max-width: 760px) { .sidebar { position: fixed; } }
+#skos-startup:not([hidden]) { background: var(--canvas); color: var(--ink); }
+.sidebar { background: var(--surface); border-right: 1px solid var(--line); }
+:root[data-theme="day"] .sidebar { background: #1e293b; color-scheme: dark; }
+.topbar, .hero, .filters-box { background: var(--inside); color: var(--ink); }
+.topbar, .filters-box { border: 1px solid var(--line); }
+.hero h1 span { color: var(--blue-ink); }
+.card, .kpi-card, #tab-abc .card, .modal-box, dialog, .management-panel {
+  background: var(--surface); color: var(--ink); border-color: var(--line); font-variant-numeric: tabular-nums;
+}
+.card-header, .wf-row, th, td, #tab-abc :is(td,th), .kpi-breakdown { border-color: var(--line); }
+#tab-dash .kpi-card.highlight { background: var(--surface); }
+:root .btn:not(.btn-primary):not(.btn-success):not(.btn-amber):not(.btn-danger),
+:root :is(.input,.select,.filter-select,.inline-edit) { background: var(--inside); border-color: var(--line); color: var(--ink); }
+:root .btn:not(.btn-primary):not(.btn-success):not(.btn-amber):not(.btn-danger):hover { background: var(--hover); }
+.btn-primary, .btn-primary:hover { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+.btn-danger { background: var(--loss-fill); color: var(--loss); border-color: var(--line); }
+.nav-btn.active, .sidebar #nav-abc.active { background: #254778; box-shadow: inset 2px 0 var(--accent); }
+.text-green { color: var(--profit); }
+.text-red, #k-fee { color: var(--loss); }
+.badge-green, .wf-tot { background: var(--profit-fill); color: var(--profit); }
+.badge-red, .wf-tot.neg { background: var(--loss-fill); color: var(--loss); }
+.badge-blue, .wf-sub { background: var(--blue-fill); color: var(--blue-ink); }
+.badge-amber { background: var(--amber-fill); color: var(--amber-ink); }
+:root :is(.section-hint,.kpi-sub,.form-grid label,.kpi-heading,.analysis-periods) { color: var(--muted); }
+table, .num { font-variant-numeric: tabular-nums; }
+th { background: var(--inside); color: var(--ink); }
+tbody tr:nth-child(even) > td { background-color: var(--inside); }
+tbody tr:hover > td { background-color: var(--hover); }
+:root tr.row-new-sku td { background: var(--amber-fill) !important; }
+:root .cloud-archive-bar, :root .analysis-periods details { background: var(--inside); border-color: var(--line); color: var(--ink); }
+:root :is(.analysis-periods h3,.analysis-periods strong,#skos-cloud-status,#skos-report-filter-notice,
+ .director-status,#abc-search-status,.finance-chart-amount,.summary-filters label) { color: var(--muted); }
+#tab-abc {
+  --abc-ink: var(--ink);
+  --abc-muted: var(--muted);
+  --abc-border: var(--line);
+  --abc-accent: #087653;
+}
+#tab-abc :is(.abc-modes,.abc-assortment .abc-table-scroll thead th,.abc-legend thead th) { background: var(--inside); color: var(--ink); }
+#tab-abc :is(#abc-year-filter select,.abc-export,.abc-legend tbody :is(td,th),.abc-assortment .abc-table-scroll tbody :is(th,td)) {
+  background: var(--surface); color: var(--ink);
+}
+#tab-abc .abc-assortment .abc-table-scroll tbody :is(tr:nth-child(even),tr:hover) :is(th,td) { background: var(--inside); }
+#tab-abc .abc-matrix-table tbody th, #tab-abc .abc-matrix-table thead th { color: var(--ink); }
+#tab-abc .abc-ring-total strong { color: var(--ink); }
+#tab-abc .abc-ring svg > circle { stroke: var(--hover); }
+#tab-abc .abc-cost-warning { color: var(--amber-ink); }
+:root:not([data-theme="day"]) :is(.content,dialog,.modal-box) :is([style*="background:#fff"],[style*="background-color:#fff"],[style*="background:#f8fafc"],[style*="background:#f1f5f9"],[style*="background:#f8faff"]) {
+  background-color: var(--inside) !important;
+}
+:root:not([data-theme="day"]) :is(.content,dialog,.modal-box) :is([style*="color:#64748b"],[style*="color:#475569"],[style*="color:#53657d"]) {
+  color: var(--muted) !important;
+}
+:root:not([data-theme="day"]) :is(.content,dialog,.modal-box) :is([style*="color:#0f172a"],[style*="color:#334155"],[style*="color:#1d4ed8"]) {
+  color: var(--ink) !important;
+}
+#skos-themes { position: relative; }
+#skos-themes summary { list-style: none; }
+#skos-themes[open] .theme-settings {
+  display: grid; gap: 10px; position: absolute; z-index: 45; inset: auto 0 auto auto;
+  margin: 5px 0 0; width: min(225px, 82vw); padding: 12px;
+}
+.theme-settings label { font-size: 12px; }
+.theme-settings select { display: block; margin-top: 4px; }
+#tab-dash :is(#k-bo-note,#k-profit-basis,#k-ads-note,#k-fee-note,[data-summary-footnote]) { display: none; }
+
+.sidebar-footer > .nav-btn { width: calc(100% - 20px); margin-inline: 10px; }
+#skos-api-status { white-space: nowrap; }
+#skos-market-funnel details { margin-top: 11px; }
+#skos-market-funnel summary, [data-fbo-tracking] summary { cursor: pointer; font-weight: 700; }
+#market-accounting-scope:not([hidden]) { margin: 0 0 8px; font-weight: 700; }
+.market-table-scroll { overflow-x: auto; }
+.market-table-scroll table { min-width: 580px; }
+.market-table-scroll tbody th { text-transform: none; font-size: inherit; }
+.market-table-scroll small { display: block; color: var(--muted); margin-top: 4px; }
+.market-cost-shares { display: flex; flex-wrap: wrap; gap: 10px; margin-block: 10px; }
+.market-cost-shares div { display: flex; gap: 8px; background: var(--inside); padding: 7px 10px; border-radius: 8px; }
+.market-cost-shares strong { color: var(--blue-ink); }
+.market-size-grid { display: flex; flex-wrap: wrap; gap: 5px; min-width: 130px; }
+.market-size-grid span { white-space: nowrap; }
+.market-api-dialog { width: min(790px,95vw); max-height: 92vh; margin: auto; padding: 16px; }
+.market-api-dialog h2 { font-size: 18px; }
+.market-api-dialog > :is(form,div,label,p) { margin-bottom: 12px; }
+.market-api-dialog [data-accounts] > div { padding-block: 5px; }
+.market-api-dialog :is([data-relay],[data-market-account]) label[hidden] { display: none; }
+.market-api-dialog label:not([hidden]) { display: block; }
+.market-api-dialog::backdrop { background: #08111e9c; }
+@media (min-width: 1050px) {
+  #tab-dash .summary-filters { grid-template-columns: .65fr .8fr .93fr 1.45fr 1.1fr .67fr; }
+}
+
+#skos-api-dialog [hidden], [data-market-shop-field][hidden] { display: none; }
+.market-connection {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 8px 0;
+  border-block-end: 1px solid var(--line);
+}
+.market-connection small { color: var(--muted); }
+.market-connection .row-actions { margin-left: auto; }
+#skos-api-dialog [data-connection-tab][aria-pressed="true"] { background: var(--blue-fill); color: var(--blue-ink); }

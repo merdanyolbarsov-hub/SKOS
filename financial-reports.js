@@ -65,7 +65,8 @@
       (window.db.dds || []).reduce((sum,entry)=>sum+toRub(entry.wal,entry.amt),0) +
       [...window.ddsOpeningCorrections()].reduce((sum,[id,amount])=>sum+toRub(id,amount),0);
     const inventory = window.calcStockStats();
-    const stock = inventory.totalUsd * rate;
+    const fbo = window.marketplaceStockAsset?.(window.today()) || 0;
+    const stock = inventory.totalUsd * rate + fbo;
     const fixed = store.osList.reduce((sum,item)=>sum+(item.arch ? 0 : window.fixedAssetAmounts(item).remaining),0);
     const tax = store.taxDebts.reduce((sum,item)=>sum+num(item.debt),0);
     const assets = cash + stock + fixed;
@@ -81,8 +82,9 @@
       <p style="margin-bottom:12px">Текущие учтённые остатки. Курс ${esc(rate)} ₽ за USD. В баланс входят только перечисленные статьи.</p>
       <table><thead><tr><th>Статья</th><th class="num">Сумма</th></tr></thead><tbody>
       ${rows.map(([label,value],index)=>`<tr><td>${esc(label)}</td><td class="num">${rub(value)}</td></tr>` +
-        (index===1 ? [['Сырьё',inventory.rawUsd],['Незавершённое производство',inventory.wipUsd],['Готовая продукция',inventory.fgUsd]]
-          .map(([name,usd])=>`<tr><td style="padding-left:24px">${esc(name)}</td><td class="num">${rub(usd*rate)}</td></tr>`).join('') : '')).join('')}
+        (index===1 ? [['Сырьё',inventory.rawUsd*rate],['Незавершённое производство',inventory.wipUsd*rate],['Готовая продукция',inventory.fgUsd*rate],
+          ...(fbo ? [['Остатки на МП (FBO)',fbo]] : [])]
+          .map(([name,value])=>`<tr><td style="padding-left:24px">${esc(name)}</td><td class="num">${rub(value)}</td></tr>`).join('') : '')).join('')}
       </tbody></table></div>
       <section class="card"><div class="card-header"><h3>Запасы на конец месяца</h3>
         <label>Месяц <input type="month" class="input" data-balance-stock-month value="${esc(stockPeriod || window.today().slice(0,7))}"></label></div>

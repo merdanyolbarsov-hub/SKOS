@@ -311,6 +311,8 @@
       const select = document.getElementById('mn-'+field);
       if ([...select.options].some(option => option.value === value)) select.value = value;
     }
+    window.refreshMarketplaceShopSelectors?.();
+    if (fromUpload && document.getElementById('mn-shop')) document.getElementById('mn-shop').value = document.getElementById('up-shop').value;
     document.getElementById('m-man')?.classList.remove('hidden');
   };
   window.openTransferModal = () => { document.getElementById('m-trf')?.classList.remove('hidden'); if (window.calcTrf) window.calcTrf(); };
@@ -321,6 +323,12 @@
     if (!select) return;
     const prev = selected ?? select.value;
     const period = window.directorySelectMonth(selectId);
+    if (selectId === 'd-party' && type==='contractors' || type==='cashWallets') {
+      window.fillAllSelects();
+      const value = type==='cashWallets' ? window.directoryWallets(period).find(row=>row.name===prev || row.id===prev)?.id : prev;
+      if ([...select.options].some(option=>option.value===value)) select.value = value;
+      return;
+    }
     if (type === 'models') select.innerHTML = window.getModelsOptions(prev,period);
     else if (type === 'ddsCats') select.innerHTML = window.buildDdsCatOptions(prev,period);
     else if (type === 'orgs') {
@@ -342,7 +350,11 @@
     }
     const period = window.directorySelectMonth(selectId);
     if (!window.directoryCanChange(period)) return;
-    if (type === 'orgs') return window.openDirectoryFolder('skos-legal-entities',period);
+    if (type === 'orgs') return window.addDirectoryOrganization?.(id=>{
+      const name = window.db.orgs.find(row=>row.id===id)?.name;
+      window.fillAllSelects();
+      if (name) document.getElementById(selectId).value = name;
+    },period);
     const fields = [['name', 'Название', '']];
     if (type === 'models') fields.push(['art', 'Артикул папки', '']);
     if (type === 'materials') {
@@ -420,7 +432,7 @@
     }
     if ((previous === 'help') !== (id === 'help')) document.querySelector('.content').scrollTop = 0;
     updateModeControls();
-    ['dash', 'abc', 'unit', 'sold', 'rep', 'sku', 'stk', 'finished', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance', 'help'].forEach(t => {
+    ['dash', 'abc', 'unit', 'sold', 'rep', 'sku', 'stk', 'finished', 'fbo', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance', 'help'].forEach(t => {
       document.getElementById(t==='unit' ? 'page-unit' : 'tab-'+t)?.classList.toggle('hidden',t!==id);
       const button = document.getElementById('nav-' + t);
       const selected = t === (id === 'sku' ? 'dict' : id);
@@ -511,7 +523,7 @@
       window.ensureStore();
       if (window.fillAllSelects) window.fillAllSelects();
       const act = window.db.tab || 'dash';
-      const map = { dash: 'renderDashTab', abc: 'renderAbcTab', unit: 'renderUnitTab', sold: 'renderSoldGoods', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', finished: 'renderFinishedStockReport', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', trade: 'renderTradeTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab', help: 'renderSkosGuide' };
+      const map = { dash: 'renderDashTab', abc: 'renderAbcTab', unit: 'renderUnitTab', sold: 'renderSoldGoods', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', finished: 'renderFinishedStockReport', fbo: 'renderMarketplaceStock', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', trade: 'renderTradeTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab', help: 'renderSkosGuide' };
       if (map[act] && typeof window[map[act]] === 'function') window[map[act]]();
     });
   };
@@ -727,6 +739,7 @@
   };
 
   const marketplaceNames = new Map([['WB', 'Wildberries'], ['OZON', 'Ozon'], ['YM', 'Яндекс Маркет']]);
+  window.directoryMarketplaces = () => [...marketplaceNames];
   const marketplaceLogos = new Map([
     ['WB', 'wildberries'], ['OZON', 'ozon'], ['YM', 'yandex-market']
   ]);
@@ -1406,9 +1419,11 @@
     ].filter(Boolean).join(' ');
     feeNote.hidden = !reports.length || !feeNote.textContent;
 
+    const stockTotal = stock.totalUsd * stock.rate + stock.fboRub;
     write('k-stock-breakdown', [
       ...[['Сырьё', stock.rawUsd], ['В производстве', stock.wipUsd], ['Готовая продукция', stock.fgUsd]]
-        .map(([label, usd]) => [label, fmtR(usd * stock.rate), null, formatShare(usd, stock.totalUsd)]),
+        .map(([label, usd]) => [label, fmtR(usd * stock.rate), null, formatShare(usd * stock.rate, stockTotal)]),
+      ...(stock.fboRub ? [['Остатки на МП (FBO)',fmtR(stock.fboRub),null,formatShare(stock.fboRub,stockTotal)]] : []),
       ['Всего в валюте', fmtU(stock.totalUsd)]
     ]);
     return payoutBalance;
@@ -1420,9 +1435,11 @@
     const monthEnd = isAccountingMonth(requested) ? window.stockMonthEnd(requested) : '';
     const historical = monthEnd && monthEnd <= today;
     const date = historical ? monthEnd : today;
-    const stock = historical ? window.stockMonthState(requested) :
+    const stock = historical ? {...window.stockMonthState(requested)} :
       {...window.calcStockStats(today),rate:window.getRate(today.slice(0,7))};
-    document.getElementById('k-frz').textContent = window.fmtR(stock.totalUsd * stock.rate);
+    const fbo = window.marketplaceStockAsset?.(date) || 0;
+    stock.fboRub = fbo;
+    document.getElementById('k-frz').textContent = window.fmtR(stock.totalUsd * stock.rate + fbo);
     document.getElementById('k-stock-date').textContent = 'На ' + date.split('-').reverse().join('.') +
       (stock.source==='stock-sheet' ? ' · по складской сверке' : stock.closedAt ? ' · зафиксировано' : ' · по данным учёта');
     return stock;
@@ -1461,6 +1478,7 @@
     const marketplace = document.getElementById('f-mp').value || 'ALL';
     document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(marketplace);
     const st = window.calcPeriodStats(yr, mo, orgF, marketplace);
+    window.renderMarketplaceFunnel?.({year:yr,month:mo,org:orgF,market:marketplace},st);
     let pYr = yr, pMo = mo;
     if ((cmp === 'YOY' || mo === 'ALL') && yr !== 'ALL') pYr = String(Number(yr) - 1);
     else if (cmp === 'MOM' && mo !== 'ALL') { const mN = Number(mo); if (mN === 1) { pMo = '12'; if (yr !== 'ALL') pYr = String(Number(yr) - 1); } else pMo = String(mN - 1).padStart(2, '0'); }
@@ -1591,7 +1609,7 @@
   };
 
   /* === Часть 7А: Индексный поиск товаров (Map) и фильтры Двойного ABC === */
-  window.resolveMetaFast = function (idx, bcRaw, artRaw, nameRaw) {
+  window.resolveMetaFast = function (idx, bcRaw, artRaw, nameRaw, period) {
     const bc = window.normStr(bcRaw), art = window.normStr(artRaw), name = window.normStr(nameRaw);
     const kBc = window.normKey(bc).replace(/^0+/, '').replace(/^ozn/, ''), kArt = window.normKey(art);
     let found = (bc && idx.byExact.get(bc)) || (kBc && idx.byClean.get(kBc)) || (kArt && idx.byArt.get(kArt)) || null;
@@ -1607,9 +1625,9 @@
 
     if (found) {
       const fCode = window.normStr(found.art) || 'Без артикула';
-      return { bc: bc || found.bc, art: fCode, modelTitle: idx.fNames[fCode] || found.name || fCode, usd: window.num(found.usd), col: (found.col && found.col !== '—' && found.col !== 'Базовый') ? found.col : pCol, siz: (found.siz && found.siz !== '—') ? found.siz : pSiz };
+      return { bc: bc || found.bc, art: fCode, modelTitle: idx.fNames[fCode] || found.name || fCode, usd: window.directoryModelCost?.(fCode, period) ?? window.num(found.usd), col: (found.col && found.col !== '—' && found.col !== 'Базовый') ? found.col : pCol, siz: (found.siz && found.siz !== '—') ? found.siz : pSiz };
     }
-    return { bc: bc || art || 'Неизвестный ШК', art: art || 'Без папки', modelTitle: name || art || bc || 'Товар', usd: 0, col: pCol, siz: pSiz };
+    return { bc: bc || art || 'Неизвестный ШК', art: art || 'Без папки', modelTitle: name || art || bc || 'Товар', usd: window.directoryModelCost?.(art, period) ?? 0, col: pCol, siz: pSiz };
   };
 
   const marketProductKey = (mp,bc,art,name) => JSON.stringify([
@@ -1824,7 +1842,7 @@
       const unlinked = omitted || !(it.art || it.bc || it.name);
       const meta = omitted ? {art:'',modelTitle:'',bc:'',col:'—',siz:'—',usd:0}
         : marketItem ? window.resolveImportedMarketplaceItem(skuIdx, it)
-        : window.resolveMetaFast(skuIdx, it.bc, it.art, it.name);
+        : window.resolveMetaFast(skuIdx, it.bc, it.art, it.name,window.reportPeriod(it));
       const {color,size} = window.salesVariant(it,meta);
       meta.col = color || '—';
       meta.siz = size || '—';
@@ -2042,10 +2060,10 @@
     }
   };
   /* === Часть 8А: Потоковый ускоритель отчётов WB / Ozon / Яндекс Маркет === */
-  window.recalculateMarketplaceModelCost = (article, since = '', index = window.buildSkuIndex()) => {
+  window.recalculateMarketplaceModelCost = (article, since = '', index = window.buildSkuIndex(), only = '') => {
     const openReports = new Map((window.db.reports || []).filter(report => {
       const month = window.reportPeriod(report);
-      return month && month >= since && !window.db.locked?.[month] && report.source !== 'sheets-2026';
+      return month && month >= since && (!only || month===only) && !window.db.locked?.[month] && report.source !== 'sheets-2026';
     }).map(report=>[String(report.id),report]));
     const recalculated = new Set();
     for (const row of window.db.itemSales || []) {
@@ -2393,7 +2411,7 @@
     const error = ymReplacementError(replacement);
     if (error) return alert(error);
     const [yr,mo] = period.split('-');
-    mpBatch = {org:report.org,yr,mo,files:[],replacement};
+    mpBatch = {org:report.org,shop:report.marketplaceShop || '',yr,mo,files:[],replacement};
     window.renderMpDraft();
     document.getElementById('report-replacement').scrollIntoView({block:'center'});
   }
@@ -3476,6 +3494,10 @@
           ? `\nДоставок в реестре ${oldSold}, после замены ${grp.YM.sQty}. Проверьте, что в файлах все магазины этого отчёта.` : '';
         if (!confirm(`Заменить выбранный отчёт Яндекс Маркета за ${reportMonth} и его товарные строки?${coverage}`)) return;
       }
+      if (!replacement && mpBatch.shop &&
+        !Object.keys(grp).every(market=>window.marketplaceShopsFor?.(mpBatch.org,market).some(row=>row.id===mpBatch.shop))) {
+        return alert('Магазин закрыт или относится к другой площадке.');
+      }
       const writeDraft = () => {
         const store = window.ensureStore();
         if (replacement) {
@@ -3580,7 +3602,7 @@
               if (partialDetails.includes(field)) (summary.partialDetails ||= []).push(field);
             }
           } else {
-            const report = { id: reportId, per: mpBatch.yr + '-' + mpBatch.mo, org: mpBatch.org, mp: g.mp, yr: mpBatch.yr, mo: mpBatch.mo, rev: g.rev, ret: g.ret, ads: g.ads, log: g.log, com: g.com, cogs: g.cogs, sQty:g.sQty, rQty:g.rQty, bo, sources: g.sources, ...detail,
+            const report = { id: reportId, per: mpBatch.yr + '-' + mpBatch.mo, org: mpBatch.org, mp: g.mp, ...(mpBatch.shop && {marketplaceShop:mpBatch.shop}), yr: mpBatch.yr, mo: mpBatch.mo, rev: g.rev, ret: g.ret, ads: g.ads, log: g.log, com: g.com, cogs: g.cogs, sQty:g.sQty, rQty:g.rQty, bo, sources: g.sources, ...detail,
               ...(partialDetails.length ? {partialDetails} : {}), ...(g.mp === 'YM' && ymPeriodReview ? {ymPeriodReview:true,ymUndatedItems:ymUndatedItems > 0} : {}) };
             const amounts = byMarketplace.get(g.mp)?.amounts;
             if (amounts && Object.keys(amounts).length) items = applyMarketplaceDocuments(report,items,amounts);
@@ -3641,10 +3663,11 @@
 
   const marketplaceRebuildStart = '2026-01';
 
-  window.planMarketplaceReportReset = (data, publishedLocks = {}) => {
+  window.planMarketplaceReportReset = (data, publishedLocks = {}, legacyOnly = false) => {
     const inScope = row => {
       const period = window.reportPeriod(row);
-      return period >= marketplaceRebuildStart && marketplaceNames.has(String(row.mp).toUpperCase());
+      return Boolean(period) && (legacyOnly ? period < marketplaceRebuildStart : period >= marketplaceRebuildStart) &&
+        marketplaceNames.has(String(row.mp).toUpperCase());
     };
     const locked = row => {
       const period = window.reportPeriod(row);
@@ -3667,26 +3690,28 @@
       removedItems:allItems.length - remainingItems.length};
   };
 
-  window.clearMarketplaceReportsSinceJanuary = () => {
+  window.clearMarketplaceReportsSinceJanuary = (legacyOnly = false) => {
     if (window.__skosReadOnly) return;
+    const scope = legacyOnly ? 'до 01.01.2026' : 'с января 2026 года';
     if (window.hasMarketplaceDraft()) {
       return alert('Сначала завершите или отмените текущую загрузку.');
     }
-    const {remainingReports,remainingItems,lockedPeriods,removedReports,removedItems} = window.planMarketplaceReportReset(window.db);
+    const {remainingReports,remainingItems,lockedPeriods,removedReports,removedItems} = window.planMarketplaceReportReset(window.db, {}, legacyOnly);
     const kept = new Set(remainingItems);
     if ((window.db.itemSales || []).some(row=>row.lotCosts?.length && !kept.has(row))) {
       return alert('В отчётах есть складские списания. Снимите привязки партий перед очисткой.');
     }
     const closedNotice = lockedPeriods.length ? '\nЗакрытые периоды будут пропущены: ' + lockedPeriods.join(', ') + '.' : '';
     if (!removedReports && !removedItems) {
-      return alert('В открытых периодах с января 2026 года нет отчётов МП для очистки.' + closedNotice);
+      return alert('В открытых периодах ' + scope + ' нет отчётов МП для очистки.' + closedNotice);
     }
-    if (!confirm('Удалить сохранённые отчёты из рабочей базы с января 2026 года?\n' +
+    if (!confirm('Удалить сохранённые отчёты из рабочей базы ' + scope + '?\n' +
       'Отчёты WB, Ozon и Яндекс Маркета: ' + removedReports + '. Товарные строки: ' + removedItems + '.' +
       closedNotice + '\nSKOS скачает резервную копию. Кнопка «Облако» опубликует текущую базу и сохранит предыдущую версию в архиве.')) return;
     try {
       // Use the normal backup format so the owner can recover with the existing backup importer.
-      const backup = new Blob([JSON.stringify(window.db)], {type:'application/json;charset=utf-8'});
+      const {cloud,tab,...data} = window.db;
+      const backup = new Blob([JSON.stringify({schema:1,data,folderNames:window.getFolderNames()})], {type:'application/json;charset=utf-8'});
       window.skosDownload(backup, 'SKOS-до-перезагрузки-МП-' + window.today() + '.json');
       localStorage.setItem(window._CFG.KEY, JSON.stringify({...window.db, reports:remainingReports, itemSales:remainingItems}));
     } catch (error) {
@@ -3694,6 +3719,7 @@
     }
     window.db.reports = remainingReports;
     window.db.itemSales = remainingItems;
+    window.save(true);
     window.render();
     alert('Черновик очищен. Можно загружать отчёты МП по аккаунтам и месяцам.' + closedNotice);
   };
@@ -3748,12 +3774,13 @@
     if (window.__skosReadOnly) return;
     const get = id => document.getElementById('mn-' + id).value;
     const [org, mp, yr, mo] = ['org', 'mp', 'yr', 'mo'].map(get);
-    const expectedPayout = get('payout');
+    const expectedPayout = get('payout'), shop = get('shop');
+    if (shop && !window.marketplaceShopsFor?.(org,mp).some(row=>row.id===shop)) return alert('Магазин закрыт или недоступен.');
     if (window.db.locked?.[yr + '-' + mo]) return alert('Месяц закрыт!');
     if (reportsForPeriod(org, mp, yr, mo).length &&
         !confirm('За этот аккаунт, площадку и месяц уже есть отчёт. Добавить отдельный ручной итог?')) return;
     const buyout = get('bo');
-    window.db.reports.unshift({id:'r_' + Date.now(),org,mp,yr,mo,rev:window.num(get('rev')),ret:window.num(get('ret')),
+    window.db.reports.unshift({id:'r_' + Date.now(),org,mp,yr,mo,...(shop && {marketplaceShop:shop}),rev:window.num(get('rev')),ret:window.num(get('ret')),
       ads:window.num(get('ads')),log:window.num(get('log')),com:window.num(get('com')),cogs:window.num(get('cog')),
       bo:buyout === '' ? null : Number(buyout),expectedPayout:expectedPayout === '' ? null : Number(expectedPayout)});
     window.save(true);
@@ -3863,7 +3890,7 @@
     const models = new Map(window.directoryModels(period).map(row=>[row.art,row]));
     const modelName = (art,title) => models.has(art) ? window.directoryModelCaption(models.get(art)) : title;
     const matchesModel = (art,title) => [art,modelName(art,title)].some(value=>value?.toLocaleLowerCase('ru').includes(q));
-    const skuCost = sku => window.directoryModelCost(sku.art,period) ?? window.num(sku.usd);
+    const skuCost = sku => (window.directoryModelCost(sku.art,period) ?? window.num(sku.usd)) * rate;
     const modelButton = art => models.has(art)
       ? `<button type="button" class="btn" data-sku-model-card="${window.esc(art)}">Карточка модели</button>` : '';
     const ymAliases = new Map();
@@ -3909,14 +3936,14 @@
     if (al) { al.classList.toggle('hidden', newCnt === 0); al.textContent = '⚠️ Новых ШК без себестоимости: ' + newCnt; }
 
     const expandedFolders = new Set([...wrap.querySelectorAll('details[open][data-sku-folder]')].map(folder=>folder.dataset.skuFolder));
-    wrap.innerHTML = `<div class="card-header"><div class="card-title">📂 Каталог по папкам (${keys.length} папок • ${totalShown} ШК)</div>${window.__skosReadOnly ? '' : '<button type="button" class="btn btn-primary" onclick="openAddSingleSkuModal()">+ Добавить ШК</button>'}</div>` +
+    wrap.innerHTML = `<div class="card-header"><div class="card-title">📂 Каталог по папкам (${keys.length} папок • ${totalShown} ШК)</div>${window.__skosReadOnly ? '' : '<div class="row-actions"><button type="button" class="btn" onclick="migrateSkosModelCosts()">Зафиксировать цены в ₽</button><button type="button" class="btn btn-primary" onclick="openAddSingleSkuModal()">+ Добавить ШК</button></div>'}</div>` +
       (keys.length ? keys.map(k => {
         const f = folders[k], title = modelName(k,f.key === f.title ? f.title : f.key + ' — ' + f.title);
         const prices = f.items.map(skuCost).filter(cost=>cost>0);
-        const pBadge = window.fmtU(window.directoryModelCost(k,period) ?? prices[0] ?? 0);
+        const pBadge = prices.length ? window.fmtReportRub(prices[0]) : '—';
         if (f.reportFolder) return `<details data-sku-folder="${window.esc(f.key)}"><summary>${window.esc(title)}</summary>${modelButton(f.key)}<p>Папка из отчёта. Добавьте реальный ШК через «Добавить ШК», если он есть.</p>${renderReportVariants(f.key)}</details>`;
-        const rows = f.items.slice(0, 200).map(s => `<tr class="${!(skuCost(s) > 0) ? 'row-new-sku' : ''}"><td style="font-family:monospace;font-weight:700">${window.esc(s.bc)}</td><td>${window.esc(models.get(k)?.dirLabel || s.name || '—')}${s.arch ? ' <span class="badge badge-amber">В архиве</span>' : ''}</td><td class="num bold">${window.fmtU(skuCost(s))}</td><td class="num" style="color:#64748b">${window.fmtR(skuCost(s) * rate)}</td><td style="text-align:right;white-space:nowrap">${window.__skosReadOnly ? '' : `<button class="btn" style="padding:3px 7px" data-edit-sku="${window.esc(s.id)}">Редактировать</button> <button type="button" class="btn" data-archive-sku="${window.esc(s.bc)}">${s.arch ? 'Восстановить' : 'В архив'}</button> <button class="btn btn-danger" data-delete-sku="${window.esc(s.id)}">Удалить</button>`}</td></tr>`).join('');
-        return `<details data-sku-folder="${window.esc(f.key)}" ${expandedFolders.has(f.key) ? 'open' : ''} style="border:1px solid #cbd5e1;border-radius:10px;margin-bottom:8px;background:#fff"><summary style="cursor:pointer;padding:9px 12px;background:#f8fafc;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div style="display:flex;align-items:center;gap:8px"><span class="sku-folder-arrow" aria-hidden="true"></span><b>${window.esc(title)}</b><span class="badge badge-blue">${f.items.length} ШК</span></div><div style="display:flex;align-items:center;gap:6px"><span class="badge badge-green">${pBadge}</span>${window.__skosReadOnly ? '' : `${models.has(f.key) ? '' : `<button class="btn" style="padding:3px 8px;font-size:11.5px" data-edit-sku-folder="${window.esc(f.key)}">Редактировать папку</button>`}<button class="btn btn-danger" data-delete-sku-folder="${window.esc(f.key)}">Удалить</button>`}</div></summary><div style="padding:8px 12px;overflow-x:auto">${modelButton(f.key)}<table><thead><tr><th>ШК</th><th>Название</th><th class="num">Себест. $</th><th class="num">Себест. ₽</th><th style="text-align:right">Действия</th></tr></thead><tbody>${rows}</tbody></table>${renderReportVariants(f.key)}${ymAliases.has(f.key) ? `<details style="margin-top:8px"><summary>SKU Яндекс Маркета (${ymAliases.get(f.key).length})</summary><p>${window.esc(ymAliases.get(f.key).join(', '))}</p></details>` : ''}</div></details>`;
+        const rows = f.items.slice(0, 200).map(s => `<tr class="${!(skuCost(s) > 0) ? 'row-new-sku' : ''}"><td style="font-family:monospace;font-weight:700">${window.esc(s.bc)}</td><td>${window.esc(models.get(k)?.dirLabel || s.name || '—')}${s.arch ? ' <span class="badge badge-amber">В архиве</span>' : ''}</td><td class="num">${skuCost(s)>0 ? window.fmtReportRub(skuCost(s)) : '—'}</td><td style="text-align:right;white-space:nowrap">${window.__skosReadOnly ? '' : `<button class="btn" style="padding:3px 7px" data-edit-sku="${window.esc(s.id)}">Редактировать</button> <button type="button" class="btn" data-archive-sku="${window.esc(s.bc)}">${s.arch ? 'Восстановить' : 'В архив'}</button> <button class="btn btn-danger" data-delete-sku="${window.esc(s.id)}">Удалить</button>`}</td></tr>`).join('');
+        return `<details data-sku-folder="${window.esc(f.key)}" ${expandedFolders.has(f.key) ? 'open' : ''} style="border:1px solid #cbd5e1;border-radius:10px;margin-bottom:8px;background:#fff"><summary style="cursor:pointer;padding:9px 12px;background:#f8fafc;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div style="display:flex;align-items:center;gap:8px"><span class="sku-folder-arrow" aria-hidden="true"></span><b>${window.esc(title)}</b><span class="badge badge-blue">${f.items.length} ШК</span></div><div style="display:flex;align-items:center;gap:6px"><span class="badge badge-green">${pBadge}</span>${window.__skosReadOnly ? '' : `${models.has(f.key) ? '' : `<button class="btn" style="padding:3px 8px;font-size:11.5px" data-edit-sku-folder="${window.esc(f.key)}">Редактировать папку</button>`}<button class="btn btn-danger" data-delete-sku-folder="${window.esc(f.key)}">Удалить</button>`}</div></summary><div style="padding:8px 12px;overflow-x:auto">${modelButton(f.key)}<table><thead><tr><th>ШК</th><th>Название</th><th class="num">Себест. ₽</th><th style="text-align:right">Действия</th></tr></thead><tbody>${rows}</tbody></table>${renderReportVariants(f.key)}${ymAliases.has(f.key) ? `<details style="margin-top:8px"><summary>SKU Яндекс Маркета (${ymAliases.get(f.key).length})</summary><p>${window.esc(ymAliases.get(f.key).join(', '))}</p></details>` : ''}</div></details>`;
       }).join('') : '<div style="padding:16px;text-align:center;color:#64748b">Ничего не найдено</div>');
     for (const button of wrap.querySelectorAll('[data-sku-model-card]')) {
       button.onclick = () => window.openDirectoryModelCard(button.dataset.skuModelCard,period);
@@ -3944,11 +3971,11 @@
   window.openEditFolderModal = enc => {
     if (window.__skosReadOnly) return;
     const fKey = decodeURIComponent(enc), items = (window.db.skus || []).filter(s => (window.normStr(s.art) || 'Без артикула') === fKey); if (!items.length) return;
-    const fNames = window.getFolderNames(), curTit = fNames[fKey] || items[0].name || fKey, vp = items.map(x => window.num(x.usd)).filter(x => x > 0), curUsd = vp.length ? vp[0] : 0;
+    const fNames = window.getFolderNames(), curTit = fNames[fKey] || items[0].name || fKey;
     const m = document.createElement('div'); m.className = 'modal-bg';
-    m.innerHTML = `<div class="modal-box"><h3 style="font-size:16px;font-weight:800">✏️ Папка (${items.length} ШК)</h3><div style="display:grid;gap:8px;margin-top:10px"><div><label>Код папки</label><input id="p-fa" class="input" value="${window.esc(fKey)}"></div><div><label>Название модели</label><input id="p-fn" class="input" value="${window.esc(curTit)}"></div><div><label>Себест. ($)</label><input id="p-fu" type="number" step="0.01" class="input" value="${curUsd}"></div></div><div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px"><button class="btn" onclick="this.closest('.modal-bg').remove()">Отмена</button><button class="btn btn-primary" id="p-fs">💾 Сохранить</button></div></div>`;
+    m.innerHTML = `<div class="modal-box"><h3 style="font-size:16px;font-weight:800">✏️ Папка (${items.length} ШК)</h3><div style="display:grid;gap:8px;margin-top:10px"><div><label>Код папки</label><input id="p-fa" class="input" value="${window.esc(fKey)}"></div><div><label>Название модели</label><input id="p-fn" class="input" value="${window.esc(curTit)}"></div></div><div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px"><button class="btn" onclick="this.closest('.modal-bg').remove()">Отмена</button><button class="btn btn-primary" id="p-fs">💾 Сохранить</button></div></div>`;
     document.body.appendChild(m);
-    document.getElementById('p-fs').onclick = () => { const na = window.normStr(document.getElementById('p-fa').value) || fKey, nn = window.normStr(document.getElementById('p-fn').value) || curTit, nu = window.num(document.getElementById('p-fu').value); window.setFolderName(na, nn); for (const link of Object.values(window.db.erp?.ymArticleLinks || {})) { if (link?.article === fKey) link.article = na; } items.forEach(s => { s.art = na; s.name = nn; s.usd = nu; s.isNew = nu === 0; }); window.recalcReportsCogs(); m.remove(); window.save(true); window.renderSkuTab(); };
+    document.getElementById('p-fs').onclick = () => { const na = window.normStr(document.getElementById('p-fa').value) || fKey, nn = window.normStr(document.getElementById('p-fn').value) || curTit; window.setFolderName(na, nn); for (const link of Object.values(window.db.erp?.ymArticleLinks || {})) { if (link?.article === fKey) link.article = na; } items.forEach(s => { s.art = na; s.name = nn; }); window.recalcReportsCogs(); m.remove(); window.save(true); window.renderSkuTab(); };
   };
   window.deleteWholeFolder = enc => { if (window.__skosReadOnly) return; const fKey = decodeURIComponent(enc), cnt = (window.db.skus || []).filter(s => (window.normStr(s.art) || 'Без артикула') === fKey).length; if (cnt && confirm('Удалить папку «' + fKey + '» (' + cnt + ' ШК)?')) { window.db.skus = window.db.skus.filter(s => (window.normStr(s.art) || 'Без артикула') !== fKey); window.save(true); window.renderSkuTab(); } };
   const skuModelKey = (code,links) => links.get(window.marketplaceArticleKey(code)) || code;
@@ -3956,11 +3983,11 @@
     const period = window.directoryEditingMonth();
     const model = window.directoryModelLookup()(s.art,period);
     const displayedArticle = model?.articleCode || s.art;
-    const m = document.createElement('div'); m.className = 'modal-bg'; m.innerHTML = `<div class="modal-box"><h3 style="font-size:16px;font-weight:800">✏️ Редактировать ШК</h3><div style="display:grid;gap:8px;margin-top:10px"><div><label>ШК</label><input id="e-bc" class="input" value="${window.esc(s.bc)}"></div><div><label>Артикул модели</label><input id="e-ar" class="input" value="${window.esc(displayedArticle)}"></div><div><label>Название</label><input id="e-nm" class="input" value="${window.esc(s.name)}"></div><div><label>Себест. ($)</label><input id="e-us" type="number" step="0.01" class="input" value="${window.num(s.usd)}"></div></div><div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px"><button class="btn" onclick="this.closest('.modal-bg').remove()">Отмена</button><button class="btn btn-primary" id="e-sv">💾 Сохранить</button></div></div>`; document.body.appendChild(m); document.getElementById('e-sv').onclick = () => { const nb = window.normStr(document.getElementById('e-bc').value); if (window.__skosReadOnly || !window.db.skus.includes(s)) return;
+    const m = document.createElement('div'); m.className = 'modal-bg'; m.innerHTML = `<div class="modal-box"><h3 style="font-size:16px;font-weight:800">✏️ Редактировать ШК</h3><div style="display:grid;gap:8px;margin-top:10px"><div><label>ШК</label><input id="e-bc" class="input" value="${window.esc(s.bc)}"></div><div><label>Артикул модели</label><input id="e-ar" class="input" value="${window.esc(displayedArticle)}"></div><div><label>Название</label><input id="e-nm" class="input" value="${window.esc(s.name)}"></div></div><div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px"><button class="btn" onclick="this.closest('.modal-bg').remove()">Отмена</button><button class="btn btn-primary" id="e-sv">💾 Сохранить</button></div></div>`; document.body.appendChild(m); document.getElementById('e-sv').onclick = () => { const nb = window.normStr(document.getElementById('e-bc').value); if (window.__skosReadOnly || !window.db.skus.includes(s)) return;
       if (!nb || window.db.skus.some(item=>item!==s && window.normStr(item.bc)===nb)) return alert('Введите уникальный штрихкод.');
-      s.bc = nb; const entered = window.normStr(document.getElementById('e-ar').value); if (entered !== displayedArticle) s.art = skuModelKey(entered,window.directoryArticleLinks(period)) || 'Без артикула'; s.name = window.normStr(document.getElementById('e-nm').value) || s.art; s.usd = window.num(document.getElementById('e-us').value); s.isNew = s.usd === 0; window.recalcReportsCogs(); m.remove(); window.save(true); window.renderSkuTab(); }; };
+      s.bc = nb; const entered = window.normStr(document.getElementById('e-ar').value); if (entered !== displayedArticle) s.art = skuModelKey(entered,window.directoryArticleLinks(period)) || 'Без артикула'; s.name = window.normStr(document.getElementById('e-nm').value) || s.art; window.recalcReportsCogs(); m.remove(); window.save(true); window.renderSkuTab(); }; };
   window.deleteSingleSku = id => { if (!window.__skosReadOnly && confirm('Удалить ШК?')) { window.db.skus = window.db.skus.filter(x => String(x.id) !== String(id)); window.save(true); window.renderSkuTab(); } };
-  window.openAddSingleSkuModal = () => { if (window.__skosReadOnly) return; const m = document.createElement('div'); m.className = 'modal-bg'; m.innerHTML = `<div class="modal-box"><h3 style="font-size:16px;font-weight:800">+ Новый ШК</h3><div style="display:grid;gap:8px;margin-top:10px"><div><label>ШК *</label><input id="a-bc" class="input"></div><div><label>Артикул модели *</label><input id="a-ar" class="input"></div><div><label>Название</label><input id="a-nm" class="input"></div><div><label>Цвет</label><select id="a-col" class="select"><option value="—">Не указан</option>${window.getDictOptions(window.directoryRows('dictColors'))}</select></div><div><label>Размер</label><select id="a-size" class="select"><option value="—">Не указан</option>${window.getDictOptions(window.directoryRows('dictSizes'))}</select></div><div><label>Себест. ($)</label><input id="a-us" type="number" step="0.01" class="input" value="0"></div></div><div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px"><button class="btn" onclick="this.closest('.modal-bg').remove()">Отмена</button><button class="btn btn-primary" id="a-sv">✅ Добавить</button></div></div>`; document.body.appendChild(m); document.getElementById('a-sv').onclick = () => { if (window.__skosReadOnly) return; const bc = window.normStr(document.getElementById('a-bc').value); if (!bc || window.db.skus.some(x => window.normStr(x.bc) === bc)) return alert('Пустой или дублирующий ШК!'); const art = skuModelKey(window.normStr(document.getElementById('a-ar').value),window.directoryArticleLinks(window.directoryEditingMonth())) || 'Без артикула', name = window.normStr(document.getElementById('a-nm').value) || art, usd = window.num(document.getElementById('a-us').value); window.db.skus.unshift({ id: 's_' + Date.now(), bc, art, name, col: document.getElementById('a-col').value, siz: document.getElementById('a-size').value, usd, src: 'Вручную', isNew: usd === 0 }); m.remove(); window.save(true); window.renderSkuTab(); }; };
+  window.openAddSingleSkuModal = () => { if (window.__skosReadOnly) return; const m = document.createElement('div'); m.className = 'modal-bg'; m.innerHTML = `<div class="modal-box"><h3 style="font-size:16px;font-weight:800">+ Новый ШК</h3><div style="display:grid;gap:8px;margin-top:10px"><div><label>ШК *</label><input id="a-bc" class="input"></div><div><label>Артикул модели *</label><input id="a-ar" class="input"></div><div><label>Название</label><input id="a-nm" class="input"></div><div><label>Цвет</label><select id="a-col" class="select"><option value="—">Не указан</option>${window.getDictOptions(window.directoryRows('dictColors'))}</select></div><div><label>Размер</label><select id="a-size" class="select"><option value="—">Не указан</option>${window.getDictOptions(window.directoryRows('dictSizes'))}</select></div></div><div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px"><button class="btn" onclick="this.closest('.modal-bg').remove()">Отмена</button><button class="btn btn-primary" id="a-sv">✅ Добавить</button></div></div>`; document.body.appendChild(m); document.getElementById('a-sv').onclick = () => { if (window.__skosReadOnly) return; const bc = window.normStr(document.getElementById('a-bc').value); if (!bc || window.db.skus.some(x => window.normStr(x.bc) === bc)) return alert('Пустой или дублирующий ШК!'); const art = skuModelKey(window.normStr(document.getElementById('a-ar').value),window.directoryArticleLinks(window.directoryEditingMonth())) || 'Без артикула', name = window.normStr(document.getElementById('a-nm').value) || art, usd = 0; window.db.skus.unshift({ id: 's_' + Date.now(), bc, art, name, col: document.getElementById('a-col').value, siz: document.getElementById('a-size').value, usd, src: 'Вручную', isNew: usd === 0 }); m.remove(); window.save(true); window.renderSkuTab(); }; };
 
   window.importCostCsv = async function (ev) {
     if (window.__skosReadOnly) return;
@@ -4350,19 +4377,24 @@
     window.save(true); window.render(); alert('✅ Начальные остатки на 01.01 сохранены!');
   };
 
+  function counterpartyOptions(date) {
+    return [...new Map(['orgs','contractors'].flatMap(key=>window.directoryRows(key,date))
+      .filter(row=>!row.arch).map(row=>[row.name,row.dirLabel]))];
+  }
   window.addManualDds = e => {
     e.preventDefault(); if (window.__skosReadOnly) return;
     const field = id => document.getElementById(id).value;
     const date = field('d-date'), wallet = window.directoryWallet(field('d-wal'),date);
-    const amount = readReportAmount(field('d-amt')), category = field('d-cat');
-    if (!date || !wallet || wallet.arch || !category || !(amount > 0)) {
+    const amount = readReportAmount(field('d-amt')), category = field('d-cat'), party = field('d-party');
+    if (!date || !wallet || wallet.arch || !window.directoryRows('ddsCats',date).some(row=>!row.arch && row.name===category) ||
+      (party && !counterpartyOptions(date).some(([name])=>name===party)) || !(amount > 0)) {
       return alert('Выберите дату, действующий кошелёк и статью. Введите положительную сумму.');
     }
     const lock = window.ddsClosingLock(date);
     if (lock) return alert('Операция влияет на закрытый месяц ' + lock + '. Сначала откройте его для сверки.');
     window.db.dds.unshift({id:'d_' + crypto.randomUUID(), date, wal:wallet.id,
       cat:category, source:'manual', amt:field('d-type') === 'IN' ? amount : -amount,
-      counterparty:field('d-party').trim(), note:field('d-note').trim()});
+      counterparty:party, note:field('d-note').trim()});
     e.target.reset(); window.save(true); window.renderDdsTab();
   };
 
@@ -4375,8 +4407,8 @@
     if (lock) return alert('Операция влияет на закрытый месяц ' + lock + '. Сначала откройте его для сверки.');
     window.editJournalRecord('Редактировать операцию ДДС', [
       ['date', 'Дата', date, 'date'],
-      ['cat', 'Статья', d.cat, (at) => window.directoryRows('ddsCats',at).filter(row=>!row.arch).map(row=>[row.name,row.dirLabel])],
-      ['counterparty', 'Контрагент', d.counterparty || '', 'optional'],
+      ['cat', 'Статья', d.cat, at=>window.directoryRows('ddsCats',at).filter(row=>!row.arch).map(row=>[row.name,row.dirLabel]),{key:'ddsCats'}],
+      ['counterparty', 'Контрагент', d.counterparty || '', counterpartyOptions,{key:'contractors',optional:true}],
       ['amt', 'Сумма (расход со знаком минус)', d.amt, 'number'],
       ['note', 'Комментарий', d.note || '', 'optional']
     ], values => {
@@ -4574,7 +4606,7 @@
     const categoryOptions = () => window.directoryRows('dictOpiuArticles',month)
       .filter(row=>!row.arch).map(row=>[row.name,row.dirLabel]);
     window.editJournalRecord('Редактировать расход', [
-      ['cat','Статья ОПиУ',expense.cat,categoryOptions],
+      ['cat','Статья ОПиУ',expense.cat,categoryOptions,{key:'dictOpiuArticles',date:month}],
       ['tit','Комментарий',expense.tit || '', 'optional'],
       ['amt','Сумма',expense.amt,'number']
     ], values => {
@@ -5027,12 +5059,8 @@
       fill(id,(id === 'f-org' ? '<option value="ALL">Все аккаунты</option>' : '') + window.getDictOptions(rows, value(id)));
     }
     const paymentMonth = window.directorySelectMonth('d-wal');
-    const parties = document.getElementById('dds-party-list');
-    if (parties) {
-      const known = new Map(['orgs','contractors'].flatMap(key=>window.directoryRows(key,paymentMonth))
-        .filter(row=>!row.arch).map(row=>[row.name,row.dirLabel]));
-      parties.replaceChildren(...[...known].map(([name,label])=>new Option(label,name)));
-    }
+    fill('d-party','<option value="">Не указан</option>'+counterpartyOptions(paymentMonth)
+      .map(([name,label])=>`<option value="${window.esc(name)}">${window.esc(label)}</option>`).join(''));
     for (const id of ['dds-wal','d-wal','tr-from','tr-to']) {
       const wallets = window.directoryWallets(window.directorySelectMonth(id)).filter(row=>!row.arch);
       fill(id,wallets.map(row=>`<option value="${window.esc(row.id)}">${window.esc(row.name)} [${row.cur}]</option>`).join(''));
@@ -5040,6 +5068,8 @@
     fill('d-cat',window.buildDdsCatOptions(value('d-cat'),paymentMonth));
     fill('tx-type',window.getDictOptions(window.directoryRows('dictTaxTypes',window.directorySelectMonth('tx-type')),value('tx-type')));
     fill('ex-cat',window.getDictOptions(window.directoryRows('dictOpiuArticles',window.directorySelectMonth('ex-cat')),value('ex-cat')));
+    for (const id of ['up-mp','mn-mp']) fill(id,window.directoryMarketplaces().map(([code,name])=>`<option value="${code}">${window.esc(name)}</option>`).join(''));
+    window.refreshMarketplaceShopSelectors?.();
   };
 
 
@@ -5982,6 +6012,8 @@
       return true;
     };
     const org = replacement ? mpBatch.org : document.getElementById('up-org').value;
+    const shop = replacement ? mpBatch.shop : document.getElementById('up-shop').value;
+    if (!replacement && shop && !window.marketplaceShopsFor?.(org,market).some(row=>row.id===shop)) return alert('Магазин закрыт или недоступен.');
     const yearField = document.getElementById('up-yr');
     const monthField = document.getElementById('up-mo');
     const detected = files.map(file => reportPeriodFromFilename(file.name));
@@ -6010,10 +6042,10 @@
     if (window.db.locked?.[yr + '-' + mo]) return alert('Месяц закрыт!');
     const period = yr + '-' + mo;
     const pending = document.getElementById('report-pdf-pending');
-    const sameDocuments = pendingReportDocuments?.org === org && pendingReportDocuments?.period === period && pendingReportDocuments?.market === market;
+    const sameDocuments = pendingReportDocuments?.org === org && pendingReportDocuments?.shop === shop && pendingReportDocuments?.period === period && pendingReportDocuments?.market === market;
     const documents = [...(sameDocuments ? pendingReportDocuments.files : []),...pickedDocuments];
     const stageDocuments = () => {
-      pendingReportDocuments = {org,period,market,files:documents};
+      pendingReportDocuments = {org,shop,period,market,files:documents};
       pending.querySelector('[data-pdf-pending-text]').textContent =
         `Документы для сверки · ${marketplaceNames.get(market)} · ${window.directoryName('orgs',org,period)} · ${period}. ${market === 'YM' ?
           'Добавьте отчёт о заказах Яндекс Маркета.' : 'Добавьте детализацию операций Excel или CSV за тот же период.'}`;
@@ -6023,7 +6055,7 @@
       if (sameDocuments) pendingReportDocuments = null;
       pending.hidden = !pendingReportDocuments;
     };
-    const samePeriod = mpBatch?.org === org && mpBatch.yr === yr && mpBatch.mo === mo;
+    const samePeriod = mpBatch?.org === org && (mpBatch.shop || '') === (shop || '') && mpBatch.yr === yr && mpBatch.mo === mo;
     if (!files.length) {
       showImportFailures(warnings);
       if (samePeriod && await readDocuments(documents)) { consumeDocuments(); return; }
@@ -6041,7 +6073,7 @@
     const rate = window.getRate(yr + '-' + mo);
     const skuIdx = window.buildSkuIndex(yr+'-'+mo);
     if (mpBatch?.files.length && !samePeriod) return alert('Сохраните или очистите текущий черновик перед сменой аккаунта или периода.');
-    const batch = samePeriod ? mpBatch : {org, yr, mo, files: []};
+    const batch = samePeriod ? mpBatch : {org, shop, yr, mo, files: []};
     const initialFileCount = batch.files.length;
     const seen = savedReportSources(org,replacement?.report);
     const wbSourceFiles = new Set(window.db.reports.filter(report => report.org === org && report.mp === 'WB')
@@ -6233,7 +6265,7 @@
         const marketItem = s.source === 'marketplace-csv' || (mp === 'YM' && s.source !== 'sheets-2026');
         const meta = !identified ? null : marketItem
           ? window.resolveImportedMarketplaceItem(catalog, s, mp)
-          : window.resolveMetaFast(catalog, s.bc, s.art, s.name);
+          : window.resolveMetaFast(catalog, s.bc, s.art, s.name,window.reportPeriod(s));
         const model = meta && modelLookup(meta.art,per);
         const title = model?.dirLabel || meta?.modelTitle || unassigned;
         const usd = window.num(meta?.usd || s.usd);
@@ -6729,8 +6761,8 @@
     };
     box.showModal();
   }
-  window.openQuickDirectory = (key, title, selectId) => {
-    const period = window.directorySelectMonth(selectId);
+  window.openQuickDirectory = (key, title, selectId, date) => {
+    const period = date ? window.directoryMonth(date) : window.directorySelectMonth(selectId);
     if (!window.directoryCanChange(period)) return;
     const store = window.ensureStore();
     const section = {key, label: title};
@@ -6745,7 +6777,11 @@
     const body = dialog.querySelector('tbody');
     const search = dialog.querySelector('[data-search]');
     const sync = selected => {
-      window.refreshQuickSelect(key, selectId, selected);
+      if (date) {
+        const field = document.getElementById(selectId);
+        if (field && selected && ![...field.options].some(option=>option.value===selected)) field.add(new Option(selected,selected));
+        if (field && selected) field.value = selected;
+      } else window.refreshQuickSelect(key, selectId, selected);
       renderList();
     };
     function renderList() {

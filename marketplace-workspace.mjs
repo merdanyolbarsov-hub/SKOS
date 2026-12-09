@@ -1,0 +1,551 @@
+import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-1';
+import {synchronize, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-1';
+
+const {esc,fmtReportRub:rub} = window;
+const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
+const qty = new Intl.NumberFormat('ru-RU');
+const decimal = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1});
+const percent = new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1});
+const display = (n,format)=>n==null ? '—' : format(n);
+const integer = n=>qty.format(n);
+const fraction = n=>percent.format(n);
+const amount = n=>rub(n);
+const settingsKey = 'skos_private_marketplace_settings_v1';
+let demo = null, syncing = false;
+let scopeStock = window.loadViewFilter('marketplace-stock-filters',{});
+let scheme = window.loadViewFilter('marketplace-api-scheme','ALL');
+if (!['ALL','FBO','FBS'].includes(scheme)) scheme = 'ALL';
+
+function getSettings() {
+  try {
+    const settings = JSON.parse(localStorage.getItem(settingsKey));
+    if (settings && Array.isArray(settings.accounts)) return settings;
+  } catch {}
+  return {proxy:'',relayKey:'',pause:2000,accounts:[]};
+}
+const live = ()=>window.db.erp?.marketplaceApi || {};
+const canManage = ()=>window.isSkosCloudOwner?.() === true;
+const data = ()=>demo && canManage() ? demo : Object.values(live().accounts || {});
+const isDemo = ()=>demo && canManage();
+const names = ()=>new Map((window.db.orgs || []).map(row=>[row.id,window.directoryRecordView(row).dirLabel || row.name]));
+const orgName = id=>names().get(id) || id;
+const stockRoot = document.getElementById('tab-fbo');
+
+const managedConnections = settings => {
+  const fallback = settings.accounts.map(({token,...account})=>account);
+  const configured = window.db.erp?.marketplaceConnections;
+  return Array.isArray(configured) ? configured : fallback;
+};
+const tokenOf = (settings, connection) => settings.accounts.find(row=>accountKey(row)===accountKey(connection))?.token || '';
+const activeAccounts = settings => managedConnections(settings)
+  .filter(row=>!row.archived && !row.paused && tokenOf(settings,row))
+  .map(row=>({...row,token:tokenOf(settings,row)}));
+window.marketplaceShopsFor = (org,market,includeArchived = false) => {
+  const ids = new Set(window.directoryRows('orgs').filter(row=>row.name===org || row.id===org).map(row=>row.id));
+  return managedConnections({accounts:[]}).filter(row=>ids.has(row.org) && row.market===market &&
+    (includeArchived || !row.archived)).map(row=>({id:accountKey(row),name:row.name || marketNames[row.market]}));
+};
+
+window.refreshMarketplaceShopSelectors = () => {
+  for (const prefix of ['up','mn']) {
+    const shop = document.getElementById(prefix+'-shop');
+    const org = document.getElementById(prefix+'-org').value;
+    const market = document.getElementById(prefix+'-mp').value;
+    const current = shop.value;
+    const choices = window.marketplaceShopsFor(org,market);
+    shop.replaceChildren(new Option('Общий отчёт',''),...choices.map(row=>new Option(row.name,row.id)));
+    shop.value = choices.some(row=>row.id===current) ? current : '';
+    shop.closest('[data-market-shop-field]').hidden = !choices.length;
+  }
+};
+document.addEventListener('change',event=>{
+  if (/^(up|mn)-(org|mp)$/.test(event.target.id)) window.refreshMarketplaceShopSelectors();
+});
+
+function updateStatus() {
+  const status = document.getElementById('skos-api-status');
+  const accounts = Object.values(live().accounts || {});
+  status.textContent = isDemo() ? 'Демо API' : accounts.length ? '● API подключено' :
+    canManage() && managedConnections(getSettings()).length ? '◌ API настроено' : '○ API не настроено';
+  status.className = 'badge '+(accounts.length && !isDemo() ? 'badge-green' : 'badge-blue');
+}
+
+function displayStockCost(stock,account,date,index) {
+  const meta = window.resolveMarketplaceMeta(index,stock.bc || '', stock.art || stock.sku,stock.title,stock.size,
+    account.market,date.slice(0,7));
+  return {art:meta.art,title:meta.modelTitle,color:window.marketVariantValue(meta.col),size:window.marketVariantValue(meta.siz),
+    cost:(meta.usd || 0) * window.getRate(date.slice(0,7))};
+}
+
+window.marketplaceStockAsset = date => {
+  const accepted = window.db.erp?.marketplaceStockInAssets;
+  const accounts = Object.values(live().accounts || {});
+  if (!accepted || !accounts.length || date!==window.today()) return 0;
+  const index = window.buildSkuIndex(date.slice(0,7));
+  return sum(accounts.filter(row=>row.stockDay===date),account=>
+    sum(account.stock || [],row=>row.qty * displayStockCost(row,account,date,index).cost));
+};
+
+async function exportExcel(rows,name) {
+  const {getExcelLibrary} = await import('./marketplace-excel.mjs?v=20261209-1');
+  const {utils,writeFile} = await getExcelLibrary();
+  const book = utils.book_new();
+  const sheet = utils.aoa_to_sheet(rows);
+  sheet['!cols'] = rows[0].map(label=>({wch:Math.max(17,label.length+3)}));
+  utils.book_append_sheet(book,sheet,'FBO');
+  writeFile(book,name+'.xlsx');
+}
+
+function renderMarketSplit(host, scope) {
+  const rows = Object.keys(marketNames).filter(key=>scope.market==='ALL' || scope.market===key).map(key=>{
+    const item = funnel(data(),{...scope,market:key});
+    return [marketNames[key],...item.stages.map(row=>row[1])];
+  });
+  host.innerHTML = `<table><thead><tr><th>Площадка</th><th class="num">Заказано</th><th class="num">Выкуплено</th>
+    <th class="num">Невыкуп</th><th class="num">Возвраты</th><th class="num">Чистые продажи</th></tr></thead>
+    <tbody>${rows.map(([label,...values])=>`<tr><th scope="row">${esc(label)}</th>${values.map(n=>`<td class="num">${display(n,integer)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+}
+
+window.renderMarketplaceFunnel = (scope, stats) => {
+  const host = document.getElementById('skos-market-funnel');
+  if (!host) return;
+  const current = {...scope,scheme};
+  const organization = [...names()].find(([,name])=>name===scope.org)?.[0] || scope.org;
+  current.org = organization;
+  const official = scheme==='ALL' && stats.rev>0 && !isDemo() ?
+    {rev:stats.rev,profit:stats.mpProf,cost:stats.cogs,ads:stats.ads,log:stats.log,com:stats.com} : null;
+  const {stages,costs,count} = funnel(data(),current,official);
+  const status = isDemo() ? '<span class="badge badge-amber">Тестовый набор</span>' :
+    count ? '<span class="badge badge-blue">Данные API</span>' : '<span class="badge badge-amber">Нет данных API за период</span>';
+  host.innerHTML = `<div class="card-header"><h2 class="card-title">Воронка продаж</h2>${status}</div>
+    <div class="market-table-scroll"><table><thead><tr><th>Этап</th><th class="num">Штуки</th><th class="num">₽</th>
+      <th class="num">Доля, шт.</th><th class="num">Доля, ₽</th></tr></thead>
+      <tbody>${stages.map(([label,units,value,unitsPct,rubPct])=>`<tr><th scope="row">${label}</th><td class="num">${display(units,integer)}</td>
+        <td class="num">${display(value,amount)}</td><td class="num">${display(unitsPct,fraction)}</td><td class="num">${display(rubPct,fraction)}</td></tr>`).join('')}</tbody></table></div>
+    ${count ? '<p class="section-hint">По дате заказа. Доля возвратов — от выкупов.</p>' : ''}
+    ${costs.length ? `<div class="market-cost-shares" aria-label="Доли от чистой выручки">${costs.map(({name,share})=>
+      `<div><span>${name}</span><strong>${display(share,fraction)}</strong></div>`).join('')}</div>` : ''}
+    <details><summary>Разрез по маркетплейсам · ${scheme==='ALL' ? 'Все схемы' : scheme}</summary><div class="market-table-scroll" data-market-split></div></details>`;
+  renderMarketSplit(host.querySelector('[data-market-split]'),current);
+  const label = document.getElementById('market-accounting-scope');
+  label.hidden = scheme==='ALL';
+  label.textContent = 'Учётные карточки и ОПиУ · все схемы';
+  updateStatus();
+};
+const schemeFilter = document.getElementById('market-scheme');
+schemeFilter.value = scheme;
+schemeFilter.onchange = () => {
+  scheme = schemeFilter.value;
+  window.saveViewFilter('marketplace-api-scheme',scheme);
+  window.render();
+};
+
+function stockTable(rows) {
+  return rows.map(row=>{
+    const badges = [...row.markets].map(mp=>`<span class="badge badge-blue">${mp==='OZON' ? 'Ozon' : mp==='YM' ? 'ЯМ' : mp}</span>`).join(' ');
+    const sizes = [...row.sizes].sort(([a],[b])=>a.localeCompare(b,'ru',{numeric:true})).map(([size,entry])=>{
+      const days = entry.complete && entry.demand>0 ? entry.qty/entry.demand : null;
+      const badge = entry.qty<5 || days!=null && days<7 ? 'badge-red' : 'badge-blue';
+      return `<span class="badge ${badge}" title="${days==null ? 'Нет расчёта запаса в днях' : decimal.format(days)+' дн.'}">${esc(size)} · ${integer(entry.qty)}</span>`;
+    }).join(' ');
+    return `<tr><th scope="row"><strong>${esc(row.article)}</strong> ${badges}<small>${esc(row.title)} ${esc(row.color)}</small></th>
+      <td><div class="market-size-grid">${sizes}</div></td><td class="num">${integer(row.fbo)}</td>
+      <td class="num">${row.wayKnown ? integer(row.way) : '—'}</td><td class="num">${row.unknownQty ? '—' : rub(row.value)}</td>
+      <td class="num">${display(row.days,n=>decimal.format(n))}</td><td><span class="badge ${row.status==='Дефицит'?'badge-red':row.status==='Подсортировка'?'badge-amber':'badge-green'}">${row.status}</span></td></tr>`;
+  }).join('');
+}
+
+window.renderMarketplaceStock = () => {
+  updateStatus();
+  const hidden = new Set(managedConnections({accounts:[]}).filter(row=>row.archived).map(accountKey));
+  const accounts = !scopeStock.archived && !isDemo() ? data().filter(row=>!hidden.has(accountKey(row))) : data();
+  const date = isDemo() ? '2026-12-08' : window.today();
+  const criteria = {market:'ALL',org:'ALL',warehouse:'ALL',query:'',...scopeStock};
+  const last = accounts.map(a=>a.stockDay).filter(Boolean).sort().at(-1);
+  const listName = isDemo() ? 'Тестовые остатки' : last ? 'Снимок · '+last : 'Остатки FBO ещё не загружены';
+  const warehouses = new Set(accounts.filter(a=>(criteria.market==='ALL' || a.market===criteria.market) &&
+    (criteria.org==='ALL' || a.org===criteria.org)).flatMap(a=>(a.stock || []).map(row=>row.warehouse)));
+  if (!warehouses.has(criteria.warehouse)) criteria.warehouse='ALL';
+  const orgOptions=[...names()];
+  stockRoot.innerHTML = `<section class="card">
+    <div class="card-header"><h1 class="card-title">Остатки на МП (FBO)</h1><span class="badge ${isDemo()?'badge-amber':'badge-blue'}">${esc(listName)}</span></div>
+    <div class="form-grid" data-fbo-filters>
+      <label>Площадка<select class="select" name="market">${select('ALL',criteria.market,'Все')}${Object.entries(marketNames).map(([key,label])=>select(key,criteria.market,label)).join('')}</select></label>
+      <label>Юрлицо<select class="select" name="org">${select('ALL',criteria.org,'Все')}${orgOptions.map(([key,label])=>select(key,criteria.org,label)).join('')}</select></label>
+      <label>Склад МП<select class="select" name="warehouse">${select('ALL',criteria.warehouse,'Все')}${[...warehouses].sort().map(key=>select(key,criteria.warehouse,key)).join('')}</select></label>
+      <label>Найти товар<input class="input" type="search" name="query" value="${esc(criteria.query)}" placeholder="Артикул, название или ШК"></label>
+      <button type="button" class="btn" data-fbo-export>Экспорт в Excel</button>
+      <label><input type="checkbox" name="archived" ${criteria.archived ? 'checked' : ''}> Показывать архивные</label>
+    </div></section>
+    <div class="kpi-grid" data-fbo-kpi></div>
+    <section class="card"><div class="card-header"><h2 class="card-title">Остатки по артикулам и размерам</h2></div>
+      <div class="market-table-scroll"><table><thead><tr><th>Артикул и цвет</th><th>Размеры · шт.</th><th class="num">FBO · шт.</th>
+        <th class="num">В пути · шт.</th><th class="num">Себестоимость</th><th class="num">Хватит на · дн.</th><th>Статус</th></tr></thead><tbody data-fbo-rows></tbody></table></div>
+      <p class="section-hint" data-fbo-note></p></section>
+    <section class="card" data-fbo-tracking hidden></section>`;
+  const index = isDemo() ? null : window.buildSkuIndex(date.slice(0,7));
+  const findMeta = (row,account)=>isDemo() ? row : displayStockCost(row,account,date,index);
+  const form = stockRoot.querySelector('[data-fbo-filters]');
+  const button = form.querySelector('[data-fbo-export]');
+  let output;
+  function renderRows() {
+    output = reportStock(accounts,criteria,date,findMeta);
+    const {rows,details} = output;
+    const fbo = sum(rows,row=>row.fbo);
+    const wayKnown = rows.length && rows.every(row=>row.wayKnown);
+    const valuation = rows.length && !rows.some(row=>row.unknownQty>0);
+    const hasDemand = rows.some(row=>row.days!=null);
+    const splits = Object.entries(marketNames).filter(([key])=>details.some(row=>row.account.market===key))
+      .map(([key,label])=>label+' '+integer(sum(details.filter(row=>row.account.market===key),row=>row.stock.qty))).join(' · ');
+    const kpi = [
+      ['Всего на FBO',details.length ? integer(fbo)+' шт.' : '—',splits],
+      ['В пути / возвраты',wayKnown ? integer(sum(rows,row=>row.way))+' шт.' : '—',''],
+      ['Себестоимость FBO',valuation ? rub(sum(rows,row=>row.value)) : '—',''],
+      ['Дефицитные размеры',hasDemand ? integer(sum(rows,row=>row.deficient)) : '—','']
+    ];
+    stockRoot.querySelector('[data-fbo-kpi]').innerHTML = kpi.map(([name,value,hint])=>`<div class="kpi-card"><div class="kpi-heading">${name}</div>
+      <div class="kpi-val">${value}</div>${hint?`<div class="kpi-sub">${hint}</div>`:''}</div>`).join('');
+    stockRoot.querySelector('[data-fbo-rows]').innerHTML = stockTable(rows) || '<tr><td colspan="7">Остатки по выбранным фильтрам отсутствуют.</td></tr>';
+    const note = stockRoot.querySelector('[data-fbo-note]');
+    note.textContent = !rows.length ? '' : !hasDemand ? 'Для запаса в днях нужна полная история чистых продаж за 30 дней.' :
+      'Запас в днях рассчитан по чистым продажам FBO за последние 30 дней.';
+    button.disabled = !details.length;
+    const transport = stockRoot.querySelector('[data-fbo-tracking]');
+    const rawMoves = accounts.filter(a=>(criteria.market==='ALL' || criteria.market===a.market) && (criteria.org==='ALL' || criteria.org===a.org))
+      .flatMap(a=>tracking(a.orders).map(row=>({...row,market:a.market,org:a.org}))).sort((a,b)=>b.date.localeCompare(a.date));
+    transport.hidden = !rawMoves.length;
+    transport.innerHTML = rawMoves.length ? `<details><summary>Движения FBS → FBO · ${rawMoves.length}</summary>
+      <div class="market-table-scroll"><table><thead><tr><th>Дата</th><th>Отправление</th><th>SKU</th><th>Откуда</th><th>Куда</th><th>Шт.</th></tr></thead><tbody>
+      ${rawMoves.slice(0,150).map(row=>`<tr><td>${esc(row.date)}</td><td>${esc(row.id)} · ${esc(row.market)} · ${esc(orgName(row.org))}</td>
+      <td>${esc(row.sku)}</td><td>${esc(row.from)}</td><td>${esc(row.to)}</td><td>${integer(row.qty)}</td></tr>`).join('')}</tbody></table></div></details>` : '';
+  }
+  form.addEventListener('change',event=>{
+    const {name,value} = event.target;
+    if (!['market','org','warehouse','archived'].includes(name)) return;
+    scopeStock = {...criteria,[name]:name==='archived' ? event.target.checked : value};
+    window.saveViewFilter('marketplace-stock-filters',scopeStock);
+    window.renderMarketplaceStock();
+  });
+  form.querySelector('[name=query]').addEventListener('input',event=>{
+    criteria.query = event.target.value;
+    scopeStock = {...criteria};
+    window.saveViewFilter('marketplace-stock-filters',scopeStock);
+    renderRows();
+  });
+  button.onclick = async () => {
+    const rows = [['Площадка','Юрлицо','Склад','Артикул','Название','ШК','SKU','Цвет','Размер','FBO, шт.','В пути','Себестоимость, ₽'],
+      ...output.details.map(({account,stock,article,title,size,color,value})=>
+        [account.market,orgName(account.org),stock.warehouse,article,title,stock.bc || '',stock.sku,color,size,stock.qty,stock.way,value])];
+    button.disabled = true;
+    try { await exportExcel(rows,'SKOS Остатки FBO '+date); }
+    catch { window.showToastProgress('Не получилось выгрузить Excel.',3500); }
+    finally { button.disabled = !output.details.length; }
+  };
+  renderRows();
+};
+
+function sampleData() {
+  const org = window.db.orgs[0]?.id || 'demo';
+  const today = '2026-12-08';
+  const generate = (market)=>Array.from({length:12},(_,i)=>{
+    const month = String(i+1).padStart(2,'0');
+    const date = `2026-${month}-01`;
+    return [
+      {id:market+'-FBS-'+i,sku:'SKOS-DEMO-M',scheme:'FBS',date,ordered:10,orderedRub:15000,
+        sold:8,soldRub:12000,refused:2,returned:1,returnedRub:1500,shippedAt:shiftDays(date,1),
+        fboReceivedAt:shiftDays(date,4),soldDate:shiftDays(date,2),returnedDate:shiftDays(date,5)},
+      {id:market+'-FBO-'+i,sku:'SKOS-DEMO-M',scheme:'FBO',date:shiftDays(date,5),ordered:8,orderedRub:12000,
+        sold:8,soldRub:12000,refused:0,returned:0,returnedRub:0,soldDate:shiftDays(date,6)},
+      {id:market+'-FBO-S-'+i,sku:'SKOS-DEMO-S',scheme:'FBO',date:shiftDays(date,4),ordered:5,orderedRub:7500,
+        sold:5,soldRub:7500,refused:0,returned:0,returnedRub:0,soldDate:shiftDays(date,5)}
+    ];
+  }).flat();
+  return Object.entries(marketNames).map(([market,name],i)=>({
+    org,market,store:'demo',since:startDate,through:today,stockDay:today,returnCoverage:true,
+    orders:generate(market),
+    stock:['S','M','L'].map((size,j)=>({sku:'SKOS-DEMO-'+size,art:'SKOS-DEMO',title:'Тестовая модель',color:'Графит',
+      size,cost:620,qty:j===1 ? 1 : 6+i,way:j===1 ? 2 : 0,warehouse:name+' · пример'}))
+  }));
+}
+
+function validProxy(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol==='https:' && !url.username && !url.password && !url.search && !url.hash;
+  } catch { return false; }
+}
+function storeSettings(settings) { localStorage.setItem(settingsKey,JSON.stringify(settings)); }
+function openSettings() {
+  if (!canManage() || document.getElementById('skos-api-dialog')) return;
+  const settings = getSettings();
+  const dialog = document.createElement('dialog');
+  dialog.className = 'card market-api-dialog';
+  dialog.id = 'skos-api-dialog';
+  dialog.innerHTML = `<div class="card-header"><h2>API настройки</h2><button type="button" class="btn" data-close>Закрыть</button></div>
+    <form data-relay class="form-grid">
+      <label>Proxy / Worker URL<input type="url" class="input" name="proxy" value="${esc(settings.proxy)}" placeholder="https://…workers.dev"></label>
+      <label>Ключ Worker<input type="password" class="input" name="relayKey" autocomplete="off" value="${esc(settings.relayKey)}"></label>
+      <label>Пауза, мс<input class="input" type="number" min="2000" max="60000" step="100" name="pause" value="${esc(settings.pause)}"></label>
+      <button class="btn" type="submit">Сохранить Worker</button>
+    </form>
+    <div class="row-actions">
+      <button type="button" class="btn" data-connection-tab="current" aria-pressed="true">Кабинеты</button>
+      <button type="button" class="btn" data-connection-tab="archive" aria-pressed="false">Архивные</button>
+      <button type="button" class="btn btn-primary" data-new-connection>+ Добавить кабинет / магазин</button>
+    </div>
+    <div data-accounts></div>
+    <form data-market-account class="form-grid" hidden>
+      <label>Юрлицо<select class="select" name="org" id="api-org" required></select></label>
+      <button type="button" class="btn" data-quick-org aria-label="Добавить юрлицо в справочник">+ Юрлицо</button>
+      <label>Площадка<select class="select" name="market">${window.directoryMarketplaces().map(([id,name])=>select(id,'WB',name)).join('')}</select></label>
+      <label>Название магазина<input class="input" name="shopName" required maxlength="100" autocomplete="off"></label>
+      <label data-client hidden>Client ID Ozon<input class="input" name="client" inputmode="numeric"></label>
+      <label data-business hidden>ID бизнеса ЯМ<input class="input" name="business" inputmode="numeric"></label>
+      <label data-store hidden>ID магазина ЯМ<input class="input" name="store" inputmode="numeric"></label>
+      <label>Ключ API<input type="password" class="input" name="token" autocomplete="off"></label>
+      <div class="row-actions">
+        <button class="btn btn-primary" type="submit">Сохранить кабинет</button>
+        <button class="btn" type="button" data-test-connection>Проверить соединение</button>
+        <button class="btn" type="button" data-cancel-connection>Отмена</button>
+      </div>
+    </form>
+    <label data-stock-accounting><input type="checkbox"> Включать сверенные остатки FBO в активы. Склад РФ учитывается отдельно.</label>
+    <div class="row-actions">
+      <button class="btn btn-primary" type="button" data-sync>Синхронизировать с 01.01.2026</button>
+      <button class="btn" type="button" data-demo>Загрузить тестовые данные (Проверка формул 2026)</button>
+      <button class="btn" type="button" data-clean-demo>Очистить тестовые данные</button>
+    </div>
+    <p class="section-hint">Ключи хранятся в этом браузере. WB отдаёт доступный период статистики. Расчёт выплат и ОПиУ использует финансовые отчёты.</p>
+    <p role="status"></p>`;
+  const by = selector=>dialog.querySelector(selector);
+  const status = by('[role=status]');
+  const relay = by('[data-relay]');
+  const cabinet = by('[data-market-account]');
+  const stockFlag = by('[data-stock-accounting] input');
+  stockFlag.checked = Boolean(window.db.erp?.marketplaceStockInAssets);
+  const tell = message => { status.textContent = message; };
+  function saveSettings() {
+    try { storeSettings(settings); updateStatus(); return true; }
+    catch { tell('Браузер не сохранил настройки.'); return false; }
+  }
+  let editing = null, view = 'current', pendingCheck = false;
+  const updateOrg = selected => {
+    const orgs = window.directoryRows('orgs',window.today()).filter(row=>!row.arch);
+    const field = cabinet.elements.org;
+    field.replaceChildren(...orgs.map(row=>new Option(row.dirLabel,row.id)));
+    if (selected && !orgs.some(row=>row.id===selected)) field.add(new Option(orgName(selected),selected));
+    if (selected) field.value = selected;
+  };
+  const updateFields = () => {
+    const market = cabinet.elements.market.value;
+    by('[data-client]').hidden = market!=='OZON';
+    by('[data-store]').hidden = market!=='YM';
+    by('[data-business]').hidden = market!=='YM';
+    for (const identity of ['org','market','client','business','store']) cabinet.elements[identity].disabled = Boolean(editing);
+    by('[data-quick-org]').disabled = Boolean(editing);
+  };
+  function editConnection(account) {
+    editing = account || null;
+    cabinet.reset();
+    updateOrg(account?.org);
+    for (const field of ['market','client','business','store']) {
+      if (account?.[field]) cabinet.elements[field].value = account[field];
+    }
+    cabinet.elements.shopName.value = account?.name || '';
+    cabinet.elements.token.placeholder = tokenOf(settings,account || {}) ? 'Оставьте пустым, чтобы сохранить ключ' : 'Введите ключ при наличии';
+    updateFields();
+    cabinet.hidden = false;
+    cabinet.elements.shopName.focus();
+  }
+  function saveConnections(rows) {
+    window.db.erp.marketplaceConnections = rows;
+    window.save(true);
+    updateStatus();
+    window.refreshMarketplaceShopSelectors?.();
+    window.render();
+    renderAccounts();
+  }
+  cabinet.elements.market.onchange = updateFields;
+  by('[data-new-connection]').onclick = ()=>editConnection();
+  by('[data-cancel-connection]').onclick = ()=>{cabinet.hidden = true; editing = null;};
+  by('[data-quick-org]').onclick = ()=>window.addDirectoryOrganization?.(orgId=>updateOrg(orgId),window.today());
+  by('[data-close]').onclick = ()=>dialog.close();
+  dialog.onclose = ()=>dialog.remove();
+  const renderAccounts = () => {
+    for (const tab of dialog.querySelectorAll('[data-connection-tab]')) tab.setAttribute('aria-pressed',String(tab.dataset.connectionTab===view));
+    const host = by('[data-accounts]');
+    const entries = managedConnections(settings);
+    const rows = entries.filter(account=>Boolean(account.archived)===(view==='archive'));
+    host.replaceChildren(...rows.map(account=>{
+      const row = document.createElement('div');
+      row.className = 'market-connection';
+      const label = document.createElement('strong');
+      label.textContent = (account.name || marketNames[account.market])+' · '+orgName(account.org)+' · '+marketNames[account.market];
+      const status = document.createElement('span');
+      status.className = 'badge '+(account.archived || account.paused ? 'badge-amber' : 'badge-green');
+      status.textContent = account.archived ? 'Архивный' : account.paused ? 'Пауза' : 'Активен';
+      const key = document.createElement('small');
+      key.textContent = tokenOf(settings,account) ? 'Ключ сохранён' : 'Ключ не задан';
+      const actions = document.createElement('div');
+      actions.className = 'row-actions';
+      const addAction = (title,action)=>{
+        const button = document.createElement('button');
+        button.className = 'btn';
+        button.type = 'button';
+        button.textContent = title;
+        button.disabled = syncing || pendingCheck;
+        button.onclick = () => { if (canManage() && !syncing && !pendingCheck) action(); };
+        actions.append(button);
+      };
+      const change = patch=>saveConnections(entries.map(entry=>entry===account ? {...entry,...patch}:entry));
+      if (!account.archived) {
+        addAction('Редактировать',()=>editConnection(account));
+        addAction(account.paused ? 'Активировать' : 'Пауза',()=>{
+          if (account.paused && !tokenOf(settings,account)) return tell('Добавьте ключ API перед активацией.');
+          change({paused:!account.paused});
+        });
+        addAction('В архив',()=>{
+          if (!confirm('Закрыть магазин? Синхронизация остановится. История останется в отчётах.')) return;
+          if (editing===account) { cabinet.hidden = true; editing = null; }
+          change({archived:true});
+          tell('Магазин в архиве.');
+        });
+      } else addAction('Восстановить',()=>change({archived:false,paused:true}));
+      row.append(label,status,key,actions);
+      return row;
+    }));
+    if (!rows.length) host.textContent = view==='archive' ? 'Архивных кабинетов нет.' : 'Кабинеты пока не добавлены.';
+    by('[data-sync]').disabled = syncing || pendingCheck || !activeAccounts(settings).length;
+    by('[data-clean-demo]').disabled = !isDemo();
+  };
+  for (const tab of dialog.querySelectorAll('[data-connection-tab]')) tab.onclick = ()=>{
+    view = tab.dataset.connectionTab;
+    cabinet.hidden = true;
+    editing = null;
+    renderAccounts();
+  };
+  renderAccounts();
+  relay.onsubmit = event => {
+    event.preventDefault();
+    if (!canManage() || syncing) return;
+    const proxy = relay.elements.proxy.value.trim();
+    if (!validProxy(proxy) || !relay.elements.relayKey.value.trim()) return tell('Укажите HTTPS-адрес Worker и его ключ.');
+    Object.assign(settings,{proxy,relayKey:relay.elements.relayKey.value.trim(),pause:Number(relay.elements.pause.value) || 2000});
+    if (saveSettings()) tell('Настройки Worker сохранены в браузере.');
+  };
+  function formAccount() {
+    const get = name=>cabinet.elements[name].value.trim();
+    const market = get('market'), client = market==='OZON' ? get('client') : '', business = market==='YM' ? get('business') : '';
+    const store = market==='YM' ? get('store') : client;
+    const numeric = value=>/^\d{1,15}$/.test(value) && Number(value)>0;
+    if (market==='OZON' && !numeric(client) || market==='YM' && (!numeric(business) || !numeric(store))) {
+      throw new Error('Проверьте цифровые ID кабинета.');
+    }
+    const account = {org:get('org'),name:get('shopName'),market,client,business,store};
+    if (!account.org || !account.name || !Object.hasOwn(marketNames,market)) throw new Error('Выберите юрлицо и укажите название магазина.');
+    return {account,token:get('token') || tokenOf(settings,account)};
+  }
+  cabinet.onsubmit = event => {
+    event.preventDefault();
+    if (!canManage() || syncing || pendingCheck) return;
+    try {
+      const entries = managedConnections(settings);
+      const {account,token} = formAccount();
+      const key = accountKey(account);
+      if (!editing && entries.some(row=>accountKey(row)===key)) throw new Error('Кабинет уже есть. Проверьте вкладку «Архивные».');
+      if (!window.directoryRows('orgs',window.today()).some(row=>row.id===account.org && !row.arch) && !editing) throw new Error('Юрлицо недоступно в справочнике.');
+      const next = {...account,archived:!!editing?.archived,paused:!!editing?.paused || !token};
+      if (token) {
+        settings.accounts = settings.accounts.filter(item=>accountKey(item)!==key).concat({...account,token});
+        if (!saveSettings()) return;
+      }
+      saveConnections(entries.filter(row=>accountKey(row)!==key).concat(next));
+      cabinet.elements.token.value='';
+      cabinet.hidden = true;
+      editing = null;
+      view = 'current';
+      renderAccounts();
+      tell(next.paused ? 'Кабинет сохранён на паузе.' : 'Кабинет сохранён.');
+    } catch (error) { tell(error.message); }
+  };
+  by('[data-test-connection]').onclick = async () => {
+    if (!canManage() || syncing || pendingCheck) return;
+    const button = by('[data-test-connection]');
+    try {
+      const {account,token} = formAccount();
+      if (!validProxy(settings.proxy) || !settings.relayKey || !token) throw new Error('Введите ключи Worker и кабинета.');
+      if (editing?.archived) throw new Error('Восстановите кабинет для проверки.');
+      pendingCheck = true;
+      button.disabled = true;
+      renderAccounts();
+      tell('Проверяем доступ к кабинету…');
+      await testMarketplaceConnection(settings,{...account,token},window.today());
+      tell('Соединение подтверждено.');
+    } catch (error) { tell(error.message); }
+    finally {
+      pendingCheck = false;
+      button.disabled = false;
+      renderAccounts();
+    }
+  };
+  stockFlag.onchange = () => {
+    if (!canManage() || syncing) { stockFlag.checked = Boolean(window.db.erp?.marketplaceStockInAssets); return; }
+    window.db.erp.marketplaceStockInAssets = stockFlag.checked;
+    window.save(true);
+    window.render();
+    tell('Настройка сохранена в черновике.');
+  };
+  by('[data-demo]').onclick = () => {
+    if (!canManage() || syncing) return;
+    demo = sampleData();
+    document.getElementById('f-yr').value = '2026';
+    document.getElementById('f-mo').value = 'ALL';
+    document.getElementById('f-org').value = 'ALL';
+    document.getElementById('f-mp').value = 'ALL';
+    updateStatus();
+    window.tab('dash');
+    window.render();
+    dialog.close();
+    window.showToastProgress('Показаны тестовые данные 2026.',3500);
+  };
+  by('[data-clean-demo]').onclick = () => {
+    if (!canManage()) return;
+    demo = null;
+    updateStatus();
+    renderAccounts();
+    window.render();
+    tell('Тестовый набор очищен.');
+  };
+  by('[data-sync]').onclick = async () => {
+    if (!canManage() || syncing) return;
+    if (!validProxy(settings.proxy) || !settings.relayKey) return tell('Сначала сохраните адрес и ключ Worker.');
+    const base = window.db;
+    const baseline = live();
+    syncing = true;
+    renderAccounts();
+    try {
+      const accounts = activeAccounts(settings);
+      if (!accounts.length) return tell('Нет активных кабинетов с ключом.');
+      const result = await synchronize({...settings,accounts},baseline.accounts || {},window.today(),
+        account=>tell('Получаем данные · '+marketNames[account.market]+' · '+orgName(account.org)));
+      if (!canManage() || window.db!==base || live().revision!==baseline.revision) return tell('База изменилась. Запустите синхронизацию ещё раз.');
+      const failed = result.failed.map(row=>marketNames[row.market]+' / '+orgName(row.org)+' · '+row.message).join(' ');
+      if (!result.success) return tell(failed || 'Обновлений нет.');
+      const published = await window.syncCloud({marketplaceApi:{accounts:result.next,revision:crypto.randomUUID()}});
+      if (!published) return tell('Облако не подтвердило запись. Проверьте текущую версию базы и повторите. '+failed);
+      demo = null;
+      updateStatus();
+      tell('Опубликовано кабинетов: '+result.success+'. '+failed);
+    } catch {
+      tell('Синхронизация прервалась. Повторите после проверки связи.');
+    } finally {
+      syncing = false;
+      renderAccounts();
+    }
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+}
+document.getElementById('skos-api-settings').addEventListener('click',openSettings);
+document.addEventListener('skos-section-change',updateStatus);
+document.addEventListener('skos-cloud-role-change',updateStatus);

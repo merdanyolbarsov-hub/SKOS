@@ -1,0 +1,73 @@
+// Cloudflare Workers, ES module. Deploy this file with wrangler deploy cloudflare-worker.js --name skos-market-relay.
+// Set a unique secret via wrangler secret put SKOS_RELAY_KEY. Enter the same secret in SKOS API settings.
+// Optional SKOS_ORIGIN overrides https://merdanyolbarsov-hub.github.io for a separate installation.
+const defaultOrigin = 'https://merdanyolbarsov-hub.github.io';
+const operations = {
+  'wb-ping':['https://statistics-api.wildberries.ru','/ping','GET'],
+  'wb-orders':['https://statistics-api.wildberries.ru','/api/v1/supplier/orders','GET'],
+  'wb-sales':['https://statistics-api.wildberries.ru','/api/v1/supplier/sales','GET'],
+  'wb-stock':['https://statistics-api.wildberries.ru','/api/v1/supplier/stocks','GET'],
+  'ozon-fbo':['https://api-seller.ozon.ru','/v2/posting/fbo/list','POST'],
+  'ozon-fbs':['https://api-seller.ozon.ru','/v3/posting/fbs/list','POST'],
+  'ozon-stock':['https://api-seller.ozon.ru','/v2/analytics/stock_on_warehouses','POST'],
+  'ym-campaigns':['https://api.partner.market.yandex.ru','/v2/campaigns','GET'],
+  'ym-orders':['https://api.partner.market.yandex.ru','/v1/businesses/{id}/orders','POST'],
+  'ym-stock':['https://api.partner.market.yandex.ru','/v2/campaigns/{id}/offers/stocks','POST']
+};
+
+export default {
+  async fetch(request, env) {
+    const origin = env.SKOS_ORIGIN || defaultOrigin;
+    const allowed = request.headers.get('Origin') === origin;
+    const cors = allowed ? {
+      'Access-Control-Allow-Origin':origin,
+      'Access-Control-Allow-Methods':'POST, OPTIONS',
+      'Access-Control-Allow-Headers':'Content-Type, X-SKOS-Relay-Key',
+      'Access-Control-Expose-Headers':'Retry-After, X-Ratelimit-Retry',
+      'Cache-Control':'no-store',
+      'Vary':'Origin'
+    } : {'Cache-Control':'no-store','Vary':'Origin'};
+    const answer = (status, error) => Response.json({error},{status,headers:cors});
+    if (!allowed) return answer(403,'Недоступный источник.');
+    if (request.method === 'OPTIONS') return new Response(null,{status:204,headers:cors});
+    if (request.method !== 'POST') return answer(405,'Требуется POST.');
+    if (!env.SKOS_RELAY_KEY || request.headers.get('X-SKOS-Relay-Key') !== env.SKOS_RELAY_KEY) {
+      return answer(401,'Проверьте ключ Worker.');
+    }
+    try {
+      const source = await request.text();
+      if (source.length > 16000) return answer(413,'Слишком большой запрос.');
+      const input = JSON.parse(source);
+      const {operation,store,business,token,client,params,body} = input;
+      const pathId = operation==='ym-orders' ? business : store;
+      if (!Object.hasOwn(operations,operation) || typeof token!=='string' || !token.trim() || token.length>3072) {
+        return answer(400,'Неизвестная операция или пустой ключ.');
+      }
+      const [base,path,method] = operations[operation];
+      if (path.includes('{id}') && !/^\d{1,16}$/.test(pathId || '')) return answer(400,'Некорректный ID магазина.');
+      if (operation.startsWith('ozon-') && !/^\d{1,16}$/.test(client || '')) return answer(400,'Некорректный Client ID.');
+      const url = new URL(path.replace('{id}',pathId),base);
+      for (const key of ['dateFrom','flag','page_token','pageToken','limit','page_size']) {
+        if (params?.[key]!=null) url.searchParams.set(key,String(params[key]).slice(0,2000));
+      }
+      const headers = new Headers({Accept:'application/json'});
+      if (operation.startsWith('wb-')) headers.set('Authorization',token);
+      if (operation.startsWith('ym-')) headers.set('Api-Key',token);
+      if (operation.startsWith('ozon-')) {
+        headers.set('Api-Key',token);
+        headers.set('Client-Id',client);
+      }
+      if (method==='POST') headers.set('Content-Type','application/json');
+      const upstream = await fetch(url,{method,headers,body:method==='POST' ? JSON.stringify(body || {}) : undefined,
+        redirect:'error', signal:AbortSignal.timeout(30000)});
+      const status = upstream.status;
+      for (const name of ['Retry-After','X-Ratelimit-Retry']) {
+        if (upstream.headers.has(name)) cors[name] = upstream.headers.get(name);
+      }
+      if (!upstream.ok) return answer(status,'Площадка отклонила запрос.');
+      return new Response(upstream.body,{status,headers:{...cors,'Content-Type':'application/json'}});
+    } catch {
+      return answer(502,'Не удалось связаться с площадкой.');
+    }
+  }
+};

@@ -191,8 +191,11 @@
   ].some(list => Array.isArray(list) && list.length) || Object.values(data.initBalances || {}).some(value => window.num(value) !== 0);
 
   function canPublishMarketplaceReset(previous, draft) {
-    const reset = window.planMarketplaceReportReset({...previous, locked:draft.locked}, previous.locked);
-    if (reset.remainingReports.length || JSON.stringify(reset.remainingItems) !== JSON.stringify(draft.itemSales)) return false;
+    const matches = legacy => {
+      const reset = window.planMarketplaceReportReset({...previous, locked:draft.locked}, previous.locked, legacy);
+      return !reset.remainingReports.length && JSON.stringify(reset.remainingItems) === JSON.stringify(draft.itemSales);
+    };
+    if (!matches(false) && !matches(true)) return false;
 
     // The full reset also clears these non-marketplace journals. Keep its effects out of this exception.
     const preservesCounts = (before, after, keys) => keys.every(key =>
@@ -500,8 +503,12 @@
     }
   }
 
-  window.syncCloud = async () => {
-    if (role !== 'owner' || cloud.hidden || window.__skosReadOnly || !ownerCloudReady || publishing || updating) return;
+  window.isSkosCloudOwner = ()=>role==='owner' && ownerCloudReady && !window.__skosReadOnly;
+  window.syncCloud = async (options = {}) => {
+    const apiPatch = options.marketplaceApi;
+    if (role !== 'owner' || (!apiPatch && cloud.hidden) || window.__skosReadOnly || !ownerCloudReady || publishing || updating) return false;
+    if (apiPatch && (openedArchive || !ownerLatest?.snapshot || ownerLatest.snapshot.data.erp?.marketplaceApi?.accounts &&
+      window.db.erp?.marketplaceApi?.revision !== ownerLatest.snapshot.data.erp.marketplaceApi.revision)) return false;
     if (navigator.onLine === false) {
       window.showToastProgress('Нет сети. Изменения не опубликованы.', 3500);
       return;
@@ -518,7 +525,8 @@
     let notice, snapshot;
     try {
       window.flushLocalSave();
-      snapshot = window.skosClone(capture());
+      snapshot = window.skosClone(apiPatch ? previousVersion.snapshot : capture());
+      if (apiPatch) snapshot.data.erp = {...snapshot.data.erp,marketplaceApi:apiPatch};
       const publishRevision = workingRevision;
       const [baseline, latest] = await Promise.all([signature(snapshot),request('/latest')]);
       if (active !== session) return;
@@ -552,7 +560,11 @@
       ownerLatest = {...result,snapshot};
       draftBaseVersion = result.id;
       openedArchive = false;
-      updatePublishedRateDrafts(snapshot.data);
+      if (apiPatch) {
+        window.db.erp.marketplaceApi = window.skosClone(apiPatch);
+        window.flushLocalSave();
+        window.render();
+      } else updatePublishedRateDrafts(snapshot.data);
       published = true;
       notice = 'База опубликована ' + format(result.date) + ' · ' + countsText(snapshot);
       const revision = workingRevision;
@@ -582,9 +594,10 @@
         if (window.hasMarketplaceDraft?.()) notice += ' Файлы из черновика отчётов попадут в облако после «Сохранить в учёт» и публикации.';
         tell(notice);
         window.showToastProgress(notice, 4500);
-        if (published) window.openSkosVersions(previousVersion);
+        if (published && !apiPatch) window.openSkosVersions(previousVersion);
       }
     }
+    return published;
   };
 
   async function refreshOwner(versionId = '', forced = false) {
