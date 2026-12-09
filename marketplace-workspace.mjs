@@ -1,5 +1,5 @@
-import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-tables';
-import {synchronize, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-tables';
+import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-finance';
+import {synchronize, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-finance';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -77,13 +77,25 @@ function displayStockCost(stock,account,date,index) {
     cost:(meta.usd || 0) * window.getRate(date.slice(0,7))};
 }
 
-window.marketplaceStockAsset = date => {
-  const accepted = window.db.erp?.marketplaceStockInAssets;
-  const accounts = Object.values(live().accounts || {});
-  if (!accepted || !accounts.length || date!==window.today()) return 0;
+function fboStockValue(accounts,date) {
+  const fresh = accounts.filter(row=>row.stockDay===date);
+  if (!fresh.length) return 0;
   const index = window.buildSkuIndex(date.slice(0,7));
-  return sum(accounts.filter(row=>row.stockDay===date),account=>
+  return sum(fresh,account=>
     sum(account.stock || [],row=>row.qty * displayStockCost(row,account,date,index).cost));
+}
+
+window.marketplaceStockAsset = date => {
+  if (!window.db.erp?.marketplaceStockInAssets || date!==window.today()) return 0;
+  return fboStockValue(Object.values(live().accounts || {}),date);
+};
+
+window.marketplaceStockAssetHistory = date => {
+  if (!window.db.erp?.marketplaceStockInAssets) return 0;
+  const saved = live().stockValueMonths?.[date];
+  if (Number.isFinite(saved)) return saved;
+  const accounts = Object.values(live().accounts || {}).filter(row=>row.stockDay);
+  return accounts.length && accounts.every(row=>row.stockDay===date) ? fboStockValue(accounts,date) : null;
 };
 
 async function exportExcel(rows,name) {
@@ -218,7 +230,8 @@ window.renderMarketplaceStock = () => {
     button.disabled = !details.length;
     const transport = stockRoot.querySelector('[data-fbo-tracking]');
     const rawMoves = accounts.filter(a=>(criteria.market==='ALL' || criteria.market===a.market) && (criteria.org==='ALL' || criteria.org===a.org))
-      .flatMap(a=>tracking(a.orders).map(row=>({...row,market:a.market,org:a.org}))).sort((a,b)=>b.date.localeCompare(a.date));
+      .flatMap(a=>tracking(a.orders,a.fboTransfers,isDemo() ? undefined : a.through)
+        .map(row=>({...row,market:a.market,org:a.org}))).sort((a,b)=>b.date.localeCompare(a.date));
     transport.hidden = !rawMoves.length;
     transport.innerHTML = rawMoves.length ? `<details><summary>Движения FBS → FBO · ${rawMoves.length}</summary>
       <div class="market-table-scroll"><table><thead><tr><th>Дата</th><th>Отправление</th><th>SKU</th><th>Откуда</th><th>Куда</th><th>Шт.</th></tr></thead><tbody>
@@ -268,7 +281,7 @@ function sampleData() {
     const date = `2026-${month}-01`;
     const toFbo = {id:market+'-FBS-'+i,sku:variants[0].sku,scheme:'FBS',date,ordered:10,orderedRub:15000,
       sold:8,soldRub:12000,refused:2,returned:1,returnedRub:1500,shippedAt:shiftDays(date,1),
-      fboReceivedAt:shiftDays(date,4),soldDate:shiftDays(date,2),returnedDate:shiftDays(date,5)};
+      fboReceivedAt:shiftDays(date,4),fboReceivedQty:2,soldDate:shiftDays(date,2),returnedDate:shiftDays(date,5)};
     return [toFbo,...variants.map(({sku},index)=>{
       const qty = index < 2 ? 8-index : (2 + (i * index) % 8);
       const returned = index===0 && i%3===0 ? 1 : 0;
@@ -564,7 +577,15 @@ function openSettings() {
       if (!canManage() || window.db!==base || live().revision!==baseline.revision) return tell('База изменилась. Запустите синхронизацию ещё раз.');
       const failed = result.failed.map(row=>marketNames[row.market]+' / '+orgName(row.org)+' · '+row.message).join(' ');
       if (!result.success) return tell(failed || 'Обновлений нет.');
-      const published = await window.syncCloud({marketplaceApi:{accounts:result.next,revision:crypto.randomUUID()}});
+      const stockValueMonths = {...baseline.stockValueMonths};
+      const day = window.today();
+      if (window.db.erp?.marketplaceStockInAssets && day === window.stockMonthEnd(day.slice(0,7))) {
+        const archived = new Set(managedConnections(settings).filter(row=>row.archived).map(accountKey));
+        const stockAccounts = Object.entries(result.next)
+          .filter(([key,row])=>row.stockDay && (!archived.has(key) || row.stockDay===day)).map(([,row])=>row);
+        if (stockAccounts.length && stockAccounts.every(row=>row.stockDay===day)) stockValueMonths[day] = fboStockValue(stockAccounts,day);
+      }
+      const published = await window.syncCloud({marketplaceApi:{...baseline,accounts:result.next,stockValueMonths,revision:crypto.randomUUID()}});
       if (!published) return tell('Облако не подтвердило запись. Проверьте текущую версию базы и повторите. '+failed);
       demo = null;
       demoAbc = null;

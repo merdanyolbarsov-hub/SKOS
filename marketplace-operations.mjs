@@ -32,7 +32,9 @@ export function mergeAccount(previous, batch) {
     }
     orders.set(key,result);
   }
-  return {...batch, orders:[...orders.values()].sort((a,b)=>a.date.localeCompare(b.date))};
+  const merged = [...orders.values()].sort((a,b)=>a.date.localeCompare(b.date));
+  const fboTransfers = confirmedFboTransfers(merged,previous?.fboTransfers,batch.through);
+  return {...batch, orders:merged, ...(fboTransfers.length ? {fboTransfers} : {})};
 }
 
 function salesOf(row) {
@@ -78,20 +80,29 @@ export function funnel(accounts, scope, official) {
   };
 }
 
-export function tracking(orders) {
+function confirmedFboTransfers(orders, previous = [], through = '9999-12-31') {
+  const entries = new Map(previous.map(row=>[row.key,row]));
+  for (const order of orders) {
+    const {fboReceivedAt:date, shippedAt, refused, ordered, fboReceivedQty} = order;
+    if (order.scheme!=='FBS' || !order.id || !order.sku || !shippedAt ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(date || '') || date<shippedAt || date>through) continue;
+    const qty = Math.min(number(refused) ?? 0,number(ordered) ?? 0,number(fboReceivedQty) ?? 0);
+    if (!Number.isSafeInteger(qty) || qty<=0) continue;
+    const key = id(order), prior = entries.get(key);
+    if (prior && (qty<=prior.qty || date<prior.date)) continue;
+    // The warehouse snapshot already includes receipts. A movement only records their origin.
+    entries.set(key,{key,id:order.id,sku:order.sku,date,stage:'received',from:'В доставке FBS',to:'Склад МП FBO',qty});
+  }
+  return [...entries.values()];
+}
+
+export function tracking(orders, savedTransfers, through) {
   const events = new Map();
   for (const order of orders) {
     if (order.scheme!=='FBS' || !order.shippedAt || !order.ordered) continue;
-    const qty = order.ordered;
-    const add = (stage,date,from,to,units) => {
-      if (date && units>0) events.set(JSON.stringify([id(order),stage]),{id:order.id,sku:order.sku,stage,date,from,to,qty:units});
-    };
-    add('shipped',order.shippedAt,'Склад РФ','В доставке FBS',qty);
-    if (order.fboReceivedAt && order.refused>0 && order.fboReceivedAt>=order.shippedAt) {
-      add('received',order.fboReceivedAt,'В доставке FBS','Склад МП FBO',Math.min(order.refused,qty));
-    }
+    events.set(id(order),{id:order.id,sku:order.sku,stage:'shipped',date:order.shippedAt,from:'Склад РФ',to:'В доставке FBS',qty:order.ordered});
   }
-  return [...events.values()].sort((a,b)=>b.date.localeCompare(a.date));
+  return [...events.values(),...confirmedFboTransfers(orders,savedTransfers,through)].sort((a,b)=>b.date.localeCompare(a.date));
 }
 
 export function reportStock(accounts, scope, day, metaFor) {

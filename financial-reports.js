@@ -26,121 +26,277 @@
     }).join('');
   };
 
-  window.renderOpiuTab = function () {
-    const target = document.getElementById('tab-opiu');
-    const fields = [['f-yr','Год'], ['f-mo','Месяц'], ['f-org','Юрлицо']];
-    const selections = fields.map(([id])=>document.getElementById(id));
-    const [year,month,org] = selections.map(select=>select.value || 'ALL');
-    const totals = window.calcPeriodStats(year, month, org);
-    target.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">Отчёт о прибылях и убытках</div>
-      <button type="button" class="btn" onclick="tab('exp')">Расходы и налоги</button></div>
-      <div class="form-grid" data-opiu-filters style="margin-bottom:12px"></div>
-      <p style="margin-bottom:12px">${window.db.mode==='FULL'?'Вся компания':'Только маркетплейсы'}. Итог рассчитан по учтённым начислениям за период.
-      Связанные продажи учитываются по себестоимости партии, остальные — по себестоимости модели. Фактические поступления и оплаты смотрите в ДДС.</p>
-      ${window.getOpiuRows(totals)}</div>${opiuChart(year,month,org)}`;
-    const filters = target.querySelector('[data-opiu-filters]');
-    selections.forEach((select,i)=>{
-      const label = document.createElement('label');
-      label.append(fields[i][1]);
-      const dropdown = document.createElement('select');
-      dropdown.className = 'select';
-      dropdown.replaceChildren(...Array.from(select.options, option=>option.cloneNode(true)));
-      dropdown.value = select.value;
-      dropdown.onchange = () => {
-        select.value = dropdown.value;
-        select.dispatchEvent(new Event('change'));
-        window.render();
-      };
-      label.append(dropdown);
-      filters.append(label);
-    });
+  const monthLabel = new Intl.DateTimeFormat('ru-RU',{month:'short',timeZone:'UTC'});
+  const shortRub = new Intl.NumberFormat('ru-RU',{notation:'compact',maximumFractionDigits:1});
+  const percent = new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1});
+  const asPercent = value => value == null ? '—' : percent.format(value);
+  const asRub = value => value == null ? '—' : rub(value);
+  const share = (value, total) => value != null && total > 0 ? value / total : null;
+  const signed = (value, format) => value == null ? '—' : (value > 0 ? '+' : '') + format(value);
+  const valueClass = value => value > 0 ? 'is-positive' : value < 0 ? 'is-negative' : '';
+  const monthNumbers = Array.from({length:12},(_,i)=>String(i+1).padStart(2,'0'));
+  const labelForMonth = period => monthLabel.format(new Date(period+'-01T00:00:00Z')).replace(/\.$/,'');
+  const shiftedMonth = (period, offset) => {
+    const [year,month] = period.split('-').map(Number);
+    return new Date(Date.UTC(year,month-1+offset,1)).toISOString().slice(0,7);
   };
 
-  window.renderBalanceTab = function () {
-    const target = document.getElementById('tab-balance');
-    const store = window.ensureStore(), currency = new Map(window.getCashWallets().map(wallet=>[wallet.id,wallet.cur]));
-    const rate = window.getRate();
-    const toRub = (id,amount) => num(amount) * (currency.get(id)==='USD' || (!currency.has(id) && /^c[3-6]$/.test(id)) ? rate : 1);
-    const cash = Object.entries(window.db.initBalances || {}).reduce((sum,[id,amount])=>sum+toRub(id,amount),0) +
-      (window.db.dds || []).reduce((sum,entry)=>sum+toRub(entry.wal,entry.amt),0) +
-      [...window.ddsOpeningCorrections()].reduce((sum,[id,amount])=>sum+toRub(id,amount),0);
-    const inventory = window.calcStockStats();
-    const fbo = window.marketplaceStockAsset?.(window.today()) || 0;
-    const stock = inventory.totalUsd * rate + fbo;
-    const fixed = store.osList.reduce((sum,item)=>sum+(item.arch ? 0 : window.fixedAssetAmounts(item).remaining),0);
-    const tax = store.taxDebts.reduce((sum,item)=>sum+num(item.debt),0);
-    const assets = cash + stock + fixed;
-    const rows = [
-      ['Деньги по учтённым счетам и кассам',cash],
-      ['Запасы, НЗП и готовая продукция',stock],
-      ['Основные средства, остаточная стоимость',fixed],
-      ['Итого учтённые активы',assets],
-      ['Внесённые налоговые обязательства',tax],
-      ['Чистые активы по учтённым статьям',assets-tax]
-    ];
-    target.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">Управленческий баланс</div></div>
-      <p style="margin-bottom:12px">Текущие учтённые остатки. Курс ${esc(rate)} ₽ за USD. В баланс входят только перечисленные статьи.</p>
-      <table><thead><tr><th>Статья</th><th class="num">Сумма</th></tr></thead><tbody>
-      ${rows.map(([label,value],index)=>`<tr><td>${esc(label)}</td><td class="num">${rub(value)}</td></tr>` +
-        (index===1 ? [['Сырьё',inventory.rawUsd*rate],['Незавершённое производство',inventory.wipUsd*rate],['Готовая продукция',inventory.fgUsd*rate],
-          ...(fbo ? [['Остатки на МП (FBO)',fbo]] : [])]
-          .map(([name,value])=>`<tr><td style="padding-left:24px">${esc(name)}</td><td class="num">${rub(value)}</td></tr>`).join('') : '')).join('')}
-      </tbody></table></div>
-      <section class="card"><div class="card-header"><h3>Запасы на конец месяца</h3>
-        <label>Месяц <input type="month" class="input" data-balance-stock-month value="${esc(stockPeriod || window.today().slice(0,7))}"></label></div>
-        <div data-balance-stock-results></div></section>${chart('Состав активов', [
-        {label:'Деньги',values:[cash]}, {label:'Запасы',values:[stock]}, {label:'Основные средства',values:[fixed]}
-      ],['Стоимость'])}`;
-    const input = target.querySelector('[data-balance-stock-month]');
-    const renderStockMonth = () => {
-      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(input.value)) return;
-      const state = window.stockMonthState(input.value);
-      target.querySelector('[data-balance-stock-results]').innerHTML = `
-        <p>${state.source==='stock-sheet' ? 'Сверено по складской таблице.' : state.closedAt ? 'Остатки зафиксированы.' : 'Расчёт по внесённым операциям.'} Курс ${esc(state.rate)} ₽ за USD.</p>
-        <table><thead><tr><th>Статья</th><th class="num">USD</th><th class="num">Рубли</th></tr></thead><tbody>
-        ${[['Сырьё',state.rawUsd],['Незавершённое производство',state.wipUsd],['Готовая продукция',state.fgUsd],['Итого запасы',state.totalUsd]]
-          .map(([label,usd])=>`<tr><td>${label}</td><td class="num">${window.fmtU(usd)}</td><td class="num">${rub(usd*state.rate)}</td></tr>`).join('')}
-        </tbody></table>`;
+  let opiuScheme = window.loadViewFilter('opiuScheme','ALL');
+  if (!['ALL','FBO','FBS'].includes(opiuScheme)) opiuScheme = 'ALL';
+
+  window.renderOpiuTab = () => {
+    const target = document.getElementById('tab-opiu');
+    const fields = [['f-yr','Год'], ['f-mo','Месяц'], ['f-org','Юрлицо / Аккаунт'], ['f-mp','Площадка МП']];
+    const selections = fields.map(([id])=>document.getElementById(id));
+    const [year,month,org,market] = selections.map(select=>select.value || 'ALL');
+    const read = (yr,mo) => {
+      const stats = window.calcPeriodStats(yr,mo,org,market,opiuScheme);
+      return opiuScheme === 'ALL' || stats.reportCount ? stats : null;
     };
-    input.onchange = () => {
-      stockPeriod = input.value;
-      window.saveViewFilter('balanceStockMonth',stockPeriod);
-      renderStockMonth();
-    };
-    renderStockMonth();
-  };
-  function opiuChart(year, month, org) {
-    const months = new Intl.DateTimeFormat('ru-RU',{month:'short',timeZone:'UTC'});
+    const selected = read(year,month);
+    const full = window.db.mode === 'FULL' && market === 'ALL' && opiuScheme === 'ALL';
+    const profitLabel = full ? 'Чистая прибыль / убыток' : 'Маржинальная прибыль / убыток';
     const periods = year === 'ALL' ? [...new Set((window.db.reports || []).map(row=>window.reportPeriod(row).slice(0,4))
       .concat((window.db.expenses || []).map(row=>String(row.yr)),(window.db.taxes || []).map(row=>String(row.yr))))]
-      .filter(year=>/^\d{4}$/.test(year)).sort().map(year=>[year,month,year]) :
-      Array.from({length:12},(_,i)=>{
-        const key = String(i+1).padStart(2,'0');
-        return [year,key,months.format(new Date(year+'-'+key+'-01T00:00:00Z'))];
-      });
-    const data = periods.map(([year,month,label]) => {
-      const stat = window.calcPeriodStats(year,month,org);
-      return {label,values:[stat.rev,stat.net]};
+      .filter(value=>/^\d{4}$/.test(value)).sort().map(value=>[value,month,value]) :
+      monthNumbers.map(value=>[year,value,labelForMonth(year+'-'+value)]);
+    const data = periods.map(([yr,mo,label])=>({label,stats:read(yr,mo),chosen:year !== 'ALL' && mo === month}));
+    const overview = year === 'ALL' ? selected : month === 'ALL' ? selected : read(year,'ALL');
+    const totalLabel = year === 'ALL' ? (month === 'ALL' ? 'Итого за все годы' : 'Итого за выбранный месяц по годам') : 'Итого за '+year+' год';
+    const noSchemeData = opiuScheme !== 'ALL' && !overview;
+    const rowValues = stats => `<td class="num">${asRub(stats?.rev)}</td>
+      <td class="num ${stats?.net < 0 ? 'is-negative' : ''}">${asRub(stats?.net)}</td>
+      <td class="num">${asPercent(share(stats?.net, stats?.rev))}</td>`;
+    target.innerHTML = `<section class="card finance-panel">
+      <div class="card-header"><h2 class="card-title">Отчёт о прибылях и убытках</h2>
+      <button type="button" class="btn" onclick="tab('exp')">Расходы и налоги</button></div>
+      <div class="form-grid finance-filters" data-opiu-filters></div>
+      </section>
+      <section class="card finance-panel" aria-labelledby="opiu-dynamics">
+        <div class="card-header"><h2 class="card-title" id="opiu-dynamics">Динамика выручки и ${full ? 'чистой' : 'маржинальной'} прибыли</h2></div>
+        ${noSchemeData ? '<p class="section-hint">За период нет финансовых отчётов с выбранной схемой.</p>' : `
+        <div class="finance-opiu-grid">
+          <figure aria-label="График динамики">
+            <figcaption class="finance-legend"><span class="finance-key finance-revenue">Выручка</span>
+            <span class="finance-key finance-profit">${profitLabel}</span>
+            <span class="finance-key finance-margin">Рентабельность</span></figcaption>
+            <div class="finance-scroll">${opiuPlot(data,profitLabel)}</div>
+          </figure>
+          <div class="finance-scroll"><table class="finance-table" aria-label="Итоги ОПиУ по периодам">
+            <thead><tr><th>${year === 'ALL' ? 'Год' : 'Месяц'}</th><th class="num">Выручка (₽)</th><th class="num">Прибыль (₽)</th><th class="num">Рентаб. %</th></tr></thead>
+            <tbody>${data.map(({label,stats,chosen})=>`<tr${chosen ? ' class="finance-selected"' : ''}><th scope="row">${esc(label)}</th>${rowValues(stats)}</tr>`).join('')}</tbody>
+            <tfoot><tr><th scope="row">${esc(totalLabel)}</th>${rowValues(overview)}</tr></tfoot></table></div>
+        </div>`}</section>
+      <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Структура прибыли за выбранный период</h2></div>
+        ${selected ? window.getOpiuRows(selected,full) : '<p class="section-hint">За выбранный период данных нет.</p>'}</section>`;
+    const filters = target.querySelector('[data-opiu-filters]');
+    const addFilter = (title, options, value, onChange) => {
+      const label = document.createElement('label');
+      label.append(title);
+      const dropdown = document.createElement('select');
+      dropdown.className = 'select';
+      dropdown.replaceChildren(...options);
+      dropdown.value = value;
+      dropdown.onchange = () => onChange(dropdown.value);
+      label.append(dropdown);
+      filters.append(label);
+    };
+    selections.forEach((select,i)=>addFilter(fields[i][1],Array.from(select.options,option=>option.cloneNode(true)),select.value,value=>{
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+    }));
+    addFilter('Схема FBO / FBS',[new Option('Все схемы','ALL'),new Option('FBO / FBY','FBO'),new Option('FBS','FBS')],opiuScheme,value=>{
+      opiuScheme = value;
+      window.saveViewFilter('opiuScheme',value);
+      window.render();
     });
-    return chart('Динамика выручки и чистой прибыли',data,['Чистая выручка','Чистая прибыль'],
-      year !== 'ALL' && month !== 'ALL' ? Number(month)-1 : -1);
+  };
+
+  function linePlot(values, x, y, css) {
+    let next = 'M';
+    const points = values.map((value,index)=>{
+      if (value == null) { next = 'M'; return ''; }
+      const point = next+x(index).toFixed(2)+' '+y(value).toFixed(2);
+      next = 'L';
+      return point;
+    }).join(' ');
+    return `<path class="${css}" d="${points}"/>`;
   }
 
-  function chart(title, data, series, highlight = -1) {
-    const maximum = Math.max(0,...data.flatMap(row=>row.values));
-    const minimum = Math.min(0,...data.flatMap(row=>row.values));
-    const extent = maximum - minimum;
-    const chartWidth = value => (100 * Math.abs(value) / extent).toFixed(4) + '%';
-    const zero = extent ? (-100 * minimum / extent).toFixed(4) + '%' : '0%';
-    if (!extent) return `<div class="card finance-chart"><h3>${title}</h3><p class="section-hint">Нет ненулевых значений для графика.</p></div>`;
-    return `<figure class="card finance-chart">
-      <figcaption><h3>${title}</h3></figcaption>
-      <div class="finance-legend">${series.map((name,index)=>`<span class="finance-key series-${index}">${name}</span>`).join('')}</div>
-      <div class="finance-chart-rows">${data.map(({label,values},index)=>`<div class="finance-chart-row${index===highlight?' chosen':''}">
-        <strong>${esc(label)}</strong><div class="finance-chart-bars" style="--zero:${zero}">
-        ${values.map((value,seriesIndex)=>`<span class="finance-track" role="img" aria-label="${series[seriesIndex]} · ${esc(rub(value))}"
-          title="${series[seriesIndex]} · ${esc(rub(value))}">
-          <i class="series-${seriesIndex}${value<0?' negative':''}" style="width:${chartWidth(value)}"></i></span>`).join('')}</div>
-        <span class="finance-chart-amount">${values.map(value=>`<span>${rub(value)}</span>`).join('')}</span></div>`).join('')}</div></figure>`;
+  function opiuPlot(data, profitLabel) {
+    if (!data.length) return '<p class="section-hint">Нет данных для графика.</p>';
+    const values = data.flatMap(({stats})=>stats ? [stats.rev,stats.net] : []);
+    const margins = data.map(({stats})=>share(stats?.net,stats?.rev));
+    const upper = Math.max(0,...values), lower = Math.min(0,...values);
+    const marginTop = Math.max(0.01,...margins), marginBottom = Math.min(0,...margins);
+    const width = Math.max(630,data.length*52+112), left = 55, right = width-62, top = 19, bottom = 235;
+    const step = (right-left)/data.length;
+    const x = index => left+(index+.5)*step;
+    const y = value => bottom-(bottom-top)*(value-lower)/(upper-lower || 1);
+    const marginY = value => bottom-(bottom-top)*(value-marginBottom)/(marginTop-marginBottom);
+    const bar = Math.min(step*.28,20);
+    return `<svg class="finance-svg finance-opiu-chart" viewBox="0 0 ${width} 266" role="img" aria-label="Выручка, прибыль и рентабельность по периодам">
+      ${data.map(({chosen},i)=>chosen ? `<rect class="finance-mark" x="${x(i)-step/2}" y="${top}" width="${step}" height="${bottom-top}"/>` : '').join('')}
+      ${[0,.25,.5,.75,1].map(f=>{
+        const yy = bottom-(bottom-top)*f, value = lower+(upper-lower)*f;
+        return `<line class="finance-gridline" x1="${left}" x2="${right}" y1="${yy}" y2="${yy}"/>
+          <text x="${left-6}" y="${yy+4}" text-anchor="end">${esc(shortRub.format(value))}</text>
+          ${margins.some(Number.isFinite) ? `<text x="${right+6}" y="${yy+4}">${esc(asPercent(marginBottom+(marginTop-marginBottom)*f))}</text>` : ''}`;
+      }).join('')}
+      <line class="finance-baseline" x1="${left}" x2="${right}" y1="${y(0)}" y2="${y(0)}"/>
+      ${data.map(({label,stats},index)=>{
+        const center = x(index);
+        const bars = stats ? [[stats.rev,center-bar-1,'finance-revenue'],[stats.net,center+1,stats.net < 0 ? 'finance-loss' : 'finance-profit']]
+          .map(([value,xx,css])=>`<rect class="${css}" x="${xx}" y="${Math.min(y(0),y(value))}" width="${bar}" height="${Math.abs(y(0)-y(value))}" rx="2"/>`).join('') : '';
+        return `<g><title>${esc(label)} · Выручка ${asRub(stats?.rev)} · ${profitLabel} ${asRub(stats?.net)} · Рентабельность ${asPercent(margins[index])}</title>
+          ${bars}<text x="${center}" y="${bottom+18}" text-anchor="middle">${esc(label)}</text></g>`;
+      }).join('')}
+      ${linePlot(margins,x,marginY,'finance-margin')}
+      ${margins.map((value,i)=>value == null ? '' : `<circle class="finance-margin finance-dot" cx="${x(i)}" cy="${marginY(value)}" r="3"><title>${esc(data[i].label)} · ${asPercent(value)}</title></circle>`).join('')}
+    </svg>`;
+  }
+
+  function balanceValues(day,today,{store,currency,opening,entries}) {
+    const current = day === today;
+    const month = day.slice(0,7);
+    const rate = current ? window.getRate() : window.getRate(month);
+    const toRub = (id,value) => num(value) * (currency.get(id)==='USD' || (!currency.has(id) && /^c[3-6]$/.test(id)) ? rate : 1);
+    const cash = Object.entries(window.db.initBalances || {}).reduce((sum,[id,value])=>sum+toRub(id,value),0) +
+      entries.reduce((sum,{date,wal,amt})=>current || (date && date<=day) ? sum+toRub(wal,amt) : sum,0) +
+      (current || month >= '2027-01' ? opening.reduce((sum,[id,value])=>sum+toRub(id,value),0) : 0);
+    const savedStock = !current && (store.stockMonthFacts?.[month] || store.stockClosures?.[month]);
+    const inventory = savedStock || window.calcStockStats(current ? undefined : day);
+    const stockRate = savedStock?.rate ?? rate;
+    const fbo = current ? (window.marketplaceStockAsset?.(day) || 0) : window.marketplaceStockAssetHistory?.(day) ??
+      (store.marketplaceStockInAssets && Object.values(store.marketplaceApi?.accounts || {}).some(row=>row.stockDay) ? null : 0);
+    const fixed = current ? store.osList.reduce((sum,item)=>sum+(item.arch ? 0 : window.fixedAssetAmounts(item).remaining),0) :
+      historicalFixedAssets(store.osList,month);
+    const tax = store.taxDebts.reduce((sum,item)=>sum+num(item.debt),0);
+    const stock = fbo == null ? null : inventory.totalUsd*stockRate + fbo;
+    const assets = stock == null || fixed == null ? null : cash+stock+fixed;
+    return {cash,stock,raw:inventory.rawUsd*stockRate,wip:inventory.wipUsd*stockRate,
+      fg:inventory.fgUsd*stockRate, fbo, fixed, tax, assets, net:assets == null ? null : assets-tax};
+  }
+
+  function historicalFixedAssets(items,month) {
+    let total = 0;
+    for (const item of items) {
+      const amounts = window.fixedAssetAmounts(item);
+      if (!amounts.full) continue;
+      const start = String(item.assetStart || '').slice(0,7);
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(start)) return null;
+      if (month < start) continue;
+      if (item.arch && !item.archivePeriods?.length) return null;
+      if (item.archivePeriods?.some(range=>month >= range.from && (!range.to || month < range.to))) continue;
+      const [year,mo] = month.split('-').map(Number), [y,m] = start.split('-').map(Number);
+      const passed = Math.min(amounts.passed,(year-y)*12+mo-m+1);
+      total += Math.max(0,amounts.full-amounts.monthly*passed);
+    }
+    return total;
+  }
+
+  window.renderBalanceTab = () => {
+    const target = document.getElementById('tab-balance');
+    const today = window.today(), now = today.slice(0,7);
+    const first = '2026-01';
+    const period = /^\d{4}-(0[1-9]|1[0-2])$/.test(stockPeriod) && stockPeriod >= first && stockPeriod <= now ? stockPeriod : now;
+    const cutoff = month => month === now ? today : window.stockMonthEnd(month);
+    const context = {
+      store:window.ensureStore(), currency:new Map(window.getCashWallets().map(wallet=>[wallet.id,wallet.cur])),
+      opening:[...window.ddsOpeningCorrections()],
+      entries:(window.db.dds || []).map(({date,wal,amt})=>({date:window.ddsDateKey(date),wal,amt}))
+    };
+    const states = new Map();
+    const get = month => {
+      if (month < first || month > now) return null;
+      if (!states.has(month)) states.set(month,balanceValues(cutoff(month),today,context));
+      return states.get(month);
+    };
+    const values = get(period) || balanceValues(cutoff(period),today,context);
+    const prev = get(shiftedMonth(period,-1));
+    const delta = key => values[key] == null || prev?.[key] == null ? null : values[key]-prev[key];
+    const cards = [
+      ['assets','Активы (Итого)', prev?.assets > 0 && values.assets != null ? signed(delta('assets')/prev.assets,asPercent) : signed(delta('assets'),rub)],
+      ['cash','Деньги на счетах и в кассах',asPercent(share(values.cash,values.assets))],
+      ['stock','Запасы и производство',asPercent(share(values.stock,values.assets))],
+      ['net','Чистые активы (Капитал)',asPercent(share(values.net,values.assets))]
+    ];
+    const rows = [
+      ['cash','Деньги на счетах и в кассах'],['stock','Запасы и производство'],
+      ['raw','Сырьё',true],['wip','Незавершённое производство',true],['fg','Готовая продукция',true],
+      ...(values.fbo || prev?.fbo || values.fbo == null ? [['fbo','Остатки на МП (FBO)',true]] : []),
+      ['fixed','Основные средства'],['assets','Итого активы'],['tax','Учтённое налоговое сальдо'],['net','Чистые активы (Капитал)']
+    ];
+    const series = monthNumbers.map(m=>period.slice(0,4)+'-'+m).filter(m=>m<=now).map(m=>({label:labelForMonth(m),value:get(m)?.net??null}));
+    target.innerHTML = `<section class="card finance-panel">
+      <div class="card-header"><div><h2 class="card-title">Управленческий баланс</h2>
+        <p class="section-hint">На ${cutoff(period).split('-').reverse().join('.')}</p></div>
+        <label>Месяц <input type="month" class="input" data-balance-stock-month min="${first}" max="${now}" value="${period}"></label>
+      </div>
+      <div class="finance-balance-kpis">${cards.map(([key,title,badge])=>`<article class="finance-balance-kpi">
+        <div class="finance-kpi-heading"><h3>${title}</h3><span class="finance-chip ${key === 'assets' ? valueClass(delta(key)) : ''}">${badge}</span></div>
+        <strong>${asRub(values[key])}</strong>
+        <small>${key === 'assets' ? 'К прошлому месяцу' : key === 'net' ? 'После учтённого налогового сальдо' : 'Доля в активах'}
+        ${key !== 'assets' && delta(key) != null ? ` · <span class="${valueClass(delta(key))}">${signed(delta(key),rub)}</span>` : ''}</small>
+      </article>`).join('')}</div>
+      </section>
+      <div class="finance-balance-grid"><section class="card finance-panel">
+        <div class="card-header"><h2 class="card-title">Структура баланса</h2></div>
+        <div class="finance-scroll"><table class="finance-table"><thead><tr><th>Статья</th><th class="num">Сумма (₽)</th><th class="num">Доля (%)</th><th class="num">Изменение</th></tr></thead>
+        <tbody>${rows.map(([key,label,child])=>`<tr class="${child ? 'finance-child' : ['assets','net'].includes(key) ? 'finance-total' : ''}">
+          <th scope="row">${label}</th><td class="num">${asRub(values[key])}</td>
+          <td class="num">${asPercent(share(values[key],values.assets))}</td>
+          <td class="num ${valueClass(delta(key))}">${signed(delta(key),rub)}</td></tr>`).join('')}
+        </tbody></table></div>
+        ${values.assets == null || (prev && prev.assets == null) ? '<p class="section-hint">За отдельные месяцы отсутствуют данные по основным средствам или остаткам FBO.</p>' : ''}
+      </section><div class="finance-balance-aside">
+        <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Структура активов</h2></div>${assetDonut(values)}</section>
+        <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Динамика чистых активов · ${period.slice(0,4)}</h2></div>${balancePlot(series)}</section>
+      </div></div>`;
+    const input = target.querySelector('[data-balance-stock-month]');
+    input.onchange = () => {
+      if (!input.value || !input.validity.valid) return;
+      stockPeriod = input.value;
+      window.saveViewFilter('balanceStockMonth',stockPeriod);
+      window.render();
+    };
+  };
+
+  function assetDonut(values) {
+    if (values.assets == null) return '<p class="section-hint">Структура за месяц недоступна.</p>';
+    const parts = [['Деньги',values.cash],['Запасы и FBO',values.fg+values.fbo],['Сырьё',values.raw],['НЗП',values.wip],['Основные средства',values.fixed]];
+    const positive = parts.reduce((sum,[,value])=>sum+Math.max(0,value),0);
+    let offset = 0;
+    const segments = parts.map(([label,value],i)=>{
+      const size = positive ? Math.max(0,value)/positive*100 : 0;
+      const gap = size === 100 ? 0 : Math.min(size*.25,1.15);
+      const dash = size ? `<circle class="finance-asset-${i}" pathLength="100" cx="68" cy="68" r="51" stroke-dasharray="${size-gap} ${100-size+gap}" stroke-dashoffset="${-offset-gap/2}"><title>${label} · ${asRub(value)}</title></circle>` : '';
+      offset += size;
+      return dash;
+    }).join('');
+    return `<div class="finance-donut-layout">
+      <svg class="finance-donut" viewBox="0 0 136 136" role="img" aria-label="Кольцевая диаграмма активов">
+        <circle class="finance-donut-track" cx="68" cy="68" r="51"/><g transform="rotate(-90 68 68)">${segments}</g>
+        <text x="68" y="67" text-anchor="middle">${esc(shortRub.format(values.assets))} ₽</text>
+        <text class="finance-donut-caption" x="68" y="83" text-anchor="middle">Итого активы</text>
+      </svg>
+      <dl class="finance-donut-legend">${parts.map(([label,value],i)=>`<div><dt class="finance-key finance-asset-${i}">${label}</dt>
+        <dd>${asRub(value)} <small>${asPercent(share(value,values.assets))}</small></dd></div>`).join('')}</dl></div>
+      ${parts.some(([,value])=>value<0) ? '<p class="section-hint">На кольце показаны положительные остатки.</p>' : ''}`;
+  }
+
+  function balancePlot(series) {
+    const amounts = series.map(row=>row.value).filter(Number.isFinite);
+    if (!amounts.length) return '<p class="section-hint">Нет данных для графика.</p>';
+    const min = Math.min(...amounts), max = Math.max(...amounts), range = max-min;
+    const x = i => 53+i*(385/Math.max(1,series.length-1));
+    const y = value => range ? 119-98*(value-min)/range : 68;
+    return `<div class="finance-scroll"><svg class="finance-svg finance-balance-chart" viewBox="0 0 457 153" role="img" aria-label="Чистые активы по месяцам, в рублях">
+      ${[min, ...(range ? [max] : [])].map(v=>`<line class="finance-gridline" x1="53" x2="438" y1="${y(v)}" y2="${y(v)}"/>
+        <text x="48" y="${y(v)+4}" text-anchor="end">${esc(shortRub.format(v))}</text>`).join('')}
+      ${linePlot(series.map(row=>row.value),x,y,'finance-profit')}
+      ${series.map(({label,value},i)=>`<text x="${x(i)}" y="141" text-anchor="middle">${esc(label)}</text>
+        ${value == null ? '' : `<circle class="finance-profit finance-dot" cx="${x(i)}" cy="${y(value)}" r="3"><title>${esc(label)} · ${asRub(value)}</title></circle>`}`).join('')}
+    </svg></div>`;
   }
 })();

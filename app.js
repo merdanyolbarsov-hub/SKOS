@@ -668,11 +668,12 @@
     ? '—'
     : buyoutFormat.format(stats.bo) + '%';
 
-  function filterMarketplaceReports(reports, yr, mo, account, marketplace) {
+  function filterMarketplaceReports(reports, yr, mo, account, marketplace, scheme = 'ALL') {
     return reports.filter(report => {
       const [year, month] = window.reportPeriod(report).split('-');
       return (yr === 'ALL' || String(yr) === year) && (mo === 'ALL' || String(mo) === month) &&
-        (account === 'ALL' || account === report.org) && (marketplace === 'ALL' || marketplace === report.mp);
+        (account === 'ALL' || account === report.org) && (marketplace === 'ALL' || marketplace === report.mp) &&
+        (scheme === 'ALL' || report.scheme === scheme || (scheme === 'FBO' && report.scheme === 'FBY'));
     });
   }
 
@@ -689,8 +690,8 @@
   const lockedTaxMonth = tax => taxPeriods(tax).find(period=>window.db.locked?.[period]);
   const lockedMonthMessage = month => 'Месяц ' + month + ' закрыт. Откройте его для исправления.';
 
-  window.calcPeriodStats = function (yr, mo, orgF, mp = 'ALL') {
-    const reps = filterMarketplaceReports(window.db.reports || [], yr, mo, orgF, mp);
+  window.calcPeriodStats = function (yr, mo, orgF, mp = 'ALL', scheme = 'ALL') {
+    const reps = filterMarketplaceReports(window.db.reports || [], yr, mo, orgF, mp, scheme);
     let rev = 0, ret = 0, ads = 0, log = 0, com = 0, cogs = 0;
     for (const report of reps) {
       const transfer = wbAdvertisingTransfer(report);
@@ -705,7 +706,7 @@
 
     let taxMonth = 0, expRub = 0, depMonth = 0, defectRub = 0;
     let hasTaxAccruals = false, hasOperatingExpenses = false;
-    if (window.db.mode === 'FULL' && mp === 'ALL') {
+    if (window.db.mode === 'FULL' && mp === 'ALL' && scheme === 'ALL') {
       (window.db.taxes || []).forEach(t => {
         if ((yr !== 'ALL' && String(t.yr) !== String(yr)) || (orgF !== 'ALL' && t.org !== orgF)) return;
         if (t.per ? mo !== 'ALL' && t.per !== t.yr + '-' + mo : mo !== 'ALL' && !(quarterMonths[Number(t.kv)] || []).includes(mo)) return;
@@ -738,7 +739,7 @@
         .reduce((sum,row)=>sum + window.num(row.qty)*window.num(row.priceUsd)*window.getRate(row.date?.slice(0,7)),0);
     }
     const net = window.db.mode === 'FULL' ? (mpProf - taxMonth - expRub - depMonth - defectRub) : mpProf;
-    return { rev, ret, ads, log, com, mpFee, afterMp, cogs, mpProf, taxMonth, expRub, depMonth, defectRub, net, hasTaxAccruals, hasOperatingExpenses };
+    return { rev, ret, ads, log, com, mpFee, afterMp, cogs, mpProf, taxMonth, expRub, depMonth, defectRub, net, hasTaxAccruals, hasOperatingExpenses, reportCount:reps.length };
   };
 
   const marketplaceNames = new Map([['WB', 'Wildberries'], ['OZON', 'Ozon'], ['YM', 'Яндекс Маркет']]);
@@ -1319,24 +1320,18 @@
     };
     const payout = summarizeReportAmount(reports, report => report.expectedPayout, payoutFormat.format);
     const payoutRows = [];
-    let payoutHelp = '', payoutBalance = null;
+    let payoutBalance = null;
     if (payout.text !== '—') {
       const balance = marketplacePayoutBalance(window.db.reports || [],reports,receipts,today);
       const partial = payout.partial || balance.partial;
       payoutBalance = {...balance,partial};
       payoutRows.push(
         ['Начислено к выплате', withPartialMarker(payout)],
-        ['Зачтено из ДДС', withPartialMarker({text:payoutFormat.format(balance.paid / 100), partial})],
+        ['Оплачено по отчётам (ДДС)', withPartialMarker({text:payoutFormat.format(balance.paid / 100), partial})],
         ['Ожидаем к оплате', withPartialMarker({text:payoutFormat.format(balance.remaining / 100), partial})]
       );
-      payoutHelp = [
-        'Зачёт погашает ранние начисления аккаунта и площадки. Поступления показаны по дате в ДДС.',
-        partial ? '* Расчёт по доступным данным.' : '',
-        balance.adjusted ? 'Учтены удержания из отрицательных начислений.' : ''
-      ].filter(Boolean).join(' ');
     } else {
-      payoutRows.push(['Ожидаем к оплате', '—']);
-      if (reports.length) payoutHelp = 'Ожидаемая оплата в отчётах не указана.';
+      payoutRows.push(['Начислено к выплате', '—'], ['Оплачено по отчётам (ДДС)', '—'], ['Ожидаем к оплате', '—']);
     }
     const compensation = reports.reduce((total,report) => total + num(reportDocumentAmounts(report).compensation),0);
     const received = receipts.filter(entry => (year === 'ALL' || entry.period.slice(0,4) === year) &&
@@ -1348,11 +1343,13 @@
     ]);
     write('k-payout-breakdown', [
       ...payoutRows,
-      ['Поступило от МП по ДДС за период',received.length ? payoutFormat.format(received.reduce((sum,entry) => sum + entry.amount,0) / 100) : '—']
+      ['Всего поступило от МП по ДДС',received.length ? payoutFormat.format(received.reduce((sum,entry) => sum + entry.amount,0) / 100) : '—']
     ]);
-    const payoutNote = document.getElementById('k-payout-note');
-    payoutNote.textContent = payoutHelp;
-    payoutNote.hidden = !payoutHelp;
+    if (payoutBalance?.partial) {
+      for (const item of document.querySelectorAll('#k-payout-breakdown dd')) {
+        if (item.textContent.endsWith(' *')) item.title = 'Расчёт по доступным данным';
+      }
+    }
     const profit = [['Себестоимость', formatReportAmount(stats.cogs)]];
     const ymPricingNote = document.getElementById('k-profit-basis');
     ymPricingNote.hidden = !reports.some(report => report.mp === 'YM' && report.ymPdfProof?.statistics?.gross > 0);
@@ -1589,7 +1586,7 @@
 
   };
 
-  window.getOpiuRows = function (st) {
+  window.getOpiuRows = function (st, full = window.db.mode === 'FULL') {
     const roundingLine = (total, parts) => {
       const delta = verificationCents(total) - parts.reduce((sum,amount) => sum + verificationCents(amount),0);
       return delta ? `<div class="wf-row"><span>Округление до копеек</span><span>${formatReportAmount(delta / 100)}</span></div>` : '';
@@ -1600,7 +1597,7 @@
       <div class="wf-row"><span>− Себестоимость проданных товаров</span><span class="text-red">${formatReportAmount(-st.cogs)}</span></div>
       ${roundingLine(st.mpProf,[st.rev,-(st.com + st.log),-st.ads,-st.cogs])}
       <div class="wf-row wf-sub"><span>= Маржинальная прибыль площадок</span><span>${formatReportAmount(st.mpProf)}</span></div>`;
-    if (window.db.mode === 'FULL') {
+    if (full) {
       wf += `<div class="wf-row"><span>− Налоги (1/3 кв. / мес.)</span><span class="text-red">${formatReportAmount(-st.taxMonth)}</span></div>
         <div class="wf-row"><span>− Операционные расходы</span><span class="text-red">${formatReportAmount(-st.expRub)}</span></div>
         <div class="wf-row"><span>− Амортизация</span><span class="text-red">${formatReportAmount(-st.depMonth)}</span></div>
