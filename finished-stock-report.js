@@ -4,6 +4,8 @@
   const {esc, num} = window;
   const places = ['ru','tm','way'];
   const columns = ['РФ','Фабрика','В пути'];
+  const displayPlaces = [1,2,0];
+  const displayNames = ['Фабрика','В пути','Склад РФ'];
   const number = new Intl.NumberFormat('ru-RU');
   const fmt = value => value == null ? '—' : number.format(value);
   const ordered = (a,b) => a.localeCompare(b,'ru',{numeric:true});
@@ -13,12 +15,15 @@
   const fresh = value => places.map(()=>value);
   const add = (a,b) => a.map((qty,i)=>qty+b[i]);
   const total = qty => qty.some(value=>value==null) ? null : qty.reduce((sum,value)=>sum+value,0);
-  const qtyCells = qty => [...qty,total(qty)].map(value=>`<td class="stock-qty">${fmt(value)}</td>`).join('');
+  const qtyCells = qty => [...displayPlaces.map(index=>qty[index]),total(qty)].map(value=>`<td class="stock-qty">${fmt(value)}</td>`).join('');
   const key = window.marketplaceArticleKey;
   const variantKey = (color,size) => JSON.stringify([
     window.normalizeMarketVariant(color,'color'),window.normalizeMarketVariant(size,'size')
   ]);
   const unassigned = variantKey('','');
+  const records = (store,date,version = Infinity) => (store.finishedStockMoves || []).filter(move=>
+    move.date<date || move.date===date && move.version<=version);
+  const afterCount = (row,count) => !count || row.date>count.date || row.date===count.date && row.version>count.version;
 
   function catalogFor(date,canonical = window.canonicalDirectoryModel) {
     const directory = window.directoryModels(date);
@@ -71,26 +76,44 @@
       const art = stockKey(product);
       if (day<=date && (!counted.has(art) || day>counted.get(art))) counted.set(art,day);
     }
-    for (const row of store.fgStocks) if (row.product && row.month) {
+    for (const row of store.fgStocks) if (row.product && row.month && window.activeFinishedStockCount(store,row,date)) {
       remember(row.product,window.stockMonthEnd(row.month));
     }
     for (const row of historical?.finished || []) remember(row.product,date);
-    function asOf(day) {
-      if (!totals.has(day)) {
+    function asOf(day,version = Infinity) {
+      const cacheKey = [day,version].join('/');
+      if (!totals.has(cacheKey)) {
         const month = day.slice(0,7);
-        const saved = day===date && historical ? historical.finished :
+        const saved = version!==Infinity ? null : day===date && historical ? historical.finished :
           day===window.stockMonthEnd(month) ? closures[month]?.finished : null;
         const map = new Map();
-        for (const row of saved || window.finishedGoodsByLocation(store,day)) {
+        for (const row of saved || window.finishedGoodsByLocation(store,day,version)) {
           if (!row.product) continue;
           const art = stockKey(row.product);
           map.set(art,add(map.get(art) || fresh(0),places.map(place=>num(row[place+'Qty']))));
         }
-        totals.set(day,map);
+        const reset=window.finishedStockResetAt(store,day);
+        if (!saved) for (const move of records(store,day,version)) {
+          if (!move.looseQty || reset && move.version<=reset.version) continue;
+          const art = stockKey(move.model);
+          const qty = map.get(art) || fresh(0);
+          for (const [place,sign] of [[move.from,-1],[move.to,1]]) if (places.includes(place)) qty[places.indexOf(place)] += sign*move.looseQty;
+          map.set(art,qty);
+        }
+        totals.set(cacheKey,map);
       }
-      return totals.get(day);
+      return totals.get(cacheKey);
     }
     return {asOf,counted};
+  }
+
+  function changeVariant(changes,art,color,size,place,delta) {
+    if (!places.includes(place) || !delta || !color || !size) return;
+    if (!changes.has(art)) changes.set(art,new Map());
+    const variants=changes.get(art), key=variantKey(color,size);
+    const row=variants.get(key) || {color,size,qty:fresh(0)};
+    row.qty[places.indexOf(place)] += delta;
+    variants.set(key,row);
   }
 
   function reportEvents(store, catalog, date, baseline, changes) {
@@ -127,9 +150,7 @@
         const model = lotModels.get(posting.lot);
         if (!model || model!==art || !color || !size ||
             posting.date<=(baseline.get(model)?.date || '')) continue;
-        if (!changes.has(model)) changes.set(model,new Map());
-        const modelChanges = changes.get(model);
-        modelChanges.set(variant,(modelChanges.get(variant) || 0)+(sale ? -1 : 1)*num(posting.qty));
+        changeVariant(changes,model,color,size,'ru',(sale ? -1 : 1)*num(posting.qty));
       }
       const start = baseline.get(art)?.date || '';
       const day = isDay(row.operationDate) ? row.operationDate : '';
@@ -140,27 +161,32 @@
   }
 
   function project(model, count, current, atCount, changes) {
-    if (!count) {
+    if (!count && !changes?.size) {
       if (current) model.variants.set(unassigned,{color:'',size:'',qty:current});
       model.qty = current || fresh(null);
       return;
     }
-    const fact = count.rows.reduce((sum,row)=>add(sum,row.qty),fresh(0));
-    const qty = fact.map((value,i)=>value+(current?.[i] || 0)-(atCount?.[i] || 0));
+    const fact = count?.rows.reduce((sum,row)=>add(sum,row.qty),fresh(0));
+    const qty = fact ? fact.map((value,i)=>value+(current?.[i] || 0)-(atCount?.[i] || 0)) : current || fresh(0);
     const variants = new Map();
-    for (const row of count.rows) {
+    for (const row of count?.rows || []) {
       const variant = variantKey(row.color,row.size);
       const known=variants.get(variant);
       if (known) known.qty=add(known.qty,row.qty);
       else variants.set(variant,{color:window.canonicalMarketVariant(row.color,'color'),size:window.canonicalMarketVariant(row.size,'size'),qty:row.qty});
     }
+    for (const [key,change] of changes || []) if (!variants.has(key) && change.qty.some(value=>value>0)) {
+      variants.set(key,{...change,qty:fresh(0)});
+    }
     for (const [variant,row] of variants) {
       const adjusted = [...row.qty];
-      const delta = changes?.get(variant) || 0;
-      if (adjusted[0]+delta>=0) adjusted[0] += delta;
-      else {
-        adjusted[0] = null;
-        model.review = true;
+      const delta = changes?.get(variant)?.qty;
+      for (const [i,value] of (delta || []).entries()) {
+        if (adjusted[i]+value>=0) adjusted[i] += value;
+        else {
+          adjusted[i] = null;
+          model.review = true;
+        }
       }
       model.variants.set(variant,{color:row.color,size:row.size,qty:adjusted});
     }
@@ -169,32 +195,37 @@
     const rows = [...model.variants.entries()].filter(([variant])=>variant!==unassigned).map(([,row])=>row);
     const rest = qty.map((value,i)=> {
       const detailed = rows.reduce((sum,row)=>sum+(row.qty[i] ?? 0),0);
-      if (value>=detailed) return value-detailed;
+      if (value!=null && value>=detailed) return value-detailed;
       for (const row of rows) row.qty[i] = null;
       model.review = true;
-      return value>=0 ? value : null;
+      return value!=null && value>=0 ? value : null;
     });
     if (rest.some(value=>value!==0) || model.variants.has(unassigned)) {
       model.variants.set(unassigned,{color:'',size:'',qty:rest});
     }
-    model.qty = qty.map(value=>value>=0 ? value : null);
+    model.qty = qty.map(value=>value!=null && value>=0 ? value : null);
   }
 
   function buildReport(date) {
     const store = window.ensureStore();
     const canonical = window.canonicalDirectoryModel;
-    const consolidated = new Set((store.finishedStockCounts || []).filter(row=>row.mergedModel && row.date<=date).map(row=>canonical(row.model)));
+    const consolidated = new Set((store.finishedStockCounts || []).filter(row=>row.mergedModel && row.date<=date &&
+      window.activeFinishedStockCount(store,row,date)).map(row=>canonical(row.model)));
     // Project each original stock count before grouping models with different count dates.
     const catalog = catalogFor(date,article=>consolidated.has(canonical(article)) ? canonical(article) : article);
     const month = date.slice(0,7);
     const historical = date===window.stockMonthEnd(month) ? store.stockMonthFacts?.[month] : null;
+    const reset=window.finishedStockResetAt(store,date);
     const stock = stockSources(store,date,catalog,historical);
     const baseline = new Map();
     for (const row of store.finishedStockCounts || []) {
-      if (row.date>date || historical && row.date!==date) continue;
+      if (row.date>date || historical && row.date!==date || !window.activeFinishedStockCount(store,row,date)) continue;
       const art = catalog.resolve(row.model) || row.model;
-      if (!baseline.has(art) || baseline.get(art).date<row.date) baseline.set(art,{date:row.date,rows:[]});
-      if (baseline.get(art).date===row.date) baseline.get(art).rows.push(row);
+      if (!baseline.has(art) || baseline.get(art).date<row.date) baseline.set(art,{date:row.date,version:0,rows:[]});
+      if (baseline.get(art).date===row.date) {
+        baseline.get(art).rows.push(row);
+        baseline.get(art).version=Math.max(baseline.get(art).version,row.stockVersion || 0);
+      }
       catalog.get(art);
     }
     for (const [art,day] of stock.counted) {
@@ -202,6 +233,16 @@
     }
     const changes = new Map();
     const issues = reportEvents(store,catalog,date,baseline,changes);
+    if (!historical) for (const move of records(store,date)) {
+      const art=catalog.resolve(move.model) || move.model;
+      if (!afterCount(move,baseline.get(art))) continue;
+      const color=window.canonicalMarketVariant(move.color,'color'), size=window.canonicalMarketVariant(move.size,'size');
+      const tracked=(move.lots || []).reduce((sum,part)=>sum+part.qty,0);
+      const priorToReset=reset && move.version<=reset.version;
+      const from=priorToReset ? (move.from==='tm' ? 0 : tracked) : move.exactQty;
+      changeVariant(changes,art,color,size,move.from,-from);
+      changeVariant(changes,art,color,size,move.to,priorToReset ? tracked : move.qty);
+    }
     const current = stock.asOf(date);
     for (const art of current.keys()) catalog.get(art);
     const models = new Map();
@@ -213,7 +254,8 @@
       const agrees = !historical || currentQty && count?.rows?.reduce((sum,row)=>add(sum,row.qty),fresh(0))
         .every((qty,i)=>qty===currentQty[i]);
       const fact = count?.rows && agrees ? count : null;
-      project(model,fact,current.get(model.art),fact && stock.asOf(fact.date).get(model.art),changes.get(model.art));
+      project(model,fact,current.get(model.art) || (reset && !historical ? fresh(0) : undefined),
+        fact && stock.asOf(fact.date,historical ? Infinity : fact.version).get(model.art),changes.get(model.art));
       const art=canonical(model.art), main=catalog.models.get(art) || model;
       const group=models.get(art) || {...main,art,qty:fresh(null),variants:new Map(),caption:window.directoryModelCaption(main),factDate:''};
       group.qty=addKnown(group.qty,model.qty);
@@ -356,6 +398,8 @@
         const merged = new Set(Object.keys(store.modelMerges || {}).map(window.canonicalDirectoryModel));
         for (const row of rows) {
           row.date = date;
+          row.stockVersion = window.finishedStockMoveVersion(store);
+          row.stockGeneration = window.finishedStockResetAt(store,date)?.id;
           if (merged.has(row.model)) row.mergedModel = true;
           const id = rowKey(row);
           if (imported.has(id)) throw new Error('Один артикул, цвет и размер встречаются несколько раз. Объедините строки.');
@@ -417,6 +461,139 @@
     });
   }
 
+  function moveCapacity(model,color,size,place) {
+    const index=places.indexOf(place), limit=model?.qty[index] || 0;
+    const exact=model?.variants.get(variantKey(color,size))?.qty[index] || 0;
+    const loose=model?.variants.get(unassigned)?.qty[index] || 0;
+    return {exact,loose,available:Math.min(limit,exact+loose),source:limit};
+  }
+
+  function openStockMovement(store,kind,selected) {
+    if (window.__skosReadOnly) return;
+    const date=window.today(), from=kind==='send' ? 'tm' : 'ru', to=kind==='send' ? 'way' : 'mp';
+    if (window.stockClosingLock(date)) return alert('Склад закрыт. Выберите открытый день для операции.');
+    const title=kind==='send' ? 'Отправить с Фабрики в РФ' : 'Отгрузить со склада РФ на МП';
+    const report=buildReport(date);
+    const dialog=document.createElement('dialog');
+    dialog.className='card report-column-dialog finished-move-dialog';
+    dialog.setAttribute('aria-labelledby','finished-move-title');
+    dialog.innerHTML=`<h2 id="finished-move-title">${title}</h2><form>
+      <label>Модель<select class="select" name="model" required></select></label>
+      <label>Цвет<select class="select" name="color" required></select></label>
+      <label>Размер<select class="select" name="size" required></select></label>
+      <label>Количество, шт.<input class="input" name="qty" type="number" min="1" step="1" required></label>
+      <p class="section-hint" data-available aria-live="polite"></p><p class="text-red" role="alert"></p>
+      <div class="row-actions"><button class="btn btn-primary" type="submit">${kind==='send' ? 'Отправить' : 'Отгрузить'}</button>
+      <button class="btn" type="button" data-cancel>Отмена</button></div></form>`;
+    const form=dialog.querySelector('form'), fields=form.elements;
+    const fill=(field,placeholder,items,preferred = '')=>{
+      fields[field].replaceChildren(new Option(placeholder,''),...items.map(([id,label])=>new Option(label,id)));
+      if (items.some(([id])=>id===preferred)) fields[field].value=preferred;
+    };
+    const models=window.directoryModels(date).filter(model=>!model.arch && window.canonicalDirectoryModel(model.art)===model.art);
+    const balance=new Map(report.models.map(model=>[model.art,model]));
+    fill('model','Выберите модель',models.map(model=>[model.art,window.directoryModelCaption(model)]).sort((a,b)=>ordered(a[1],b[1])),selected.model);
+    for (const [field,key,label] of [['color','dictColors','Выберите цвет'],['size','dictSizes','Выберите размер']]) {
+      const options=window.directoryRows(key,date).filter(row=>!row.arch).map(row=>[row.name,row.dirLabel]).sort((a,b)=>ordered(a[1],b[1]));
+      const preferred=options.find(([value])=>window.normalizeMarketVariant(value,field)===selected[field]);
+      fill(field,label,options,preferred?.[0]);
+    }
+    const hint=dialog.querySelector('[data-available]'), warning=dialog.querySelector('[role=alert]');
+    function showAvailable() {
+      const {available,exact,source}=moveCapacity(balance.get(fields.model.value),fields.color.value,fields.size.value,from);
+      const chosen=fields.model.value && fields.color.value && fields.size.value;
+      hint.textContent = fields.model.value ? (from==='tm' ? 'Фабрика' : 'Склад РФ')+' · '+fmt(source)+' шт.'+
+        (chosen ? ' · доступно к операции '+fmt(available)+' шт.'+(available>exact ? ' · часть без разбивки будет отнесена к выбранному цвету и размеру' : '') : '') : '';
+      fields.qty.max=chosen ? available : 0;
+      form.querySelector('[type=submit]').disabled=!chosen || !available;
+    }
+    for (const field of ['model','color','size']) fields[field].onchange=showAvailable;
+    dialog.querySelector('[data-cancel]').onclick=()=>dialog.close();
+    dialog.onclose=()=>dialog.remove();
+    form.onsubmit=event=>{
+      event.preventDefault();
+      if (window.__skosReadOnly || store!==window.ensureStore() || !dialog.open) return;
+      const {model,color,size,qty:value}=Object.fromEntries(new FormData(form)), qty=Number(value);
+      if (!models.some(row=>row.art===model) || !color || !size) return;
+      const current=buildReport(date).models.find(row=>row.art===model);
+      const {exact,available,source}=moveCapacity(current,color,size,from);
+      if (!Number.isSafeInteger(qty) || qty<=0 || qty>available) {warning.textContent='Доступно '+fmt(available)+' шт. Обновите количество.';return;}
+      const error=window.recordFinishedStockMove(store,{date,model,from,to,color,size,qty,exactQty:Math.min(exact,qty)},null,source);
+      if (error) {warning.textContent=error;return;}
+      dialog.close();
+      window.renderFinishedStockReport();
+    };
+    showAvailable();
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  function transitRows(store,date,models) {
+    const known=window.finishedStockShipments(store,date);
+    const pending=[...known];
+    for (const model of models) {
+      const shipments=known.filter(row=>row.model===model.art);
+      let left=(model.qty[2] || 0)-shipments.reduce((sum,row)=>sum+row.qty,0);
+      if (left<=0) continue;
+      for (const [key,row] of model.variants) {
+        const documented=shipments.filter(move=>variantKey(move.color,move.size)===key).reduce((sum,move)=>sum+move.qty,0);
+        const qty=Math.min(left,Math.max(0,(row.qty[2] || 0)-documented));
+        if (!qty) continue;
+        pending.push({model:model.art,color:row.color,size:row.size,qty});
+        left-=qty;
+      }
+    }
+    return pending;
+  }
+
+  function drawTransit(host,store,date,models) {
+    const rows=transitRows(store,date,models);
+    host.hidden=!rows.length;
+    if (!rows.length) return false;
+    const today=window.today(), editable=!window.__skosReadOnly && date===today && !window.stockClosingLock(today);
+    const name=window.directoryModelLookup();
+    const colors = new Map(window.directoryRows('dictColors',date).map(row=>[row.name,row.dirLabel]));
+    const sizes = new Map(window.directoryRows('dictSizes',date).map(row=>[row.name,row.dirLabel]));
+    host.innerHTML=`<h2>Партии в пути</h2><div class="director-table director-scroll"><table><thead><tr>
+      <th>Модель</th><th>Цвет</th><th>Размер</th><th class="num">Кол-во</th><th>Дата отправки</th><th>Срок</th>${editable ? '<th>Действие</th>' : ''}
+      </tr></thead><tbody>${rows.map((row,index)=>{
+        const days=row.date ? Math.max(0,Math.round((Date.parse(date)-Date.parse(row.date))/86400000)) : null;
+        const model=name(row.model,date);
+        const color=window.canonicalMarketVariant(row.color,'color'), size=window.canonicalMarketVariant(row.size,'size');
+        return `<tr><td>${esc(model ? window.directoryModelCaption(model) : row.model)}</td><td>${esc(colors.get(color) || color || '—')}</td>
+          <td>${esc(sizes.get(size) || size || '—')}</td><td class="num">${fmt(row.qty)} шт.</td><td>${row.date ? dateLabel(row.date) : '—'}</td>
+          <td>${days==null ? 'По фактическому остатку' : 'В пути: '+days+' дн.'}</td>
+          ${editable ? '<td><button class="btn" type="button" data-arrive="'+index+'">✓ Принять в РФ</button></td>' : ''}</tr>`;
+      }).join('')}</tbody></table></div>`;
+    host.onclick=event=>{
+      const button=event.target.closest('[data-arrive]');
+      if (!button || window.__skosReadOnly || store!==window.ensureStore() || button.disabled) return;
+      const row=rows[Number(button.dataset.arrive)];
+      const current=buildReport(today).models;
+      const fresh=transitRows(store,today,current).find(candidate=>row.id ? candidate.id===row.id :
+        !candidate.id && candidate.model===row.model && variantKey(candidate.color,candidate.size)===variantKey(row.color,row.size));
+      if (!fresh || fresh.qty!==row.qty) {window.renderFinishedStockReport();return;}
+      button.disabled=true;
+      const source=current.find(model=>model.art===row.model)?.qty[2] || 0;
+      const error=window.recordFinishedStockMove(store,{date:today,model:row.model,from:'way',to:'ru',color:row.color,size:row.size,
+        qty:row.qty,exactQty:row.color && row.size ? row.qty : 0},row.id ? row : null,source);
+      if (error) {alert(error);button.disabled=false;return;}
+      window.renderFinishedStockReport();
+    };
+    return true;
+  }
+
+  function resetManualStock(store) {
+    const date=window.today();
+    if (window.__skosReadOnly || store!==window.ensureStore() || window.stockClosingLock(date)) return;
+    const activeManual=window.finishedStockShipments(store,date).some(row=>row.looseQty || row.manual?.length);
+    if (activeManual) return alert('Сначала примите отправки, созданные из ручного остатка. Затем можно очистить старые остатки.');
+    if (!confirm('Очистить ранее введённые вручную остатки с сегодняшнего дня? Принятые производственные партии и история сохранятся.')) return;
+    (store.finishedStockResets ||= []).push({date,id:crypto.randomUUID(),version:window.finishedStockMoveVersion(store)});
+    window.save(true);
+    window.renderFinishedStockReport();
+  }
+
   window.renderFinishedStockReport = () => {
     const root = document.getElementById('tab-finished');
     const state = window.loadViewFilter('finished-stock',{});
@@ -434,12 +611,19 @@
       const day = window.stockMonthEnd(month);
       if (day<=today) dates.set(day,'Складская сверка');
     }
+    const editable=!window.__skosReadOnly && !window.stockClosingLock(today);
     root.innerHTML = `<div class="card finished-stock">
-      <div class="card-header"><div><h1>Готовые товары на складах</h1><p class="section-hint">Остатки в штуках</p></div>
+      <div class="card-header"><div><h1>Готовые товары на складах</h1><p class="section-hint">Остатки и себестоимость по местам хранения</p></div>
         <div class="row-actions">
-          ${window.__skosReadOnly ? '' : '<button type="button" class="btn" data-count>Внести факт</button><button type="button" class="btn" data-import>Загрузить CSV</button>'}
-          <button type="button" class="btn btn-primary" data-export>Скачать CSV</button>
+          ${editable ? '<button type="button" class="btn btn-primary" data-move="send">🚚 Отправить с Фабрики в РФ</button>' : ''}
+          <button type="button" class="btn" data-transit-link hidden>Партии в пути</button>
+          ${editable ? '<button type="button" class="btn btn-primary" data-move="market">📤 Отгрузить со склада РФ на МП</button>' : ''}
         </div>
+      </div>
+      <div class="row-actions finished-commands">
+        ${window.__skosReadOnly ? '' : '<button type="button" class="btn" data-count>Внести факт</button><button type="button" class="btn" data-import>Загрузить CSV</button>'}
+        <button type="button" class="btn" data-export>Скачать CSV</button>
+        ${editable ? '<button type="button" class="btn btn-danger" data-reset-stock>Очистить старые остатки</button>' : ''}
       </div>
       <div class="form-grid finished-filters" data-view-filters>
         <label>Остаток на<select class="select" data-field="date"><option value="">Сегодня · ${dateLabel(today)}</option>
@@ -451,6 +635,7 @@
       </div>
       <div class="finished-totals" aria-live="polite"></div>
       <p class="section-hint">Прочерк означает, что количество неизвестно. «Без разбивки» показывает остаток по модели или движения без точного цвета и размера.</p>
+      <section class="finished-transit" data-stock-transit hidden tabindex="-1" aria-label="Партии в пути"></section>
       <div data-stock-issues></div>
       <div data-stock-models></div>
     </div>`;
@@ -463,7 +648,20 @@
     };
     if (dates.has(state.date)) field('date').value = state.date;
     else state.date = '';
-    const report = buildReport(field('date').value || today);
+    const date=field('date').value || today;
+    const report = buildReport(date);
+    const period = date.slice(0,7), index = window.buildSkuIndex(period);
+    const rate = window.getAccountingRate(period);
+    const price = new Map(report.models.map(model=>{
+      const meta=window.resolveMarketplaceMeta(index,'',model.art,model.dirLabel,'','',period,model.art);
+      return [model.art,window.directoryModelRubCost(model.art,period) ?? (meta.usd>0 ? window.reportCents(meta.usd*rate)/100 : null)];
+    }));
+    const valueOf = (qty,unit) => qty==null || qty>0 && unit==null ? null : window.reportCents(qty*unit);
+    const money = value => value==null ? '—' : window.fmtReportRub(value/100);
+    const moneyCell = (qty,unit)=>`<td class="stock-qty">${money(valueOf(total(qty),unit))}</td>`;
+    const transit = root.querySelector('[data-stock-transit]'), transitLink = root.querySelector('[data-transit-link]');
+    transitLink.hidden=!drawTransit(transit,store,date,report.models);
+    transitLink.onclick=()=>{transit.focus({preventScroll:true});transit.scrollIntoView({block:'start'});};
     setOptions('model','Все модели',report.models.map(model=>[model.art,model.caption]));
     let visible = [];
     const matchModel = model => !state.model || state.model===model.art;
@@ -482,17 +680,25 @@
         return {...model,rows,qty:filtered ? sumKnown(rows) : model.qty};
       }).filter(model=>!filtered || model.rows.length);
       const totals = sumKnown(visible);
-      root.querySelector('.finished-totals').innerHTML = [...columns,'Итого, шт.'].map((title,i)=>
-        `<div><span>${title}</span><strong>${fmt([...totals,total(totals)][i])}</strong></div>`).join('');
+      root.querySelector('.finished-totals').innerHTML = [...displayNames,'Итого по всем складам'].map((title,i)=> {
+        const place=displayPlaces[i], qty=place==null ? total(totals) : totals[place];
+        const values=visible.map(model=>valueOf(place==null ? total(model.qty) : model.qty[place],price.get(model.art)));
+        const known=values.filter(value=>value!=null);
+        const value=known.length ? known.reduce((sum,value)=>sum+value,0) : null;
+        const partial=known.length!==values.length;
+        return `<div><span>${title}</span><strong>${qty==null ? '—' : fmt(qty)+' шт.'}</strong>
+          <small>${money(value)}${value!=null && partial ? ' · по известным ценам' : ''}</small></div>`;
+      }).join('');
       root.querySelector('[data-stock-models]').innerHTML = visible.map(model=>`<details class="finished-model">
         <summary><span>${esc(model.caption)}</span><span class="finished-model-meta">
-          ${model.factDate ? 'Сверка '+dateLabel(model.factDate)+' · ' : ''}${total(model.qty)==null ? 'Нет полного остатка' : fmt(total(model.qty))+' шт.'}</span></summary>
+          ${displayPlaces.map((index,i)=>`<span><small>${displayNames[i]}</small>${fmt(model.qty[index])}</span>`).join('')}
+          <span><small>Итого, шт.</small>${fmt(total(model.qty))}</span><span><small>Себестоимость</small>${money(valueOf(total(model.qty),price.get(model.art)))}</span></span></summary>
         ${model.review ? '<p class="section-hint">Перемещения или списания требуют сверки разбивки по вариантам.</p>' : ''}
         ${model.rows.length ? `<div class="director-table"><table>
-          <thead><tr><th>Цвет</th><th>Размер</th>${[...columns,'Итого'].map(title=>`<th class="stock-qty">${title}</th>`).join('')}</tr></thead>
+          <thead><tr><th>Цвет</th><th>Размер</th>${[...displayNames,'Итого'].map(title=>`<th class="stock-qty">${title} (шт.)</th>`).join('')}<th class="stock-qty">Себестоимость (₽)</th></tr></thead>
           <tbody>${model.rows.map(row=>`<tr><td>${esc(row.color || (row.size?'—':'Без разбивки'))}</td>
-            <td>${esc(row.size || '—')}</td>${qtyCells(row.qty)}</tr>`).join('')}</tbody>
-          <tfoot><tr><th colspan="2">Итого по модели</th>${qtyCells(model.qty)}</tr></tfoot></table></div>` :
+            <td>${esc(row.size || '—')}</td>${qtyCells(row.qty)}${moneyCell(row.qty,price.get(model.art))}</tr>`).join('')}</tbody>
+          <tfoot><tr><th colspan="2">Итого по модели</th>${qtyCells(model.qty)}${moneyCell(model.qty,price.get(model.art))}</tr></tfoot></table></div>` :
           '<p class="section-hint">Остатки по модели пока не внесены.</p>'}
         </details>`).join('') || '<p class="section-hint">По выбранным фильтрам товаров нет.</p>';
       renderIssues(root.querySelector('[data-stock-issues]'),report.issues.filter(issue=>{
@@ -511,6 +717,8 @@
     };
     root.querySelector('[data-count]')?.addEventListener('click',()=>openCountDialog(state,false));
     root.querySelector('[data-import]')?.addEventListener('click',()=>openCountDialog(state,true));
+    for (const button of root.querySelectorAll('[data-move]')) button.onclick=()=>openStockMovement(store,button.dataset.move,state);
+    root.querySelector('[data-reset-stock]')?.addEventListener('click',()=>resetManualStock(store));
     root.querySelector('[data-export]').onclick = () => {
       const date = field('date').value || today;
       const rows = visible.flatMap(model=>(model.rows.length ? model.rows : [{color:'',size:'',qty:model.qty}])

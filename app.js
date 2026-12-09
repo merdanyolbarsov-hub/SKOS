@@ -328,7 +328,13 @@
     if (fromUpload && document.getElementById('mn-shop')) document.getElementById('mn-shop').value = document.getElementById('up-shop').value;
     document.getElementById('m-man')?.classList.remove('hidden');
   };
-  window.openTransferModal = () => { window.fillAllSelects('dds'); document.getElementById('m-trf')?.classList.remove('hidden'); if (window.calcTrf) window.calcTrf(); };
+  window.openTransferModal = () => {
+    const date = document.getElementById('tr-date');
+    if (date && !date.value) date.value = window.today();
+    window.fillAllSelects('dds');
+    document.getElementById('m-trf')?.classList.remove('hidden');
+    window.calcTrf?.();
+  };
   window.closeModals = () => { document.getElementById('m-man')?.classList.add('hidden'); document.getElementById('m-trf')?.classList.add('hidden'); };
 
   window.refreshQuickSelect = (type, selectId, selected) => {
@@ -4165,7 +4171,8 @@
           !validStockNumber(values.unitUsd)) return 'Количество должно быть целым и неотрицательным. Цена не может быть отрицательной.';
       if (store.fgStocks.some(item => item !== row && item.month === values.month && item.product === values.product) &&
           (row.month !== values.month || row.product !== values.product)) return 'У этой модели уже есть остаток за выбранный месяц.';
-      Object.assign(row, values, {lockedUsd:(values.ruQty + values.tmQty + values.wayQty) * values.unitUsd});
+      Object.assign(row, values, {lockedUsd:(values.ruQty + values.tmQty + values.wayQty) * values.unitUsd,
+        stockGeneration:window.finishedStockResetAt(store,window.stockMonthEnd(values.month))?.id});
       window.save(true);
       window.renderStkTab();
     });
@@ -4279,7 +4286,8 @@
     const matching = store.fgStocks.filter(row=>row.month === month && row.product === product);
     if (matching.length > 1) return alert('У модели несколько старых строк за этот месяц. Уточните их в истории.');
     if (matching.length && !confirm('Обновить сохранённый остаток этой модели за ' + month + '?')) return;
-    const next = {month,product,ruQty,tmQty,wayQty,unitUsd,lockedUsd:(ruQty+tmQty+wayQty)*unitUsd};
+    const next = {month,product,ruQty,tmQty,wayQty,unitUsd,lockedUsd:(ruQty+tmQty+wayQty)*unitUsd,
+      stockGeneration:window.finishedStockResetAt(store,window.stockMonthEnd(month))?.id};
     if (matching.length) Object.assign(matching[0],next);
     else store.fgStocks.unshift(next);
     if (returnToClosing) store.stkSub = 'close';
@@ -4439,8 +4447,16 @@
   }
 
   window.calcTrf = () => {
-    const {result,to} = transferAmounts();
-    document.getElementById('tr-res').value = result == null ? '—' : result.toFixed(2) + (to.cur === 'USD' ? ' $' : ' ₽');
+    const {result,to,from,amount,fee,rate,error} = transferAmounts();
+    const money = (value,cur) => value.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2}) + (cur==='USD' ? ' $' : ' ₽');
+    const resultField = document.getElementById('tr-res');
+    resultField.value = result == null ? '—' : result.toFixed(2) + (to.cur === 'USD' ? ' $' : ' ₽');
+    const formula = document.getElementById('tr-formula');
+    if (!formula) return;
+    if (error) { formula.textContent=error; return; }
+    const input = fee ? '('+money(amount,from.cur)+' − '+money(fee,from.cur)+')' : money(amount,from.cur);
+    const conversion = rate ? (from.cur==='USD' ? ' × ' : ' ÷ ') + rate.toLocaleString('ru-RU',{maximumFractionDigits:8})+' ₽/$' : '';
+    formula.textContent = input + conversion + ' = ' + money(result,to.cur);
   };
 
   window.saveTransfer = e => {
@@ -4505,8 +4521,16 @@
     const initB = window.db.initBalances || {};
     const corrections = window.ddsOpeningCorrections();
     const allWals = window.directoryWallets(period);
+    const cashIds = new Set(window.getCashWallets(period).map(wallet=>wallet.id));
     const kpiEl = document.getElementById('dds-kpis');
-    if (kpiEl) kpiEl.innerHTML = allWals.filter(wallet=>!wallet.legacyPayroll && !wallet.arch).map(w => { const bal = window.num(initB[w.id]) + (corrections.get(w.id) || 0) + (window.db.dds || []).filter(d => d.wal === w.id).reduce((s, d) => s + window.num(d.amt), 0); return `<div class="kpi-card"><div style="font-size:11px;color:#64748b;font-weight:700">${window.esc(w.name)}</div><div class="kpi-val ${w.cur === 'USD' ? 'text-green' : ''}" style="font-size:16px">${w.cur === 'USD' ? window.fmtU(bal) : window.fmtR(bal)}</div></div>`; }).join('');
+    if (kpiEl) kpiEl.innerHTML = allWals.filter(wallet=>!wallet.legacyPayroll && !wallet.arch).map(w => {
+      const bal = window.num(initB[w.id]) + (corrections.get(w.id) || 0) + (window.db.dds || [])
+        .filter(d=>d.wal===w.id).reduce((sum,d)=>sum+window.num(d.amt),0);
+      const [mark,badge] = window.cashAccountMark(w,cashIds.has(w.id));
+      return `<div class="kpi-card cash-account-card" data-account-mark="${mark}">
+        <div class="cash-account-heading"><span>${window.esc(w.name)}</span><span class="cash-account-badge">${window.esc(badge)}</span></div>
+        <div class="kpi-val">${w.cur === 'USD' ? window.fmtU(bal) : window.fmtR(bal)}</div></div>`;
+    }).join('');
 
   };
 

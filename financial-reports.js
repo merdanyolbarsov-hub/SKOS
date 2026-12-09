@@ -4,23 +4,34 @@
   let stockPeriod = window.loadViewFilter('balanceStockMonth','');
 
   const usd = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'USD',minimumFractionDigits:0,maximumFractionDigits:2});
+  window.cashAccountMark = (wallet,isCash = false) => {
+    const bank = String(wallet.bank || wallet.name || '').toLocaleLowerCase('ru');
+    if (isCash) return wallet.cur==='USD' ? ['usd','USD'] : ['rub','RUB'];
+    if (wallet.id==='o7' || /расч[её]тн.*ооо/.test(bank) || /ооо.*скос/i.test(wallet.legalName || '')) return ['company','ООО'];
+    if (/втб/.test(bank)) return ['vtb','ВТБ'];
+    if (/альфа/.test(bank)) return ['alfa','Альфа'];
+    if (/точк[аи]/.test(bank)) return ['tochka','Точка'];
+    return ['other',wallet.cur || 'RUB'];
+  };
   window.renderSummaryCash = date => {
     const target = document.getElementById('summary-cash');
     target.querySelector('[data-cash-date]').textContent = 'На ' + date.split('-').reverse().join('.') + ' · по данным ДДС';
-    const bankIds = new Set(window.getBankWallets(date).map(wallet=>wallet.id));
+    const banks = new Map(window.getBankWallets(date).map(wallet=>[wallet.id,wallet]));
     const cashIds = new Set(window.getCashWallets(date).map(wallet=>wallet.id));
     const groups = {bank:[],cash:[],other:[]};
     for (const account of window.ddsBalancesAt(date)) {
       if (account.arch && Math.abs(account.end) < 0.005) continue;
-      const key = bankIds.has(account.id) ? 'bank' : cashIds.has(account.id) ? 'cash' : 'other';
+      const key = banks.has(account.id) ? 'bank' : cashIds.has(account.id) ? 'cash' : 'other';
       groups[key].push(account);
     }
     target.querySelector('[data-cash-groups]').innerHTML = [
       ['bank','Банковские счета'], ['cash','Кассы'], ['other','Счета без карточки']
     ].filter(([key])=>key !== 'other' || groups[key].length).map(([key,title]) => {
       const rows = groups[key].map(account => {
+        const [mark,badge] = window.cashAccountMark(banks.get(account.id) || account,key==='cash');
         const balance = account.hasEntries ? (account.cur === 'USD' ? usd.format(account.end) : rub(account.end)) : '—';
-        return `<div><dt>${esc(account.name)}${account.arch ? ' <small>Архив</small>' : ''}</dt><dd>${esc(balance)}</dd></div>`;
+        return `<div class="cash-summary-row" data-account-mark="${mark}"><dt>${esc(account.name)} <span class="cash-account-badge">${esc(badge)}</span>
+          ${account.arch ? '<small>Архив</small>' : ''}</dt><dd>${esc(balance)}</dd></div>`;
       }).join('');
       return `<div data-cash-group="${key}"><h3>${title}</h3>${rows ? `<dl class="kpi-breakdown">${rows}</dl>` : '<p class="kpi-sub">Нет счетов.</p>'}</div>`;
     }).join('');

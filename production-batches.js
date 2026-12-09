@@ -464,7 +464,9 @@
       }
       if (!isIssue) {
         const materialUsd=acceptLegacy ? issuedUsd : production.autoAllocate ? materialCostForBatch(production,qty,date) : current.wipUsd*qty/limit;
-        production.releases.push({id:crypto.randomUUID(),date,qty,materialUsd,serviceUsd:serviceUsd*qty});
+        const stockVersion=window.finishedStockMoveVersion(store)+1;
+        production.releases.push({id:crypto.randomUUID(),date,qty,materialUsd,serviceUsd:serviceUsd*qty,stockVersion});
+        store.finishedStockVersion=stockVersion;
         if (current.ready+qty===num(order.qty)) {
           order.status='DONE';
           order.doneDate=date;

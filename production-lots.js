@@ -12,6 +12,22 @@
   const productKey = value => window.normStr(value).toLocaleLowerCase('ru').replace(/ё/g,'е');
   const reportKey = row => String(row.repId || row.rId || row.reportId || '');
 
+  const movementIncluded = (row,date,version = Infinity) => !date || row.date<date ||
+    row.date===date && (row.stockVersion || row.version || 0)<=version;
+  const variant = (color,size) => JSON.stringify([window.normalizeMarketVariant(color,'color'),window.normalizeMarketVariant(size,'size')]);
+
+  window.finishedStockMoveVersion = store => Math.max(store.finishedStockVersion || 0,(store.finishedStockMoves || []).at(-1)?.version || 0);
+  window.finishedStockResetAt = (store,cutoff) => {
+    const resets = store.finishedStockResets || [];
+    for (let i=resets.length-1;i>=0;i--) if (!cutoff || resets[i].date<=cutoff) return resets[i];
+  };
+  window.activeFinishedStockCount = (store,row,cutoff) => {
+    const reset = window.finishedStockResetAt(store,cutoff);
+    return !reset || row.stockGeneration===reset.id;
+  };
+  const countedBeforeReset = (store,product,batch,cutoff) => Boolean(window.finishedStockResetAt(store,cutoff)) &&
+    store.fgStocks.some(row=>row.product===product && !window.activeFinishedStockCount(store,row,cutoff) && row.month>=batch.date.slice(0,7));
+
   function batches(store) {
     return store.orders.flatMap((order,orderIndex)=>(order.production?.releases || [])
       .map((batch,batchIndex)=>({batch,product:order.product,orderIndex,batchIndex})));
@@ -37,13 +53,13 @@
     ];
   }
 
-  function lotState(batch,cutoff,ledger) {
-    if (!batch.tracking || !before(batch.tracking.date,cutoff)) return null;
+  function lotState(batch,cutoff,ledger,version) {
+    if (!batch.tracking || !movementIncluded(batch.tracking,cutoff,version)) return null;
     const state = {tm:batch.tracking.qty,way:0,ru:0};
     for (const row of events(batch,ledger)) {
-      if (!before(row.date,cutoff)) continue;
-      if (row.from) state[row.from] -= row.qty;
-      if (row.to) state[row.to] += row.qty;
+      if (!movementIncluded(row,cutoff,version)) continue;
+      if (Object.hasOwn(places,row.from)) state[row.from] -= row.qty;
+      if (Object.hasOwn(places,row.to)) state[row.to] += row.qty;
     }
     return state;
   }
@@ -71,10 +87,11 @@
       .map(({batch})=>[batch.id,lotState(batch,'',ledger)]));
   };
 
-  window.finishedGoodsByLocation = (store,cutoff) => {
+  window.finishedGoodsByLocation = (store,cutoff,version,manual) => {
     const counted = new Map();
     for (const stock of store.fgStocks) {
-      if (!stock.product || !stock.month || !before(window.stockMonthEnd(stock.month),cutoff)) continue;
+      if (!stock.product || !stock.month || !before(window.stockMonthEnd(stock.month),cutoff) ||
+          !window.activeFinishedStockCount(store,stock,cutoff)) continue;
       const prior = counted.get(stock.product);
       if (!prior || stock.month>prior.month) counted.set(stock.product,{month:stock.month,rows:[stock]});
       else if (stock.month===prior.month) prior.rows.push(stock);
@@ -88,11 +105,11 @@
     const ledger = catalog.some(({batch})=>batch.tracking) ? postings() : new Map();
     const included = new Map();
     for (const {batch,product} of catalog) {
-      if (!before(batch.date,cutoff)) continue;
+      if (!movementIncluded(batch,cutoff,version)) continue;
       const unit = lotUnitUsd(batch);
       const stock = counted.get(product);
-      const balance = lotState(batch,cutoff,ledger);
-      if (!balance && stock && batch.date.slice(0,7)<=stock.month) continue;
+      const balance = lotState(batch,cutoff,ledger,version);
+      if (!balance && (stock && batch.date.slice(0,7)<=stock.month || countedBeforeReset(store,product,batch,cutoff))) continue;
       const row = find(product);
       if (!balance) {
         const qty = window.productionBatchRemainder(batch,cutoff);
@@ -127,9 +144,33 @@
       for (const [place,qty] of Object.entries(total)) {
         const remainder = Math.max(0,qty-(tracked?.[place] || 0));
         row[place+'Qty'] += remainder;
+        if (manual) {
+          if (!manual.has(product)) manual.set(product,{});
+          manual.get(product)[place] = {qty:remainder,usd:remainder*untrackedUnit};
+        }
         if (tracked) row.usd += remainder*untrackedUnit;
       }
       if (!tracked) row.usd += usd;
+    }
+    const reset = window.finishedStockResetAt(store,cutoff);
+    for (const move of store.finishedStockMoves || []) {
+      if (!movementIncluded(move,cutoff,version) || reset && move.version<=reset.version) continue;
+      for (const part of move.manual || []) {
+        const month = counted.get(part.product)?.month;
+        if (month && move.date<=window.stockMonthEnd(month)) continue;
+        const row = find(part.product);
+        const amounts = manual && (manual.get(part.product) || {});
+        for (const [place,sign] of [[move.from,-1],[move.to,1]]) if (Object.hasOwn(places,place)) {
+          row[place+'Qty'] += sign*part.qty;
+          row.usd += sign*part.qty*part.unitUsd;
+          if (amounts) {
+            const balance = amounts[place] ||= {qty:0,usd:0};
+            balance.qty += sign*part.qty;
+            balance.usd += sign*part.qty*part.unitUsd;
+          }
+        }
+        if (manual) manual.set(part.product,amounts);
+      }
     }
     return [...finished.values()];
   };
@@ -148,7 +189,8 @@
 
   function checkFutureCounts(store,product,date) {
     const months = new Map();
-    for (const row of store.fgStocks) if (row.product===product && window.stockMonthEnd(row.month)>=date) {
+    for (const row of store.fgStocks) if (row.product===product && window.stockMonthEnd(row.month)>=date &&
+        window.activeFinishedStockCount(store,row,date)) {
       if (!months.has(row.month)) months.set(row.month,{tmQty:0,wayQty:0,ruQty:0});
       for (const key of ['tmQty','wayQty','ruQty']) months.get(row.month)[key] += num(row[key]);
     }
@@ -160,6 +202,136 @@
 
   const lotLabel = batch => 'Партия '+batch.date+' · '+(batch.id ? batch.id.slice(0,8).toUpperCase() : units(batch.qty)+' шт.');
   const batchAt = (store,orderIndex,batchIndex) => store.orders[orderIndex]?.production?.releases?.[batchIndex];
+
+  window.finishedStockShipments = (store,date) => {
+    const journal = (store.finishedStockMoves || []).filter(move=>move.date<=date);
+    const received = new Set(journal.map(move=>move.shipmentId).filter(Boolean));
+    const legacyReceipts = new Map(journal.filter(move=>move.shipmentId?.startsWith('lot:'))
+      .map(move=>[move.id,move.shipmentId]));
+    const shipments = journal.filter(move=>move.to==='way' && !received.has(move.id));
+    const resolve = lotProducts();
+    for (const {batch,product} of batches(store)) {
+      const inTransit = [];
+      const moves = (batch.transfers || []).map((move,index)=>({move,index})).filter(({move})=>
+        move.date<=date && (!move.stockMoveId || legacyReceipts.has(move.stockMoveId))).sort((a,b)=>a.move.date.localeCompare(b.move.date));
+      for (const {move,index} of moves) {
+        if (move.to==='way') inTransit.push({id:'lot:'+batch.id+':'+(move.id || index),date:move.date,model:window.canonicalDirectoryModel(resolve(product)),
+          color:'',size:'',qty:move.qty,lots:[{id:batch.id,qty:move.qty}],manual:[],looseQty:0});
+        if (move.from==='way') {
+          let left = move.qty;
+          const linked = legacyReceipts.get(move.stockMoveId);
+          for (const shipment of inTransit) {
+            if (linked && linked!==shipment.id) continue;
+            const used = Math.min(shipment.qty,left);
+            shipment.qty -= used;
+            shipment.lots[0].qty -= used;
+            left -= used;
+            if (!left) break;
+          }
+        }
+      }
+      // Receipts made in the finished stock journal also reduce legacy departures.
+      for (const shipment of inTransit) if (shipment.qty>0 && !received.has(shipment.id)) shipments.push(shipment);
+    }
+    return shipments.sort((a,b)=>a.date.localeCompare(b.date));
+  };
+
+  function taggedAvailable(batch,date,from,ledger,color,size) {
+    const available = availability(batch,date,from,ledger);
+    if (!available) return 0;
+    const tags = new Map();
+    for (const move of batch.transfers || []) {
+      if (!move.color || !move.size || move.date>date) continue;
+      const key = variant(move.color,move.size);
+      const delta = (move.to===from ? move.qty : 0)-(move.from===from ? move.taggedQty || 0 : 0);
+      tags.set(key,(tags.get(key) || 0)+delta);
+    }
+    const exact = Math.max(0,tags.get(variant(color,size)) || 0);
+    const tagged = [...tags.values()].reduce((sum,qty)=>sum+Math.max(0,qty),0);
+    return Math.min(available,exact+Math.max(0,available-tagged));
+  }
+
+  window.recordFinishedStockMove = (store,move,shipment,sourceQty) => {
+    if (window.__skosReadOnly || store!==window.ensureStore() || !dateValid(move.date) || move.date>window.today() ||
+        !qtyValid(move.qty) || window.stockClosingLock(move.date)) return 'Выберите открытый складской день и положительное количество.';
+    const {date,model,from,to,color,size} = move;
+    if (!model || !['tm/way','way/ru','ru/mp'].includes(from+'/'+to) || shipment && from!=='way') return 'Проверьте направление перемещения.';
+    const resolver = lotProducts(), ledger = postings();
+    const candidates = batches(store).filter(entry=>window.canonicalDirectoryModel(resolver(entry.product))===model &&
+      entry.batch.date<=date).sort((a,b)=>a.batch.date.localeCompare(b.batch.date));
+    const version = window.finishedStockMoveVersion(store)+1;
+    const record = {...move,id:crypto.randomUUID(),version,lots:[],manual:[],looseQty:0};
+    const allocations = [];
+    let remaining = move.qty;
+    if (shipment) {
+      const current = window.finishedStockShipments(store,date).find(row=>row.id===shipment.id);
+      if (!current || current.qty!==move.qty) return 'Партия уже принята или её остаток изменился.';
+      Object.assign(record,{shipmentId:current.id,manual:current.manual,looseQty:current.looseQty});
+      for (const part of current.lots) {
+        const source = candidates.find(({batch})=>batch.id===part.id);
+        if (!source || availability(source.batch,date,'way',ledger)<part.qty) return 'Проверьте движения этой партии.';
+        allocations.push({...source,qty:part.qty,opening:0,taggedQty:part.qty});
+      }
+    } else {
+      for (const source of candidates) {
+        if (!remaining || from==='way') break;
+        const {batch,product} = source;
+        const opening = !batch.tracking && from==='tm' && !countedBeforeReset(store,product,batch,date) && !store.fgStocks.some(row=>row.product===product &&
+          window.activeFinishedStockCount(store,row,date) && window.stockMonthEnd(row.month)>=batch.date)
+          ? window.productionBatchRemainder(batch,date) : 0;
+        const available = opening || taggedAvailable(batch,date,from,ledger,color,size);
+        const qty = Math.min(remaining,available);
+        if (!qtyValid(qty)) continue;
+        const taggedQty = Math.min(qty,Math.max(0,(batch.transfers || []).reduce((sum,entry)=>{
+          if (!entry.color || variant(entry.color,entry.size)!==variant(color,size) || entry.date>date) return sum;
+          return sum+(entry.to===from ? entry.qty : 0)-(entry.from===from ? entry.taggedQty || 0 : 0);
+        },0)));
+        allocations.push({...source,qty,opening,taggedQty});
+        remaining -= qty;
+      }
+      if (remaining) {
+        const manual = new Map();
+        const base = window.finishedGoodsByLocation(store,date,Infinity,manual);
+        for (const [product,balances] of manual) {
+          if (window.canonicalDirectoryModel(resolver(product))!==model || !remaining) continue;
+          const balance = balances[from];
+          if (!(balance?.qty>0)) continue;
+          const qty = Math.min(remaining,balance.qty);
+          record.manual.push({product,qty,unitUsd:balance.usd/balance.qty});
+          remaining -= qty;
+        }
+        const accounted = base.filter(row=>window.canonicalDirectoryModel(resolver(row.product))===model)
+          .reduce((sum,row)=>sum+row[from+'Qty'],0);
+        if (remaining>Math.max(0,num(sourceQty)-accounted)) return 'Для этого цвета и размера недостаточно доступного остатка.';
+      }
+      record.looseQty = remaining;
+    }
+
+    const backups = allocations.map(({batch})=>[batch,batch.id,batch.tracking,batch.transfers]);
+    for (const {batch,qty,opening,taggedQty} of allocations) {
+      batch.id ||= crypto.randomUUID();
+      if (opening) batch.tracking={date,qty:opening,stockVersion:version};
+      batch.transfers = [...(batch.transfers || []),{id:crypto.randomUUID(),stockMoveId:record.id,stockVersion:version,date,from,to,qty,color,size,taggedQty}];
+      record.lots.push({id:batch.id,qty});
+    }
+    const conflict = allocations.map(({product})=>checkFutureCounts(store,product,date)).find(Boolean);
+    if (conflict) {
+      for (const [batch,id,tracking,transfers] of backups) for (const [key,value] of Object.entries({id,tracking,transfers})) {
+        if (value===undefined) delete batch[key];
+        else batch[key]=value;
+      }
+      return conflict;
+    }
+    (store.finishedStockMoves ||= []).push(record);
+    store.finishedStockVersion=version;
+    window.save(true);
+    return '';
+  };
+
+  function reservedInTransit(store,batch,date) {
+    return window.finishedStockShipments(store,date).filter(row=>!row.id.startsWith('lot:'))
+      .reduce((sum,row)=>sum+(row.lots || []).filter(part=>part.id===batch.id).reduce((total,part)=>total+part.qty,0),0);
+  }
 
   window.startProductionLot = (orderIndex,batchIndex) => {
     if (window.__skosReadOnly) return;
@@ -199,7 +371,9 @@
     const title = from==='tm' ? 'Отправить партию из ТМ' : 'Принять партию на складе РФ';
     const latest = batch.tracking?.date || batch.remainderChanges?.at(-1)?.date || batch.date;
     const dateDefault = [latest,window.today()].sort().at(-1);
-    const available = batch.tracking ? availability(batch,dateDefault,from,postings()) : window.productionBatchRemainder(batch);
+    const available = batch.tracking ? availability(batch,dateDefault,from,postings()) -
+      (from==='way' ? reservedInTransit(store,batch,dateDefault) : 0) : window.productionBatchRemainder(batch);
+    if (available<=0) return alert('Примите отправку в разделе «Остатки готовых товаров».');
     window.editJournalRecord(title,[
       ['date','Дата операции',dateDefault,'date'],
       ['qty',places[from]+' · доступно '+units(available)+' шт.',available || '', 'number']
@@ -212,7 +386,8 @@
       if (opening && store.fgStocks.some(row=>row.product===product && window.stockMonthEnd(row.month)>=batch.date)) {
         return 'Партия уже входит в месячный остаток.';
       }
-      const possible = opening ? window.productionBatchRemainder(batch,date) : availability(batch,date,from,postings());
+      const possible = opening ? window.productionBatchRemainder(batch,date) : availability(batch,date,from,postings()) -
+        (from==='way' ? reservedInTransit(store,batch,date) : 0);
       if (qty>possible) return 'На эту дату доступно '+units(possible)+' шт. · '+places[from]+'.';
       if (opening) {
         batch.id ||= crypto.randomUUID();
@@ -237,6 +412,7 @@
     const batch = batchAt(store,orderIndex,batchIndex);
     const move = batch?.transfers?.find(entry=>entry.id===id);
     if (!move) return;
+    if (move.stockMoveId) return;
     const lock = window.stockClosingLock(move.date);
     if (lock) return alert('Склад закрыт по '+lock+'.');
     if (move.qty>availability(batch,move.date,move.to,postings())) {
@@ -645,10 +821,10 @@
           <button class="btn" type="button" onclick="startProductionLot(${args})">Начать учёт партии</button>`;
         const history = movements.length ? `<details class="journal-details"><summary>Движения · ${movements.length}</summary>
           <ul>${movements.map(entry=>{
-            const direction = entry.from && entry.to ? places[entry.from]+' → '+places[entry.to] :
+            const direction = entry.to==='mp' ? 'Отгрузка со склада РФ на МП' : entry.from && entry.to ? places[entry.from]+' → '+places[entry.to] :
               entry.from ? 'Продажа со склада РФ' : 'Возврат на склад РФ';
             return `<li>${esc(entry.date)} · ${esc(direction)} · ${units(entry.qty)} шт.
-              ${writable && entry.from && entry.to && !window.stockClosingLock(entry.date) ?
+              ${writable && !entry.stockMoveId && entry.from && entry.to && !window.stockClosingLock(entry.date) ?
                 `<button class="btn" type="button" data-undo-lot-move="${esc(entry.id)}" data-order="${orderIndex}" data-batch="${batchIndex}">Отменить</button>` : ''}</li>`;
           }).join('')}</ul></details>` : '';
         return `<tr data-journal-period="${esc(batch.date)}"><td><strong>${esc(nameOf(product))}</strong><br>${esc(lotLabel(batch))}${history}</td>

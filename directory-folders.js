@@ -109,7 +109,7 @@
     return (window.db.orgs || []).filter(row => !row.directoryOnly).map(row => {
       const bank = bankState(row,period);
       const org = legalState(row,period);
-      return {id:row.id,name:org.label + ' (' + bank.label + ')',cur:'RUB',
+      return {id:row.id,name:org.label + ' (' + bank.label + ')',cur:'RUB',bank:bank.label,legalName:org.label,
         arch:bank.arch || !bank.exists || org.arch || !org.exists};
     });
   };
@@ -165,7 +165,8 @@
       if (!row) return;
       for (const key of [field,short]) if (row[key]!=null) row[key] = window.canonicalMarketVariant(row[key],field);
     };
-    for (const rows of [window.db.skus,window.db.itemSales,store.finishedStockCounts,store.fgStocks]) (rows || []).forEach(patch);
+    for (const rows of [window.db.skus,window.db.itemSales,store.finishedStockCounts,store.fgStocks,store.finishedStockMoves]) (rows || []).forEach(patch);
+    for (const order of store.orders) for (const batch of order.production?.releases || []) (batch.transfers || []).forEach(patch);
     for (const states of [store.stockClosures,store.stockMonthFacts]) {
       for (const state of Object.values(states || {})) (state.finished || []).forEach(patch);
     }
