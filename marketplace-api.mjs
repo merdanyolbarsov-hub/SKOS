@@ -128,10 +128,9 @@ async function tokenPages(load, read) {
   return rows;
 }
 
-async function offsetPages(load, read, limit, beforeNextPage) {
+async function offsetPages(load, read, limit) {
   const rows = [];
   for (let offset=0; offset<limit*1000; offset+=limit) {
-    if (offset && beforeNextPage) await beforeNextPage();
     const {items,more} = read(await load(offset));
     rows.push(...items);
     if (!more) return rows;
@@ -220,18 +219,30 @@ async function fetchWb({account,request,from,through,liveStock,onProgress}) {
   return {orders:[...orders.values()],stock,empty:!orderRows.length && !sales.length};
 }
 
+function ozonPostingRequest(since,to,limit,cursor = '') {
+  return {
+    sort_dir:'ASC',limit,cursor,filter:{since,to},
+    with:{analytics_data:false,financial_data:false}
+  };
+}
+
+function ozonPostingPage(payload,operation) {
+  const items = check(payload?.postings,operation);
+  const {has_next:more,cursor} = payload;
+  if ((more!=null && typeof more!=='boolean') || (more && (typeof cursor!=='string' || !cursor.trim()))) {
+    throw new Error(operation+': не удалось подтвердить полноту списка страниц.');
+  }
+  return [items,more ? cursor : ''];
+}
+
 async function fetchOzon({account,request,from,through,liveStock,onProgress,wait = sleep,signal}) {
   const orders = [];
   let empty = true;
-  const beforeNextPage = () => wait(300,signal);
   const readers = [['FBO','ozon-fbo'],['FBS','ozon-fbs']].map(([scheme,operation])=>{
-    const postings = (since,to,limit) => offsetPages(offset=>request(account,operation,{},{
-      dir:'ASC',limit,offset,filter:{since,to},
-      with:{analytics_data:false,financial_data:false}
-    }),payload=>{
-      const items = check(scheme==='FBO' ? payload.result : payload.result?.postings,operation);
-      return {items,more:scheme==='FBO' ? items.length===limit : payload.result.has_next===true};
-    },limit,beforeNextPage);
+    const postings = (since,to,limit) => tokenPages(async cursor=>{
+      if (cursor) await wait(300,signal);
+      return request(account,operation,{},ozonPostingRequest(since,to,limit,cursor));
+    },payload=>ozonPostingPage(payload,operation));
     const read = dateWindowReader(
       (since,to,limit)=>postings(since+'T00:00:00Z',to+'T23:59:59.999Z',limit), onProgress,
       async (date,limit)=>{
@@ -265,11 +276,13 @@ async function fetchOzon({account,request,from,through,liveStock,onProgress,wait
           const ordered = positive(product.quantity);
           const delivered = order.status==='delivered';
           const unredeemed = order.status==='cancelled' && order.cancellation?.cancelled_after_ship===true;
+          const currency = product.price?.currency || product.currency_code;
+          const price = currency && !['RUB','RUR'].includes(currency) ? null : number(product.price?.amount ?? product.price);
+          const orderedRub = multiply(price,ordered);
           orders.push({id:code(order.posting_number),sku,art:code(product.offer_id),title:code(product.name),date:placed,
             ...colorFields(product),
             ...(scheme==='FBS' ? {fbsReturnQty:unredeemed ? ordered : 0} : {}),
-            scheme,ordered,orderedRub:multiply(product.currency_code && !['RUB','RUR'].includes(product.currency_code) ? null : number(product.price),ordered),
-            sold:delivered ? ordered : 0,soldRub:delivered ? multiply(product.currency_code && !['RUB','RUR'].includes(product.currency_code) ? null : number(product.price),ordered) : 0});
+            scheme,ordered,orderedRub,sold:delivered ? ordered : 0,soldRub:delivered ? orderedRub : 0});
         }
       }
     }
@@ -384,17 +397,13 @@ export async function testMarketplaceConnection(config, account, today, dependen
   if (account.market==='WB') {
     await request(account,'wb-ping');
   } else if (account.market==='OZON') {
-    const body = {
-      dir:'ASC',limit:1,offset:0,filter:{since:today+'T00:00:00Z',to:today+'T23:59:59Z'},
-      with:{analytics_data:false,financial_data:false}
-    };
+    const body = ozonPostingRequest(today+'T00:00:00Z',today+'T23:59:59Z',1);
     try {
-      check((await request(account,'ozon-fbo',{},body)).result,'заказы Ozon FBO');
+      ozonPostingPage(await request(account,'ozon-fbo',{},body),'ozon-fbo');
     } catch (fboError) {
       if (!gatewayError(fboError)) throw fboError;
       try {
-        const payload = await request(account,'ozon-fbs',{},body);
-        check(payload.result?.postings,'заказы Ozon FBS');
+        ozonPostingPage(await request(account,'ozon-fbs',{},body),'ozon-fbs');
       } catch (fbsError) {
         throw new Error(fboError.message+' Проверка через FBS: '+fbsError.message,{cause:fbsError});
       }

@@ -1,6 +1,6 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-unit-margin';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,testMarketplaceConnection}
-  from './marketplace-api.mjs?v=20261209-ozon-error-source';
+  from './marketplace-api.mjs?v=20261209-ozon-cursors';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceSyncPeriod,planMarketplaceMonths,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261209-account-periods';
 

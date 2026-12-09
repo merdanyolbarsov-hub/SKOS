@@ -7,8 +7,8 @@ const operations = {
   'wb-orders':['https://statistics-api.wildberries.ru','/api/v1/supplier/orders','GET'],
   'wb-sales':['https://statistics-api.wildberries.ru','/api/v1/supplier/sales','GET'],
   'wb-stock':['https://statistics-api.wildberries.ru','/api/v1/supplier/stocks','GET'],
-  'ozon-fbo':['https://api-seller.ozon.ru','/v2/posting/fbo/list','POST'],
-  'ozon-fbs':['https://api-seller.ozon.ru','/v3/posting/fbs/list','POST'],
+  'ozon-fbo':['https://api-seller.ozon.ru','/v3/posting/fbo/list','POST'],
+  'ozon-fbs':['https://api-seller.ozon.ru','/v4/posting/fbs/list','POST'],
   'ozon-stock':['https://api-seller.ozon.ru','/v2/analytics/stock_on_warehouses','POST'],
   'ym-campaigns':['https://api.partner.market.yandex.ru','/v2/campaigns','GET'],
   'ym-orders':['https://api.partner.market.yandex.ru','/v1/businesses/{id}/orders','POST'],
@@ -64,9 +64,23 @@ export default {
         headers.set('Client-Id',client);
       }
       if (method==='POST') headers.set('Content-Type','application/json');
-      const upstream = await fetch(url,{method,headers,body:method==='POST' ? JSON.stringify(body || {}) : undefined,
-        redirect:'error', signal:AbortSignal.timeout(30000)});
+      const startedAt = Date.now();
+      const logOzonIssue = details => {
+        if (operation.startsWith('ozon-')) {
+          console.warn('SKOS Ozon API',{operation,...details,elapsedMs:Date.now()-startedAt});
+        }
+      };
+      let upstream;
+      try {
+        upstream = await fetch(url,{method,headers,body:method==='POST' ? JSON.stringify(body || {}) : undefined,
+          redirect:'manual', signal:AbortSignal.timeout(30000)});
+      } catch (error) {
+        logOzonIssue({stage:'fetch',errorType:error instanceof Error ? error.name : 'UnknownError'});
+        throw error;
+      }
       const status = upstream.status;
+      if (!upstream.ok) logOzonIssue({stage:'upstream',status});
+      if ([301,302,303,307,308].includes(status)) return answer(502,'Не удалось связаться с площадкой.');
       for (const name of ['Retry-After','X-Ratelimit-Retry']) {
         if (upstream.headers.has(name)) cors[name] = upstream.headers.get(name);
       }
