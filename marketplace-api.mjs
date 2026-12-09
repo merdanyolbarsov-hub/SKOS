@@ -4,7 +4,9 @@ import './marketplace-colors.js?v=20261209-guide-colors';
 import {coverageBounds,marketplaceMonthInPeriod,recentStart,syncedMonthRanges} from './marketplace-months.mjs?v=20261209-account-periods';
 
 const gatewayStatuses = new Set([502,503,504]);
-const transientStatuses = new Set([429,...gatewayStatuses]);
+const transientStatuses = new Set([408,429,500,...gatewayStatuses]);
+const retryDelays = [10000,30000,60000];
+const wbStatistics = new Set(['wb-orders','wb-sales','wb-stock']);
 function sleep(ms,signal) {
   return new Promise((resolve,reject)=>{
     signal?.throwIfAborted();
@@ -31,20 +33,42 @@ const check = (value, label) => {
   return value;
 };
 
+function scheduledAt(timing,key) {
+  return Math.max(timing.deadlines?.get(key) || 0,timing.read?.(key) || 0);
+}
+function scheduleAt(timing,key,until) {
+  (timing.deadlines ||= new Map()).set(key,until);
+  timing.write?.(key,until);
+}
+export const marketplacePauseUntil = (timing,market) => scheduledAt(timing,'pause-'+market);
+export const isTemporaryMarketplaceError = error => error?.temporary || transientStatuses.has(error?.status);
+
+function serverDelay(response,now) {
+  const value = response.headers.get('Retry-After');
+  const parsed = /^\d+(\.\d+)?$/.test(value || '') ? Number(value)*1000 : Date.parse(value)-now;
+  const rateLimitDelay = Number(response.headers.get('X-Ratelimit-Retry'))*1000;
+  return Math.max(0,Number.isFinite(parsed) ? parsed : 0,Number.isFinite(rateLimitDelay) ? rateLimitDelay : 0);
+}
+
 export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,random=Math.random,signal,timing={}}={}) {
-  const timestamps = timing.routes ||= new Map();
   return async function request(account,operation,params={},body) {
-    for (let attempt=0; attempt<=3; attempt++) {
+    const marketPauseError = (retryAt,status) => Object.assign(
+      new Error(operation+(status ? ': HTTP '+status : '')+' · пауза API до '+new Date(retryAt).toLocaleString('ru-RU')+'.'),
+      {status,retryAt,temporary:true});
+    for (let attempt=0; attempt<=retryDelays.length; attempt++) {
       signal?.throwIfAborted();
-      const scope = accountKey(account)+'/'+operation;
-      const perRoute = operation.startsWith('wb-') ? 61000 : 0;
+      const paused = marketplacePauseUntil(timing,account.market);
+      if (paused>now()) throw marketPauseError(paused);
+      const statistics = wbStatistics.has(operation);
       const pause = Math.max(2000, Number(config.pause) || 0) + 300 + Math.round(random()*500);
-      const spacing = Math.max(timing.lastRequest!=null ? timing.lastRequest+pause-now() : 0,
-        timestamps.has(scope) ? timestamps.get(scope)+perRoute-now() : 0);
-      if (spacing>0) await wait(spacing,signal);
+      const nextRequest = Math.max(timing.lastRequest!=null ? timing.lastRequest+pause : 0,
+        statistics ? scheduledAt(timing,'wb-statistics') : 0);
+      if (nextRequest>now()) await wait(nextRequest-now(),signal);
       signal?.throwIfAborted();
+      const nextPause = marketplacePauseUntil(timing,account.market);
+      if (nextPause>now()) throw marketPauseError(nextPause);
       timing.lastRequest = now();
-      timestamps.set(scope,timing.lastRequest);
+      if (statistics) scheduleAt(timing,'wb-statistics',timing.lastRequest+61000);
       let response;
       try {
         const timeout = AbortSignal.timeout(40000);
@@ -55,15 +79,24 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
         if (response.ok) return await response.json();
       } catch {
         signal?.throwIfAborted();
-        if (attempt===3) throw new Error('Worker недоступен. Проверьте HTTPS-адрес и разрешённый источник.');
+        if (attempt===retryDelays.length) {
+          throw Object.assign(new Error(`${operation} · Worker недоступен или не ответил вовремя.`),{temporary:true});
+        }
       }
-      if (response && !response.ok && (!transientStatuses.has(response.status) || attempt===3)) {
+      if (response?.ok) {
+        await wait(retryDelays[attempt],signal);
+        continue;
+      }
+      const retryAfter = response ? serverDelay(response,now()) : 0;
+      if (response?.status===429 || (transientStatuses.has(response?.status) && retryAfter>=60000)) {
+        const retryAt = now()+Math.max(60000,retryAfter);
+        scheduleAt(timing,'pause-'+account.market,retryAt);
+        throw marketPauseError(retryAt,response.status);
+      }
+      if (response && (!transientStatuses.has(response.status) || attempt===retryDelays.length)) {
         throw Object.assign(new Error(`${operation}: HTTP ${response.status}.`),{status:response.status});
       }
-      const value = response?.headers.get('Retry-After') || response?.headers.get('X-Ratelimit-Retry');
-      const seconds = value && Number(value);
-      const retryAfter = !value ? 0 : Number.isFinite(seconds) ? seconds*1000 : Date.parse(value)-now();
-      await wait(Math.max(10000,retryAfter || 0),signal);
+      await wait(Math.max(retryDelays[attempt],retryAfter),signal);
     }
   };
 }
@@ -99,6 +132,31 @@ function ranges(from,to,width) {
     result.push([date,[shiftDays(date,width-1),to].sort()[0]]);
   }
   return result;
+}
+
+const gatewayError = error => gatewayStatuses.has(error.status) && !error.retryAt;
+const windowError = (error,window) => Object.assign(new Error(error.message+' Период '+window+'.',{cause:error}),{status:error.status});
+
+function dateWindowReader(load,onProgress,readShorter) {
+  return async function read(since,to,limit) {
+    onProgress(since,to);
+    try {
+      return await load(since,to,limit);
+    } catch (error) {
+      if (!gatewayError(error)) throw error;
+      if (since!==to) {
+        const daysBetween = (Date.parse(to)-Date.parse(since))/86400000;
+        const middle = shiftDays(since,Math.floor(daysBetween/2));
+        const first = await read(since,middle,limit);
+        const second = await read(shiftDays(middle,1),to,limit);
+        return first.concat(second);
+      }
+      const smaller = {100:50,50:25,25:10}[limit];
+      if (smaller) return read(since,to,smaller);
+      if (readShorter) return readShorter(since,limit);
+      throw windowError(error,since);
+    }
+  };
 }
 
 function wbScheme(warehouseType) {
@@ -152,39 +210,37 @@ async function fetchOzon({account,request,from,through,liveStock,onProgress,wait
   const orders = [];
   let empty = true;
   const beforeNextPage = () => wait(300,signal);
-  async function loadPostings(scheme,operation,since,to,limit = 100) {
-    try {
-      return await offsetPages(offset=>request(account,operation,{},{
-        dir:'ASC',limit,offset,filter:{since:since+'T00:00:00Z',to:to+'T23:59:59Z'},
-        with:{analytics_data:false,financial_data:false}
-      }),payload=>{
-        const items = check(scheme==='FBO' ? payload.result : payload.result?.postings,operation);
-        return {items,more:scheme==='FBO' ? items.length===limit : payload.result.has_next===true};
-      },limit,beforeNextPage);
-    } catch (error) {
-      if (!gatewayStatuses.has(error.status)) throw error;
-      if (since!==to) {
-        const daysBetween = (Date.parse(to)-Date.parse(since))/86400000;
-        const middle = shiftDays(since,Math.floor(daysBetween/2));
-        const next = shiftDays(middle,1);
-        onProgress(since,middle);
-        const first = await loadPostings(scheme,operation,since,middle,limit);
-        onProgress(next,to);
-        const second = await loadPostings(scheme,operation,next,to,limit);
-        return first.concat(second);
+  const readers = [['FBO','ozon-fbo'],['FBS','ozon-fbs']].map(([scheme,operation])=>{
+    const postings = (since,to,limit) => offsetPages(offset=>request(account,operation,{},{
+      dir:'ASC',limit,offset,filter:{since,to},
+      with:{analytics_data:false,financial_data:false}
+    }),payload=>{
+      const items = check(scheme==='FBO' ? payload.result : payload.result?.postings,operation);
+      return {items,more:scheme==='FBO' ? items.length===limit : payload.result.has_next===true};
+    },limit,beforeNextPage);
+    const read = dateWindowReader(
+      (since,to,limit)=>postings(since+'T00:00:00Z',to+'T23:59:59.999Z',limit), onProgress,
+      async (date,limit)=>{
+        const rows = [];
+        for (const [start,end] of [['00:00','06:00'],['06:00','12:00'],['12:00','18:00'],['18:00','24:00']]) {
+          const window = date+' · '+start+'–'+end+' UTC';
+          onProgress(window);
+          try {
+            const batch = await postings(date+'T'+start+':00Z',date+(end==='24:00' ? 'T23:59:59.999Z' : 'T'+end+':00Z'),limit);
+            rows.push(...batch);
+          } catch (error) {
+            if (!gatewayError(error)) throw error;
+            throw windowError(error,window);
+          }
+        }
+        return rows;
       }
-      const smaller = {100:50,50:25,25:10}[limit];
-      if (smaller) {
-        onProgress(since,to);
-        return loadPostings(scheme,operation,since,to,smaller);
-      }
-      throw new Error(error.message+' Дата '+since+', страница до '+limit+' записей.',{cause:error});
-    }
-  }
+    );
+    return {scheme,read};
+  });
   for (const [since,to] of ranges(from,through,5)) {
-    for (const [scheme,operation] of [['FBO','ozon-fbo'],['FBS','ozon-fbs']]) {
-      onProgress(since,to);
-      const rows = await loadPostings(scheme,operation,since,to);
+    for (const {scheme,read} of readers) {
+      const rows = await read(since,to,100);
       if (rows.length) empty = false;
       for (const order of rows) {
         const placed = day(order.in_process_at || order.created_at);
@@ -224,17 +280,17 @@ function ymPrice(prices) {
   return payment==null ? null : payment + (number(prices.cashback?.value) ?? 0);
 }
 
-async function fetchYandex({account,request,from,through,liveStock,recent,activeNow,cached,yandexCampaign,signal,onProgress}) {
+async function fetchYandex({account,request,from,through,liveStock,recent,activeNow,cached,yandexCampaign,onProgress}) {
   const campaign = await yandexCampaign(account);
   const orders = [];
   let empty = true;
-  for (const [since,to] of ranges(from,through,30)) {
-    onProgress(since,to);
-    const batch = await tokenPages(
-      token=>request(account,'ym-orders',{limit:50,pageToken:token || undefined},
+  const read = dateWindowReader((since,to,limit)=>tokenPages(
+      token=>request(account,'ym-orders',{limit,pageToken:token || undefined},
         {campaignIds:[Number(account.store)],dates:{creationDateFrom:since,creationDateTo:to},fake:false}),
       payload=>[check(payload.orders,'заказы Яндекс Маркета'),payload.paging?.nextPageToken]
-    );
+    ),onProgress);
+  for (const [since,to] of ranges(from,through,7)) {
+    const batch = await read(since,to,50);
     if (batch.length) empty = false;
     for (const order of batch) {
       const placed = day(order.creationDate);
@@ -272,43 +328,37 @@ async function fetchYandex({account,request,from,through,liveStock,recent,active
   if (recent && campaign.placementType==='FBS' && (orders.some(row=>row.fbsReturnQty>0) || cached?.fbsReturnBuffer?.length)) {
     // The relay's returns query has an open-ended range and is only used for active cabinets.
     if (!activeNow) return {orders,stock,empty:false};
-    try {
-      const picked = await tokenPages(
-        token=>request(account,'ym-picked-returns',{limit:50,pageToken:token || undefined,fromDate:from}),
-        payload=>[check(payload.result?.returns,'выданные невыкупы Яндекс Маркета'),payload.result.paging?.nextPageToken]
-      );
-      if (picked.some(row=>{
-        const updated = day(row.updateDate);
-        return !updated || (updated>=from && updated<=through);
-      })) empty = false;
-      const byItem = new Map();
-      for (const row of new Map(picked.map(row=>[row.id,row])).values()) {
-        if (row.returnType!=='UNREDEEMED' || row.shipmentStatus!=='PICKED') continue;
-        for (const item of row.items || []) {
-          const key = JSON.stringify([code(row.orderId),code(item.shopSku)]);
-          byItem.set(key,(byItem.get(key) || 0)+positive(item.count));
-        }
+    const picked = await tokenPages(
+      token=>request(account,'ym-picked-returns',{limit:50,pageToken:token || undefined,fromDate:from}),
+      payload=>[check(payload.result?.returns,'выданные невыкупы Яндекс Маркета'),payload.result.paging?.nextPageToken]
+    );
+    if (picked.some(row=>{
+      const updated = day(row.updateDate);
+      return !updated || (updated>=from && updated<=through);
+    })) empty = false;
+    const byItem = new Map();
+    for (const row of new Map(picked.map(row=>[row.id,row])).values()) {
+      if (row.returnType!=='UNREDEEMED' || row.shipmentStatus!=='PICKED') continue;
+      for (const item of row.items || []) {
+        const key = JSON.stringify([code(row.orderId),code(item.shopSku)]);
+        byItem.set(key,(byItem.get(key) || 0)+positive(item.count));
       }
-      const identity = row=>JSON.stringify([row.id,row.sku,row.line || '']);
-      const present = new Set(orders.map(identity));
-      for (const old of cached?.orders || []) {
-        const key = JSON.stringify([old.id,old.sku]);
-        if (old.fbsReturnQty>0 && byItem.has(key) && !present.has(identity(old))) {
-          orders.push({...old});
-        }
+    }
+    const identity = row=>JSON.stringify([row.id,row.sku,row.line || '']);
+    const present = new Set(orders.map(identity));
+    for (const old of cached?.orders || []) {
+      const key = JSON.stringify([old.id,old.sku]);
+      if (old.fbsReturnQty>0 && byItem.has(key) && !present.has(identity(old))) {
+        orders.push({...old});
       }
-      for (const row of orders.filter(row=>row.fbsReturnQty>0).sort((a,b)=>identity(a).localeCompare(identity(b)))) {
-        const key = JSON.stringify([row.id,row.sku]);
-        const count = Math.min(byItem.get(key) || 0,row.fbsReturnQty);
-        if (count>0) {
-          row.returnedToSellerQty = count;
-          byItem.set(key,byItem.get(key)-count);
-        }
+    }
+    for (const row of orders.filter(row=>row.fbsReturnQty>0).sort((a,b)=>identity(a).localeCompare(identity(b)))) {
+      const key = JSON.stringify([row.id,row.sku]);
+      const count = Math.min(byItem.get(key) || 0,row.fbsReturnQty);
+      if (count>0) {
+        row.returnedToSellerQty = count;
+        byItem.set(key,byItem.get(key)-count);
       }
-    } catch {
-      signal?.throwIfAborted();
-      empty = false;
-      // Older relays and keys without returns access can still load orders.
     }
   }
   return {orders,stock,empty};

@@ -1,5 +1,6 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-unit-margin';
-import {createMarketplaceMonthLoader, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-account-periods';
+import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,testMarketplaceConnection}
+  from './marketplace-api.mjs?v=20261209-safe-queue';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceSyncPeriod,planMarketplaceMonths,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261209-account-periods';
 
@@ -17,7 +18,16 @@ let demo = null, demoAbc = null, syncing = false;
 let queue = null, queueView = {}, refreshQueueDialog = () => {};
 const queueDelay = 300000;
 const queueDelayKey = 'skos_marketplace_next_month';
-const requestTiming = {};
+const marketplaceQueueLock = 'skos-marketplace-sync';
+const requestTiming = {
+  read(key) {
+    try { return Number(localStorage.getItem('skos_marketplace_timing_'+key)) || 0; }
+    catch { return 0; }
+  },
+  write(key,until) {
+    try { localStorage.setItem('skos_marketplace_timing_'+key,String(until)); } catch {}
+  }
+};
 let scopeStock = window.loadViewFilter('marketplace-stock-filters',{});
 let scheme = window.loadViewFilter('marketplace-api-scheme','ALL');
 if (!['ALL','FBO','FBS'].includes(scheme)) scheme = 'ALL';
@@ -346,20 +356,24 @@ function nextMonthAt() {
 function rememberQueueDelay(time) {
   try { localStorage.setItem(queueDelayKey,String(time)); } catch {}
 }
-function waitForNextMonth(run,task,until) {
+function waitForNextMonth(run,task,until,coolingDown) {
   return new Promise(resolve=>{
-    const finish = () => {
+    const finish = (skipped = false) => {
       clearTimeout(timer);
       clearInterval(ticker);
-      run.controller.signal.removeEventListener('abort',finish);
+      run.controller.signal.removeEventListener('abort',cancel);
       run.skip = null;
-      resolve();
+      run.waiting = false;
+      resolve(skipped);
     };
-    const timer = setTimeout(finish,Math.max(0,until-Date.now()));
+    const cancel = () => finish();
+    const timer = setTimeout(cancel,Math.min(2147483647,Math.max(0,until-Date.now())));
     const ticker = setInterval(()=>refreshQueueDialog(),1000);
-    run.skip = () => { rememberQueueDelay(0); finish(); };
-    run.controller.signal.addEventListener('abort',finish,{once:true});
-    setQueueView({compact:'API · пауза · '+task.month,detail:'Следующий шаг · '+queueLabel(task),until,nextMonth:task.month});
+    run.waiting = true;
+    run.skip = coolingDown ? null : () => { rememberQueueDelay(0); finish(true); };
+    run.controller.signal.addEventListener('abort',cancel,{once:true});
+    setQueueView({compact:'API · пауза · '+task.month,detail:(coolingDown ? 'Ждём повторного запроса · ' : 'Следующий шаг · ')+
+      queueLabel(task),until,nextMonth:task.month,coolingDown});
   });
 }
 function monthlyApiPatch(baseline, accounts, settings, connections, task, today) {
@@ -383,12 +397,26 @@ async function syncMarketplaceMonths(settings) {
   const run = queue = {controller:new AbortController(),skip:null};
   const {signal} = run.controller;
   const failed = new Map();
+  const retrying = new Map(), retried = new Set();
   let done = 0, localOnly = false, delayUntil = nextMonthAt();
   syncing = true;
   queueView = {};
   setQueueView({detail:'Проверяем сохранённые месяцы…'});
-  const start = () => planMarketplaceMonths(accounts.filter(account=>!failed.has(accountKey(account))),
-    live().accounts || {},window.today())[0];
+  function nextTask() {
+    const tasks = planMarketplaceMonths(accounts.filter(account=>!failed.has(accountKey(account))),
+      live().accounts || {},window.today());
+    const considered = new Set();
+    let next;
+    for (const task of tasks) {
+      const key = accountKey(task.account);
+      if (considered.has(key)) continue;
+      considered.add(key);
+      const until = Math.max(retrying.get(key)?.until || 0,marketplacePauseUntil(requestTiming,task.account.market));
+      if (until<=Date.now()) return {task,until:0};
+      if (!next || until<next.until) next = {task,until};
+    }
+    return next;
+  }
   const persist = async checkpoint=>{
     const marker = checkpoint.info;
     const result = (marker.empty ? 'Пустой период: 0 ₽ по данным API · ' : 'Готово: ')+marker.label;
@@ -413,36 +441,52 @@ async function syncMarketplaceMonths(settings) {
     const config = {...settings,accounts};
     const loadMonth = createMarketplaceMonthLoader(config,{signal,timing:requestTiming});
     while (!signal.aborted && canManage()) {
-      let task = start();
-      if (!task) break;
-      if (Date.now()<delayUntil) await waitForNextMonth(run,task,delayUntil);
-      if (signal.aborted) break;
-      task = start();
-      if (!task) break;
+      const nextTaskPlan = nextTask();
+      if (!nextTaskPlan) break;
+      const {task,until} = nextTaskPlan;
+      if (Date.now()<Math.max(delayUntil,until)) {
+        if (await waitForNextMonth(run,task,Math.max(delayUntil,until),until>Date.now())) delayUntil = 0;
+        continue;
+      }
+      const key = accountKey(task.account), attempt = key+'/'+task.month;
       const label = queueLabel(task);
       const baseline = live(), today = window.today(), base = window.db;
       const revision = baseline.revision ?? null;
       setQueueView({compact:'API · '+task.month,detail:'Загружаем · '+label,until:0});
-      let next;
+      let next, range = '';
       try {
         next = await loadMonth(baseline.accounts || {},task,today,(from,through)=>{
-          setQueueView({detail:'Загружаем · '+label+' · '+from+(through && through!==from ? ' — '+through : '')});
+          range = from+(through && through!==from ? ' — '+through : '');
+          setQueueView({detail:'Загружаем · '+label+' · '+range});
         });
       } catch (error) {
         if (signal.aborted) break;
-        const note = label+' · '+error.message;
-        failed.set(accountKey(task.account),note);
-        delayUntil = Date.now()+queueDelay;
-        rememberQueueDelay(delayUntil);
+        const note = label+(range && !error.message.includes(range) ? ' · '+range : '')+' · '+error.message;
+        if (isTemporaryMarketplaceError(error) && !retried.has(attempt)) {
+          retried.add(attempt);
+          retrying.set(key,{until:Math.max(Date.now()+queueDelay,error.retryAt || 0),note});
+          setQueueView({error:'Отложено до повтора · '+note});
+          continue;
+        }
+        retrying.delete(key);
+        failed.set(key,note);
+        if (!isTemporaryMarketplaceError(error)) {
+          delayUntil = Date.now()+queueDelay;
+          rememberQueueDelay(delayUntil);
+        }
         setQueueView({error:'Ошибка · '+note});
         continue;
+      }
+      if (retrying.delete(key)) {
+        const pending = [...retrying.values()].at(-1);
+        setQueueView({error:pending ? 'Отложено до повтора · '+pending.note : ''});
       }
       if (signal.aborted) break;
       if (!canManage() || window.db!==base || (live().revision ?? null)!==revision) {
         throw new Error('База изменилась во время загрузки. Откройте текущую версию и запустите очередь снова.');
       }
       const patch = monthlyApiPatch(baseline,next,config,managedConnections(settings),task,today);
-      const empty = next[accountKey(task.account)].syncedMonths[task.month].empty;
+      const empty = next[key].syncedMonths[task.month].empty;
       const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month:task.month,label,empty});
       await persist(checkpoint);
     }
@@ -638,19 +682,20 @@ function openSettings(startSync = false) {
       wasSyncing = syncing;
       renderAccounts();
     }
-    const {last = '',detail = '',error = '',until,nextMonth} = queueView;
+    const {last = '',detail = '',error = '',until,nextMonth,coolingDown} = queueView;
     by('[data-queue-progress]').hidden = !syncing && !detail && !last;
     putText('[data-queue-last]',last);
     putText('[data-queue-detail]',detail);
     putText('[data-queue-error]',error);
     by('[data-queue-error]').hidden = !error || !syncing;
-    const waiting = Boolean(queue?.skip);
+    const waiting = Boolean(queue?.waiting);
     const seconds = waiting ? Math.max(0,Math.ceil((until-Date.now())/1000)) : 0;
     const clock = [Math.floor(seconds/60),seconds%60].map(value=>String(value).padStart(2,'0')).join(':');
     by('[data-queue-countdown]').hidden = !waiting;
-    putText('[data-queue-countdown]',waiting ? 'Пауза перед следующим месяцем ('+nextMonth+'): '+clock : '');
+    putText('[data-queue-countdown]',waiting ? (coolingDown ? 'Пауза перед повтором API (' : 'Пауза перед следующим месяцем (')+
+      nextMonth+'): '+clock : '');
     by('[data-queue-controls]').hidden = !syncing;
-    by('[data-queue-skip]').disabled = !waiting;
+    by('[data-queue-skip]').disabled = !queue?.skip;
     by('[data-queue-stop]').disabled = Boolean(queue?.controller.signal.aborted);
   }
   refreshQueueDialog = paintQueue;
@@ -727,7 +772,13 @@ function openSettings(startSync = false) {
       button.disabled = true;
       renderAccounts();
       tell('Проверяем доступ к кабинету…');
-      await testMarketplaceConnection(settings,{...account,token},window.today(),{timing:requestTiming});
+      const checkConnection = ()=>testMarketplaceConnection(settings,{...account,token},window.today(),{timing:requestTiming});
+      if (navigator.locks) {
+        await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>{
+          if (!lock) throw new Error('Дождитесь завершения загрузки в другой вкладке и повторите проверку.');
+          return checkConnection();
+        });
+      } else await checkConnection();
       tell('Соединение подтверждено.');
     } catch (error) { tell(error.message); }
     finally {
@@ -782,7 +833,7 @@ function openSettings(startSync = false) {
     tell('');
     try {
       if (navigator.locks) {
-        await navigator.locks.request('skos-marketplace-sync',{ifAvailable:true},lock=>
+        await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>
           lock ? syncMarketplaceMonths(settings) : tell('Очередь уже запущена в другой вкладке браузера.'));
       } else await syncMarketplaceMonths(settings);
     } catch {
