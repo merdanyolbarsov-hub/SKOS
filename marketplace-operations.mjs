@@ -58,6 +58,8 @@ export function funnel(accounts, scope, official) {
   const sold = allPurchased ? optionalSum(purchased.map(row=>row.sold)) : null;
   const soldRub = allPurchased ? optionalSum(purchased.map(row=>row.soldRub)) : null;
   const refused = refusals.length===lines.length ? optionalSum(refusals.map(row=>row.refused)) : null;
+  const refusedRub = refused == null ? null : optionalSum(refusals.map(row=>row.refusedRub ??
+    (row.refused===0 ? 0 : row.refused===row.ordered ? row.orderedRub : null)));
   const returned = completeReturns ? optionalSum(refunds.map(row=>row.returned)) : null;
   const returnedRub = completeReturns ? optionalSum(refunds.map(row=>row.returnedRub)) : null;
   const net = sold!=null && returned!=null ? sum(amounts,row=>row.net) : null;
@@ -73,7 +75,7 @@ export function funnel(accounts, scope, official) {
     stages:[
       ['Заказано',orders,orderedRub,ratio(orders,orders),ratio(orderedRub,orderedRub)],
       ['Выкуплено до возвратов',sold,soldRub,ratio(sold,orders),ratio(soldRub,orderedRub)],
-      ['Невыкуп на ПВЗ',refused,null,ratio(refused,orders),null],
+      ['Невыкуп на ПВЗ',refused,refusedRub,ratio(refused,orders),ratio(refusedRub,orderedRub)],
       ['Возвраты после выкупа',returned,returnedRub,ratio(returned,sold),ratio(returnedRub,soldRub)],
       ['Чистые продажи',net,netRub,ratio(net,orders),ratio(netRub,orderedRub)]
     ]

@@ -111,7 +111,7 @@ tbody tr:hover > td { background-color: var(--hover); }
 }
 .theme-settings label { font-size: 12px; }
 .theme-settings select { display: block; margin-top: 4px; }
-#tab-dash :is(#k-bo-note,#k-profit-basis,#k-ads-note,#k-fee-note,[data-summary-footnote]) { display: none; }
+#tab-dash :is(#k-bo-note,#k-ads-note,#k-fee-note,[data-summary-footnote]) { display: none; }
 
 .sidebar-footer > .nav-btn { width: calc(100% - 20px); margin-inline: 10px; }
 #skos-api-status { white-space: nowrap; }

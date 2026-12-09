@@ -901,3 +901,62 @@ table tbody tr.journal-collapsed { display: none !important; }
   .topbar-actions .btn { min-height:34px; }
   #skos-management { position:static; }
 }
+
+/* Unit economics */
+.unit-kpis,.unit-charts { display:grid; gap:12px; margin-block:14px; }
+.unit-kpis { grid-template-columns:repeat(4,minmax(0,1fr)); }
+.unit-charts { grid-template-columns:minmax(0,1fr) minmax(0,1fr); align-items:start; }
+.unit-kpi,.unit-chart {
+  min-width:0; border:1px solid var(--line,#e2e8f0); border-radius:12px; padding:13px;
+  background:var(--inside,#f1f5f9); font-variant-numeric:tabular-nums;
+}
+.unit-kpi-heading { display:flex; flex-wrap:wrap; align-items:baseline; gap:5px 8px; }
+.unit-kpi-heading h3,.unit-kpi p { color:var(--muted,#506579); font-size:12px; }
+.unit-kpi strong { display:block; font-size:clamp(18px,2vw,24px); margin:5px 0 3px; overflow-wrap:anywhere; }
+.unit-chart h3 { font-size:14px; margin-bottom:10px; }
+.unit-donut { display:grid; grid-template-columns:minmax(92px,155px) minmax(0,1fr); gap:12px; align-items:center; }
+.unit-donut svg { width:100%; min-width:0; }
+.unit-donut circle { fill:none; stroke:var(--unit-color,var(--line,#e2e8f0)); stroke-width:16; }
+.unit-donut text { fill:var(--ink,#182637); font-size:12px; font-weight:750; }
+.unit-donut .unit-donut-caption { fill:var(--muted,#506579); font-size:9px; font-weight:500; }
+.unit-slice-margin { --unit-color:#0d9488; }
+.unit-slice-log { --unit-color:#3b82f6; }
+.unit-slice-cost { --unit-color:#818cf8; }
+.unit-slice-fee { --unit-color:#b07ac1; }
+.unit-slice-ads { --unit-color:#e4a042; }
+.unit-donut dl > div { display:flex; align-items:baseline; justify-content:space-between; gap:5px; padding:4px 0; font-size:12px; }
+.unit-donut dt::before { content:''; display:inline-block; width:8px; height:8px; border-radius:50%; margin-inline-end:5px; background:var(--unit-color); }
+.unit-donut dd { text-align:end; }
+.unit-donut small { display:block; color:var(--muted,#506579); }
+.unit-donut dt.unit-negative::before,.unit-bar i.unit-negative { background:#f1746e; }
+.unit-ranking { list-style:none; display:grid; gap:6px; font-size:12px; }
+.unit-ranking li { display:grid; grid-template-columns:minmax(3.5em,7em) minmax(0,1fr) minmax(6em,max-content); gap:9px; align-items:center; }
+.unit-ranking strong { overflow-wrap:anywhere; }
+.unit-ranking-value { text-align:right; white-space:nowrap; }
+.unit-bar { position:relative; height:10px; border-radius:4px; background:var(--line,#e2e8f0); }
+.unit-bar::before { content:''; position:absolute; inset-block:-2px; left:var(--unit-zero); border-left:1px solid var(--muted,#506579); }
+.unit-bar i { position:absolute; inset-block:0; background:#0d9488; border-radius:3px; }
+.unit-table-scroll { width:100%; overflow-x:auto; }
+.unit-report-table { min-width:max-content; font-size:12px; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.unit-report-table th,.unit-report-table td { padding:10px 12px; }
+.unit-report-table td small { color:var(--muted,#506579); }
+.unit-report-table .unit-total,.unit-report-table .journal-folder td,.unit-report-table .journal-folder button,
+#page-unit :is(.unit-results-year,.unit-results-month) > summary {
+  background:#1e293b; color:#f1f5f9; border-color:#334155;
+}
+.unit-report-table .journal-folder td { padding:0; }
+.unit-report-table .journal-folder button { padding:10px 12px; }
+.unit-report-table .unit-total td small { color:#cbd5e1; }
+.unit-report-table .unit-total .text-green { color:#6ee7b7; }
+.unit-report-table .unit-total .text-red { color:#fda4af; }
+#page-unit :is(.unit-results-year,.unit-results-month) > summary { padding:10px 12px; border-radius:7px; cursor:pointer; }
+@media (max-width:1120px) {
+  .unit-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width:960px) {
+  .unit-charts { grid-template-columns:minmax(0,1fr); }
+}
+@media (max-width:440px) {
+  .unit-kpi,.unit-chart { padding:10px; }
+  .unit-donut { grid-template-columns:minmax(85px,104px) minmax(0,1fr); gap:8px; }
+}

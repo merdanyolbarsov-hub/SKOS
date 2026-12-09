@@ -10,8 +10,8 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/svg+xml" href="assets/skos-finance.svg" />
-  <link rel="stylesheet" href="style.css?v=20261209-polish" />
-  <link rel="stylesheet" href="themes.css?v=20261209-polish" />
+  <link rel="stylesheet" href="style.css?v=20261209-unit-margin" />
+  <link rel="stylesheet" href="themes.css?v=20261209-unit-margin" />
   <script src="themes.js?v=20261209-tables"></script>
 </head>
 <body>
@@ -149,7 +149,7 @@
         <p id="market-accounting-scope" class="section-hint" hidden></p>
         <div class="kpi-grid">
           <div class="kpi-card"><div style="font-size:11.5px;color:#64748b;font-weight:600;display:flex;justify-content:space-between"><span>Чистая выручка</span><span class="badge badge-blue" id="k-bo" title="По учтённым продажам и возвратам в штуках">Выкуп —</span></div><div class="kpi-val" id="k-rev">0 ₽</div><dl class="kpi-breakdown kpi-sub" id="k-rev-breakdown"></dl><div class="kpi-sub" id="k-bo-note" hidden>Выкуп по отчётам с детализацией</div></div>
-          <div class="kpi-card highlight"><div style="font-size:11.5px;color:#1d4ed8;font-weight:700;display:flex;justify-content:space-between"><span id="k-profit-title">Чистыми на карман</span><span class="badge badge-green" id="k-mar">Маржа 0%</span></div><div class="kpi-val text-green" id="k-prof">0 ₽</div><div class="kpi-sub" id="k-profit-basis" hidden>В расчёте маржи есть продажи ЯМ по ценам до скидок.</div><dl class="kpi-breakdown kpi-sub" id="k-profit-breakdown"></dl><div class="kpi-sub" id="k-cmp">К прошл. периоду: 0%</div>
+          <div class="kpi-card highlight"><div style="font-size:11.5px;color:#1d4ed8;font-weight:700;display:flex;justify-content:space-between"><span id="k-profit-title">Чистыми на карман</span><span class="badge badge-green" id="k-mar">Маржа 0%</span></div><div class="kpi-val text-green" id="k-prof">0 ₽</div><dl class="kpi-breakdown kpi-sub" id="k-profit-breakdown"></dl><div class="kpi-sub" id="k-cmp">К прошл. периоду: 0%</div>
             <div id="k-profit-review" class="kpi-sub profit-review"><strong class="badge"></strong><span></span><button type="button" class="btn" hidden>К проверке отчётов</button></div>
           </div>
           <div class="kpi-card"><div class="kpi-heading"><span>Реклама + Выкупы</span><span class="badge badge-amber" id="k-drr">ДРР —</span></div><div class="kpi-val" id="k-ads">—</div><dl class="kpi-breakdown kpi-sub" id="k-ads-breakdown"></dl><div class="kpi-sub" id="k-ads-note" hidden></div></div>
@@ -187,7 +187,7 @@
 
         <div class="card">
           <div class="card-header"><div class="card-title">🛒 Разрез по маркетплейсам (WB / Ozon / Яндекс Маркет)</div></div>
-          <div style="overflow-x:auto"><table><thead><tr><th>Площадка</th><th class="num">Заказано</th><th class="num">Выкуплено</th><th class="num">Невыкуп</th><th class="num">Возвраты</th><th class="num">Чистая выручка</th><th class="num">Реклама / ДРР</th><th class="num">Прочие расходы</th><th class="num">Логистика</th><th class="num">Комиссия и усл.</th><th class="num">Себестоимость</th><th class="num">Выкуп %</th><th class="num">Прибыль МП</th></tr></thead><tbody id="tb-mps"></tbody></table></div>
+          <div style="overflow-x:auto"><table><thead><tr><th>Площадка</th><th class="num">Заказано</th><th class="num">Выкуплено</th><th class="num">Невыкуп</th><th class="num">Возвраты</th><th class="num">Чистая выручка</th><th class="num">Реклама / ДРР</th><th class="num" title="В составе комиссии и услуг">Прочие расходы</th><th class="num">Логистика</th><th class="num">Комиссия и усл.</th><th class="num">Себестоимость</th><th class="num">Выкуп %</th><th class="num">Прибыль МП</th></tr></thead><tbody id="tb-mps"></tbody></table></div>
           <p class="kpi-sub" data-summary-footnote>Прочерк — нет отдельной суммы. * Сумма по отчётам с детализацией.</p>
         </div>
 
@@ -276,7 +276,7 @@
             <label>Юрлицо / аккаунт<select class="select" id="report-view-org"></select></label>
             <label>Маркетплейс<select class="select" id="report-view-market"></select></label>
           </div>
-          <div style="overflow-x:auto"><table><thead><tr><th>Период</th><th>Юрлицо</th><th>МП</th><th class="num">Выручка</th><th class="num">Возвраты</th><th class="num">Реклама</th><th class="num">Логистика</th><th class="num">Комиссия/Усл.</th><th class="num">Себест.</th><th class="num">Ожидаем к оплате</th><th class="num">Прибыль</th><th></th></tr></thead><tbody id="tb-reps"></tbody></table></div>
+          <div style="overflow-x:auto"><table><thead><tr><th>Период</th><th>Юрлицо</th><th>МП</th><th class="num">Чистая выручка</th><th class="num">Возвраты</th><th class="num">Реклама</th><th class="num">Логистика</th><th class="num">Комиссия/Усл.</th><th class="num">Себест.</th><th class="num">Начислено к выплате</th><th class="num">Маржинальная прибыль</th><th></th></tr></thead><tbody id="tb-reps"></tbody></table></div>
           <div id="reports-pagination" hidden></div>
         </div>
         <div class="card" data-owner-action id="report-manual-import" hidden>
@@ -606,9 +606,9 @@
   
   <script src="browser-compat.js?v=20261130-4"></script>
   <script src="abc-xyz.js?v=20261209-tables"></script>
-  <script src="app.js?v=20261209-polish"></script>
-  <script type="module" src="marketplace-workspace.mjs?v=20261209-polish"></script>
-  <script src="unit.js?v=20261209-tables"></script>
+  <script src="app.js?v=20261209-unit-margin"></script>
+  <script type="module" src="marketplace-workspace.mjs?v=20261209-unit-margin"></script>
+  <script src="unit.js?v=20261209-unit-margin"></script>
   <script src="directory-folders.js?v=20261209-1"></script>
   <script src="production-batches.js?v=20261204-stock-facts"></script>
   <script src="production-lots.js?v=20261201-reader1"></script>
@@ -637,7 +637,7 @@
       </form>
     </dialog>
   </template>
-  <script src="guide-reading.js?v=20261209-finance" defer></script>
+  <script src="guide-reading.js?v=20261209-unit-margin" defer></script>
   <script src="guide-owner.js?v=20261208-market-api" defer></script>
   <script src="guide.js?v=20261207-clean-local-drafts" defer></script>
   <script src="cloud-config.js" defer></script>

@@ -1,5 +1,5 @@
-import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-finance';
-import {synchronize, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-polish';
+import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-unit-margin';
+import {synchronize, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-unit-margin';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -110,7 +110,7 @@ async function exportExcel(rows,name) {
 
 const marketScope = scope=>({...scope,scheme,org:[...names()].find(([,name])=>name===scope.org)?.[0] || scope.org});
 window.marketplaceOrderSummary = scope => funnel(data(),marketScope(scope)).stages
-  .slice(0,4).map(([,value])=>value == null ? null : integer(value));
+  .slice(0,4).map(([,value,,share])=>({value:display(value,integer),share:share == null ? null : fraction(share)}));
 
 window.renderMarketplaceFunnel = (scope, stats) => {
   const host = document.getElementById('skos-market-funnel');
