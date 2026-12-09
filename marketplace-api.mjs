@@ -80,9 +80,10 @@ async function tokenPages(load, read) {
   return rows;
 }
 
-async function offsetPages(load, read, limit) {
+async function offsetPages(load, read, limit, beforeNextPage) {
   const rows = [];
   for (let offset=0; offset<limit*1000; offset+=limit) {
+    if (offset && beforeNextPage) await beforeNextPage();
     const {items,more} = read(await load(offset));
     rows.push(...items);
     if (!more) return rows;
@@ -146,9 +147,10 @@ async function fetchWb({account,request,from,through,liveStock,onProgress}) {
   return {orders:[...orders.values()],stock};
 }
 
-async function fetchOzon({account,request,from,through,liveStock,onProgress}) {
+async function fetchOzon({account,request,from,through,liveStock,onProgress,wait = sleep,signal}) {
   const orders = [];
-  for (const [since,to] of ranges(from,through,10)) {
+  const beforeNextPage = () => wait(400,signal);
+  for (const [since,to] of ranges(from,through,5)) {
     onProgress(since,to);
     for (const [scheme,operation] of [['FBO','ozon-fbo'],['FBS','ozon-fbs']]) {
       const limit = 100;
@@ -158,7 +160,7 @@ async function fetchOzon({account,request,from,through,liveStock,onProgress}) {
       }),payload=>{
         const items = check(scheme==='FBO' ? payload.result : payload.result?.postings,operation);
         return {items,more:scheme==='FBO' ? items.length===limit : payload.result.has_next===true};
-      },limit);
+      },limit,beforeNextPage);
       for (const order of rows) {
         const placed = day(order.in_process_at || order.created_at);
         if (!order.posting_number || !placed || placed<since || placed>to) continue;
@@ -319,7 +321,7 @@ export function createMarketplaceMonthLoader(config,dependencies) {
     const key = accountKey(account), cached = previous[key];
     const liveStock = month===today.slice(0,7), recent = through>=recentStart(today);
     const result = await connectors[account.market]({account,request,from,through,cached,liveStock,recent,yandexCampaign,
-      signal:dependencies?.signal,onProgress});
+      signal:dependencies?.signal,wait:dependencies?.wait,onProgress});
     const orders = result.orders.filter(row=>row.date>=startDate);
     const syncedMonths = {...syncedMonthRanges(cached)};
     const prior = syncedMonths[month];

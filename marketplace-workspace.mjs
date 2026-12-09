@@ -1,5 +1,5 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-unit-margin';
-import {createMarketplaceMonthLoader, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-api-months';
+import {createMarketplaceMonthLoader, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-ozon-windows';
 import {planMarketplaceMonths,wbAvailableFrom} from './marketplace-months.mjs?v=20261209-api-months';
 
 const {esc,fmtReportRub:rub} = window;
