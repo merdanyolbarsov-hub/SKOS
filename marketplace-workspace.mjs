@@ -190,18 +190,21 @@ window.renderMarketplaceStock = () => {
   const accounts = !scopeStock.archived && !isDemo() ? data().filter(row=>!hidden.has(accountKey(row))) : data();
   const date = isDemo() ? '2026-12-08' : window.today();
   const criteria = {market:'ALL',org:'ALL',warehouse:'ALL',query:'',...scopeStock};
-  const last = accounts.map(a=>a.stockDay).filter(Boolean).sort().at(-1);
+  const scoped = accounts.filter(a=>(criteria.market==='ALL' || a.market===criteria.market) &&
+    (criteria.org==='ALL' || a.org===criteria.org));
+  const snapshots = scoped.filter(a=>a.stockDay && a.stockDay<=date && Array.isArray(a.stock));
+  const last = snapshots.map(a=>a.stockDay).sort().at(-1);
   const listName = isDemo() ? 'Тестовые остатки' : last ? 'Снимок · '+last : 'Остатки FBO ещё не загружены';
-  const warehouses = new Set(accounts.filter(a=>(criteria.market==='ALL' || a.market===criteria.market) &&
-    (criteria.org==='ALL' || a.org===criteria.org)).flatMap(a=>(a.stock || []).map(row=>row.warehouse)));
+  const warehouses = new Set(snapshots.flatMap(a=>a.stock.map(row=>row.warehouse)).filter(Boolean));
   if (!warehouses.has(criteria.warehouse)) criteria.warehouse='ALL';
+  const warehouseLabel = warehouses.size ? 'Все' : last ? 'Нет складов в снимке' : 'Снимок ещё не загружен';
   const orgOptions=[...names()];
   stockRoot.innerHTML = `<section class="card">
     <div class="card-header"><h1 class="card-title">Остатки на МП (FBO)</h1><span class="badge ${isDemo()?'badge-amber':'badge-blue'}">${esc(listName)}</span></div>
     <div class="form-grid" data-fbo-filters>
       <label>Площадка<select class="select" name="market">${select('ALL',criteria.market,'Все')}${Object.entries(marketNames).map(([key,label])=>select(key,criteria.market,label)).join('')}</select></label>
       <label>Юрлицо<select class="select" name="org">${select('ALL',criteria.org,'Все')}${orgOptions.map(([key,label])=>select(key,criteria.org,label)).join('')}</select></label>
-      <label>Склад МП<select class="select" name="warehouse">${select('ALL',criteria.warehouse,'Все')}${[...warehouses].sort().map(key=>select(key,criteria.warehouse,key)).join('')}</select></label>
+      <label>Склад МП<select class="select" name="warehouse" ${warehouses.size ? '' : 'disabled'}>${select('ALL',criteria.warehouse,warehouseLabel)}${[...warehouses].sort().map(key=>select(key,criteria.warehouse,key)).join('')}</select></label>
       <label>Найти товар<input class="input" type="search" name="query" value="${esc(criteria.query)}" placeholder="Артикул, название или ШК"></label>
       <button type="button" class="btn" data-fbo-export>Экспорт в Excel</button>
       <label><input type="checkbox" name="archived" ${criteria.archived ? 'checked' : ''}> Показывать архивные</label>
@@ -218,7 +221,7 @@ window.renderMarketplaceStock = () => {
   const button = form.querySelector('[data-fbo-export]');
   let output;
   function renderRows() {
-    output = reportStock(accounts,criteria,date,findMeta);
+    output = reportStock(snapshots,criteria,date,findMeta);
     const {rows,details} = output;
     const fbo = sum(rows,row=>row.fbo);
     const transit = (value,known) => rows.length && rows.every(row=>row[known]) ?
@@ -238,14 +241,14 @@ window.renderMarketplaceStock = () => {
       <div class="kpi-val">${value}</div>${hint?`<div class="kpi-sub">${hint}</div>`:''}</div>`).join('');
     const table = stockRoot.querySelector('[data-fbo-rows]');
     window.paginateRows(stockRoot.querySelector('[data-fbo-pages]'),rows,page => {
-      table.innerHTML = stockTable(page) || '<tr><td colspan="8">Остатки по выбранным фильтрам отсутствуют.</td></tr>';
+      const empty = last ? 'Остатки по выбранным фильтрам отсутствуют.' : 'Текущие остатки появятся после синхронизации текущего месяца.';
+      table.innerHTML = stockTable(page) || `<tr><td colspan="8">${empty}</td></tr>`;
     });
     const note = stockRoot.querySelector('[data-fbo-note]');
     note.textContent = !rows.length ? '' : !hasDemand ? 'Для запаса в днях нужна полная история чистых продаж за 30 дней.' :
       'Запас в днях рассчитан по чистым продажам FBO за последние 30 дней.';
     button.disabled = !details.length;
     const transport = stockRoot.querySelector('[data-fbo-tracking]');
-    const scoped = accounts.filter(a=>(criteria.market==='ALL' || criteria.market===a.market) && (criteria.org==='ALL' || criteria.org===a.org));
     const rawMoves = scoped.flatMap(a=>tracking(a.orders,a.fboTransfers,isDemo() ? undefined : a.through)
         .map(row=>({...row,market:a.market,org:a.org}))).sort((a,b)=>b.date.localeCompare(a.date));
     const waiting = scoped.flatMap(account=>(account.fbsReturnBuffer || []).map(row=>({...row,market:account.market,org:account.org})))
