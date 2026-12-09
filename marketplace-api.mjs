@@ -50,6 +50,20 @@ function serverDelay(response,now) {
   return Math.max(0,Number.isFinite(parsed) ? parsed : 0,Number.isFinite(rateLimitDelay) ? rateLimitDelay : 0);
 }
 
+async function requestError(response,operation,signal) {
+  let message = `${operation}: HTTP ${response.status}.`;
+  if (operation.startsWith('ozon-') && gatewayStatuses.has(response.status)) {
+    const reply = await response.json().catch(()=>null);
+    signal?.throwIfAborted();
+    if (reply?.error==='Площадка отклонила запрос.') {
+      message += ' Worker получил этот код от Ozon.';
+    } else if (reply?.error==='Не удалось связаться с площадкой.') {
+      message += ' Worker сообщил о сбое связи с Ozon.';
+    }
+  }
+  return Object.assign(new Error(message),{status:response.status});
+}
+
 export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,random=Math.random,signal,timing={},retries=retryDelays.length}={}) {
   return async function request(account,operation,params={},body) {
     const marketPauseError = (retryAt,status) => Object.assign(
@@ -94,7 +108,7 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
         throw marketPauseError(retryAt,response.status);
       }
       if (response && (!transientStatuses.has(response.status) || attempt===retries)) {
-        throw Object.assign(new Error(`${operation}: HTTP ${response.status}.`),{status:response.status});
+        throw await requestError(response,operation,signal);
       }
       await wait(Math.max(retryDelays[attempt],retryAfter),signal);
     }
