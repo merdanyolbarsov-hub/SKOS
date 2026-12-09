@@ -121,7 +121,7 @@ export function reportStock(accounts, scope, day, metaFor) {
       if (scope.query && !query.includes(scope.query.toLowerCase().replace(/ё/g,'е').trim())) continue;
       const key = JSON.stringify([article,meta.color]);
       const group = groups.get(key) || {article,title,color:meta.color,markets:new Set(),sizes:new Map(),fbo:0,
-        way:0,wayKnown:true,value:0,unknownQty:0,demand:0,unknownDemand:false,demandKeys:new Set()};
+        toClient:0,fromClient:0,toClientKnown:true,fromClientKnown:true,value:0,unknownQty:0,demand:0,unknownDemand:false,demandKeys:new Set()};
       const size = meta.size || 'Без размера';
       const sizeRow = group.sizes.get(size) || {qty:0,demand:0,complete:true};
       const qty = stock.qty;
@@ -138,12 +138,17 @@ export function reportStock(accounts, scope, day, metaFor) {
       group.sizes.set(size,sizeRow);
       group.markets.add(account.market);
       group.fbo += qty;
-      group.way += stock.way ?? 0;
-      group.wayKnown &&= stock.way!=null;
+      const toClient = number(stock.inWayToClient);
+      // Older WB snapshots stored only the return journey in way.
+      const fromClient = number(stock.inWayFromClient ?? (account.market==='WB' ? stock.way : null));
+      group.toClient += toClient ?? 0;
+      group.fromClient += fromClient ?? 0;
+      group.toClientKnown &&= toClient!=null;
+      group.fromClientKnown &&= fromClient!=null;
       group.value += value ?? 0;
       if (value==null) group.unknownQty += qty;
       groups.set(key,group);
-      details.push({account,stock,article,title,size,color:meta.color,value});
+      details.push({account,stock,article,title,size,color:meta.color,value,toClient,fromClient});
     }
   }
   const rows = [...groups.values()].map(group=>{

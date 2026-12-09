@@ -72,6 +72,39 @@
     };
   }
 
+  window.paginateRows = (host,rows,render) => {
+    const size = 200;
+    host.replaceChildren();
+    host.classList.add('abc-pagination');
+    host.hidden = rows.length<=size;
+    if (host.hidden) {
+      render(rows);
+      return;
+    }
+    const count = new Intl.NumberFormat('ru-RU');
+    const range = document.createElement('span');
+    range.setAttribute('aria-live','polite');
+    const prev = document.createElement('button');
+    const next = document.createElement('button');
+    let start = 0;
+    const draw = () => {
+      const end = Math.min(start+size,rows.length);
+      render(rows.slice(start,end));
+      range.textContent = `${count.format(start+1)}–${count.format(end)} из ${count.format(rows.length)}`;
+      prev.disabled = start===0;
+      next.disabled = end===rows.length;
+    };
+    for (const [button,label,icon,direction] of [[prev,'Предыдущая страница','←',-1],[next,'Следующая страница','→',1]]) {
+      button.type = 'button';
+      button.className = 'btn';
+      button.textContent = icon;
+      button.setAttribute('aria-label',label);
+      button.onclick = () => {start += direction*size;draw();};
+    }
+    host.append(range,prev,next);
+    draw();
+  };
+
   window.editJournalRecord = function (title, fields, save) {
     if (window.__skosReadOnly) return;
     const dialog = document.createElement('dialog');
@@ -160,6 +193,9 @@
     dialog.showModal();
   };
 
+  window.groupSkosReportsPage = table => groupTable(table,'reports',byMonth(0),true);
+  window.groupSkosUnitPage = (table,market,period) => groupTable(table,'unit:'+market+':'+period,byName(2));
+
   document.addEventListener('DOMContentLoaded', () => {
     wrap('renderStkTab', () => {
       for (const table of document.querySelectorAll('#tab-stk table')) {
@@ -187,24 +223,11 @@
         }
       }
     });
-    wrap('renderRepTab', () => {
-      const body = document.getElementById('tb-reps');
-      if (body) delete body.dataset.journalGrouped;
-      groupTable(body?.closest('table'), 'reports', byMonth(0), true);
-    });
     wrap('renderExpTab', () => {
       for (const id of ['tb-exp', 'tb-tax']) {
         const body = document.getElementById(id);
         if (body) delete body.dataset.journalGrouped;
         groupTable(body?.closest('table'), id, id === 'tb-tax' ? row => cell(row, 0)?.slice(0, 4) || 'Без года' : byMonth(0), true);
-      }
-    });
-    wrap('renderUnitTab', () => {
-      const root = document.getElementById('page-unit');
-      for (const year of root?.querySelectorAll('.unit-results-year') || []) {
-        for (const period of year.querySelectorAll('.unit-results-month')) {
-          groupTable(period.querySelector('table'), 'unit:' + window.unitState.sub + ':' + period.dataset.period, byName(2));
-        }
       }
     });
   });

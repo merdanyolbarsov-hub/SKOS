@@ -78,7 +78,7 @@ tbody tr:hover > td { background-color: var(--hover); }
 :root tr.row-new-sku td { background: var(--amber-fill) !important; }
 :root .cloud-archive-bar, :root .analysis-periods details { background: var(--inside); border-color: var(--line); color: var(--ink); }
 :root :is(.analysis-periods h3,.analysis-periods strong,#skos-cloud-status,#skos-report-filter-notice,
- .director-status,#abc-search-status,.finance-chart-amount,.summary-filters label) { color: var(--muted); }
+ .director-status,.finance-chart-amount,.summary-filters label) { color: var(--muted); }
 #tab-abc {
   --abc-ink: var(--ink);
   --abc-muted: var(--muted);

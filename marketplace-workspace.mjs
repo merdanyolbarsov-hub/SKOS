@@ -1,5 +1,5 @@
-import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-1';
-import {synchronize, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-1';
+import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-tables';
+import {synchronize, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-tables';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -11,7 +11,7 @@ const integer = n=>qty.format(n);
 const fraction = n=>percent.format(n);
 const amount = n=>rub(n);
 const settingsKey = 'skos_private_marketplace_settings_v1';
-let demo = null, syncing = false;
+let demo = null, demoAbc = null, syncing = false;
 let scopeStock = window.loadViewFilter('marketplace-stock-filters',{});
 let scheme = window.loadViewFilter('marketplace-api-scheme','ALL');
 if (!['ALL','FBO','FBS'].includes(scheme)) scheme = 'ALL';
@@ -150,7 +150,8 @@ function stockTable(rows) {
     }).join(' ');
     return `<tr><th scope="row"><strong>${esc(row.article)}</strong> ${badges}<small>${esc(row.title)} ${esc(row.color)}</small></th>
       <td><div class="market-size-grid">${sizes}</div></td><td class="num">${integer(row.fbo)}</td>
-      <td class="num">${row.wayKnown ? integer(row.way) : '—'}</td><td class="num">${row.unknownQty ? '—' : rub(row.value)}</td>
+      <td class="num">${row.toClientKnown ? integer(row.toClient) : '—'}</td>
+      <td class="num">${row.fromClientKnown ? integer(row.fromClient) : '—'}</td><td class="num">${row.unknownQty ? '—' : rub(row.value)}</td>
       <td class="num">${display(row.days,n=>decimal.format(n))}</td><td><span class="badge ${row.status==='Дефицит'?'badge-red':row.status==='Подсортировка'?'badge-amber':'badge-green'}">${row.status}</span></td></tr>`;
   }).join('');
 }
@@ -180,8 +181,8 @@ window.renderMarketplaceStock = () => {
     <div class="kpi-grid" data-fbo-kpi></div>
     <section class="card"><div class="card-header"><h2 class="card-title">Остатки по артикулам и размерам</h2></div>
       <div class="market-table-scroll"><table><thead><tr><th>Артикул и цвет</th><th>Размеры · шт.</th><th class="num">FBO · шт.</th>
-        <th class="num">В пути · шт.</th><th class="num">Себестоимость</th><th class="num">Хватит на · дн.</th><th>Статус</th></tr></thead><tbody data-fbo-rows></tbody></table></div>
-      <p class="section-hint" data-fbo-note></p></section>
+        <th class="num">К клиенту · шт.</th><th class="num">Возврат в пути · шт.</th><th class="num">Себестоимость</th><th class="num">Хватит на · дн.</th><th>Статус</th></tr></thead><tbody data-fbo-rows></tbody></table></div>
+      <div data-fbo-pages></div><p class="section-hint" data-fbo-note></p></section>
     <section class="card" data-fbo-tracking hidden></section>`;
   const index = isDemo() ? null : window.buildSkuIndex(date.slice(0,7));
   const findMeta = (row,account)=>isDemo() ? row : displayStockCost(row,account,date,index);
@@ -192,20 +193,25 @@ window.renderMarketplaceStock = () => {
     output = reportStock(accounts,criteria,date,findMeta);
     const {rows,details} = output;
     const fbo = sum(rows,row=>row.fbo);
-    const wayKnown = rows.length && rows.every(row=>row.wayKnown);
+    const transit = (value,known) => rows.length && rows.every(row=>row[known]) ?
+      integer(sum(rows,row=>row[value]))+' шт.' : '—';
     const valuation = rows.length && !rows.some(row=>row.unknownQty>0);
     const hasDemand = rows.some(row=>row.days!=null);
     const splits = Object.entries(marketNames).filter(([key])=>details.some(row=>row.account.market===key))
       .map(([key,label])=>label+' '+integer(sum(details.filter(row=>row.account.market===key),row=>row.stock.qty))).join(' · ');
     const kpi = [
       ['Всего на FBO',details.length ? integer(fbo)+' шт.' : '—',splits],
-      ['В пути / возвраты',wayKnown ? integer(sum(rows,row=>row.way))+' шт.' : '—',''],
+      ['В пути к клиенту',transit('toClient','toClientKnown'),''],
+      ['Возвраты в пути на склад',transit('fromClient','fromClientKnown'),''],
       ['Себестоимость FBO',valuation ? rub(sum(rows,row=>row.value)) : '—',''],
       ['Дефицитные размеры',hasDemand ? integer(sum(rows,row=>row.deficient)) : '—','']
     ];
     stockRoot.querySelector('[data-fbo-kpi]').innerHTML = kpi.map(([name,value,hint])=>`<div class="kpi-card"><div class="kpi-heading">${name}</div>
       <div class="kpi-val">${value}</div>${hint?`<div class="kpi-sub">${hint}</div>`:''}</div>`).join('');
-    stockRoot.querySelector('[data-fbo-rows]').innerHTML = stockTable(rows) || '<tr><td colspan="7">Остатки по выбранным фильтрам отсутствуют.</td></tr>';
+    const table = stockRoot.querySelector('[data-fbo-rows]');
+    window.paginateRows(stockRoot.querySelector('[data-fbo-pages]'),rows,page => {
+      table.innerHTML = stockTable(page) || '<tr><td colspan="8">Остатки по выбранным фильтрам отсутствуют.</td></tr>';
+    });
     const note = stockRoot.querySelector('[data-fbo-note]');
     note.textContent = !rows.length ? '' : !hasDemand ? 'Для запаса в днях нужна полная история чистых продаж за 30 дней.' :
       'Запас в днях рассчитан по чистым продажам FBO за последние 30 дней.';
@@ -233,9 +239,9 @@ window.renderMarketplaceStock = () => {
     renderRows();
   });
   button.onclick = async () => {
-    const rows = [['Площадка','Юрлицо','Склад','Артикул','Название','ШК','SKU','Цвет','Размер','FBO, шт.','В пути','Себестоимость, ₽'],
-      ...output.details.map(({account,stock,article,title,size,color,value})=>
-        [account.market,orgName(account.org),stock.warehouse,article,title,stock.bc || '',stock.sku,color,size,stock.qty,stock.way,value])];
+    const rows = [['Площадка','Юрлицо','Склад','Артикул','Название','ШК','SKU','Цвет','Размер','FBO, шт.','К клиенту, шт.','Возврат в пути, шт.','Себестоимость, ₽'],
+      ...output.details.map(({account,stock,article,title,size,color,value,toClient,fromClient})=>
+        [account.market,orgName(account.org),stock.warehouse,article,title,stock.bc || '',stock.sku,color,size,stock.qty,toClient,fromClient,value])];
     button.disabled = true;
     try { await exportExcel(rows,'SKOS Остатки FBO '+date); }
     catch { window.showToastProgress('Не получилось выгрузить Excel.',3500); }
@@ -245,28 +251,52 @@ window.renderMarketplaceStock = () => {
 };
 
 function sampleData() {
-  const org = window.db.orgs[0]?.id || 'demo';
+  const owner = window.db.orgs[0];
+  const org = owner?.id || 'demo';
   const today = '2026-12-08';
-  const generate = (market)=>Array.from({length:12},(_,i)=>{
+  const variants = [
+    {sku:'SKOS-DEMO-M',art:'SKOS-DEMO',title:'Тестовая модель',color:'Графит',size:'M',cost:620},
+    {sku:'SKOS-DEMO-S',art:'SKOS-DEMO',title:'Тестовая модель',color:'Графит',size:'S',cost:620},
+    {sku:'SKOS-DEMO-L',art:'SKOS-DEMO',title:'Тестовая модель',color:'Графит',size:'L',cost:620},
+    {sku:'SKOS-DEMO-B-M',art:'SKOS-DEMO',title:'Тестовая модель',color:'Бежевый',size:'M',cost:620},
+    {sku:'SKOS-DEMO-B-S',art:'SKOS-DEMO',title:'Тестовая модель',color:'Бежевый',size:'S',cost:620},
+    {sku:'SKOS-DEMO-2-S',art:'SKOS-DEMO-2',title:'Тестовая модель 2',color:'Синий',size:'S',cost:510}
+  ];
+  const generate = market=>Array.from({length:12},(_,i)=>{
+    if (i===1 || i===6) return [];
     const month = String(i+1).padStart(2,'0');
     const date = `2026-${month}-01`;
-    return [
-      {id:market+'-FBS-'+i,sku:'SKOS-DEMO-M',scheme:'FBS',date,ordered:10,orderedRub:15000,
-        sold:8,soldRub:12000,refused:2,returned:1,returnedRub:1500,shippedAt:shiftDays(date,1),
-        fboReceivedAt:shiftDays(date,4),soldDate:shiftDays(date,2),returnedDate:shiftDays(date,5)},
-      {id:market+'-FBO-'+i,sku:'SKOS-DEMO-M',scheme:'FBO',date:shiftDays(date,5),ordered:8,orderedRub:12000,
-        sold:8,soldRub:12000,refused:0,returned:0,returnedRub:0,soldDate:shiftDays(date,6)},
-      {id:market+'-FBO-S-'+i,sku:'SKOS-DEMO-S',scheme:'FBO',date:shiftDays(date,4),ordered:5,orderedRub:7500,
-        sold:5,soldRub:7500,refused:0,returned:0,returnedRub:0,soldDate:shiftDays(date,5)}
-    ];
+    const toFbo = {id:market+'-FBS-'+i,sku:variants[0].sku,scheme:'FBS',date,ordered:10,orderedRub:15000,
+      sold:8,soldRub:12000,refused:2,returned:1,returnedRub:1500,shippedAt:shiftDays(date,1),
+      fboReceivedAt:shiftDays(date,4),soldDate:shiftDays(date,2),returnedDate:shiftDays(date,5)};
+    return [toFbo,...variants.map(({sku},index)=>{
+      const qty = index < 2 ? 8-index : (2 + (i * index) % 8);
+      const returned = index===0 && i%3===0 ? 1 : 0;
+      const placed = shiftDays(date,4);
+      return {id:market+'-FBO-'+i+'-'+index,sku,scheme:'FBO',date:placed,ordered:qty,orderedRub:qty*1500,
+        sold:qty,soldRub:qty*1500,refused:0,returned,returnedRub:returned*1500,soldDate:shiftDays(date,5),
+        returnedDate:returned ? shiftDays(date,6) : ''};
+    })];
   }).flat();
-  return Object.entries(marketNames).map(([market,name],i)=>({
+  const accounts = Object.entries(marketNames).map(([market,name],i)=>({
     org,market,store:'demo',since:startDate,through:today,stockDay:today,returnCoverage:true,
     orders:generate(market),
-    stock:['S','M','L'].map((size,j)=>({sku:'SKOS-DEMO-'+size,art:'SKOS-DEMO',title:'Тестовая модель',color:'Графит',
-      size,cost:620,qty:j===1 ? 1 : 6+i,way:j===1 ? 2 : 0,warehouse:name+' · пример'}))
+    stock:variants.map((variant,j)=>({...variant,qty:j===0 ? 1 : 6+i,warehouse:name+' · пример',
+      inWayToClient:2+i+j,inWayFromClient:j===0 ? 2 : j%2}))
   }));
+  const bySku = new Map(variants.map(variant=>[variant.sku,variant]));
+  const items = accounts.flatMap(({market,orders})=>orders.map(order=>{
+    const variant = bySku.get(order.sku);
+    const qty = order.sold-order.returned;
+    return {per:order.date.slice(0,7),org:owner?.name || 'Демо',mp:market,
+      art:variant.art,folderArt:variant.art,name:variant.title,bc:variant.sku,color:variant.color,size:variant.size,
+      sQty:order.sold,rQty:order.returned,rev:order.soldRub-order.returnedRub,cogs:qty*variant.cost,
+      fee:qty*210,hasCost:true,source:'marketplace-csv'};
+  }));
+  return {accounts,items};
 }
+
+window.marketplaceAbcDemo = () => isDemo() ? demoAbc : null;
 
 function validProxy(value) {
   try {
@@ -312,7 +342,7 @@ function openSettings() {
     <label data-stock-accounting><input type="checkbox"> Включать сверенные остатки FBO в активы. Склад РФ учитывается отдельно.</label>
     <div class="row-actions">
       <button class="btn btn-primary" type="button" data-sync>Синхронизировать с 01.01.2026</button>
-      <button class="btn" type="button" data-demo>Загрузить тестовые данные (Проверка формул 2026)</button>
+      <button class="btn" type="button" data-demo>Загрузить тестовые данные 2026</button>
       <button class="btn" type="button" data-clean-demo>Очистить тестовые данные</button>
     </div>
     <p class="section-hint">Ключи хранятся в этом браузере. WB отдаёт доступный период статистики. Расчёт выплат и ОПиУ использует финансовые отчёты.</p>
@@ -497,7 +527,9 @@ function openSettings() {
   };
   by('[data-demo]').onclick = () => {
     if (!canManage() || syncing) return;
-    demo = sampleData();
+    const sample = sampleData();
+    demo = sample.accounts;
+    demoAbc = {items:sample.items};
     document.getElementById('f-yr').value = '2026';
     document.getElementById('f-mo').value = 'ALL';
     document.getElementById('f-org').value = 'ALL';
@@ -511,6 +543,7 @@ function openSettings() {
   by('[data-clean-demo]').onclick = () => {
     if (!canManage()) return;
     demo = null;
+    demoAbc = null;
     updateStatus();
     renderAccounts();
     window.render();
@@ -534,6 +567,7 @@ function openSettings() {
       const published = await window.syncCloud({marketplaceApi:{accounts:result.next,revision:crypto.randomUUID()}});
       if (!published) return tell('Облако не подтвердило запись. Проверьте текущую версию базы и повторите. '+failed);
       demo = null;
+      demoAbc = null;
       updateStatus();
       tell('Опубликовано кабинетов: '+result.success+'. '+failed);
     } catch {

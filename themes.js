@@ -15,6 +15,7 @@
     const canvas = document.getElementById('skos-theme-canvas');
     const context = canvas.getContext('2d');
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const interval = 1000 / 30;
     let frame = 0, particles = [], previous = 0, width = 0, height = 0;
     select.value = themes.has(saved) ? saved : 'slate';
     motion.checked = read(motionKey,'on') === 'on';
@@ -36,8 +37,8 @@
 
     function draw(time) {
       frame = requestAnimationFrame(draw);
-      if (time - previous < 40) return;
-      const elapsed = Math.min(2, (time - previous) / 40);
+      if (time - previous < interval) return;
+      const elapsed = Math.min(2, (time - previous) / interval);
       previous = time;
       const theme = root.dataset.theme;
       context.clearRect(0,0,width,height);
@@ -63,6 +64,8 @@
       const theme = select.value === 'auto' ? season() : select.value;
       root.dataset.theme = theme;
       cancelAnimationFrame(frame);
+      frame = 0;
+      previous = 0;
       canvas.hidden = !context || !seasonal[theme] || !motion.checked || reduced.matches || document.hidden;
       if (!canvas.hidden) {
         resize();

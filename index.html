@@ -10,9 +10,9 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/png" href="skos-mark.png?v=20261130-5" />
-  <link rel="stylesheet" href="style.css?v=20261208-abc-xyz" />
-  <link rel="stylesheet" href="themes.css?v=20261209-1" />
-  <script src="themes.js?v=20261209-1"></script>
+  <link rel="stylesheet" href="style.css?v=20261209-tables" />
+  <link rel="stylesheet" href="themes.css?v=20261209-tables" />
+  <script src="themes.js?v=20261209-tables"></script>
 </head>
 <body>
   <canvas id="skos-theme-canvas" aria-hidden="true" hidden></canvas>
@@ -207,7 +207,7 @@
       <section id="tab-abc" class="hidden" aria-labelledby="abc-page-title">
         <div class="card abc-overview">
           <div class="abc-heading" id="abc-heading">
-            <h1 id="abc-page-title">ABC-XYZ анализ ассортимента</h1>
+            <h1 id="abc-page-title">ABC-XYZ анализ ассортимента</h1><span id="skos-abc-demo" class="badge badge-amber" hidden>Тестовые данные 2026</span>
             <div class="abc-heading-controls">
               <div class="abc-modes" role="group" aria-label="Критерий ABC">
                 <button type="button" data-abc-criterion="revenue" aria-pressed="true">По выручке</button>
@@ -221,7 +221,7 @@
         <div class="abc-charts">
           <section class="card abc-panel" aria-labelledby="abc-matrix-title">
             <h2 id="abc-matrix-title">Матрица ABC-XYZ</h2>
-            <p class="section-hint">Количество SKU и доля положительной выручки</p>
+            <p class="section-hint">Модели и доля положительной выручки</p>
             <div id="abc-matrix"></div>
             <button type="button" class="btn abc-pill" id="abc-no-xyz" aria-pressed="false" hidden></button>
           </section>
@@ -229,7 +229,6 @@
             <h2 id="abc-donut-title">Распределение по группам ABC</h2>
             <p class="section-hint" id="abc-donut-caption"></p>
             <div id="abc-donut" class="abc-donut"></div>
-            <p class="section-hint abc-thresholds">Пороги ABC по накопленной доле — 80% и 95%.</p>
           </section>
         </div>
         <section class="card abc-panel abc-assortment" aria-labelledby="abc-assortment-title">
@@ -242,6 +241,8 @@
               <button type="button" class="btn abc-pill" data-abc-group="C" aria-pressed="false">Группа C</button>
             </div>
             <div class="abc-table-actions">
+              <button type="button" class="btn" id="abc-expand-all">Раскрыть все</button>
+              <button type="button" class="btn" id="abc-collapse-all">Свернуть все</button>
               <input class="input" type="search" id="abc-assortment-search" aria-label="Поиск по ассортименту" placeholder="Название, артикул, ШК или SKU" autocomplete="off" aria-controls="abc-assortment-rows">
               <button type="button" class="btn abc-export" id="abc-export">Экспорт в Excel</button>
             </div>
@@ -250,9 +251,10 @@
           <div class="abc-table-scroll" role="region" aria-label="Таблица ассортимента" tabindex="0">
             <table>
               <thead><tr>
-                <th scope="col">Товар и артикул</th><th scope="col" class="num">Продажи, шт.</th><th scope="col" class="num">Выручка</th>
+                <th scope="col">Модель / артикул</th><th scope="col" class="num">Чист. шт.</th><th scope="col" class="num">Возвраты</th>
+                <th scope="col" class="num">Выручка</th><th scope="col" class="num">Себестоимость</th><th scope="col" class="num">Прибыль</th>
                 <th scope="col" class="num" id="abc-share-heading">Доля, %</th><th scope="col" class="num">Накоплено, %</th>
-                <th scope="col" class="num" title="Коэффициент вариации месячных выкупов">CV спроса, %</th><th scope="col">Группа</th><th scope="col">Рекомендация по закупкам</th>
+                <th scope="col" class="num" id="abc-cv-heading">CV спроса, %</th><th scope="col">Группа</th><th scope="col">Рекомендация по закупкам</th>
               </tr></thead>
               <tbody id="abc-assortment-rows"></tbody>
             </table>
@@ -262,27 +264,7 @@
             <button type="button" class="btn" id="abc-page-prev" aria-label="Предыдущая страница">←</button>
             <button type="button" class="btn" id="abc-page-next" aria-label="Следующая страница">→</button>
           </div>
-          <details class="abc-method">
-            <summary>Как считаются группы и доли</summary>
-            <p class="section-hint">ABC ранжирует SKU по выбранному показателю. Доли рассчитываются от суммы положительных значений. Позиции с нулевым или отрицательным вкладом входят в C. Продажи показаны за вычетом возвратов. Прибыль учитывает себестоимость и расходы площадок по товарным строкам.</p>
-            <p class="section-hint">XYZ измеряет разброс месячных выкупов. X — CV до 10% включительно, Y — свыше 10% до 25% включительно, Z — свыше 25%. Для оценки нужны хотя бы три сопоставимых месяца с товарной детализацией по площадкам и аккаунтам SKU. Месяцы без детализации и текущий незакрытый месяц пропускаются.</p>
-          </details>
         </section>
-        <div class="card abc-panel abc-checks">
-          <details id="abc-unassigned" class="director-checks" hidden></details>
-          <details id="abc-review" class="director-checks"></details>
-          <details class="abc-legacy">
-            <summary>Двойной ABC по прибыли и продажам</summary>
-            <p class="section-hint">Первая буква — по прибыли, вторая — по чистым продажам в штуках.</p>
-            <div class="abc-legacy-controls">
-              <label>Порядок<select id="abc-sort" class="select" onchange="renderAbcTab()"><option value="profit">По прибыли</option><option value="quantity">По продажам</option><option value="name">По названию / размеру</option></select></label>
-              <label>Группировка<select id="abc-mode" class="select" onchange="renderAbcTab()"><option value="MODEL">По папкам / артикулам</option><option value="COLOR">По цветам</option><option value="SIZE">По размерам</option><option value="SKU">Детально по ШК / SKU</option></select></label>
-              <label for="abc-search">Найти товар<input id="abc-search" class="input" type="search" placeholder="Название, артикул, ШК или SKU" autocomplete="off" aria-controls="tb-abc"></label>
-            </div>
-            <span id="abc-search-status" role="status"></span>
-            <div class="abc-table-scroll"><table><thead><tr><th>Прибыль / Продажи</th><th>Товар / Группа</th><th>Детали</th><th class="num">Чист. шт</th><th class="num">Возвр. шт</th><th class="num">Выручка</th><th class="num">Себест.</th><th class="num">Прибыль</th><th class="num" title="Доля в сумме положительной прибыли товаров">Доля приб.</th></tr></thead><tbody id="tb-abc"></tbody></table></div>
-          </details>
-        </div>
       </section>
 
       <section id="page-unit" class="hidden"></section>
@@ -303,6 +285,7 @@
             <label>Маркетплейс<select class="select" id="report-view-market"></select></label>
           </div>
           <div style="overflow-x:auto"><table><thead><tr><th>Период</th><th>Юрлицо</th><th>МП</th><th class="num">Выручка</th><th class="num">Возвраты</th><th class="num">Реклама</th><th class="num">Логистика</th><th class="num">Комиссия/Усл.</th><th class="num">Себест.</th><th class="num">Ожидаем к оплате</th><th class="num">Прибыль</th><th></th></tr></thead><tbody id="tb-reps"></tbody></table></div>
+          <div id="reports-pagination" hidden></div>
         </div>
         <div class="card" data-owner-action>
           <div class="card-header">
@@ -630,20 +613,20 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="abc-xyz.js?v=20261208-abc-xyz"></script>
-  <script src="app.js?v=20261209-2"></script>
-  <script type="module" src="marketplace-workspace.mjs?v=20261209-1"></script>
-  <script src="unit.js?v=20261201-abc1"></script>
+  <script src="abc-xyz.js?v=20261209-tables"></script>
+  <script src="app.js?v=20261209-tables"></script>
+  <script type="module" src="marketplace-workspace.mjs?v=20261209-tables"></script>
+  <script src="unit.js?v=20261209-tables"></script>
   <script src="directory-folders.js?v=20261209-1"></script>
   <script src="production-batches.js?v=20261204-stock-facts"></script>
   <script src="production-lots.js?v=20261201-reader1"></script>
   <script src="inventory-workbook.js?v=20261204-stock-facts"></script>
   <script src="contractor-reconciliation.js?v=20261201-reader1"></script>
   <script src="financial-reports.js?v=20261209-1"></script>
-  <script src="journal-folders.js?v=20261209-1"></script>
+  <script src="journal-folders.js?v=20261209-tables"></script>
   <script src="monthly-reconciliation.js?v=20261206-summary-dds"></script>
-  <script src="dds-journal.js?v=20261204-accounting-checks"></script>
-  <script src="sold-goods.js?v=20261201-folders1"></script>
+  <script src="dds-journal.js?v=20261209-tables"></script>
+  <script src="sold-goods.js?v=20261209-tables"></script>
   <script src="finished-stock-report.js?v=20261204-stock-facts"></script>
   <script src="bank-import.js?v=20261204-accounting-checks"></script>
   <script src="internal-trade.js?v=20261201-dir2"></script>
@@ -662,7 +645,7 @@
       </form>
     </dialog>
   </template>
-  <script src="guide-reading.js?v=20261208-abc-xyz" defer></script>
+  <script src="guide-reading.js?v=20261209-tables" defer></script>
   <script src="guide-owner.js?v=20261208-market-api" defer></script>
   <script src="guide.js?v=20261207-clean-local-drafts" defer></script>
   <script src="cloud-config.js" defer></script>

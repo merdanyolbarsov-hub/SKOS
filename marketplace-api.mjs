@@ -1,4 +1,4 @@
-import {accountKey, mergeAccount, number, shiftDays, startDate, sum} from './marketplace-operations.mjs?v=20261209-1';
+import {accountKey, mergeAccount, number, shiftDays, startDate, sum} from './marketplace-operations.mjs?v=20261209-tables';
 
 const sleep = ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const backoff = [5000,15000,30000,60000];
@@ -115,7 +115,7 @@ async function fetchWb({account, request, from, today}) {
   const raw = check(await request(account,'wb-stock',{dateFrom:'2019-06-20'}),'остатки WB');
   const stock = raw.flatMap(row=>row.barcode && row.warehouseName ? [{sku:code(row.barcode),bc:code(row.barcode),art:code(row.supplierArticle),
     title:code(row.subject),size:code(row.techSize),warehouse:code(row.warehouseName),qty:positive(row.quantity),
-    way:positive(row.inWayFromClient)}] : []);
+    inWayToClient:number(row.inWayToClient),inWayFromClient:number(row.inWayFromClient)}] : []);
   return {orders:[...orders.values()],stock,since:actual,returnCoverage:unique.size>0 && [...orders.values()].every(row=>row.scheme)};
 }
 
@@ -155,7 +155,7 @@ async function fetchOzon({account,request,from,today}) {
   },limit);
   const stock = raw.flatMap(row=>row.sku && row.warehouse_name ? [{sku:code(row.sku),art:code(row.item_code),
     title:code(row.item_name),warehouse:code(row.warehouse_name),qty:positive(row.free_to_sell_amount),
-    way:null}] : []);
+    inWayToClient:null,inWayFromClient:null}] : []);
   return {orders,stock,since:from,returnCoverage:false};
 }
 
@@ -207,7 +207,7 @@ async function fetchYandex({account,request,from,today}) {
     );
     stock = raw.flatMap(warehouse=>check(warehouse.offers,'остатки Яндекс Маркета').flatMap(row=>row.offerId ? [{
       sku:code(row.offerId),art:code(row.offerId),warehouse:code(warehouse.warehouseId),
-      qty:sum(check(row.stocks,'тип остатка').filter(stock=>stock.type==='FIT'),stock=>positive(stock.count)),way:null
+      qty:sum(check(row.stocks,'тип остатка').filter(stock=>stock.type==='FIT'),stock=>positive(stock.count)),inWayToClient:null,inWayFromClient:null
     }] : []));
   }
   return {orders,stock,since:from,returnCoverage:false};

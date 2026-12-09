@@ -149,7 +149,10 @@
           folder.insertAdjacentHTML('beforeend', `<div style="overflow-x:auto;margin-top:8px"><table><thead><tr>
             <th>Дата</th><th>Кошелёк</th><th>Статья</th><th>Контрагент</th><th>Назначение</th><th>Источник / Документ</th>
             <th class="num">Сумма</th><th class="num">В рублях</th>${readOnly ? '' : '<th>Действия</th>'}
-            </tr></thead><tbody>${entries.map(({row,date,wallet:w,index,category,party}) => {
+            </tr></thead><tbody></tbody></table></div><div data-dds-pages></div>`);
+          const body = folder.querySelector('tbody');
+          window.paginateRows(folder.querySelector('[data-dds-pages]'),entries,page=>{
+            body.innerHTML = page.map(({row,date,wallet:w,index,category,party}) => {
               const amt = window.num(row.amt);
               const rate = window.num(row.rate) || window.getRate(date.slice(0,7));
               return `<tr><td>${esc(date || row.date)}</td><td>${esc(w.name)}</td><td>${esc(category)}</td>
@@ -160,7 +163,8 @@
                 ${readOnly ? '' : `<td>${window.ddsClosingLock(date) ? 'Месяц закрыт' :
                   `${row.transferId ? '' : `<button type="button" class="btn" data-edit-dds="${index}">Редактировать</button>`}
                 <button type="button" class="btn btn-danger" data-delete-dds="${index}">${row.transferId ? 'Отменить перевод' : 'Удалить'}</button>`}</td>`}</tr>`;
-            }).join('')}</tbody></table></div>`);
+            }).join('');
+          });
         };
         folder.ontoggle = () => {
           if (!folder.isConnected || window.db.tab !== 'dds') return;

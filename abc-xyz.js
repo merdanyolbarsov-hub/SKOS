@@ -8,6 +8,8 @@
     quantity: {value:row => row.qty, caption:'Доля положительных чистых продаж в штуках', file:'продажи'}
   };
   const integer = new Intl.NumberFormat('ru-RU');
+  const plural = new Intl.PluralRules('ru-RU');
+  const countModels = count => integer.format(count)+' '+({one:'модель',few:'модели'}[plural.select(count)] || 'моделей');
   const money = new Intl.NumberFormat('ru-RU', {style:'currency', currency:'RUB', minimumFractionDigits:0, maximumFractionDigits:2});
   const percent = new Intl.NumberFormat('ru-RU', {style:'percent', maximumFractionDigits:2});
   const pageSize = 100;
@@ -28,13 +30,7 @@
     });
   }
 
-  window.rankAbcProducts = rankProducts;
-
-  function variation(row, coverage) {
-    const scopes = [...row.channels].map(channel => coverage.get(channel) || new Set());
-    const [first] = scopes;
-    if (!first) return null;
-    const months = [...first].filter(month => scopes.every(scope => scope.has(month)));
+  function variation(row, months) {
     if (months.length < 3) return null;
     const volumes = months.map(month => Math.max(0, row.monthlyBuyouts.get(month) || 0));
     const average = volumes.reduce((sum, volume) => sum + volume, 0) / volumes.length;
@@ -43,12 +39,49 @@
     return Math.sqrt(variance) / average;
   }
 
-  function classify(rows, coverage, metric) {
-    const sorted = [...rows].sort((a,b) => collator.compare(a.title,b.title) || collator.compare(a.sku,b.sku));
+  function assortmentTree(rows) {
+    const models = new Map(), colors = [], sizes = [];
+    let nextId = 0;
+    const getNode = (parent,key,label,leaf,level) => {
+      if (parent.has(key)) return parent.get(key);
+      const node = {id:++nextId,label,title:leaf.title,article:leaf.article,level,
+        qty:0,returns:0,rev:0,cost:0,pr:0,missingCost:false,inPeriod:false,
+        monthlyBuyouts:new Map(),children:new Map(),leaves:[]};
+      parent.set(key,node);
+      return node;
+    };
+    const update = (node,leaf) => {
+      for (const field of ['qty','returns','rev','cost','pr']) node[field] += leaf[field];
+      for (const [month,qty] of leaf.monthlyBuyouts) node.monthlyBuyouts.set(month,(node.monthlyBuyouts.get(month) || 0)+qty);
+      node.inPeriod ||= leaf.inPeriod;
+      node.missingCost ||= leaf.missingCost;
+      if (leaf.inPeriod) node.leaves.push(leaf);
+    };
+    for (const leaf of rows) {
+      const model = getNode(models,leaf.model,leaf.title,leaf,'model');
+      const color = getNode(model.children,leaf.colorKey,leaf.color,leaf,'color');
+      const size = getNode(color.children,leaf.sizeKey,leaf.size,leaf,'size');
+      for (const node of [model,color,size]) update(node,leaf);
+    }
+    const active = rows => [...rows.values()].filter(node=>node.inPeriod);
+    const roots = active(models);
+    for (const model of roots) {
+      model.nodes = active(model.children).sort((a,b)=>collator.compare(a.label,b.label));
+      colors.push(...model.nodes);
+      for (const color of model.nodes) {
+        color.nodes = active(color.children).sort((a,b)=>collator.compare(a.label,b.label));
+        sizes.push(...color.nodes);
+      }
+    }
+    return {roots,colors,sizes};
+  }
+
+  function classify(rows, months, metric) {
+    const sorted = [...rows].sort((a,b) => collator.compare(a.title,b.title) || collator.compare(a.label || a.sku,b.label || b.sku));
     const positiveRevenue = rows.reduce((sum, row) => sum + Math.max(0,row.rev), 0);
     return rankProducts(sorted, metric.value).map(entry => {
       const {row, abc} = entry;
-      const cv = variation(row, coverage);
+      const cv = variation(row, months);
       const xyz = cv == null ? '' : cv <= 0.10 ? 'X' : cv <= 0.25 ? 'Y' : 'Z';
       const advice = !xyz ? 'Уточнить спрос' : xyz === 'Z' ? 'Под заказ' :
         xyz === 'Y' ? 'Страховой запас' : abc === 'C' ? 'Ограничить запас' : 'Пополнять регулярно';
@@ -62,20 +95,20 @@
       const group = abc + xyz;
       const entries = ranked.filter(entry => entry.abc === abc && entry.xyz === xyz);
       const revenueShare = canShowRevenue ? entries.reduce((sum, entry) => sum + entry.revenueShare, 0) : null;
-      const count = integer.format(entries.length);
+      const count = countModels(entries.length);
       return `<td><button class="abc-tile" type="button" data-abc-cell="${group}" aria-pressed="false"
-        aria-label="${group}, ${count} SKU, доля выручки ${formatPercent(revenueShare)}" ${entries.length ? '' : 'disabled'}>
-        <strong>${group}</strong><span>${count} SKU</span><b>${formatPercent(revenueShare)}</b>
+        aria-label="${group}, ${count}, доля выручки ${formatPercent(revenueShare)}" ${entries.length ? '' : 'disabled'}>
+        <strong>${group}</strong><span>${count}</span><b>${formatPercent(revenueShare)}</b>
       </button></td>`;
     };
-    view.matrix.innerHTML = `<table class="abc-matrix-table" aria-label="Распределение SKU по группам ABC и XYZ">
+    view.matrix.innerHTML = `<table class="abc-matrix-table" aria-label="Распределение моделей по группам ABC и XYZ">
       <thead><tr><td></td>${demandGroups.map(group => `<th scope="col">${group}</th>`).join('')}</tr></thead>
       <tbody>${groups.map(abc => `<tr><th scope="row">${abc}</th>${demandGroups.map(xyz => renderCell(abc, xyz)).join('')}</tr>`).join('')}</tbody>
     </table>`;
     const withoutXyz = ranked.filter(entry => !entry.xyz);
     const unratedShare = canShowRevenue ? withoutXyz.reduce((sum, entry) => sum + entry.revenueShare, 0) : null;
     view.noXyz.hidden = !withoutXyz.length;
-    view.noXyz.textContent = `Без оценки XYZ · ${integer.format(withoutXyz.length)} SKU · ${formatPercent(unratedShare)}`;
+    view.noXyz.textContent = `Без оценки XYZ · ${countModels(withoutXyz.length)} · ${formatPercent(unratedShare)}`;
     const canShowShares = ranked.some(entry => entry.share != null);
     const distribution = groups.map(group => {
       const entries = ranked.filter(entry => entry.abc === group);
@@ -100,63 +133,118 @@
       <svg viewBox="0 0 180 180" aria-hidden="true" fill="none" stroke-width="17">
         <circle cx="90" cy="90" r="71" stroke="#e9eff1"/><g transform="rotate(-90 90 90)">${arcs}</g>
       </svg>
-      <div class="abc-ring-total"><strong>${canShowShares ? '100%' : '—'}</strong><span>${integer.format(ranked.length)} SKU</span></div>
+      <div class="abc-ring-total"><strong>${canShowShares ? '100%' : '—'}</strong><span>${countModels(ranked.length)}</span></div>
     </div>
-    <table class="abc-legend" aria-label="Доли и количество SKU по группам ABC">
-      <thead><tr><th scope="col">Группа</th><th scope="col" class="num">Доля</th><th scope="col" class="num">SKU</th></tr></thead>
+    <table class="abc-legend" aria-label="Доли и количество моделей по группам ABC">
+      <thead><tr><th scope="col">Группа</th><th scope="col" class="num">Доля</th><th scope="col" class="num">Модели</th></tr></thead>
       <tbody>${legend}</tbody>
     </table>`;
   }
 
-  function filterTable(view, resetPage = true) {
+  const isOpen = (view,node) => view.expanded.has(node.id);
+  const toggle = (view,node) => `<button class="btn abc-tree-toggle" type="button" data-abc-node="${node.id}" aria-expanded="${isOpen(view,node)}">
+    <span aria-hidden="true">${isOpen(view,node) ? '▾' : '▸'}</span> ${window.esc(node.label)}</button>`;
+
+  function badge({abc,xyz}) {
+    return `<span class="abc-pill abc-rank" data-abc-rank="${abc+xyz}" ${xyz ? '' : 'title="Недостаточно данных для XYZ"'}>${abc+(xyz || '–')}</span>`;
+  }
+
+  function totals(row) {
+    return `<td class="num">${integer.format(row.qty)}</td><td class="num">${integer.format(row.returns)}</td>
+      <td class="num">${money.format(row.rev)}</td><td class="num">${money.format(row.cost)}</td><td class="num">${money.format(row.pr)}</td>`;
+  }
+
+  function pageMarkup(view, entries) {
+    const models = new Map();
+    for (const {model,color,size} of entries) {
+      if (!models.has(model)) models.set(model,new Map());
+      if (!color) continue;
+      const children = models.get(model);
+      if (!children.has(color)) children.set(color,[]);
+      if (size) children.get(color).push(size);
+    }
+    return [...models].map(([row,colors])=>{
+      const entry = view.ranks.get(row);
+      return `<tr data-abc-level="model"><th scope="row">${toggle(view,row)}<small>${window.esc(row.article)}</small>
+          ${row.missingCost && view.criterion==='profit' ? '<small class="abc-cost-warning">Себестоимость неполная</small>' : ''}</th>
+        ${totals(row)}<td class="num">${formatPercent(entry.share)}</td><td class="num">${formatPercent(entry.cumulative)}</td>
+        <td class="num">${formatPercent(entry.cv)}</td><td>${badge(entry)}</td><td>${entry.advice}</td></tr>` +
+        (colors.size ? `<tr class="abc-tree-details"><td colspan="11"><table aria-label="Цвета и размеры · ${window.esc(row.article || row.title)}">
+          <thead><tr><th scope="col">Цвет</th><th scope="col">Размер</th><th scope="col" class="num">Чист. шт.</th>
+          <th scope="col" class="num">Возвраты</th><th scope="col" class="num">Выручка</th><th scope="col" class="num">Себестоимость</th>
+          <th scope="col" class="num">Прибыль</th><th scope="col">Группа ABC-XYZ</th></tr></thead>
+          <tbody>${[...colors].map(([color,sizes])=>`<tr data-abc-level="color"><th scope="row">${toggle(view,color)}</th><td>—</td>
+            ${totals(color)}<td>${badge(view.ranks.get(color))}</td></tr>` +
+            sizes.map(size=>`<tr data-abc-level="size"><td></td><th scope="row">${window.esc(size.label)}</th>
+              ${totals(size)}<td>${badge(view.ranks.get(size))}</td></tr>`).join('')).join('')}</tbody>
+          </table></td></tr>` : '');
+    }).join('');
+  }
+
+  function filterTable(view, resetPage = true, anchor) {
     const terms = findText(view.search.value).split(/\s+/).filter(Boolean);
-    const rows = view.ranked.filter(({row, abc, xyz}) => {
-      if (view.group && view.group !== abc) return false;
-      if (view.cell && (view.cell === 'none' ? xyz : view.cell !== abc + xyz)) return false;
+    const visible = [], flat = [], leaves = new Set();
+    const matches = row => {
       if (!terms.length) return true;
-      row.searchText ??= findText([row.title, row.article, row.sku, ...row.aliases].join(' '));
-      return terms.every(term => row.searchText.includes(term));
-    });
-    const lastPage = Math.max(0, Math.ceil(rows.length / pageSize) - 1);
-    view.page = resetPage ? 0 : Math.min(lastPage, Math.max(0, view.page));
+      row.searchText ??= findText([row.title,row.article,row.sku,...row.aliases].join(' '));
+      return terms.every(term=>row.searchText.includes(term));
+    };
+    for (const {row:model,abc,xyz} of view.ranked) {
+      if (view.group && view.group!==abc || view.cell && (view.cell==='none' ? xyz : view.cell!==abc+xyz)) continue;
+      const selected = model.leaves.filter(matches);
+      if (!selected.length) continue;
+      const matching = new Set(selected);
+      for (const leaf of selected) leaves.add(leaf);
+      visible.push(model);
+      flat.push({model});
+      if (!isOpen(view,model)) continue;
+      for (const color of model.nodes) {
+        if (!color.leaves.some(leaf=>matching.has(leaf))) continue;
+        flat.push({model,color});
+        if (!isOpen(view,color)) continue;
+        for (const size of color.nodes) if (size.leaves.some(leaf=>matching.has(leaf))) flat.push({model,color,size});
+      }
+    }
+    const lastPage = Math.max(0, Math.ceil(flat.length/pageSize) - 1);
+    if (resetPage) view.page = 0;
+    if (anchor) {
+      const index = flat.findIndex(({model,color,size})=>!size && (color || model).id===anchor);
+      if (index>=0) view.page = Math.floor(index/pageSize);
+    }
+    view.page = Math.min(lastPage,Math.max(0,view.page));
     const start = view.page * pageSize;
-    const esc = window.esc;
-    view.table.innerHTML = rows.slice(start, start + pageSize).map(({row, abc, xyz, share, cumulative, cv, advice}) => {
-      const code = abc + (xyz || '–');
-      const identifiers = [...new Set([row.article, row.sku].filter(Boolean))].join(' · ');
-      return `<tr>
-        <th scope="row"><span>${esc(row.title)}</span><small>${esc(identifiers)}</small>
-          ${row.missingCost && view.criterion === 'profit' ? '<small class="abc-cost-warning">Себестоимость неполная</small>' : ''}</th>
-        <td class="num">${integer.format(row.qty)}</td><td class="num">${money.format(row.rev)}</td>
-        <td class="num">${formatPercent(share)}</td><td class="num">${formatPercent(cumulative)}</td><td class="num">${formatPercent(cv)}</td>
-        <td><span class="abc-pill abc-rank" data-abc-rank="${abc + xyz}" ${xyz ? '' : 'title="Недостаточно данных для XYZ"'}>${code}</span></td>
-        <td>${advice}</td>
-      </tr>`;
-    }).join('') || `<tr><td colspan="8" class="abc-empty">${view.ranked.length ? 'Товары по выбранным условиям не найдены.' : 'За выбранный период нет товарных строк для анализа.'}</td></tr>`;
-    view.visible = rows;
+    view.table.innerHTML = pageMarkup(view,flat.slice(start,start+pageSize)) ||
+      `<tr><td colspan="11" class="abc-empty">${view.ranked.length ? 'Товары по выбранным условиям не найдены.' : 'За выбранный период нет товарных строк для анализа.'}</td></tr>`;
+    if (anchor) view.table.querySelector(`[data-abc-node="${anchor}"]`)?.focus({preventScroll:true});
+
+    view.visible = visible;
+    view.visibleLeaves = leaves;
     view.pagination.hidden = !lastPage;
-    view.pageRange.textContent = `${integer.format(start + 1)}–${integer.format(Math.min(start + pageSize, rows.length))} из ${integer.format(rows.length)}`;
-    view.prev.disabled = view.page === 0;
-    view.next.disabled = view.page === lastPage;
+    view.pageRange.textContent = `${integer.format(start+1)}–${integer.format(Math.min(start+pageSize,flat.length))} из ${integer.format(flat.length)}`;
+    view.prev.disabled = view.page===0;
+    view.next.disabled = view.page===lastPage;
     const count = integer.format(view.ranked.length);
     view.status.textContent = view.group || view.cell || terms.length ?
-      `Найдено ${integer.format(rows.length)} из ${count} SKU` : '';
-    view.exportBtn.disabled = view.exporting || !rows.length;
-    view.allButton.textContent = `Все (${count} SKU)`;
+      `Найдено ${integer.format(visible.length)} из ${count} моделей` : '';
+    view.exportBtn.disabled = view.exporting || !visible.length;
+    view.expand.disabled = !visible.length;
+    view.collapse.disabled = !view.expanded.size;
+    view.allButton.textContent = `Все (${count})`;
     for (const button of view.root.querySelectorAll('[data-abc-group]')) {
-      button.setAttribute('aria-pressed', String(!view.cell && button.dataset.abcGroup === view.group));
+      button.setAttribute('aria-pressed', String(!view.cell && button.dataset.abcGroup===view.group));
     }
     for (const button of view.matrix.querySelectorAll('[data-abc-cell]')) {
-      button.setAttribute('aria-pressed', String(button.dataset.abcCell === view.cell));
+      button.setAttribute('aria-pressed', String(button.dataset.abcCell===view.cell));
     }
-    view.noXyz.setAttribute('aria-pressed', String(view.cell === 'none'));
+    view.noXyz.setAttribute('aria-pressed', String(view.cell==='none'));
   }
 
   async function exportTable(view) {
-    const rows = view.visible;
+    const models = view.visible.map(row=>view.ranks.get(row));
     const period = view.period || 'все периоды';
     const metric = metrics[view.criterion];
-    if (!rows.length || view.exporting) return;
+    if (!models.length || view.exporting) return;
+    const rows = classify(view.leaves,view.months,metric).filter(entry=>view.visibleLeaves.has(entry.row));
     view.exporting = true;
     view.exportBtn.disabled = true;
     try {
@@ -178,6 +266,12 @@
       }
       const book = utils.book_new();
       utils.book_append_sheet(book, sheet, 'Ассортимент');
+      const summary = utils.aoa_to_sheet([
+        ['Модель','Артикул','Чист. шт.','Возвраты','Выручка','Себестоимость','Прибыль','Группа ABC-XYZ'],
+        ...models.map(({row,abc,xyz})=>[row.title,row.article,row.qty,row.returns,row.rev,row.cost,row.pr,abc+(xyz || '–')])
+      ]);
+      summary['!cols'] = [38,24,16,16,16,16,16,18].map(wch=>({wch}));
+      utils.book_append_sheet(book,summary,'Модели');
       writeFile(book, `SKOS ABC-XYZ · ${period} · ${metric.file}.xlsx`);
     } catch {
       view.status.textContent = 'Не удалось выгрузить Excel. Нажмите «Экспорт в Excel» ещё раз.';
@@ -192,15 +286,26 @@
     const saved = window.loadViewFilter('abc-xyz-criterion', 'revenue');
     const view = {root, matrix:get('matrix'), donut:get('donut'), donutCaption:get('donut-caption'), noXyz:get('no-xyz'),
       title:get('assortment-title'), table:get('assortment-rows'), search:get('assortment-search'), status:get('assortment-status'),
-      exportBtn:get('export'), allButton:root.querySelector('[data-abc-group=""]'), shareHeading:get('share-heading'),
+      exportBtn:get('export'), expand:get('expand-all'), collapse:get('collapse-all'), allButton:root.querySelector('[data-abc-group=""]'), shareHeading:get('share-heading'), cvHeading:get('cv-heading'),
       pagination:get('pagination'), pageRange:get('page-range'), prev:get('page-prev'), next:get('page-next'),
-      criterion:Object.hasOwn(metrics, saved) ? saved : 'revenue', cell:'', group:'', page:0, visible:[]};
+      criterion:Object.hasOwn(metrics, saved) ? saved : 'revenue', cell:'', group:'', page:0, visible:[], expanded:new Set()};
     view.search.value = window.loadViewFilter('abc-xyz-search', '');
     view.search.addEventListener('input', () => {
-      window.saveViewFilter('abc-xyz-search', view.search.value);
+      if (!view.demo) window.saveViewFilter('abc-xyz-search', view.search.value);
       filterTable(view);
     });
     view.exportBtn.addEventListener('click', () => exportTable(view));
+    view.expand.onclick = () => {
+      for (const model of view.visible) {
+        view.expanded.add(model.id);
+        for (const color of model.nodes) view.expanded.add(color.id);
+      }
+      filterTable(view);
+    };
+    view.collapse.onclick = () => {
+      view.expanded.clear();
+      filterTable(view);
+    };
     for (const [button, direction] of [[view.prev, -1], [view.next, 1]]) {
       button.addEventListener('click', () => {
         view.page += direction;
@@ -208,10 +313,16 @@
       });
     }
     root.addEventListener('click', event => {
-      const button = event.target.closest('button');
+      const button = event.target.closest('button') ||
+        event.target.closest('tr[data-abc-level="model"],tr[data-abc-level="color"]')?.querySelector('[data-abc-node]');
       if (!button) return;
-      const {abcCriterion, abcCell, abcGroup} = button.dataset;
-      if (abcCriterion && view.criterion !== abcCriterion) {
+      const {abcCriterion, abcCell, abcGroup, abcNode} = button.dataset;
+      if (abcNode) {
+        const id = Number(abcNode);
+        if (view.expanded.has(id)) view.expanded.delete(id);
+        else view.expanded.add(id);
+        filterTable(view,false,id);
+      } else if (abcCriterion && view.criterion !== abcCriterion) {
         view.criterion = abcCriterion;
         view.cell = '';
         view.group = '';
@@ -234,7 +345,10 @@
   function renderView(view) {
     const metric = metrics[view.criterion];
     view.shareHeading.title = metric.caption;
-    view.ranked = classify(view.rows, view.coverage, metric);
+    view.cvHeading.title = `Коэффициент вариации выкупов. Месяцев с продажами в выбранном году: ${view.months.length}`;
+    view.ranked = classify(view.tree.roots,view.months,metric);
+    view.ranks = new Map([...view.ranked,...classify(view.tree.colors,view.months,metric),...classify(view.tree.sizes,view.months,metric)]
+      .map(entry=>[entry.row,entry]));
     for (const button of view.root.querySelectorAll('[data-abc-criterion]')) {
       button.setAttribute('aria-pressed', String(view.criterion === button.dataset.abcCriterion));
     }
@@ -244,11 +358,22 @@
     filterTable(view);
   }
 
-  window.renderAbcAssortment = (root, rows, coverage, period) => {
+  window.renderAbcAssortment = (root, rows, months, period, demo = false) => {
     if (!state.has(root)) state.set(root, makeView(root));
     const view = state.get(root);
-    view.rows = rows;
-    view.coverage = coverage;
+    if (demo !== Boolean(view.demo)) {
+      if (demo) {
+        view.liveSearch = view.search.value;
+        view.search.value = '';
+      } else view.search.value = view.liveSearch;
+      view.group = '';
+      view.cell = '';
+      view.demo = demo;
+    }
+    view.tree = assortmentTree(rows);
+    view.leaves = rows.filter(row=>row.inPeriod);
+    view.months = months;
+    view.expanded.clear();
     view.period = period;
     view.title.textContent = 'Ассортиментная матрица' + (period ? ' · ' + period : '');
     renderView(view);

@@ -196,7 +196,7 @@
         if (metric) variants.sort((a,b)=>metric(b.total)-metric(a.total));
         const showIssueColumn = items.some(row=>row.issues.length);
         const showLotColumn = items.some(row=>row.lotQty);
-        const body = variants.map(({subset,total})=>{
+        const rowHtml = ({subset,total})=>{
           const row = subset[0], net = total.sold - total.returned;
           const issues = [...new Set(subset.flatMap(item=>item.issues))];
           const sources = [...new Set(subset.flatMap(item=>item.source))];
@@ -209,12 +209,16 @@
             ${showLotColumn ? `<td class="num">${qty(subset.reduce((sum,item)=>sum+item.lotQty,0))}</td>` : ''}
             ${showIssueColumn ? `<td>${esc(issues.join(' · '))}${issues.length && sources.length ? `<details>
               <summary>Файлы отчёта (${sources.length})</summary>${sources.map(file=>`<div>${esc(file)}</div>`).join('')}</details>` : ''}</td>` : ''}</tr>`;
-        }).join('');
+        };
         target.insertAdjacentHTML('beforeend',`<div class="bank-review-table"><table><thead><tr>
           <th>Аккаунт</th><th>Маркетплейс</th><th>Цвет</th><th>Размер</th><th>ШК</th>
           <th>Продано, шт.</th><th>Возврат, шт.</th><th>Итого, шт.</th><th>Себестоимость, ₽</th>
           <th>Себестоимость за шт.</th>${showLotColumn ? '<th>Продажи и возвраты по партиям, шт.</th>' : ''}${showIssueColumn ? '<th>Проверка</th>' : ''}
-        </tr></thead><tbody>${body}</tbody></table></div>`);
+        </tr></thead><tbody></tbody></table></div><div data-sold-pages></div>`);
+        const body = target.querySelector('tbody');
+        window.paginateRows(target.querySelector('[data-sold-pages]'),variants,page=>{
+          body.innerHTML = page.map(rowHtml).join('');
+        });
       }
     }
   };
