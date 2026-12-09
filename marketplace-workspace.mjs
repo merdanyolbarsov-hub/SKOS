@@ -1,5 +1,5 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-unit-margin';
-import {synchronize, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-unit-margin';
+import {synchronize, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-guide-colors';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -73,7 +73,9 @@ function updateStatus() {
 function displayStockCost(stock,account,date,index) {
   const meta = window.resolveMarketplaceMeta(index,stock.bc || '', stock.art || stock.sku,stock.title,stock.size,
     account.market,date.slice(0,7));
-  return {art:meta.art,title:meta.modelTitle,color:window.marketVariantValue(meta.col),size:window.marketVariantValue(meta.siz),
+  const color = window.marketVariantValue(meta.col) ||
+    window.marketVariantValue(window.canonicalMarketVariant(stock.color,'color'));
+  return {art:meta.art,title:meta.modelTitle,color,size:window.marketVariantValue(meta.siz),
     cost:meta.rub ?? (meta.usd || 0) * window.getAccountingRate(date.slice(0,7))};
 }
 

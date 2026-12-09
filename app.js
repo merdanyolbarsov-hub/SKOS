@@ -1772,18 +1772,20 @@
       ? normalized.replace(/[хмл]/g, letter => ({х:'x', м:'m', л:'l'})[letter]) : normalized;
   }
   window.marketVariantKey = marketVariantKey;
-  window.canonicalMarketVariant = (value,field) => {
-    const aliases = window.db.erp?.variantMerges?.[field];
-    if (!aliases || value == null || value==='') return value;
+  window.canonicalMarketVariant = (value,field,aliases = window.db.erp?.variantMerges?.[field]) => {
+    if (value == null || value==='') return value;
+    const label = field==='color' ? window.normalizeSkosColor : value=>value;
+    if (!aliases) return label(value);
     let key = marketVariantKey(value,field);
-    if (!Object.hasOwn(aliases,key)) return value;
     const seen = new Set();
-    while (key && Object.hasOwn(aliases,key) && !seen.has(key)) {
+    while (key) {
+      if (!Object.hasOwn(aliases,key)) key = marketVariantKey(label(value),field);
+      if (!Object.hasOwn(aliases,key) || seen.has(key)) break;
       seen.add(key);
       value = aliases[key];
       key = marketVariantKey(value,field);
     }
-    return value;
+    return label(value);
   };
   const normalizeMarketVariant = (value,field) => marketVariantKey(window.canonicalMarketVariant(value,field),field);
 
@@ -6686,6 +6688,23 @@
   const variantSource = new WeakMap();
   const norm = s => String(s || '').trim().toLocaleLowerCase('ru');
   const commonColors = ['Белый','Чёрный','Серый','Бежевый','Молочный','Синий','Голубой','Зелёный','Коричневый','Красный','Розовый','Бордовый','Хаки'];
+  window.registerMarketplaceColors = (data,api) => {
+    const store = data.erp;
+    const aliases = store.variantMerges?.color || {};
+    const label = value => window.canonicalMarketVariant(value,'color',aliases);
+    const names = new Map();
+    for (const account of Object.values(api?.accounts || {})) {
+      for (const rows of [account.orders || [],account.stock || []]) for (const row of rows) {
+        const name = window.marketVariantValue(label(row.color));
+        if (name) names.set(norm(name),name);
+      }
+    }
+    if (!names.size) return;
+    const colors = store.dictColors ||= commonColors.map(name=>({name,arch:false}));
+    const additional = window.marketplaceColorFolderRows(store,window.today().slice(0,7),data.locked || {});
+    for (const row of [...colors,...additional]) names.delete(norm(label(row.name)));
+    for (const name of names.values()) colors.push({name});
+  };
   const groups = [
     ['dds','ddsCats','Статьи ДДС'], ['opiu','dictOpiuArticles','Статьи ОПиУ'],
     ['ctrs','contractors','Контрагенты'], ['staff','staffList','Сотрудники'],
@@ -6719,7 +6738,10 @@
     seedDds(window.db);
     if (!Array.isArray(store.dictColors)) {
       const values = new Map(commonColors.map(c => [norm(c),c]));
-      for (const item of window.db.skus || []) if (item.col && item.col !== '—') values.set(norm(item.col),item.col);
+      for (const item of window.db.skus || []) {
+        const name = window.marketVariantValue(window.canonicalMarketVariant(item.col,'color'));
+        if (name) values.set(norm(name),name);
+      }
       store.dictColors = [...values.values()].map(name=>({name,arch:false}));
     }
     const skus = window.db.skus || [], sales = window.db.itemSales || [];
@@ -6734,7 +6756,8 @@
         const found = new Set([...list,...additional].map(row=>normalize(row.name)));
         for (const source of [skus,sales]) for (const row of source) {
           if (row.variantReviewed && (row.source==='marketplace-csv' || row.id?.startsWith('sku-mp-'))) continue;
-          const name = window.marketVariantValue(row[alias] || row[field]);
+          const value = row[alias] || row[field];
+          const name = window.marketVariantValue(alias==='color' ? window.canonicalMarketVariant(value,alias) : value);
           const code = normalize(name);
           if (code && !found.has(code)) {
             list.push({name});
@@ -6789,9 +6812,11 @@
       if (!window.directoryCanChange(period) || !box.open || store !== window.ensureStore() ||
         list !== records(store,section) || (row && !list.includes(row))) return;
       const values = Object.fromEntries([...new FormData(form)].map(([key,value])=>[key,String(value).trim()]));
-      const {name, ...details} = values;
+      const {name:rawName, ...details} = values;
+      const name = type==='dictColors' ? window.normalizeSkosColor(rawName) : rawName;
       if (!name || list.some(item => item !== row &&
-        (norm(item.name) === norm(name) || norm(window.directoryRecordView(item,period).dirLabel) === norm(name)))) {
+        [item.name,window.directoryRecordView(item,period).dirLabel].some(label=>
+          norm(type==='dictColors' ? window.normalizeSkosColor(label) : label) === norm(name)))) {
         form.querySelector('[role=status]').textContent = 'Укажите уникальное название.';
         return;
       }

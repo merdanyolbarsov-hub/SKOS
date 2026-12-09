@@ -698,6 +698,18 @@ table tbody tr.journal-collapsed { display: none !important; }
 .guide-section video { display: block; width: 100%; aspect-ratio: 16/9; margin: 10px 0; background: #172a3b; border-radius: 8px; }
 .guide-chapter-list { margin-block: 8px; }
 .guide-chapters { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 8px; }
+.skos-guide-dialog { width: min(880px, 94vw); max-height: 90dvh; margin: auto; overflow: hidden; }
+.skos-guide-dialog[open], .guide-dialog-content { display: flex; flex-direction: column; min-height: 0; }
+.skos-guide-dialog::backdrop { background: rgb(15 23 42 / 45%); }
+.skos-guide-dialog .card-header { margin-bottom: 12px; }
+.skos-guide-dialog .guide-panel { overflow-y: auto; padding: 3px; }
+.guide-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.guide-tabs .btn { white-space: normal; text-align: left; }
+.guide-step-list { display: grid; gap: 10px; list-style: none; padding: 0; margin: 0 0 12px; counter-reset: guide-step; }
+.guide-step-list > li { margin: 0; counter-increment: guide-step; }
+.guide-step-list h3 { margin: 0 0 6px; }
+.guide-step-list h3::before { content: counter(guide-step) ". "; }
+.guide-step-list .btn { margin-top: 10px; }
 @media (max-width: 950px) {
   .guide-layout { display: block; }
   .guide-nav { position: static; max-height: none; }

@@ -477,7 +477,9 @@
     const dialog=document.createElement('dialog');
     dialog.className='card report-column-dialog finished-move-dialog';
     dialog.setAttribute('aria-labelledby','finished-move-title');
-    dialog.innerHTML=`<h2 id="finished-move-title">${title}</h2><form>
+    dialog.innerHTML=`<h2 id="finished-move-title">${title}</h2>
+      ${kind==='market' ? '<p class="section-hint">Используйте для фиксации оптовой поставки со склада РФ на склад маркетплейса (FBO). Заказы FBS загружаются по API. Списание со склада РФ проверяйте по продажам, привязанным к складским партиям.</p>' : ''}
+      <form>
       <label>Модель<select class="select" name="model" required></select></label>
       <label>Цвет<select class="select" name="color" required></select></label>
       <label>Размер<select class="select" name="size" required></select></label>

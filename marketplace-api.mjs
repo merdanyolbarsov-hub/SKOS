@@ -1,10 +1,16 @@
 import {accountKey, mergeAccount, number, shiftDays, startDate, sum} from './marketplace-operations.mjs?v=20261209-unit-margin';
 import {reconcileFbsReturns} from './marketplace-fbs-fifo.mjs?v=20261209-polish';
+import './marketplace-colors.js?v=20261209-guide-colors';
 
 const sleep = ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const backoff = [5000,15000,30000,60000];
 const day = value=>String(value || '').match(/^\d{4}-\d{2}-\d{2}/)?.[0] || '';
 const code = value=>String(value ?? '').trim();
+const colorFields = row => {
+  const value = [row.color,row.colorName,row.color_name].find(label=>typeof label==='string' && label.trim());
+  const color = globalThis.normalizeSkosColor(value);
+  return color ? {color} : {};
+};
 const positive = value=>Math.max(0,number(value) ?? 0);
 const multiply = (price,qty)=>price == null ? null : price * qty;
 const check = (value, label) => {
@@ -99,7 +105,7 @@ async function fetchWb({account, request, from, today}) {
     if (!row.srid || !row.barcode || !day(row.date)) continue;
     const scheme = wbScheme(row.warehouseType), cancelled = row.isCancel===true && day(row.cancelDate)>=day(row.date);
     orders.set(key,{id:code(row.srid),sku:code(row.barcode),bc:code(row.barcode),title:code(row.subject),
-      art:code(row.supplierArticle),size:code(row.techSize),scheme,date:day(row.date),
+      art:code(row.supplierArticle),size:code(row.techSize),scheme,date:day(row.date),...colorFields(row),
       ...(scheme==='FBS' ? {fbsReturnQty:cancelled ? 1 : 0, fbsReturnAt:cancelled ? code(row.cancelDate) : ''} : {}),
       ordered:1,orderedRub:number(row.finishedPrice),wbOps:[]});
   }
@@ -112,12 +118,13 @@ async function fetchWb({account, request, from, today}) {
     if (!sale && !refund) continue;
     const line = order || {id:code(row.srid),sku:code(row.barcode),bc:code(row.barcode),art:code(row.supplierArticle),
       title:code(row.subject),size:code(row.techSize),scheme:wbScheme(row.warehouseType),date:day(row.date),wbOps:[]};
+    if (!line.color) Object.assign(line,colorFields(row));
     line.wbOps.push([code(row.saleID),day(row.date),number(row.finishedPrice)==null ? null : Math.abs(Number(row.finishedPrice)),code(row.date)]);
     if (line.date) orders.set(key,line);
   }
   const raw = check(await request(account,'wb-stock',{dateFrom:'2019-06-20'}),'остатки WB');
   const stock = raw.flatMap(row=>row.barcode && row.warehouseName ? [{sku:code(row.barcode),bc:code(row.barcode),art:code(row.supplierArticle),
-    title:code(row.subject),size:code(row.techSize),warehouse:code(row.warehouseName),qty:positive(row.quantity),
+    title:code(row.subject),size:code(row.techSize),...colorFields(row),warehouse:code(row.warehouseName),qty:positive(row.quantity),
     inWayToClient:number(row.inWayToClient),inWayFromClient:number(row.inWayFromClient)}] : []);
   return {orders:[...orders.values()],stock,since:actual,returnCoverage:unique.size>0 && [...orders.values()].every(row=>row.scheme)};
 }
@@ -144,6 +151,7 @@ async function fetchOzon({account,request,from,today}) {
           const delivered = order.status==='delivered';
           const unredeemed = order.status==='cancelled' && order.cancellation?.cancelled_after_ship===true;
           orders.push({id:code(order.posting_number),sku,art:code(product.offer_id),title:code(product.name),date:placed,
+            ...colorFields(product),
             ...(scheme==='FBS' ? {fbsReturnQty:unredeemed ? ordered : 0} : {}),
             scheme,ordered,orderedRub:multiply(product.currency_code && !['RUB','RUR'].includes(product.currency_code) ? null : number(product.price),ordered),
             sold:delivered ? ordered : 0,soldRub:delivered ? multiply(product.currency_code && !['RUB','RUR'].includes(product.currency_code) ? null : number(product.price),ordered) : 0});
@@ -159,7 +167,7 @@ async function fetchOzon({account,request,from,today}) {
     return {items,more:items.length===limit};
   },limit);
   const stock = raw.flatMap(row=>row.sku && row.warehouse_name ? [{sku:code(row.sku),art:code(row.item_code),
-    title:code(row.item_name),warehouse:code(row.warehouse_name),qty:positive(row.free_to_sell_amount),
+    title:code(row.item_name),...colorFields(row),warehouse:code(row.warehouse_name),qty:positive(row.free_to_sell_amount),
     inWayToClient:null,inWayFromClient:null}] : []);
   return {orders,stock,since:from,returnCoverage:false};
 }
@@ -197,7 +205,7 @@ async function fetchYandex({account,request,from,today,cached}) {
         const orderAmount = ymPrice(item.prices);
         const shipped = day(order.delivery?.shipments?.find(shipment=>shipment.shipmentDate)?.shipmentDate);
         orders.push({id:code(order.orderId),line:code(item.id),sku:code(item.offerId),art:code(item.offerId),
-          title:code(item.offerName),date:day(order.creationDate),scheme:order.programType==='FBY' ? 'FBO' : order.programType==='FBS' ? 'FBS' : '',
+          title:code(item.offerName),...colorFields(item),date:day(order.creationDate),scheme:order.programType==='FBY' ? 'FBO' : order.programType==='FBS' ? 'FBS' : '',
           ordered:positive(item.count),orderedRub:orderAmount,sold,soldRub:sold===item.count ? orderAmount : sold===0 ? 0 : null,
           refused:complete ? units('REJECTED') : null,returned:complete ? units('RETURNED') : null,
           returnedRub:complete && !units('RETURNED') ? 0 : null,
@@ -213,7 +221,7 @@ async function fetchYandex({account,request,from,today,cached}) {
       payload=>[check(payload.result?.warehouses,'остатки Яндекс Маркета'),payload.result.paging?.nextPageToken]
     );
     stock = raw.flatMap(warehouse=>check(warehouse.offers,'остатки Яндекс Маркета').flatMap(row=>row.offerId ? [{
-      sku:code(row.offerId),art:code(row.offerId),warehouse:code(warehouse.warehouseId),
+      sku:code(row.offerId),art:code(row.offerId),...colorFields(row),warehouse:code(warehouse.warehouseId),
       qty:sum(check(row.stocks,'тип остатка').filter(stock=>stock.type==='FIT'),stock=>positive(stock.count)),inWayToClient:null,inWayFromClient:null
     }] : []));
   }

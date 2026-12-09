@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/svg+xml" href="assets/skos-finance.svg" />
-  <link rel="stylesheet" href="style.css?v=20261209-cash-totals" />
+  <link rel="stylesheet" href="style.css?v=20261209-guide-colors" />
   <link rel="stylesheet" href="themes.css?v=20261209-journals" />
   <script src="themes.js?v=20261209-tables"></script>
 </head>
@@ -126,7 +126,7 @@
             <label><input type="checkbox" id="skos-theme-motion"> Анимация</label>
           </div>
         </details>
-        <button type="button" class="btn" id="nav-help" onclick="tab('help')">
+        <button type="button" class="btn" id="nav-help" onclick="openSkosGuide()" aria-haspopup="dialog">
           <svg class="topbar-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.8m0 3h.01"/></svg> Инструкция
         </button>
       </div>
@@ -607,10 +607,11 @@
   
   <script src="browser-compat.js?v=20261130-4"></script>
   <script src="abc-xyz.js?v=20261209-tables"></script>
-  <script src="app.js?v=20261209-stock-flow"></script>
-  <script type="module" src="marketplace-workspace.mjs?v=20261209-production"></script>
+  <script src="marketplace-colors.js?v=20261209-guide-colors"></script>
+  <script src="app.js?v=20261209-guide-colors"></script>
+  <script type="module" src="marketplace-workspace.mjs?v=20261209-guide-colors"></script>
   <script src="unit.js?v=20261209-production"></script>
-  <script src="directory-folders.js?v=20261209-stock-flow"></script>
+  <script src="directory-folders.js?v=20261209-guide-colors"></script>
   <script src="production-batches.js?v=20261209-stock-flow"></script>
   <script src="production-lots.js?v=20261209-stock-flow"></script>
   <script src="inventory-workbook.js?v=20261209-production"></script>
@@ -620,7 +621,7 @@
   <script src="monthly-reconciliation.js?v=20261206-summary-dds"></script>
   <script src="dds-journal.js?v=20261209-tables"></script>
   <script src="sold-goods.js?v=20261209-production"></script>
-  <script src="finished-stock-report.js?v=20261209-stock-flow"></script>
+  <script src="finished-stock-report.js?v=20261209-guide-colors"></script>
   <script src="bank-import.js?v=20261204-accounting-checks"></script>
   <script src="internal-trade.js?v=20261209-stock-flow"></script>
   <script src="sheets-transfer-2026.js?v=20261204-summary-cloud"></script>
@@ -638,13 +639,11 @@
       </form>
     </dialog>
   </template>
-  <script src="guide-reading.js?v=20261209-unit-margin" defer></script>
-  <script src="guide-owner.js?v=20261208-market-api" defer></script>
-  <script src="guide.js?v=20261207-clean-local-drafts" defer></script>
+  <script src="guide.js?v=20261209-guide-colors" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261207-cloud-parts" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>
-  <script src="cloud-sync.js?v=20261209-production" defer></script>
+  <script src="cloud-sync.js?v=20261209-guide-colors" defer></script>
 </body>
 </html>
 

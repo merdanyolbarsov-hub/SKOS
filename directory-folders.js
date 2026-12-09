@@ -10,9 +10,9 @@
   let editingMonth = '';
   window.directoryEditingMonth = () => editingMonth || window.directoryMonth();
 
-  function stateAt(record, base, period, field) {
+  function stateAt(record, base, period, field, locked = window.db.locked) {
     const history = record[field];
-    if (window.db.locked?.[period] && history?.closed?.[period]) return history.closed[period];
+    if (locked?.[period] && history?.closed?.[period]) return history.closed[period];
     const state = {...base, ...history?.initial};
     for (const month of Object.keys(history?.changes || {}).sort()) {
       if (month > period) break;
@@ -89,9 +89,9 @@
   const originalPurpose = folder => typeof folder.usage === 'string'
     ? (destinations.has(folder.usage) ? folder.usage : '')
     : (/банк|расч[её]тн[а-яё]*\s+сч[её]т/i.test(folder.title || '') ? 'banks' : '');
-  const folderState = (folder, period) => stateAt(folder,{
+  const folderState = (folder, period, locked) => stateAt(folder,{
     label:folder.title, usage:originalPurpose(folder), arch:false, exists:true
-  },period,'folderHistory');
+  },period,'folderHistory',locked);
   window.directoryPurpose = (folder, date) => folderState(folder,window.directoryMonth(date)).usage;
   window.directoryFolderActive = (folder,date) => {
     const state = folderState(folder,window.directoryMonth(date));
@@ -131,7 +131,9 @@
     const entries = new Map();
     const variant = variantFields[key];
     function add(row, group) {
-      if (variant && row && window.canonicalMarketVariant(row.name,variant)!==row.name) return;
+      if (variant==='color') {
+        row = {...row,name:window.canonicalMarketVariant(row.name,variant),dirLabel:window.canonicalMarketVariant(row.dirLabel,variant)};
+      } else if (variant && window.canonicalMarketVariant(row.name,variant)!==row.name) return;
       const name = norm(row?.name);
       if (!name || !row.dirExists || (entries.has(name) && (!entries.get(name).arch || row.arch))) return;
       entries.set(name, group && key === 'ddsCats' && !row.grp ? {...row,grp:group} : row);
@@ -153,6 +155,12 @@
   };
 
   const variantFields = {dictColors:'color',dictSizes:'size'};
+  window.marketplaceColorFolderRows = (store,period,locked) => (store.customDictFolders || []).flatMap(folder=>{
+    const state = folderState(folder,period,locked);
+    return state.usage==='dictColors' && state.exists && !state.arch && !store.dictFolderSettings?.[folder.id]?.removed
+      ? records(store,folder) : [];
+  });
+
   function variantEntries(store,key,period) {
     const folders = store.customDictFolders.filter(folder=>window.directoryFolderActive(folder,period) && window.directoryPurpose(folder,period)===key);
     return [{key},...folders].flatMap(folder=>records(store,folder)).map(row=>({row,view:window.directoryRecordView(row,period)}))
@@ -161,26 +169,46 @@
 
   function rebindVariants(store,field) {
     const short = field==='color' ? 'col' : 'siz';
+    let changed = false;
     const patch = row => {
       if (!row) return;
-      for (const key of [field,short]) if (row[key]!=null) row[key] = window.canonicalMarketVariant(row[key],field);
+      for (const key of [field,short]) {
+        const value = window.canonicalMarketVariant(row[key],field);
+        if (value === row[key]) continue;
+        row[key] = value;
+        changed = true;
+      }
     };
     for (const rows of [window.db.skus,window.db.itemSales,store.finishedStockCounts,store.fgStocks,store.finishedStockMoves]) (rows || []).forEach(patch);
-    for (const order of store.orders) for (const batch of order.production?.releases || []) (batch.transfers || []).forEach(patch);
+    for (const order of store.orders) {
+      patch(order);
+      for (const batch of order.production?.releases || []) (batch.transfers || []).forEach(patch);
+    }
     for (const states of [store.stockClosures,store.stockMonthFacts]) {
       for (const state of Object.values(states || {})) (state.finished || []).forEach(patch);
     }
-    for (const account of Object.values(store.marketplaceApi?.accounts || {})) (account.stock || []).forEach(patch);
+    for (const account of Object.values(store.marketplaceApi?.accounts || {})) {
+      (account.stock || []).forEach(patch);
+      (account.orders || []).forEach(patch);
+    }
+    return changed;
   }
 
-  function mergeVariants(store,key,period,plans) {
-    if (!window.directoryCanChange(period) || store!==window.ensureStore()) return;
+  function applyVariantMerges(store,key,period,plans) {
     const field = variantFields[key], aliases = new Map(Object.entries(store.variantMerges?.[field] || {}));
+    const targets = new Map(store[key].map(row=>[row.name,row]));
     for (const {source,target,create} of plans) {
-      if (create && !store[key].some(row=>row.name===target)) {
-        const row = {name:target};
-        window.updateDirectoryRecord(row,period,{exists:true},true);
-        store[key].push(row);
+      if (create && !targets.has(target)) {
+        const entry = {name:target};
+        window.updateDirectoryRecord(entry,period,{exists:true},true);
+        store[key].push(entry);
+        targets.set(target,entry);
+      } else if (create) {
+        const row = targets.get(target);
+        const view = window.directoryRecordView(row,period);
+        if (!view.dirExists || view.arch) {
+          window.updateDirectoryRecord(row,period,{exists:true,arch:false});
+        }
       }
       for (const value of [source.row.name,source.view.dirLabel]) {
         const normalized = window.marketVariantKey(value,field);
@@ -188,34 +216,47 @@
       }
       window.updateDirectoryRecord(source.row,period,{arch:true});
     }
-    store.variantMerges = {...store.variantMerges,[field]:Object.fromEntries(aliases)};
-    rebindVariants(store,field);
-    window.save(true);
-    window.renderDictTab();
+    if (plans.length) store.variantMerges = {...store.variantMerges,[field]:Object.fromEntries(aliases)};
+    return rebindVariants(store,field) || plans.length > 0;
   }
 
-  const colorLabels = new Map([
-    ['bej','Бежевый'],['bezh','Бежевый'],['beige','Бежевый'],['беж','Бежевый'],['беживый','Бежевый'],
-    ['белосеры','Бело-серый'],['белосерый','Бело-серый'],['belosery','Бело-серый'],
-    ['blue','Синий'],['siniy','Синий'],['синй','Синий'],['white','Белый'],['belyi','Белый'],
-    ['белы','Белый'],['black','Чёрный'],['cherny','Чёрный'],['chernyi','Чёрный'],['черны','Чёрный'],
-    ['gray','Серый'],['grey','Серый'],['seriy','Серый'],['green','Зелёный'],['zeleniy','Зелёный'],
-    ['red','Красный'],['krasniy','Красный'],['brown','Коричневый'],['korichneviy','Коричневый']
-  ]);
+  function mergeVariants(store,key,period,plans) {
+    if (!window.directoryCanChange(period) || store!==window.ensureStore()) return false;
+    if (!applyVariantMerges(store,key,period,plans)) return false;
+    window.save(true);
+    window.renderDictTab();
+    return true;
+  }
+
+  function autoColorPlans(entries) {
+    const groups = new Map();
+    for (const entry of entries) {
+      const label = window.canonicalMarketVariant(entry.row.name,'color');
+      const key = window.marketVariantKey(label,'color');
+      if (!key) continue;
+      const group = groups.get(key) || {label,entries:[]};
+      group.entries.push(entry);
+      groups.set(key,group);
+    }
+    return [...groups.values()].flatMap(({label,entries}) => {
+      const keep = entries.find(({row})=>row.name===label);
+      return entries.filter(entry=>entry!==keep).map(source=>({source,target:label,create:!keep}));
+    });
+  }
+
   function autoVariantPlans(entries,field) {
+    if (field==='color') return autoColorPlans(entries);
     const variants = new Map();
     const readKey = name => window.marketVariantKey(name,field);
     for (const entry of entries) if (!variants.has(readKey(entry.row.name))) variants.set(readKey(entry.row.name),entry);
     return entries.flatMap(source=>{
       const name = source.row.name, key = readKey(name);
       const withoutNumber = key.replace(/\s+\d+$/u,'');
-      const short = field==='color' || /[a-z]/i.test(withoutNumber) ? variants.get(withoutNumber) : undefined;
+      const short = /[a-z]/i.test(withoutNumber) ? variants.get(withoutNumber) : undefined;
       const standardSize = {xxl:'2xl',xxxl:'3xl',xxxxl:'4xl',xxxxxl:'5xl'}[key];
-      const label = field==='color' ? colorLabels.get(withoutNumber.replace(/[\s-]/g,'')) : undefined;
       const target = (short && short!==source ? short : undefined) ||
-        (field==='size' && variants.get(standardSize)) || (label && variants.get(readKey(label))) || variants.get(key);
+        variants.get(standardSize) || variants.get(key);
       if (target && target!==source) return [{source,target:target.row.name}];
-      if (label && label!==name && readKey(label)!==key && !variants.has(readKey(label))) return [{source,target:label,create:true}];
       return [];
     });
   }
@@ -231,6 +272,10 @@
     host.querySelector('#skos-dir-add')?.before(auto);
     auto.onclick=()=>{
       const plans = autoVariantPlans(readEntries(),variantFields[key]);
+      if (key==='dictColors') {
+        const changed = mergeVariants(store,key,period,plans);
+        return window.showToastProgress(changed ? 'Цвета и привязки обновлены.' : 'Очевидных дублей нет.',3500);
+      }
       if (!plans.length) return window.showToastProgress('Очевидных дублей нет.',3500);
       const preview = plans.slice(0,12).map(({source,target})=>source.view.dirLabel+' → '+target).join('\n');
       if (confirm(`Объединить записи (${plans.length})?\n\n${preview}${plans.length>12?'\n…':''}`)) mergeVariants(store,key,period,plans);
@@ -1078,6 +1123,8 @@
     window.tab('dict');
   };
 
+  let colorScan = null;
+  document.addEventListener('skos-section-change', () => { colorScan = null; });
   window.renderDictTab = function () {
     const target = document.getElementById('tab-dict');
     if (!target) return;
@@ -1096,6 +1143,17 @@
       return;
     }
     const current = all.find(folder => folder.id === openFolderId && !folder.hidden && !folder.arch);
+    if (current?.key !== 'dictColors') colorScan = null;
+    if (current?.key === 'dictColors' && window.directoryCanChange(period)) {
+      const plans = autoColorPlans(variantEntries(store,'dictColors',period));
+      if (plans.length || colorScan?.store !== store || colorScan.period !== period) {
+        if (applyVariantMerges(store,'dictColors',period,plans)) {
+          window.save(true);
+          window.showToastProgress('Цвета и привязки обновлены.',3500);
+        }
+        colorScan = {store,period};
+      }
+    }
     if (!current) {
       openFolderId = '';
       renderFolders(target, store, all, period);

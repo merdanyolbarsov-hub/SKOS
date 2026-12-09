@@ -526,7 +526,10 @@
     try {
       window.flushLocalSave();
       snapshot = window.skosClone(apiPatch ? previousVersion.snapshot : capture());
-      if (apiPatch) snapshot.data.erp = {...snapshot.data.erp,marketplaceApi:apiPatch};
+      if (apiPatch) {
+        snapshot.data.erp = {...snapshot.data.erp,marketplaceApi:apiPatch};
+        window.registerMarketplaceColors(snapshot.data,apiPatch);
+      }
       const publishRevision = workingRevision;
       const [baseline, latest] = await Promise.all([signature(snapshot),request('/latest')]);
       if (active !== session) return;
@@ -562,6 +565,7 @@
       openedArchive = false;
       if (apiPatch) {
         window.db.erp.marketplaceApi = window.skosClone(apiPatch);
+        window.registerMarketplaceColors(window.db,apiPatch);
         window.flushLocalSave();
         window.render();
       } else updatePublishedRateDrafts(snapshot.data);
