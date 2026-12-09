@@ -1,9 +1,10 @@
 import {accountKey, mergeAccount, number, shiftDays, startDate, sum} from './marketplace-operations.mjs?v=20261209-unit-margin';
 import {reconcileFbsReturns} from './marketplace-fbs-fifo.mjs?v=20261209-api-months';
 import './marketplace-colors.js?v=20261209-guide-colors';
-import {coverageBounds,recentStart,syncedMonthRanges} from './marketplace-months.mjs?v=20261209-api-months';
+import {coverageBounds,marketplaceMonthInPeriod,recentStart,syncedMonthRanges} from './marketplace-months.mjs?v=20261209-account-periods';
 
-const transientStatuses = new Set([429,502,503,504]);
+const gatewayStatuses = new Set([502,503,504]);
+const transientStatuses = new Set([429,...gatewayStatuses]);
 function sleep(ms,signal) {
   return new Promise((resolve,reject)=>{
     signal?.throwIfAborted();
@@ -57,7 +58,7 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
         if (attempt===3) throw new Error('Worker недоступен. Проверьте HTTPS-адрес и разрешённый источник.');
       }
       if (response && !response.ok && (!transientStatuses.has(response.status) || attempt===3)) {
-        throw new Error(`${operation}: HTTP ${response.status}.`);
+        throw Object.assign(new Error(`${operation}: HTTP ${response.status}.`),{status:response.status});
       }
       const value = response?.headers.get('Retry-After') || response?.headers.get('X-Ratelimit-Retry');
       const seconds = value && Number(value);
@@ -144,23 +145,47 @@ async function fetchWb({account,request,from,through,liveStock,onProgress}) {
   const stock = raw?.flatMap(row=>row.barcode && row.warehouseName ? [{sku:code(row.barcode),bc:code(row.barcode),art:code(row.supplierArticle),
     title:code(row.subject),size:code(row.techSize),...colorFields(row),warehouse:code(row.warehouseName),qty:positive(row.quantity),
     inWayToClient:number(row.inWayToClient),inWayFromClient:number(row.inWayFromClient)}] : []);
-  return {orders:[...orders.values()],stock};
+  return {orders:[...orders.values()],stock,empty:!orderRows.length && !sales.length};
 }
 
 async function fetchOzon({account,request,from,through,liveStock,onProgress,wait = sleep,signal}) {
   const orders = [];
-  const beforeNextPage = () => wait(400,signal);
-  for (const [since,to] of ranges(from,through,5)) {
-    onProgress(since,to);
-    for (const [scheme,operation] of [['FBO','ozon-fbo'],['FBS','ozon-fbs']]) {
-      const limit = 100;
-      const rows = await offsetPages(offset=>request(account,operation,{},{
+  let empty = true;
+  const beforeNextPage = () => wait(300,signal);
+  async function loadPostings(scheme,operation,since,to,limit = 100) {
+    try {
+      return await offsetPages(offset=>request(account,operation,{},{
         dir:'ASC',limit,offset,filter:{since:since+'T00:00:00Z',to:to+'T23:59:59Z'},
         with:{analytics_data:false,financial_data:false}
       }),payload=>{
         const items = check(scheme==='FBO' ? payload.result : payload.result?.postings,operation);
         return {items,more:scheme==='FBO' ? items.length===limit : payload.result.has_next===true};
       },limit,beforeNextPage);
+    } catch (error) {
+      if (!gatewayStatuses.has(error.status)) throw error;
+      if (since!==to) {
+        const daysBetween = (Date.parse(to)-Date.parse(since))/86400000;
+        const middle = shiftDays(since,Math.floor(daysBetween/2));
+        const next = shiftDays(middle,1);
+        onProgress(since,middle);
+        const first = await loadPostings(scheme,operation,since,middle,limit);
+        onProgress(next,to);
+        const second = await loadPostings(scheme,operation,next,to,limit);
+        return first.concat(second);
+      }
+      const smaller = {100:50,50:25,25:10}[limit];
+      if (smaller) {
+        onProgress(since,to);
+        return loadPostings(scheme,operation,since,to,smaller);
+      }
+      throw new Error(error.message+' Дата '+since+', страница до '+limit+' записей.',{cause:error});
+    }
+  }
+  for (const [since,to] of ranges(from,through,5)) {
+    for (const [scheme,operation] of [['FBO','ozon-fbo'],['FBS','ozon-fbs']]) {
+      onProgress(since,to);
+      const rows = await loadPostings(scheme,operation,since,to);
+      if (rows.length) empty = false;
       for (const order of rows) {
         const placed = day(order.in_process_at || order.created_at);
         if (!order.posting_number || !placed || placed<since || placed>to) continue;
@@ -189,7 +214,7 @@ async function fetchOzon({account,request,from,through,liveStock,onProgress,wait
   const stock = raw?.flatMap(row=>row.sku && row.warehouse_name ? [{sku:code(row.sku),art:code(row.item_code),
     title:code(row.item_name),...colorFields(row),warehouse:code(row.warehouse_name),qty:positive(row.free_to_sell_amount),
     inWayToClient:null,inWayFromClient:null}] : []);
-  return {orders,stock};
+  return {orders,stock,empty};
 }
 
 function ymPrice(prices) {
@@ -199,9 +224,10 @@ function ymPrice(prices) {
   return payment==null ? null : payment + (number(prices.cashback?.value) ?? 0);
 }
 
-async function fetchYandex({account,request,from,through,liveStock,recent,cached,yandexCampaign,signal,onProgress}) {
+async function fetchYandex({account,request,from,through,liveStock,recent,activeNow,cached,yandexCampaign,signal,onProgress}) {
   const campaign = await yandexCampaign(account);
   const orders = [];
+  let empty = true;
   for (const [since,to] of ranges(from,through,30)) {
     onProgress(since,to);
     const batch = await tokenPages(
@@ -209,6 +235,7 @@ async function fetchYandex({account,request,from,through,liveStock,recent,cached
         {campaignIds:[Number(account.store)],dates:{creationDateFrom:since,creationDateTo:to},fake:false}),
       payload=>[check(payload.orders,'заказы Яндекс Маркета'),payload.paging?.nextPageToken]
     );
+    if (batch.length) empty = false;
     for (const order of batch) {
       const placed = day(order.creationDate);
       if (order.fake || code(order.campaignId)!==account.store || !order.orderId || !placed || placed<since || placed>to) continue;
@@ -243,11 +270,17 @@ async function fetchYandex({account,request,from,through,liveStock,recent,cached
     }] : []));
   }
   if (recent && campaign.placementType==='FBS' && (orders.some(row=>row.fbsReturnQty>0) || cached?.fbsReturnBuffer?.length)) {
+    // The relay's returns query has an open-ended range and is only used for active cabinets.
+    if (!activeNow) return {orders,stock,empty:false};
     try {
       const picked = await tokenPages(
         token=>request(account,'ym-picked-returns',{limit:50,pageToken:token || undefined,fromDate:from}),
         payload=>[check(payload.result?.returns,'выданные невыкупы Яндекс Маркета'),payload.result.paging?.nextPageToken]
       );
+      if (picked.some(row=>{
+        const updated = day(row.updateDate);
+        return !updated || (updated>=from && updated<=through);
+      })) empty = false;
       const byItem = new Map();
       for (const row of new Map(picked.map(row=>[row.id,row])).values()) {
         if (row.returnType!=='UNREDEEMED' || row.shipmentStatus!=='PICKED') continue;
@@ -274,10 +307,11 @@ async function fetchYandex({account,request,from,through,liveStock,recent,cached
       }
     } catch {
       signal?.throwIfAborted();
+      empty = false;
       // Older relays and keys without returns access can still load orders.
     }
   }
-  return {orders,stock};
+  return {orders,stock,empty};
 }
 
 const connectors = {WB:fetchWb,OZON:fetchOzon,YM:fetchYandex};
@@ -303,7 +337,6 @@ export async function testMarketplaceConnection(config, account, today, dependen
 
 export function createMarketplaceMonthLoader(config,dependencies) {
   const request = makeRequester(config,dependencies);
-  const active = new Set(config.accounts.map(accountKey));
   const campaigns = new Map();
   async function yandexCampaign(account) {
     const key = accountKey(account);
@@ -319,8 +352,10 @@ export function createMarketplaceMonthLoader(config,dependencies) {
   }
   return async (previous,{account,month,from,through},today,onProgress = ()=>{}) => {
     const key = accountKey(account), cached = previous[key];
-    const liveStock = month===today.slice(0,7), recent = through>=recentStart(today);
-    const result = await connectors[account.market]({account,request,from,through,cached,liveStock,recent,yandexCampaign,
+    const currentMonth = today.slice(0,7);
+    const activeNow = marketplaceMonthInPeriod(account,currentMonth);
+    const liveStock = month===currentMonth, recent = through>=recentStart(today);
+    const result = await connectors[account.market]({account,request,from,through,cached,liveStock,recent,activeNow,yandexCampaign,
       signal:dependencies?.signal,wait:dependencies?.wait,onProgress});
     const orders = result.orders.filter(row=>row.date>=startDate);
     const syncedMonths = {...syncedMonthRanges(cached)};
@@ -328,7 +363,8 @@ export function createMarketplaceMonthLoader(config,dependencies) {
     syncedMonths[month] = {
       from:prior && prior.from<from ? prior.from : from,
       through:prior && prior.through>through ? prior.through : through,
-      checked:today
+      checked:today,
+      empty:false
     };
     const {org,market,store} = account;
     const catalog = market==='YM' ? account.business : market==='OZON' ? account.client : '';
@@ -343,14 +379,25 @@ export function createMarketplaceMonthLoader(config,dependencies) {
       updated.returnCoverage = relevant.some(hasRecentOp) && relevant.every(row=>row.scheme);
     }
     const next = {...previous,[key]:updated};
-    if (recent) {
+    if (recent && activeNow) {
       const fresh = new Map([[key,orders]]);
-      for (const [id,sibling] of Object.entries(previous)) {
-        if (id!==key && active.has(id) && market==='YM' && sibling.market===market && sibling.org===org && sibling.catalog===catalog) {
-          fresh.set(id,[]);
+      if (market==='YM') {
+        for (const sibling of config.accounts) {
+          const id = accountKey(sibling);
+          if (id!==key && sibling.market===market && sibling.org===org && previous[id]?.catalog===catalog &&
+              marketplaceMonthInPeriod(sibling,currentMonth)) fresh.set(id,[]);
         }
       }
       reconcileFbsReturns(previous,next,fresh,today);
+    }
+    if (result.empty) {
+      const inMonth = date=>day(date).slice(0,7)===month;
+      const saved = next[key];
+      const savedOperations = saved.orders.some(row=>
+        (inMonth(row.date) && (!row.wbOps || row.ordered!=null)) ||
+        inMonth(row.fbsReturnAt) ||
+        row.wbOps?.some(([,date])=>inMonth(date)));
+      syncedMonths[month].empty = !savedOperations && !(saved.fboTransfers || []).some(row=>inMonth(row.date));
     }
     return next;
   };

@@ -7,7 +7,24 @@ const nextMonth = month => {
 const later = (a,b) => a>b ? a : b;
 const earlier = (a,b) => a<b ? a : b;
 
+export const defaultMarketplaceMonth = startDate.slice(0,7);
+export const isMarketplaceMonth = value => typeof value==='string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value) &&
+  value>=defaultMarketplaceMonth;
+
+export function marketplaceSyncPeriod(account) {
+  return {
+    start: isMarketplaceMonth(account.syncFrom) ? account.syncFrom : defaultMarketplaceMonth,
+    end: isMarketplaceMonth(account.syncTo) ? account.syncTo : ''
+  };
+}
+
+export function marketplaceMonthInPeriod(account,month) {
+  const {start,end} = marketplaceSyncPeriod(account);
+  return month>=start && (!end || month<=end);
+}
+
 function* periods(from,to) {
+  if (from>to) return;
   for (let start=from.slice(0,7)+'-01'; start<=to; start=nextMonth(start.slice(0,7))) {
     const month = start.slice(0,7);
     yield {month,from:later(start,from),through:earlier(shiftDays(nextMonth(month),-1),to)};
@@ -41,10 +58,14 @@ export function planMarketplaceMonths(accounts,previous,today) {
   return ordered.flatMap(account=>{
     const cached = syncedMonthRanges(previous[accountKey(account)]);
     const availableFrom = account.market==='WB' ? wbAvailableFrom(today) : startDate;
-    return [...periods(availableFrom,today)].filter(({month,from,through})=>{
+    const {start,end} = marketplaceSyncPeriod(account);
+    const closed = Boolean(end && end<today.slice(0,7));
+    const from = later(availableFrom,start+'-01');
+    const to = closed ? shiftDays(nextMonth(end),-1) : today;
+    return [...periods(from,to)].filter(({month,from,through})=>{
       const saved = cached[month];
       if (!saved || saved.from>from || saved.through<through) return true;
-      return through>=refreshFrom && saved.checked!==today;
+      return !closed && through>=refreshFrom && saved.checked!==today;
     }).map(({month,from,through})=>({account,month,from,through}));
   });
 }

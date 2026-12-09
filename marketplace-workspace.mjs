@@ -1,6 +1,7 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-unit-margin';
-import {createMarketplaceMonthLoader, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-ozon-windows';
-import {planMarketplaceMonths,wbAvailableFrom} from './marketplace-months.mjs?v=20261209-api-months';
+import {createMarketplaceMonthLoader, testMarketplaceConnection} from './marketplace-api.mjs?v=20261209-account-periods';
+import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceSyncPeriod,planMarketplaceMonths,wbAvailableFrom}
+  from './marketplace-months.mjs?v=20261209-account-periods';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -363,12 +364,13 @@ function waitForNextMonth(run,task,until) {
 }
 function monthlyApiPatch(baseline, accounts, settings, connections, task, today) {
   const stockValueMonths = {...baseline.stockValueMonths};
-  const allCurrent = task.month===today.slice(0,7) && settings.accounts.every(account=>
+  const inPeriod = account=>marketplaceMonthInPeriod(account,task.month);
+  const allCurrent = task.month===today.slice(0,7) && settings.accounts.filter(inPeriod).every(account=>
     accounts[accountKey(account)]?.syncedMonths?.[task.month]?.checked===today);
   if (allCurrent && window.db.erp?.marketplaceStockInAssets && today===window.stockMonthEnd(task.month)) {
-    const archived = new Set(connections.filter(account=>account.archived).map(accountKey));
+    const excluded = new Set(connections.filter(account=>account.archived || !inPeriod(account)).map(accountKey));
     const stockAccounts = Object.entries(accounts)
-      .filter(([key,row])=>row.stockDay && (!archived.has(key) || row.stockDay===today)).map(([,row])=>row);
+      .filter(([key,row])=>row.stockDay && (!excluded.has(key) || row.stockDay===today)).map(([,row])=>row);
     if (stockAccounts.length && stockAccounts.every(row=>row.stockDay===today)) {
       stockValueMonths[today] = fboStockValue(stockAccounts,today);
     }
@@ -389,19 +391,20 @@ async function syncMarketplaceMonths(settings) {
     live().accounts || {},window.today())[0];
   const persist = async checkpoint=>{
     const marker = checkpoint.info;
+    const result = (marker.empty ? 'Пустой период: 0 ₽ по данным API · ' : 'Готово: ')+marker.label;
     setQueueView({compact:'API · облако · '+marker.month,detail:'Сохраняем месяц · '+marker.label,until:0});
     const status = await window.publishSkosMarketplaceCheckpoint(checkpoint);
     if (status==='pending') {
-      setQueueView({last:'В браузере сохранено: '+marker.label});
+      setQueueView({last:marker.empty ? result+' · сохранено в браузере' : 'В браузере сохранено: '+marker.label});
       throw new Error('Запустите очередь снова для публикации сохранённого месяца.');
     }
     demo = null;
     demoAbc = null;
     localOnly = status==='local';
     done++;
-    delayUntil = Date.now()+queueDelay;
+    delayUntil = marker.empty ? 0 : Date.now()+queueDelay;
     rememberQueueDelay(delayUntil);
-    setQueueView({last:'Готово: '+marker.label+(localOnly ? ' · сохранено в браузере' : ' · сохранено в облаке')});
+    setQueueView({last:result+(localOnly ? ' · сохранено в браузере' : ' · сохранено в облаке')});
   };
   try {
     const prepared = await window.readSkosMarketplaceCheckpoint();
@@ -439,10 +442,11 @@ async function syncMarketplaceMonths(settings) {
         throw new Error('База изменилась во время загрузки. Откройте текущую версию и запустите очередь снова.');
       }
       const patch = monthlyApiPatch(baseline,next,config,managedConnections(settings),task,today);
-      const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month:task.month,label});
+      const empty = next[accountKey(task.account)].syncedMonths[task.month].empty;
+      const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month:task.month,label,empty});
       await persist(checkpoint);
     }
-    const noWork = 'Доступные месяцы уже загружены и проверены на сегодня.';
+    const noWork = 'В заданных периодах нет месяцев для загрузки.';
     const complete = 'Загружено месяцев: '+done+'.';
     const detail = signal.aborted ? 'Очередь остановлена.' : failed.size ? (done ? complete+' ' : '')+
       'Кабинетов с ошибками: '+failed.size+'. '+[...failed.values()].join(' / ') : done ? complete : noWork;
@@ -484,6 +488,8 @@ function openSettings(startSync = false) {
       <label data-business hidden>ID бизнеса ЯМ<input class="input" name="business" inputmode="numeric"></label>
       <label data-store hidden>ID магазина ЯМ<input class="input" name="store" inputmode="numeric"></label>
       <label>Ключ API<input type="password" class="input" name="token" autocomplete="off"></label>
+      <label>Синхронизировать с (ГГГГ-ММ)<input type="month" class="input" name="syncFrom" min="${defaultMarketplaceMonth}" value="${defaultMarketplaceMonth}" placeholder="${defaultMarketplaceMonth}"></label>
+      <label>По (ГГГГ-ММ)<input type="month" class="input" name="syncTo" min="${defaultMarketplaceMonth}" placeholder="ГГГГ-ММ"></label>
       <div class="row-actions">
         <button class="btn btn-primary" type="submit">Сохранить кабинет</button>
         <button class="btn" type="button" data-test-connection>Проверить соединение</button>
@@ -507,7 +513,7 @@ function openSettings(startSync = false) {
         <button class="btn btn-danger" type="button" data-queue-stop>Остановить очередь</button>
       </div>
     </div>
-    <p class="section-hint">Пауза между месяцами 5 минут. Загруженную историю пропускаем. При ежедневном запуске обновляем текущий и прошлый месяц.</p>
+    <p class="section-hint">Месяц «По» включён в период кабинета. После пустого месяца очередь сразу переходит к следующему. После месяца с операциями пауза составляет 5 минут.</p>
     <p class="section-hint" data-wb-period hidden>Для новой загрузки WB доступна история с ${wbAvailableFrom(window.today())}. Ранее сохранённые данные доступны в отчётах.</p>
     <p class="section-hint">Ключи хранятся в этом браузере. WB отдаёт доступный период статистики. Расчёт выплат и ОПиУ использует финансовые отчёты.</p>
     <p role="status" data-api-notice></p>`;
@@ -546,6 +552,9 @@ function openSettings(startSync = false) {
       if (account?.[field]) cabinet.elements[field].value = account[field];
     }
     cabinet.elements.shopName.value = account?.name || '';
+    const {start,end} = marketplaceSyncPeriod(account || {});
+    cabinet.elements.syncFrom.value = start;
+    cabinet.elements.syncTo.value = end;
     cabinet.elements.token.placeholder = tokenOf(settings,account || {}) ? 'Оставьте пустым, чтобы сохранить ключ' : 'Введите ключ при наличии';
     updateFields();
     cabinet.hidden = false;
@@ -583,6 +592,8 @@ function openSettings(startSync = false) {
       status.textContent = account.archived ? 'Архивный' : account.paused ? 'Пауза' : 'Активен';
       const key = document.createElement('small');
       key.textContent = tokenOf(settings,account) ? 'Ключ сохранён' : 'Ключ не задан';
+      const {start,end} = marketplaceSyncPeriod(account);
+      if (start!==defaultMarketplaceMonth || end) key.textContent += ' · с '+start+(end ? ' по '+end : '');
       const actions = document.createElement('div');
       actions.className = 'row-actions';
       const addAction = (title,action)=>{
@@ -673,7 +684,12 @@ function openSettings(startSync = false) {
     if (market==='OZON' && !numeric(client) || market==='YM' && (!numeric(business) || !numeric(store))) {
       throw new Error('Проверьте цифровые ID кабинета.');
     }
-    const account = {org:get('org'),name:get('shopName'),market,client,business,store};
+    const syncFrom = get('syncFrom') || defaultMarketplaceMonth;
+    const syncTo = get('syncTo');
+    if (!isMarketplaceMonth(syncFrom) || syncTo && (!isMarketplaceMonth(syncTo) || syncTo<syncFrom)) {
+      throw new Error('Укажите период в формате ГГГГ-ММ, начиная с '+defaultMarketplaceMonth+'. Месяц окончания должен быть не раньше начала.');
+    }
+    const account = {org:get('org'),name:get('shopName'),market,client,business,store,syncFrom,syncTo};
     if (!account.org || !account.name || !Object.hasOwn(marketNames,market)) throw new Error('Выберите юрлицо и укажите название магазина.');
     return {account,token:get('token') || tokenOf(settings,account)};
   }
