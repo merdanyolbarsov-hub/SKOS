@@ -74,7 +74,7 @@ function displayStockCost(stock,account,date,index) {
   const meta = window.resolveMarketplaceMeta(index,stock.bc || '', stock.art || stock.sku,stock.title,stock.size,
     account.market,date.slice(0,7));
   return {art:meta.art,title:meta.modelTitle,color:window.marketVariantValue(meta.col),size:window.marketVariantValue(meta.siz),
-    cost:meta.rub ?? (meta.usd || 0) * window.getRate(date.slice(0,7))};
+    cost:meta.rub ?? (meta.usd || 0) * window.getAccountingRate(date.slice(0,7))};
 }
 
 function fboStockValue(accounts,date) {

@@ -103,7 +103,7 @@
       const share = (rt && rt.rev > 0 && netRev > 0) ? (netRev / rt.rev) : 0;
 
       const uUsd = codeToUsd.get(mod.key) || window.num(s.usd || 0);
-      const cNet = uUsd > 0 ? (qN * uUsd * window.getRate(rPer)) : (qN > 0 ? window.num(s.cost || 0) : 0);
+      const cNet = uUsd > 0 ? (qN * uUsd * window.getAccountingRate(rPer)) : (qN > 0 ? window.num(s.cost || 0) : 0);
 
       const sLog = window.num(s.log || 0);
       const sComm = window.num(s.comm || 0) + window.num(s.ads || 0);
@@ -225,7 +225,7 @@
 
   window.renderUnitTab = function () {
     const sec = document.getElementById('page-unit'); if (!sec) return;
-    const st = window.unitState, c = window.unitCalcState, rate = window.getRate();
+    const st = window.unitState, c = window.unitCalcState, rate = window.getAccountingRate();
 
     const nav = [['WB', '🟣 UNIT ВБ (факт)'], ['OZON', '🔵 UNIT Ozon (факт)'], ['YM', '🟡 UNIT ЯМ (факт)'], ['CALC', '🧮 Калькулятор цены (план)']]
       .map(([k, t]) => `<button type="button" class="btn ${st.sub === k ? 'btn-primary' : ''}" style="display:inline-flex;align-items:center" onclick="unitState.sub='${k}';unitState.model='ALL';saveViewFilter('unit',unitState);renderUnitTab()">${t}</button>`).join('');

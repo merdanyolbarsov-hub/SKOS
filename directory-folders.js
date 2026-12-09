@@ -129,7 +129,9 @@
       return {...row,dirLabel:state.label,arch:state.arch,dirExists:state.exists};
     }) : records(store,{key});
     const entries = new Map();
+    const variant = variantFields[key];
     function add(row, group) {
+      if (variant && row && window.canonicalMarketVariant(row.name,variant)!==row.name) return;
       const name = norm(row?.name);
       if (!name || !row.dirExists || (entries.has(name) && (!entries.get(name).arch || row.arch))) return;
       entries.set(name, group && key === 'ddsCats' && !row.grp ? {...row,grp:group} : row);
@@ -144,14 +146,132 @@
     }
     return [...entries.values()];
   };
-  window.directoryName = (key, value, date) =>
-    window.directoryRows(key,date).find(row => norm(row.name) === norm(value))?.dirLabel ?? value;
+  window.directoryName = (key, value, date) => {
+    const field = variantFields[key];
+    const name = field ? window.canonicalMarketVariant(value,field) : value;
+    return window.directoryRows(key,date).find(row => norm(row.name) === norm(name))?.dirLabel ?? name;
+  };
+
+  const variantFields = {dictColors:'color',dictSizes:'size'};
+  function variantEntries(store,key,period) {
+    const folders = store.customDictFolders.filter(folder=>window.directoryFolderActive(folder,period) && window.directoryPurpose(folder,period)===key);
+    return [{key},...folders].flatMap(folder=>records(store,folder)).map(row=>({row,view:window.directoryRecordView(row,period)}))
+      .filter(({view})=>view.dirExists && !view.arch);
+  }
+
+  function rebindVariants(store,field) {
+    const short = field==='color' ? 'col' : 'siz';
+    const patch = row => {
+      if (!row) return;
+      for (const key of [field,short]) if (row[key]!=null) row[key] = window.canonicalMarketVariant(row[key],field);
+    };
+    for (const rows of [window.db.skus,window.db.itemSales,store.finishedStockCounts,store.fgStocks]) (rows || []).forEach(patch);
+    for (const states of [store.stockClosures,store.stockMonthFacts]) {
+      for (const state of Object.values(states || {})) (state.finished || []).forEach(patch);
+    }
+    for (const account of Object.values(store.marketplaceApi?.accounts || {})) (account.stock || []).forEach(patch);
+  }
+
+  function mergeVariants(store,key,period,plans) {
+    if (!window.directoryCanChange(period) || store!==window.ensureStore()) return;
+    const field = variantFields[key], aliases = new Map(Object.entries(store.variantMerges?.[field] || {}));
+    for (const {source,target,create} of plans) {
+      if (create && !store[key].some(row=>row.name===target)) {
+        const row = {name:target};
+        window.updateDirectoryRecord(row,period,{exists:true},true);
+        store[key].push(row);
+      }
+      for (const value of [source.row.name,source.view.dirLabel]) {
+        const normalized = window.marketVariantKey(value,field);
+        if (normalized) aliases.set(normalized,target);
+      }
+      window.updateDirectoryRecord(source.row,period,{arch:true});
+    }
+    store.variantMerges = {...store.variantMerges,[field]:Object.fromEntries(aliases)};
+    rebindVariants(store,field);
+    window.save(true);
+    window.renderDictTab();
+  }
+
+  const colorLabels = new Map([
+    ['bej','Бежевый'],['bezh','Бежевый'],['beige','Бежевый'],['беж','Бежевый'],['беживый','Бежевый'],
+    ['белосеры','Бело-серый'],['белосерый','Бело-серый'],['belosery','Бело-серый'],
+    ['blue','Синий'],['siniy','Синий'],['синй','Синий'],['white','Белый'],['belyi','Белый'],
+    ['белы','Белый'],['black','Чёрный'],['cherny','Чёрный'],['chernyi','Чёрный'],['черны','Чёрный'],
+    ['gray','Серый'],['grey','Серый'],['seriy','Серый'],['green','Зелёный'],['zeleniy','Зелёный'],
+    ['red','Красный'],['krasniy','Красный'],['brown','Коричневый'],['korichneviy','Коричневый']
+  ]);
+  function autoVariantPlans(entries,field) {
+    const variants = new Map();
+    const readKey = name => window.marketVariantKey(name,field);
+    for (const entry of entries) if (!variants.has(readKey(entry.row.name))) variants.set(readKey(entry.row.name),entry);
+    return entries.flatMap(source=>{
+      const name = source.row.name, key = readKey(name);
+      const withoutNumber = key.replace(/\s+\d+$/u,'');
+      const short = field==='color' || /[a-z]/i.test(withoutNumber) ? variants.get(withoutNumber) : undefined;
+      const standardSize = {xxl:'2xl',xxxl:'3xl',xxxxl:'4xl',xxxxxl:'5xl'}[key];
+      const label = field==='color' ? colorLabels.get(withoutNumber.replace(/[\s-]/g,'')) : undefined;
+      const target = (short && short!==source ? short : undefined) ||
+        (field==='size' && variants.get(standardSize)) || (label && variants.get(readKey(label))) || variants.get(key);
+      if (target && target!==source) return [{source,target:target.row.name}];
+      if (label && label!==name && readKey(label)!==key && !variants.has(readKey(label))) return [{source,target:label,create:true}];
+      return [];
+    });
+  }
+
+  function mountVariantMerges(host,folder,store,period) {
+    const key = folder.key;
+    if (!variantFields[key] || !window.directoryCanChange(period)) return;
+    const readEntries = () => variantEntries(store,key,period);
+    const auto = document.createElement('button');
+    auto.type='button';
+    auto.className='btn';
+    auto.textContent='Авто-объединить дубли';
+    host.querySelector('#skos-dir-add')?.before(auto);
+    auto.onclick=()=>{
+      const plans = autoVariantPlans(readEntries(),variantFields[key]);
+      if (!plans.length) return window.showToastProgress('Очевидных дублей нет.',3500);
+      const preview = plans.slice(0,12).map(({source,target})=>source.view.dirLabel+' → '+target).join('\n');
+      if (confirm(`Объединить записи (${plans.length})?\n\n${preview}${plans.length>12?'\n…':''}`)) mergeVariants(store,key,period,plans);
+    };
+    for (const edit of host.querySelectorAll('[data-edit-directory]')) {
+      const row = records(store,folder)[Number(edit.dataset.editDirectory)];
+      if (!row || window.directoryRecordView(row,period).arch) continue;
+      const button = document.createElement('button');
+      button.type='button';
+      button.className='btn';
+      button.textContent='Объединить в…';
+      edit.after(' ',button);
+      button.onclick=()=>{
+        const entries = readEntries(), source = entries.find(entry=>entry.row===row);
+        const targets = entries.filter(entry=>entry.row!==row);
+        if (!source || !targets.length) return window.showToastProgress('Добавьте эталонное значение в справочник.',3500);
+        window.editJournalRecord('Объединить «'+source.view.dirLabel+'»',[
+          ['target','Эталонное значение','',()=>targets.map(entry=>[entry.row.name,entry.view.dirLabel])]
+        ],({target})=>{
+          if (!targets.some(entry=>entry.row.name===target)) return 'Выберите эталонное значение.';
+          mergeVariants(store,key,period,[{source,target}]);
+        });
+      };
+    }
+  }
 
   const legacyArticle = {name:'брюки мужские зауженные',code:'SKOS-B',start:'2026-12'};
   const validArticle = value => /^[\p{L}\p{N}][\p{L}\p{N}._/-]*$/u.test(value);
   const modelArticleKey = value => window.marketplaceModelKey(value);
   const caption = (code,title) => code && code!==title ? code + ' — ' + title : title || code;
   window.directoryModelCaption = row => caption(row.articleCode,row.dirLabel);
+
+  window.canonicalDirectoryModel = article => {
+    const aliases = window.db.erp?.modelMerges;
+    if (!aliases || !Object.hasOwn(aliases,article)) return article;
+    const visited = new Set();
+    while (Object.hasOwn(aliases,article) && !visited.has(article)) {
+      visited.add(article);
+      article = aliases[article];
+    }
+    return article;
+  };
 
   window.directoryModels = (date,includeLater = false) => {
     const period = window.directoryMonth(date);
@@ -174,9 +294,10 @@
     }).filter(row=>includeLater || row.dirExists);
   };
   window.directoryModelOptions = (date,selected) => {
-    const models = new Map(window.directoryModels(date).filter(row=>!row.arch)
+    const models = new Map(window.directoryModels(date).filter(row=>!row.arch && window.canonicalDirectoryModel(row.art)===row.art)
       .map(row=>[row.name,{...row,dirLabel:window.directoryModelCaption(row)}]));
-    for (const row of window.directoryRows('models',date)) if (!row.arch && !models.has(row.name)) models.set(row.name,row);
+    for (const row of window.directoryRows('models',date)) if (!row.arch && !models.has(row.name) &&
+        window.canonicalDirectoryModel(row.name)===row.name) models.set(row.name,row);
     return window.getDictOptions([...models.values()].sort((a,b)=>a.dirLabel.localeCompare(b.dirLabel,'ru')),selected);
   };
   window.directoryModelLookup = () => {
@@ -184,7 +305,7 @@
     return (art,date) => {
       const period = window.directoryMonth(date);
       if (!cache.has(period)) cache.set(period,new Map(window.directoryModels(period).map(row=>[row.art,row])));
-      return cache.get(period).get(art);
+      return cache.get(period).get(window.canonicalDirectoryModel(art));
     };
   };
   function legacyModelCost(article,date) {
@@ -198,22 +319,66 @@
     const rows = window.db.erp?.modelRubCosts;
     return rows && Object.hasOwn(rows,article) && Array.isArray(rows[article]) ? rows[article] : [];
   };
+  const firstModelMonth = '2026-01';
+  const initialModelRate = 82;
+  const recipeModelPrices = new WeakMap();
+  const firstModelRub = usd => window.reportCents(Number(usd) * initialModelRate) / 100;
+
+  function recipeModelCosts(store,day,models) {
+    const recipes = window.inventoryModelCostTotals(store,day);
+    const keys = new Set(models.map(row=>row.art));
+    const byName = new Map();
+    for (const {name,art} of models) byName.set(name,byName.has(name) ? null : art);
+    return new Map(models.map(({art,name})=>[art,recipes.get(art) ??
+      (!keys.has(name) && byName.get(name)===art ? recipes.get(name) : undefined)]));
+  }
+
+  window.initializeProductionModelCosts = (refresh = false) => {
+    if (!window.inventoryModelCostTotals) return;
+    const store = window.ensureStore();
+    if (!refresh && recipeModelPrices.has(store)) return;
+    const day = window.today();
+    const costs = recipeModelCosts(store,day,window.directoryModels(day));
+    const cached = recipeModelPrices.get(store) || new Map();
+    for (const [art,usd] of costs) {
+      if (cached.has(art) || modelPrices(art).some(row=>!row.monthOnly)) continue;
+      const rub = firstModelRub(usd);
+      if (!Number.isFinite(rub) || rub<=0) continue;
+      cached.set(art,rub);
+    }
+    recipeModelPrices.set(store,cached);
+    if (window.__skosReadOnly) return;
+    const added = [...cached].filter(([art])=>!modelPrices(art).some(row=>!row.monthOnly));
+    if (added.length) store.modelRubCosts = {...store.modelRubCosts,...Object.fromEntries(added.map(([art,rub])=>
+      [art,[...modelPrices(art),{from:firstModelMonth,rub,monthOnly:false}]]))};
+  };
+
   window.directoryModelRubCost = (article,date) => {
     const period = window.directoryMonth(date);
     const prices = modelPrices(article);
     const active = prices.find(row=>row.from===period && row.monthOnly) ||
       prices.filter(row=>!row.monthOnly && row.from<=period).sort((a,b)=>b.from.localeCompare(a.from))[0];
-    return active?.rub;
+    return active?.rub ?? (period>=firstModelMonth && !prices.some(row=>!row.monthOnly)
+      ? recipeModelPrices.get(window.db.erp)?.get(article) : undefined);
   };
   window.directoryModelCost = (article,date) => {
     const rub = window.directoryModelRubCost(article,date);
-    return rub > 0 ? rub / window.getRate(window.directoryMonth(date)) : legacyModelCost(article,date);
+    return rub > 0 ? rub / window.getAccountingRate(window.directoryMonth(date)) : legacyModelCost(article,date);
   };
 
   function saveModelPrice(store, article, from, rub, monthOnly) {
     const old = modelPrices(article).filter(row=>row.from!==from || !!row.monthOnly!==monthOnly);
     store.modelRubCosts = {...store.modelRubCosts, [article]:[...old,{from,rub,monthOnly}]};
   }
+
+  window.setDirectoryModelArchived = (model,period,arch) => {
+    if (!window.directoryCanChange(period) || !model || window.canonicalDirectoryModel(model.art)!==model.art) return false;
+    const store = window.ensureStore();
+    const record = Object.hasOwn(store.directoryModels || {},model.art) ? store.directoryModels[model.art] : {name:model.name};
+    if (!window.updateDirectoryRecord(record,period,{arch})) return false;
+    store.directoryModels = {...store.directoryModels,[model.art]:record};
+    return true;
+  };
 
   function nextMonth(period) {
     const [year, month] = period.split('-').map(Number);
@@ -223,8 +388,8 @@
   window.migrateSkosModelCosts = () => {
     const day = window.today(), period = day.slice(0,7);
     if (!window.directoryCanChange(period)) return;
-    const store = window.ensureStore(), rate = 82, from = '2026-01';
-    const recipeCosts = window.inventoryModelCostTotals(store,day);
+    window.initializeProductionModelCosts(true);
+    const store = window.ensureStore();
     const costs = new Map();
     for (const sku of window.db.skus || []) {
       if (!sku.art || !(Number(sku.usd)>0)) continue;
@@ -234,22 +399,17 @@
     const plans = [];
     let conflicts = 0;
     const models = window.directoryModels(period);
-    const modelKeys = new Set(models.map(row=>row.art));
-    const byName = new Map();
-    for (const {name,art} of models) byName.set(name,byName.has(name) ? null : art);
-    for (const {art,name} of models) {
+    for (const {art} of models) {
       if (modelPrices(art).some(row=>!row.monthOnly)) continue;
-      const recipeName = !modelKeys.has(name) && byName.get(name)===art ? name : art;
-      const recipe = recipeCosts.get(art) ?? recipeCosts.get(recipeName);
-      const modelUsd = recipe ?? legacyModelCost(art,period);
+      const modelUsd = legacyModelCost(art,period);
       const variants = costs.get(art);
       if (modelUsd == null && variants?.size>1) { conflicts++; continue; }
-      const rub = window.reportCents((modelUsd ?? variants?.values().next().value) * rate) / 100;
+      const rub = firstModelRub(modelUsd ?? variants?.values().next().value);
       if (Number.isFinite(rub) && rub>0) plans.push([art,rub]);
     }
     if (!plans.length) return window.showToastProgress(conflicts ? 'У моделей разные цены. Укажите единую цену в карточке.' : 'Новых цен для переноса нет.', 4000);
-    if (!confirm(`Зафиксировать ${plans.length} цен в рублях по курсу ${rate} ₽ за 1 $ с 01.01.2026?${conflicts ? ` Моделей с разными ценами: ${conflicts}.` : ''}`)) return;
-    for (const [art,rub] of plans) saveModelPrice(store,art,from,rub,false);
+    if (!confirm(`Зафиксировать ${plans.length} цен в рублях по курсу ${initialModelRate} ₽ за 1 $ с 01.01.2026?${conflicts ? ` Моделей с разными ценами: ${conflicts}.` : ''}`)) return;
+    for (const [art,rub] of plans) saveModelPrice(store,art,firstModelMonth,rub,false);
     window.save(true);
     window.render();
     window.showToastProgress(`Перенесено моделей: ${plans.length}.`,4000);
@@ -738,7 +898,7 @@
     return links.has(lookup) && links.get(lookup)!==article;
   }
 
-  window.openDirectoryModelCard = (article,date,focusField) => {
+  window.openDirectoryModelCard = (article,date,focusField,recipeEditor) => {
     const period = window.directoryMonth(date);
     const newModel = !article;
     const row = newModel ? {articleCode:'',dirLabel:''} : window.directoryModels(period).find(model=>model.art===article);
@@ -751,7 +911,7 @@
     const canPrice = !row.arch && (canEdit || window.directoryCanChange(futureMonth));
     const enteredCost = newModel ? undefined : window.directoryModelRubCost(article,period);
     const effectiveCost = newModel ? 0 : enteredCost ?? window.resolveMarketplaceMeta(window.buildSkuIndex(),'',
-      article,'','','',period,article).usd * window.getRate(period);
+      article,'','','',period,article).usd * window.getAccountingRate(period);
     const scheduledCost = newModel ? undefined : window.directoryModelRubCost(article,futureMonth);
     const articleKey = window.marketplaceArticleKey(row.articleCode);
     const aliases = newModel ? [] : [...window.directoryArticleLinks(period)]
@@ -762,10 +922,10 @@
       if (values.some(Boolean)) variants.set(JSON.stringify(values),values);
     };
     for (const sku of window.db.skus || []) {
-      if (sku.art===article && (!sku.marketplaceSince || sku.marketplaceSince<=period)) add(sku.bc,sku.col,sku.siz);
+      if (window.canonicalDirectoryModel(sku.art)===article && (!sku.marketplaceSince || sku.marketplaceSince<=period)) add(sku.bc,sku.col,sku.siz);
     }
     for (const item of window.db.itemSales || []) {
-      if (item.folderArt===article && window.reportPeriod(item)<=period && (item.sQty || item.rQty)) {
+      if (window.canonicalDirectoryModel(item.folderArt)===article && window.reportPeriod(item)<=period && (item.sQty || item.rQty)) {
         add(item.bc,item.color,item.size);
       }
     }
@@ -790,6 +950,7 @@
       </div>
       ${scheduledCost!=null && scheduledCost!==enteredCost ? '<p class="section-hint">С ' + futureMonth + ' · ' + esc(window.fmtReportRub(scheduledCost)) + '</p>' : ''}
       ${aliases.length ? '<p>Дополнительные артикулы для импорта: ' + aliases.map(esc).join(', ') + '</p>' : ''}
+      ${canEdit && recipeEditor ? recipeEditor.html : ''}
       ${newModel ? '' : `<details><summary>Варианты (${variants.size})</summary>
         <div style="max-height:35vh;overflow:auto"><table><thead><tr><th>Штрихкод</th><th>Цвет</th><th>Размер</th></tr></thead>
         <tbody>${[...variants.values()].map(values=>`<tr>${values.map(value=>`<td>${esc(value || '—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
@@ -821,7 +982,7 @@
       const monthOnly = form.elements.costScope.value==='month';
       const from = monthOnly ? period : futureMonth;
       const previousRub = monthOnly ? enteredCost : scheduledCost;
-      const costChanged = Number.isFinite(rub) && (rub!==previousRub || (monthOnly && !modelPrices(key).some(price=>price.from===period && price.monthOnly)));
+      const costChanged = (!recipeEditor || rub!==enteredCost || monthOnly) && Number.isFinite(rub) && (rub!==previousRub || (monthOnly && !modelPrices(key).some(price=>price.from===period && price.monthOnly)));
       const changes = {
         ...(newModel && {exists:true}),
         ...(title!==row.dirLabel && {label:title}),
@@ -829,6 +990,11 @@
       };
       if (costChanged && !window.directoryCanChange(from)) {
         status.textContent = 'Период для цены закрыт.';
+        return;
+      }
+      const recipeChanges = canEdit && recipeEditor ? recipeEditor.read(form) : [];
+      if (typeof recipeChanges==='string') {
+        status.textContent = recipeChanges;
         return;
       }
       if (canEdit && !window.updateDirectoryRecord(base,period,changes,newModel)) return;
@@ -839,8 +1005,10 @@
         saveModelPrice(store,key,from,rub,monthOnly);
         if (monthOnly) window.recalculateMarketplaceModelCost(key,period,undefined,period);
       }
+      if (recipeChanges.length) recipeEditor.save(recipeChanges);
       dialog.close();
       saveFolders();
+      if (recipeEditor && window.db.tab==='stk') window.renderStkTab();
       if (window.db.tab==='sku') window.renderSkuTab();
       if (window.db.tab==='dash') window.render();
     };
@@ -856,7 +1024,7 @@
     const catalog = window.buildSkuIndex();
     const rows = window.directoryModels(period).sort((a,b)=>a.dirLabel.localeCompare(b.dirLabel,'ru',{numeric:true}))
       .map(row=>({...row,cost:window.directoryModelRubCost(row.art,period) ??
-        window.resolveMarketplaceMeta(catalog,'',row.art,'','','',period,row.art).usd * window.getRate(period)}));
+        window.resolveMarketplaceMeta(catalog,'',row.art,'','','',period,row.art).usd * window.getAccountingRate(period)}));
     const canEdit = window.directoryCanChange(period);
     const editable = (row,index,field,value) => canEdit && !row.arch
       ? `<button type="button" class="btn" data-model-card="${index}" data-model-field="${field}">${esc(value)}</button>`
@@ -898,9 +1066,7 @@
     for (const button of target.querySelectorAll('[data-model-toggle]')) button.onclick = () => {
       const row = rows[Number(button.dataset.modelToggle)];
       if (!row || store !== window.ensureStore()) return;
-      const state = Object.hasOwn(store.directoryModels || {},row.art) ? store.directoryModels[row.art] : {name:row.name};
-      if (!window.updateDirectoryRecord(state,period,{arch:!row.arch})) return;
-      store.directoryModels = {...store.directoryModels,[row.art]:state};
+      if (!window.setDirectoryModelArchived(row,period,!row.arch)) return;
       saveFolders();
     };
   }
@@ -971,6 +1137,7 @@
     if (title) title.textContent = current.label;
     const addRecord = target.querySelector('#skos-dir-add');
     if (addRecord) addRecord.textContent = '+ Добавить запись';
+    mountVariantMerges(target,current,store,period);
     mountPeriod(target,period);
   };
 })();

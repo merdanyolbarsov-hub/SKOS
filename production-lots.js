@@ -297,14 +297,14 @@
     const model = lotProducts();
     const byProduct = new Map();
     for (const lot of batches(store)) {
-      const key = model(lot.product);
+      const key = window.canonicalDirectoryModel(model(lot.product));
       if (!lot.batch.tracking || !key) continue;
       if (!byProduct.has(key)) byProduct.set(key,[]);
       byProduct.get(key).push(lot);
     }
     for (const list of byProduct.values()) list.sort((a,b)=>a.batch.date.localeCompare(b.batch.date) ||
       b.orderIndex-a.orderIndex || a.batchIndex-b.batchIndex);
-    return row => row.omitFromProducts || !row.folderArt ? [] : byProduct.get(row.folderArt) || [];
+    return row => row.omitFromProducts || !row.folderArt ? [] : byProduct.get(window.canonicalDirectoryModel(row.folderArt)) || [];
   }
 
   window.hasProductionLots = () => window.db.erp?.orders?.some(order=>order.production?.releases?.some(batch=>batch.tracking));
@@ -326,8 +326,8 @@
   function modelPricing(row,report,index) {
     const net = num(row.sQty)-num(row.rQty);
     const amount = num(row.cogs);
-    const unit = net ? amount/net : row.hasCost ?
-      window.resolveImportedMarketplaceItem(index,row).usd*window.getRate(reportPeriod(report)) : 0;
+    const meta = !net && row.hasCost ? window.resolveImportedMarketplaceItem(index,row) : null;
+    const unit = net ? amount/net : meta ? meta.rub ?? meta.usd*window.getAccountingRate(reportPeriod(report)) : 0;
     return {amount,known:Boolean(row.hasCost),unit};
   }
 
@@ -350,7 +350,7 @@
 
   function addPosting(row,report,lot,kind,date,qty,original,index) {
     const entry = {id:crypto.randomUUID(),lot:lot.batch.id,kind,date,qty,
-      unitRub: original ? original.unitRub : lotUnitUsd(lot.batch)*window.getRate(reportPeriod(report))};
+      unitRub: original ? original.unitRub : lotUnitUsd(lot.batch)*window.getAccountingRate(reportPeriod(report))};
     if (original) entry.saleId = original.id;
     row.lotPricing ||= modelPricing(row,report,index || window.buildSkuIndex());
     (row.lotCosts ||= []).push(entry);

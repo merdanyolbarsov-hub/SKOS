@@ -57,12 +57,12 @@
     const active = new Map();
     for (const row of rows) {
       if ((product && row.product !== product) || !row.product || !row.material ||
-          (row.date && row.date > cutoff) || !(num(row.qty) > 0) || num(row.price) < 0) continue;
+          (row.date && row.date > cutoff) || (!row.removed && !(num(row.qty) > 0)) || num(row.price) < 0) continue;
       const key = JSON.stringify([row.product, row.material]);
       const previous = active.get(key);
       if (!previous || (row.date || '') > (previous.date || '')) active.set(key, row);
     }
-    return [...active.values()];
+    return [...active.values()].filter(row=>!row.removed);
   }
 
   function costTotals(rows) {
@@ -77,7 +77,12 @@
 
   window.inventoryCostRecipe = (store, product, date) => {
     if (!product) return [];
-    return effectiveCosts(costRows(store), date, product).map(row => ({
+    const rows = costRows(store);
+    const model = productModel(window.directoryModels(date),product);
+    const direct = effectiveCosts(rows,date,product);
+    const alternate = model && (model.art===product ? model.name : model.art);
+    const recipe = direct.length || !alternate ? direct : effectiveCosts(rows,date,alternate);
+    return recipe.map(row => ({
       matName: row.material, norm: num(row.qty), priceUsd: num(row.price),
       service: row.service ?? isService(store, row.material)
     }));
@@ -149,7 +154,11 @@
     const date = current?.date || window.today();
     const materialOptions = materialChoices(date,true);
     if (current?.material && !materialOptions.some(row=>row.name===current.material)) materialOptions.push({name:current.material});
-    const modelOptions = window.getModelsOptions(current?.product || '',date);
+    const product = current?.product || costModel;
+    const model = productModel(window.directoryModels(date),product);
+    const historicalOption = product && model && model.name!==product
+      ? '<option value="'+esc(product)+'" selected>'+esc(window.directoryModelCaption(model))+'</option>' : '';
+    const modelOptions = historicalOption + window.getModelsOptions(historicalOption ? '' : product,date);
     const service = current && (current.service ?? isService(store, current.material));
     return `<form class="form-grid" id="stock-cost-form" style="margin:12px 0">
       <label>Дата<input name="date" type="date" class="input" ${current?.date === '' ? '' : 'required'} value="${esc(current?.date ?? window.today())}"></label>
@@ -166,18 +175,83 @@
       ${current?'<button class="btn" type="button" data-cancel-cost>Отмена</button>':''}</form>`;
   }
 
+  const productModel = (models,product) => models.find(model=>model.art===product) ||
+    models.find(model=>model.name===product);
+
+  function openRecipeEditor(store,model,product) {
+    const date=window.today(), rows=effectiveCosts(costRows(store),date,product);
+    const editor = {
+      html:`<fieldset><legend>Техкарта на 1 изделие</legend>
+        ${table(['Материал / услуга','Норма','Цена за ед., USD'],rows.map((row,i)=>`<tr><th scope="row">${esc(row.material)}</th>
+          <td><input class="input" aria-label="Норма: ${esc(row.material)}" name="norm-${i}" type="number" min="0" step="any" value="${esc(row.qty)}" required></td>
+          <td><input class="input" aria-label="Цена USD: ${esc(row.material)}" name="price-${i}" type="number" min="0" step="any" value="${esc(row.price)}" required></td></tr>`))}
+        <p class="section-hint">Норма 0 убирает позицию из действующего состава. Новые строки добавляются во вкладке «Себестоимость».</p></fieldset>`,
+      read(form) {
+        const changes=rows.flatMap((row,i)=>{
+          const qty=form.elements['norm-'+i].valueAsNumber, price=form.elements['price-'+i].valueAsNumber;
+          return qty===num(row.qty) && price===num(row.price) ? [] : [{...row,id:crypto.randomUUID(),date,qty,price,removed:qty===0}];
+        });
+        if (changes.some(row=>!Number.isFinite(row.qty) || row.qty<0 || !Number.isFinite(row.price) || row.price<0)) return 'Проверьте нормы и цены техкарты.';
+        const lock=changes.length && window.stockClosingLock(date);
+        return lock ? 'Склад закрыт по '+lock+'.' : changes;
+      },
+      save(changes) {
+        editableCostRows(store).unshift(...changes);
+        window.initializeProductionModelCosts(true);
+      }
+    };
+    window.openDirectoryModelCard(model.art,date,undefined,editor);
+  }
+
+  function openProductionModelMerge(store,model,product) {
+    const date=window.today(), when=period(date);
+    if (!window.directoryCanChange(when) || window.stockClosingLock(date)) return;
+    const models=window.directoryModels(date);
+    const alternatives=models.filter(row=>!row.arch && row.art!==model.art && window.canonicalDirectoryModel(row.art)===row.art);
+    if (!alternatives.length) return window.showToastProgress('Добавьте эталонную модель.',3500);
+    window.editJournalRecord('Объединить «'+window.directoryModelCaption(model)+'»',[
+      ['target','Эталонная модель','',()=>alternatives.map(row=>[row.art,window.directoryModelCaption(row)])]
+    ],({target})=>{
+      const selected=alternatives.find(row=>row.art===target);
+      if (!selected) return 'Выберите эталонную модель.';
+      if (store!==window.ensureStore() || !window.directoryCanChange(when) || window.stockClosingLock(date)) return 'Откройте актуальный период.';
+      if (!confirm('Объединить модели? У эталонной модели сохраняются её техкарта и цена. История партий и отчётов будет сгруппирована под эталоном.')) return 'Слияние отменено.';
+      const rows=costRows(store);
+      if (!effectiveCosts(rows,date,selected.art).length && !effectiveCosts(rows,date,selected.name).length) {
+        editableCostRows(store).unshift(...effectiveCosts(rows,date,product).map(row=>({...row,id:crypto.randomUUID(),product:selected.name,date})));
+      }
+      if (!window.setDirectoryModelArchived(model,when,true)) return 'Модель обновилась. Откройте форму снова.';
+      const aliases={...store.modelMerges,[model.art]:target};
+      if (product!==model.art && !models.some(row=>row.art!==model.art && (row.art===product || row.name===product))) aliases[product]=target;
+      store.modelMerges=aliases;
+      window.initializeProductionModelCosts(true);
+      costModel='';
+      window.saveViewFilter('stockCostModel',costModel);
+      window.save(true);
+      window.renderStkTab();
+    });
+  }
+
   function renderCosts(store) {
     const list = costRows(store);
     const selected = list.find(row=>row.id===edited);
     const modelOptions = window.directoryModelOptions(month,costModel);
     if (costModel && !window.directoryModels(month).some(row=>!row.arch&&row.name===costModel) &&
       !window.directoryRows('models',month).some(row=>!row.arch&&row.name===costModel)) costModel = '';
-    const rows = list.filter(row=>(!costModel || row.product===costModel) && (!month || period(row.date)===month)).sort((a,b)=>String(b.date || '').localeCompare(String(a.date || '')));
+    const models=window.directoryModels(month);
+    const active = name => {
+      const model=productModel(models,name);
+      return !model?.arch && window.canonicalDirectoryModel(model?.art || name)===(model?.art || name);
+    };
+    const selectedModel=productModel(models,costModel);
+    const matches = product => !costModel || product===costModel || product===selectedModel?.art;
+    const rows = list.filter(row=>matches(row.product) && active(row.product) && (!month || period(row.date)===month)).sort((a,b)=>String(b.date || '').localeCompare(String(a.date || '')));
     const cutoff = month ? month + '-31' : window.today();
-    const fixedRub = costModel ? window.directoryModelRubCost(costModel,cutoff) : undefined;
-    const effective = effectiveCosts(list,cutoff,costModel);
+    const fixedRub = costModel ? window.directoryModelRubCost(productModel(models,costModel)?.art || costModel,cutoff) : undefined;
+    const effective = effectiveCosts(list,cutoff).filter(row=>matches(row.product));
     const groups = costTotals(effective);
     const writable = !window.__skosReadOnly;
+    const manageModels = writable && !window.stockClosingLock(window.today());
     return `<p style="margin:8px 0">Здесь задаётся состав модели на одно изделие. Новый заказ берёт последнюю норму и цену каждого материала или услуги на дату заказа. Для изменения нормы или цены добавьте строку с новой датой либо исправьте существующую.</p>
       <div class="row-actions" style="margin:10px 0">${monthField()}
         <label>Модель <select class="select" data-stock-cost-model>
@@ -194,7 +268,14 @@
       ${costModel ? `<h3>Действующий состав на ${esc(month || cutoff)}</h3>
         ${table(['Материал / услуга','Норма','Цена USD','Итого USD'],effective.map(row=>
           cells([row.material,row.qty,money(row.price),money(num(row.qty)*num(row.price))]))) }` : ''}
-      <h3 style="margin:16px 0 8px">Себестоимость на 1 изделие по моделям</h3>${table(['Товар','Итого USD'],[...groups].map(([name,total])=>cells([name,money(total)]))) }`;
+      <h3 style="margin:16px 0 8px">Себестоимость на 1 изделие по моделям</h3>${table(['Товар','Итого USD',...(manageModels?['Действия']:[])],
+        [...groups].filter(([name])=>active(name)).map(([name,total])=>{
+          const model=productModel(models,name);
+          return `<tr><td>${esc(model ? window.directoryModelCaption(model) : name)}</td><td>${money(total)}</td>${manageModels ? `<td>${model ? `<div class="row-actions">
+            <button type="button" class="btn" data-cost-model-action="edit" data-product="${esc(name)}">Редактировать</button>
+            <button type="button" class="btn" data-cost-model-action="merge" data-product="${esc(name)}">Объединить дубль</button>
+            <button type="button" class="btn" data-cost-model-action="archive" data-product="${esc(name)}">В архив</button></div>` : ''}</td>` : ''}</tr>`;
+        })) }`;
   }
 
   function finishedBatches(store) {
@@ -525,13 +606,24 @@
     };
     const form=target.querySelector('#stock-cost-form');
     if (!form || window.__skosReadOnly) return;
+    for (const button of target.querySelectorAll('[data-cost-model-action]')) button.onclick=()=>{
+      const date=window.today(), product=button.dataset.product;
+      const model=productModel(window.directoryModels(date),product);
+      if (window.__skosReadOnly || !model || model.arch || window.stockClosingLock(date)) return;
+      if (button.dataset.costModelAction==='edit') return openRecipeEditor(store,model,product);
+      if (button.dataset.costModelAction==='merge') return openProductionModelMerge(store,model,product);
+      if (confirm('Перенести модель «'+model.dirLabel+'» в архив?') && window.setDirectoryModelArchived(model,period(date),true)) {
+        window.save(true);
+        window.renderStkTab();
+      }
+    };
     form.elements.date.onchange = () => {
       const date = form.elements.date.value;
       const {product,material} = form.elements;
       product.innerHTML = window.getModelsOptions(product.value,date);
       material.innerHTML = '<option value="">Выберите</option>' + window.getDictOptions(materialChoices(date,true),material.value);
     };
-    const save=()=>{edited='';window.save(true);window.renderStkTab();};
+    const save=()=>{edited='';window.initializeProductionModelCosts(true);window.save(true);window.renderStkTab();};
     form.elements.material.onchange = () => {
       form.elements.kind.value = isService(store, form.elements.material.value) ? 'service' : 'material';
     };
@@ -543,6 +635,11 @@
       const row={id:edited || crypto.randomUUID(),date:values.date || old?.date,product:values.product,material:values.material,
         service:values.kind==='service',
         qty:Number(values.qty),price:Number(values.price),note:values.note.trim()};
+      if (row.product && !old) {
+        const model=productModel(window.directoryModels(row.date),row.product);
+        if (model && !costRows(store).some(entry=>entry.product===row.product) &&
+            costRows(store).some(entry=>entry.product===model.art)) row.product=model.art;
+      }
       if ((!row.date && old?.date !== '') || !row.product || !row.material || !Number.isFinite(row.qty) || row.qty<=0 ||
         !Number.isFinite(row.price) || row.price<0) return;
       const data = editableCostRows(store);

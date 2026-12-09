@@ -152,6 +152,7 @@
       if (window.db.locked?.[month] || !sameRate(base,monthRate(published,month))) {
         delete drafts[month];
       } else if (!sameRate(value,monthRate(window.db,month))) {
+        window.preserveAccountingRate(month);
         (window.db.rates ||= {})[month] = value[0];
         (window.db.rateText ||= {})[month] = value[1];
         restored = true;
@@ -226,6 +227,7 @@
       } catch {}
     }
     window.ensureStore();
+    window.initializeProductionModelCosts();
     window.fillAllSelects();
     window.onPerChange();
     window.tab(window.db.tab || 'dash');

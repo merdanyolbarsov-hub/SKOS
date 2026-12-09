@@ -215,7 +215,7 @@
       const date = window.ddsDateKey(row.date || row.dt);
       if (!date || date.slice(0,7)<first) continue;
       const usdPayment = row.cur==='USD' || currency.get(row.wal)==='USD';
-      taxPayments.push({date,cents:window.reportCents(num(row.amt)*(usdPayment ? window.getRate(date.slice(0,7)) : 1))});
+      taxPayments.push({date,cents:window.reportCents(num(row.amt)*(usdPayment ? window.getAccountingRate(date.slice(0,7)) : 1))});
     }
     const context = {
       store,currency,taxPayments,

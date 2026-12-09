@@ -145,7 +145,7 @@
     const cutoff = window.stockMonthEnd(month);
     const stock = window.calcStockStats(cutoff);
     const openOrders = window.ensureStore().orders.filter(order=>included(order.date,cutoff) &&
-      (order.status==='WIP' || !included(order.doneDate,cutoff))).map(order=>{
+      (order.status==='NEW' || order.status==='WIP' || !included(order.doneDate,cutoff))).map(order=>{
         const {issued,ready,wipUsd} = window.productionTotals(order.production || {},cutoff);
         return {date:order.date,product:order.product,qty:order.qty,issued,ready,wipUsd,
           shortages:order.production?.autoAllocate ? window.productionNeeds(order,cutoff).filter(row=>row.shortage>0) : []};
@@ -271,26 +271,55 @@
     }).filter(line=>line.norm>0);
   }
 
-  window.productionActions = (order,index) => {
+  const receiveLegacy = production => !production || production.legacy &&
+    (production.receiveAsIssued || !production.issues?.length);
+
+  window.startProductionOrder = index => {
+    if (window.__skosReadOnly) return;
+    const store = window.ensureStore(), order = store.orders[index], date = window.today();
+    if (order?.status!=='NEW') return;
+    if (order.date>date) return alert('Заказ можно передать в пошив начиная с даты заказа.');
+    const locked = window.stockClosingLock(date);
+    if (locked) return alert('Склад закрыт по ' + locked + '.');
+    order.status='WIP';
+    order.production.startedOn=date;
+    window.allocateProductionMaterials(store,date);
+    window.save(true);
+    window.renderStkTab();
+  };
+
+  window.productionActions = (order,index,editable) => {
     const production = order.production;
     const totals = window.productionTotals(production || {});
-    const left = Math.max(0,num(order.qty)-totals.ready);
-    const shortages = production?.autoAllocate ? window.productionNeeds(order).filter(row=>row.shortage>0) : [];
-    const buttons = window.__skosReadOnly || order.status==='DONE' ? '' : [
-      production && !production.legacy && !production.autoAllocate && !production.paused &&
+    const qty = num(order.qty), ready = order.status==='DONE' ? qty : totals.ready;
+    const left = Math.max(0,qty-ready);
+    const status = order.status==='DONE' ? 'Завершён' : order.status==='NEW' ? 'Создан' : production?.paused ? 'На паузе' : 'В пошиве';
+    const active = order.status==='WIP' && !production?.paused;
+    const shortages = active && production?.autoAllocate ? window.productionNeeds(order).filter(row=>row.shortage>0) : [];
+    const legacy = !production || production.legacy && !production.issues?.length;
+    const primary = window.__skosReadOnly ? '' : order.status==='NEW'
+      ? `<button class="btn btn-primary" type="button" onclick="startProductionOrder(${index})">▶ Отдать в пошив</button>`
+      : active ? `<button class="btn btn-success" type="button" onclick="openProductionBatch(${index},'release')"
+        ${totals.ready<totals.issued || receiveLegacy(production) ? '' : 'disabled title="Нет изделий с выданным сырьём для приёмки"'}>✓ Принять партию</button>` : '';
+    const secondary = window.__skosReadOnly || order.status==='DONE' ? '' : [
+      order.status==='WIP' && `<button class="btn" type="button" onclick="toggleProductionPause(${index})">${production?.paused?'Продолжить':'Пауза'}</button>`,
+      editable && `<button class="btn" type="button" onclick="p4EditOrder(${index})">Редактировать</button>`,
+      editable && `<button class="btn btn-danger" type="button" onclick="p4DelRow('orders',${index})">Удалить</button>`,
+      active && legacy && editable && `<label>Дата завершения<input type="date" class="input" id="stock-done-date-${index}" value="${esc(window.today())}"></label>
+        <button class="btn" type="button" onclick="p4OrderDone(${index})">Завершить целиком</button>`,
+      active && production && !production.legacy && !production.autoAllocate &&
         totals.issued < order.qty && `<button class="btn" type="button" onclick="enableProductionAllocation(${index})">Включить автовыдачу</button>`,
-      !production?.autoAllocate && totals.issued < order.qty && !production?.paused && `<button class="btn" type="button" onclick="openProductionBatch(${index},'issue')">Выдать в пошив</button>`,
-      totals.ready < totals.issued && !production?.paused && `<button class="btn btn-success" type="button" onclick="openProductionBatch(${index},'release')">Принять партию</button>`,
-      `<button class="btn" type="button" onclick="toggleProductionPause(${index})">${production?.paused?'Продолжить':'Пауза'}</button>`
+      active && !production?.autoAllocate && !production?.receiveAsIssued && totals.issued < qty && `<button class="btn" type="button" onclick="openProductionBatch(${index},'issue')">Выдать сырьё в пошив</button>`
     ].filter(Boolean).join(' ');
-    return `${production?`<div style="margin-bottom:5px">Готово: ${count(totals.ready)} · Осталось: ${count(left)}
-      ${order.status==='WIP' ? ' · К приёмке: ' + count(Math.max(0,totals.issued-totals.ready)) : ''}
-      ${production.paused?` · Пауза${production.pauseReason?' — '+esc(production.pauseReason):''}`:''}</div>`:''}
+    return `<div class="production-order-progress"><div><strong>${status}</strong>${production?.paused && production.pauseReason ? ' · '+esc(production.pauseReason) : ''}</div>
+      <label>Принято: ${count(ready)} / ${count(qty)} шт. (осталось ${count(left)} шт.)
+      <progress max="${Math.max(1,qty)}" value="${ready}"></progress></label></div>
+      ${primary || secondary ? `<div class="production-order-actions">${primary}${secondary ? `<details><summary aria-label="Действия по заказу">•••</summary><div>${secondary}</div></details>` : ''}</div>` : ''}
       ${shortages.length ? `<details class="journal-details"><summary>Ждём материалы · ${shortages.length}</summary>
       <ul>${shortages.map(row=>`<li>${esc(row.name)} · не хватает ${count(row.shortage)} из ${count(row.need)}</li>`).join('')}</ul>
       ${window.__skosReadOnly ? '' : '<button type="button" class="btn" onclick="p4StkSub(\'inc\')">Внести приход</button>'}</details>`:''}
       ${production?.releases?.length ? `<details class="journal-details"><summary>Принятые партии · ${production.releases.length}</summary>
-        <ul>${production.releases.map(batch=>`<li>${esc(batch.date)} · ${count(batch.qty)} шт.</li>`).join('')}</ul></details>`:''}${buttons}`;
+        <ul>${production.releases.map(batch=>`<li>${esc(batch.date)} · ${count(batch.qty)} шт.</li>`).join('')}</ul></details>`:''}`;
   };
 
   window.enableProductionAllocation = index => {
@@ -337,13 +366,15 @@
     if (order?.status !== 'WIP' || order.production?.paused) return;
     const isIssue=operation==='issue';
     const production=order.production || {issues:[],releases:[],legacy:true};
-    if (isIssue && production.autoAllocate) return;
+    if (isIssue && (production.autoAllocate || production.receiveAsIssued)) return;
+    const acceptLegacy = !isIssue && receiveLegacy(production);
     const lines=recipe(order,store);
     if (!lines.length) return alert('Сначала заполните состав модели во вкладке «Себестоимость».');
-    const initial=window.productionTotals(production);
-    const max=isIssue ? num(order.qty)-initial.issued : initial.issued-initial.ready;
+    const capacity = at => isIssue ? num(order.qty)-at.issued :
+      acceptLegacy ? num(order.qty)-at.ready : at.issued-at.ready;
+    const max=capacity(window.productionTotals(production));
     if (!Number.isSafeInteger(max) || max<=0) return;
-    const latestOperation = () => [order.date,production.autoAllocate ? null : production.issues.at(-1)?.date,
+    const latestOperation = () => [order.date,production.startedOn,production.autoAllocate ? null : production.issues.at(-1)?.date,
       production.releases.at(-1)?.date].filter(Boolean).sort().at(-1);
     const lastDate=latestOperation();
     const materialRows = new Map(window.calcStockStats().matRows.map(row=>[row.name,row]));
@@ -355,7 +386,8 @@
     }
     const serviceUsd=lines.filter(item=>item.service).reduce((sum,item)=>sum+item.norm*item.priceUsd,0);
     const dialog=document.createElement('dialog');
-    dialog.style.cssText='margin:auto;padding:20px;border:1px solid #c8c5bd;border-radius:12px;width:min(94vw,650px);max-height:88vh';
+    dialog.className='card report-column-dialog production-batch-dialog';
+    dialog.style.width=isIssue?'min(94vw,650px)':'min(94vw,420px)';
     const action=isIssue?'Выдать в пошив':'Принять партию';
     dialog.innerHTML=`<h2>${action}</h2><p style="margin:8px 0">${esc(order.product)} · максимум ${count(max)} шт.</p>
       <form style="display:grid;gap:10px">
@@ -380,9 +412,11 @@
       } else {
         const date=form.elements.date.value;
         const at=window.productionTotals(production,date);
-        const limit=at.issued-at.ready;
+        const limit=capacity(at);
         if (qty>limit) {preview.textContent='На эту дату обеспечено сырьём для партии: '+count(limit)+' шт.';return;}
-        const cost=(production.autoAllocate ? materialCostForBatch(production,qty,date) : at.wipUsd*qty/limit)+serviceUsd*qty;
+        const materialsUsd = acceptLegacy ? [...amounts].reduce((sum,[name,item])=>sum+item.norm*qty*(materialRows.get(name)?.avg || 0),0) :
+          production.autoAllocate ? materialCostForBatch(production,qty,date) : at.wipUsd*qty/limit;
+        const cost=materialsUsd+serviceUsd*qty;
         preview.textContent='После приёмки готово '+count(at.ready+qty)+' из '+count(order.qty)+' шт. · Осталось '+count(order.qty-at.ready-qty)+
           ' шт. · Стоимость партии '+fmtU(cost)+' · Склад ТМ.';
       }
@@ -392,7 +426,7 @@
     const all = dialog.querySelector('[data-all-ready]');
     if (all) all.onclick = () => {
       const at = window.productionTotals(production,form.elements.date.value);
-      form.elements.qty.value = at.issued>at.ready ? at.issued-at.ready : '';
+      form.elements.qty.value = capacity(at)>0 ? capacity(at) : '';
       setPreview();
     };
     setPreview();
@@ -404,14 +438,15 @@
           order.production?.paused || (order.production && order.production!==production)) return;
       const qty=Number(form.elements.qty.value), date=form.elements.date.value;
       const current=window.productionTotals(production,date);
-      const limit=isIssue ? num(order.qty)-current.issued : current.issued-current.ready;
+      const limit=capacity(current);
       const latestDate=latestOperation();
       const status=dialog.querySelector('[role=status]');
       if (!Number.isSafeInteger(qty) || qty<1 || !date || (latestDate && date<latestDate)) return;
       const locked = window.stockClosingLock(date);
       if (locked) {status.textContent='Склад закрыт по '+locked+'.';return;}
       if (qty>limit) {status.textContent='На эту дату можно принять '+count(limit)+' шт.';return;}
-      if (isIssue) {
+      let issuedUsd=0;
+      if (isIssue || acceptLegacy) {
         const actualRows=inventoryAvailability(date,store);
         const materials=[];
         for (const [name,item] of amounts) {
@@ -423,9 +458,12 @@
         if (production.legacy && !production.issues.length &&
             store.fgStocks.some(row=>row.product===order.product) &&
             !confirm('По этой модели уже есть ручные остатки. Подтвердите, что выпускаемая партия не включена в них.')) return;
-        production.issues.push({date,qty,materials,materialUsd:materials.reduce((sum,row)=>sum+row.usedQty*row.priceUsd,0)});
-      } else {
-        const materialUsd=production.autoAllocate ? materialCostForBatch(production,qty,date) : current.wipUsd*qty/limit;
+        issuedUsd=materials.reduce((sum,row)=>sum+row.usedQty*row.priceUsd,0);
+        production.issues.push({date,qty,materials,materialUsd:issuedUsd});
+        if (acceptLegacy) production.receiveAsIssued=true;
+      }
+      if (!isIssue) {
+        const materialUsd=acceptLegacy ? issuedUsd : production.autoAllocate ? materialCostForBatch(production,qty,date) : current.wipUsd*qty/limit;
         production.releases.push({id:crypto.randomUUID(),date,qty,materialUsd,serviceUsd:serviceUsd*qty});
         if (current.ready+qty===num(order.qty)) {
           order.status='DONE';

@@ -19,12 +19,12 @@
   };
 
   window.salesVariant = (row,meta) => {
-    const reportedColor = historical(row.color || row.col);
-    const reportedSize = historical(row.size || row.siz);
+    const reportedColor = historical(window.canonicalMarketVariant(row.color || row.col,'color'));
+    const reportedSize = historical(window.canonicalMarketVariant(row.size || row.siz,'size'));
     if (row.variantReviewed) return {color:reportedColor,size:sizeKey(reportedSize)};
     const includeDerived = row.source !== 'sheets-2026';
-    return {color:reportedColor || (includeDerived ? historical(meta.col) : ''),
-      size:sizeKey(reportedSize || (includeDerived ? historical(meta.siz) : ''))};
+    return {color:reportedColor || (includeDerived ? historical(window.canonicalMarketVariant(meta.col,'color')) : ''),
+      size:sizeKey(reportedSize || (includeDerived ? historical(window.canonicalMarketVariant(meta.siz,'size')) : ''))};
   };
 
   window.renderSoldGoods = () => {
@@ -48,7 +48,7 @@
       const {color,size} = window.salesVariant(row,meta);
       const priced = row.source === 'sheets-2026' ? Number.isFinite(row.cogs) : Boolean(row.hasCost || meta.usd > 0);
       const rub = row.source === 'sheets-2026' || row.hasCost || row.lotCosts?.length ? num(row.cogs) :
-        priced ? (meta.rub ?? meta.usd * window.getRate(period)) * (sold-returned) : 0;
+        priced ? (meta.rub ?? meta.usd * window.getAccountingRate(period)) * (sold-returned) : 0;
       const linked = !row.omitFromProducts && (row.folderArt || meta.knownFolder || index.byArt.has(window.normKey(folder)));
       const lotQty = (row.lotCosts || []).reduce((sum,entry)=>sum+entry.qty,0);
       const issues = [

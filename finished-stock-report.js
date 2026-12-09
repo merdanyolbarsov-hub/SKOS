@@ -20,21 +20,22 @@
   ]);
   const unassigned = variantKey('','');
 
-  function catalogFor(date) {
-    const models = new Map(window.directoryModels(date).map(model=>[model.art,{...model,variants:new Map()}]));
+  function catalogFor(date,canonical = window.canonicalDirectoryModel) {
+    const directory = window.directoryModels(date);
+    const models = new Map(directory.filter(model=>canonical(model.art)===model.art).map(model=>[model.art,{...model,variants:new Map()}]));
     const aliases = new Map();
     const barcodes = new Map();
-    for (const model of models.values()) for (const alias of [model.art,model.name,model.articleCode,model.dirLabel]) {
+    for (const model of directory) for (const alias of [model.art,model.name,model.articleCode,model.dirLabel]) {
       const code = key(alias);
       if (!code) continue;
-      if (!aliases.has(code)) aliases.set(code,model.art);
-      else if (aliases.get(code)!==model.art) aliases.set(code,null);
+      if (!aliases.has(code)) aliases.set(code,canonical(model.art));
+      else if (aliases.get(code)!==canonical(model.art)) aliases.set(code,null);
     }
     const articleLinks = window.directoryArticleLinks(date);
     const resolve = name => {
-      if (models.has(name)) return name;
+      if (models.has(canonical(name))) return canonical(name);
       const code = key(name);
-      return aliases.has(code) ? aliases.get(code) : articleLinks.get(code);
+      return aliases.has(code) ? aliases.get(code) : canonical(articleLinks.get(code));
     };
     function get(art) {
       if (!models.has(art)) models.set(art,{art,dirLabel:art,articleCode:'',variants:new Map()});
@@ -45,14 +46,16 @@
       if (!model.variants.has(variant)) model.variants.set(variant,{color,size,qty:fresh(null)});
     }
     for (const sku of window.db.skus || []) {
-      if (!models.has(sku.art) || sku.marketplaceSince>date.slice(0,7)) continue;
-      const color = window.marketVariantValue(sku.col), size = window.marketVariantValue(sku.siz);
-      if (color || size) register(get(sku.art),color,size);
+      const art=canonical(sku.art);
+      if (!models.has(art) || sku.marketplaceSince>date.slice(0,7)) continue;
+      const color = window.marketVariantValue(window.canonicalMarketVariant(sku.col,'color'));
+      const size = window.marketVariantValue(window.canonicalMarketVariant(sku.siz,'size'));
+      if (color || size) register(get(art),color,size);
       const barcode = window.normStr(sku.bc);
       if (!barcode) continue;
       const saved = barcodes.get(barcode);
-      if (!barcodes.has(barcode)) barcodes.set(barcode,{art:sku.art,color,size,since:sku.marketplaceSince || ''});
-      else if (saved && (saved.art!==sku.art || variantKey(saved.color,saved.size)!==variantKey(color,size))) {
+      if (!barcodes.has(barcode)) barcodes.set(barcode,{art,color,size,since:sku.marketplaceSince || ''});
+      else if (saved && (saved.art!==art || variantKey(saved.color,saved.size)!==variantKey(color,size))) {
         barcodes.set(barcode,null);
       }
     }
@@ -104,7 +107,10 @@
       const entry = !row.omitFromProducts && catalog.barcodes.get(window.normStr(row.bc));
       const barcode = entry && entry.since<=period ? entry : null;
       const art = row.omitFromProducts ? '' : catalog.resolve(row.folderArt || row.art) || barcode?.art;
-      const reported = {color:window.marketVariantValue(row.color || row.col),size:window.marketVariantValue(row.size || row.siz)};
+      const reported = {
+        color:window.marketVariantValue(window.canonicalMarketVariant(row.color || row.col,'color')),
+        size:window.marketVariantValue(window.canonicalMarketVariant(row.size || row.siz,'size'))
+      };
       const matched = !row.variantReviewed && barcode && barcode.art===art && ['color','size'].every(field=>
         !reported[field] || window.normalizeMarketVariant(reported[field],field)===window.normalizeMarketVariant(barcode[field],field));
       const color = reported.color || (matched ? barcode.color : '');
@@ -141,8 +147,14 @@
     }
     const fact = count.rows.reduce((sum,row)=>add(sum,row.qty),fresh(0));
     const qty = fact.map((value,i)=>value+(current?.[i] || 0)-(atCount?.[i] || 0));
+    const variants = new Map();
     for (const row of count.rows) {
       const variant = variantKey(row.color,row.size);
+      const known=variants.get(variant);
+      if (known) known.qty=add(known.qty,row.qty);
+      else variants.set(variant,{color:window.canonicalMarketVariant(row.color,'color'),size:window.canonicalMarketVariant(row.size,'size'),qty:row.qty});
+    }
+    for (const [variant,row] of variants) {
       const adjusted = [...row.qty];
       const delta = changes?.get(variant) || 0;
       if (adjusted[0]+delta>=0) adjusted[0] += delta;
@@ -170,7 +182,10 @@
 
   function buildReport(date) {
     const store = window.ensureStore();
-    const catalog = catalogFor(date);
+    const canonical = window.canonicalDirectoryModel;
+    const consolidated = new Set((store.finishedStockCounts || []).filter(row=>row.mergedModel && row.date<=date).map(row=>canonical(row.model)));
+    // Project each original stock count before grouping models with different count dates.
+    const catalog = catalogFor(date,article=>consolidated.has(canonical(article)) ? canonical(article) : article);
     const month = date.slice(0,7);
     const historical = date===window.stockMonthEnd(month) ? store.stockMonthFacts?.[month] : null;
     const stock = stockSources(store,date,catalog,historical);
@@ -189,18 +204,29 @@
     const issues = reportEvents(store,catalog,date,baseline,changes);
     const current = stock.asOf(date);
     for (const art of current.keys()) catalog.get(art);
-    const models = [];
+    const models = new Map();
+    const addKnown = (a,b) => a.map((value,i)=>value==null && b[i]==null ? null : (value ?? 0)+(b[i] ?? 0));
     for (const model of catalog.models.values()) {
       const count = baseline.get(model.art);
       const currentQty = current.get(model.art);
-      if (model.arch && !(historical && currentQty)) continue;
+      if (model.arch && !currentQty?.some(Boolean) && !count?.rows?.some(row=>row.qty.some(Boolean))) continue;
       const agrees = !historical || currentQty && count?.rows?.reduce((sum,row)=>add(sum,row.qty),fresh(0))
         .every((qty,i)=>qty===currentQty[i]);
       const fact = count?.rows && agrees ? count : null;
       project(model,fact,current.get(model.art),fact && stock.asOf(fact.date).get(model.art),changes.get(model.art));
-      models.push({...model, factDate:count?.date || '', caption:window.directoryModelCaption(model)});
+      const art=canonical(model.art), main=catalog.models.get(art) || model;
+      const group=models.get(art) || {...main,art,qty:fresh(null),variants:new Map(),caption:window.directoryModelCaption(main),factDate:''};
+      group.qty=addKnown(group.qty,model.qty);
+      group.review ||= model.review;
+      if (count?.date && count.date>group.factDate) group.factDate=count.date;
+      for (const [variant,row] of model.variants) {
+        const prior=group.variants.get(variant);
+        group.variants.set(variant,prior ? {...prior,qty:addKnown(prior.qty,row.qty)} : row);
+      }
+      models.set(art,group);
     }
-    return {models:models.sort((a,b)=>ordered(a.caption,b.caption)),issues};
+    return {models:[...models.values()].sort((a,b)=>ordered(a.caption,b.caption)),
+      issues:issues.map(issue=>({...issue,art:canonical(issue.art)}))};
   }
 
   const csvHeader = ['Артикул','Цвет','Размер',...columns];
@@ -327,8 +353,10 @@
         const rowKey = row => JSON.stringify([row.date,row.model,variantKey(row.color,row.size)]);
         const imported = new Map();
         const byModel = new Map();
+        const merged = new Set(Object.keys(store.modelMerges || {}).map(window.canonicalDirectoryModel));
         for (const row of rows) {
           row.date = date;
+          if (merged.has(row.model)) row.mergedModel = true;
           const id = rowKey(row);
           if (imported.has(id)) throw new Error('Один артикул, цвет и размер встречаются несколько раз. Объедините строки.');
           imported.set(id,row);

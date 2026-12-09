@@ -1032,3 +1032,46 @@ table tbody tr.journal-collapsed { display: none !important; }
 @media (max-width:400px) {
   .directory-bento-grid { grid-template-columns:1fr; }
 }
+
+.production-order-progress { display:grid; gap:4px; min-width:155px; }
+.production-order-progress label { display:grid; gap:5px; }
+.production-order-progress progress { display:block; width:100%; height:9px; accent-color:#0d9488; }
+.production-order-actions { display:flex; flex-wrap:wrap; align-items:start; gap:6px; margin-block:8px; }
+.production-order-actions details { margin-inline-start:auto; }
+.production-order-actions details > summary { cursor:pointer; list-style:none; }
+.production-order-actions details > summary::-webkit-details-marker { display:none; }
+.production-order-actions details > div { display:grid; gap:4px; margin-block-start:5px; }
+.production-batch-dialog { max-height:88vh; overflow:auto; }
+
+:is(#tab-finished,#tab-sold) {
+  --stock-graphite:#1e293b;
+  --stock-shadow:#162032;
+  --stock-text:#f1f5f9;
+  --stock-muted:#cbd5e1;
+  --stock-border:#405168;
+}
+:is(#tab-finished,#tab-sold) :is(.finished-totals > div,.sold-totals > span,.finished-filters,.finished-issues),
+:is(#tab-finished,#tab-sold) details > summary {
+  background:var(--stock-graphite);
+  color:var(--stock-text);
+  border-color:var(--stock-border);
+}
+:is(#tab-finished,#tab-sold) [data-view-filters] :is(select,input[type="search"]) {
+  background:var(--stock-shadow);
+  color:var(--stock-text);
+  border-color:var(--stock-border);
+  color-scheme:dark;
+}
+#tab-finished .finished-filters label,
+#tab-sold .sold-totals strong { color:var(--stock-text); }
+#tab-sold .sold-totals > span { border-radius:8px; padding:8px 11px; }
+:is(#tab-finished,#tab-sold) details > summary { padding:8px 11px; border-radius:7px; }
+#tab-finished :is(.finished-model-meta,.finished-issues .section-hint) { color:var(--stock-muted); }
+:is(#tab-finished,#tab-sold) details table :is(th,td) {
+  background:var(--stock-graphite);
+  color:var(--stock-text);
+  border-color:var(--stock-border);
+}
+:is(#tab-finished,#tab-sold) details table :is(thead th,tfoot :is(th,td),tbody tr:nth-child(even) td) {
+  background:var(--stock-shadow);
+}
