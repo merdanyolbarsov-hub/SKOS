@@ -50,12 +50,12 @@ function serverDelay(response,now) {
   return Math.max(0,Number.isFinite(parsed) ? parsed : 0,Number.isFinite(rateLimitDelay) ? rateLimitDelay : 0);
 }
 
-export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,random=Math.random,signal,timing={}}={}) {
+export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,random=Math.random,signal,timing={},retries=retryDelays.length}={}) {
   return async function request(account,operation,params={},body) {
     const marketPauseError = (retryAt,status) => Object.assign(
       new Error(operation+(status ? ': HTTP '+status : '')+' · пауза API до '+new Date(retryAt).toLocaleString('ru-RU')+'.'),
       {status,retryAt,temporary:true});
-    for (let attempt=0; attempt<=retryDelays.length; attempt++) {
+    for (let attempt=0; attempt<=retries; attempt++) {
       signal?.throwIfAborted();
       const paused = marketplacePauseUntil(timing,account.market);
       if (paused>now()) throw marketPauseError(paused);
@@ -79,7 +79,7 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
         if (response.ok) return await response.json();
       } catch {
         signal?.throwIfAborted();
-        if (attempt===retryDelays.length) {
+        if (attempt===retries) {
           throw Object.assign(new Error(`${operation} · Worker недоступен или не ответил вовремя.`),{temporary:true});
         }
       }
@@ -93,7 +93,7 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
         scheduleAt(timing,'pause-'+account.market,retryAt);
         throw marketPauseError(retryAt,response.status);
       }
-      if (response && (!transientStatuses.has(response.status) || attempt===retryDelays.length)) {
+      if (response && (!transientStatuses.has(response.status) || attempt===retries)) {
         throw Object.assign(new Error(`${operation}: HTTP ${response.status}.`),{status:response.status});
       }
       await wait(Math.max(retryDelays[attempt],retryAfter),signal);
@@ -366,14 +366,26 @@ async function fetchYandex({account,request,from,through,liveStock,recent,active
 
 const connectors = {WB:fetchWb,OZON:fetchOzon,YM:fetchYandex};
 export async function testMarketplaceConnection(config, account, today, dependencies) {
-  const request = makeRequester(config,dependencies);
+  const request = makeRequester(config,account.market==='OZON' ? {...dependencies,retries:0} : dependencies);
   if (account.market==='WB') {
     await request(account,'wb-ping');
   } else if (account.market==='OZON') {
-    const payload = await request(account,'ozon-fbo',{},{
-      dir:'ASC',limit:1,offset:0,filter:{since:today+'T00:00:00Z',to:today+'T23:59:59Z'}
-    });
-    check(payload.result,'Ozon');
+    const body = {
+      dir:'ASC',limit:1,offset:0,filter:{since:today+'T00:00:00Z',to:today+'T23:59:59Z'},
+      with:{analytics_data:false,financial_data:false}
+    };
+    try {
+      check((await request(account,'ozon-fbo',{},body)).result,'заказы Ozon FBO');
+    } catch (fboError) {
+      if (!gatewayError(fboError)) throw fboError;
+      try {
+        const payload = await request(account,'ozon-fbs',{},body);
+        check(payload.result?.postings,'заказы Ozon FBS');
+      } catch (fbsError) {
+        throw new Error(fboError.message+' Проверка через FBS: '+fbsError.message,{cause:fbsError});
+      }
+      return 'Ключ и Client ID приняты методом FBS. Заказы FBO пока недоступны. '+fboError.message;
+    }
   } else if (account.market==='YM') {
     const campaigns = await tokenPages(
       token=>request(account,'ym-campaigns',{page_token:token || undefined}),

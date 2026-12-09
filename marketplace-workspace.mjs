@@ -1,6 +1,6 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-unit-margin';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,testMarketplaceConnection}
-  from './marketplace-api.mjs?v=20261209-safe-queue';
+  from './marketplace-api.mjs?v=20261209-ozon-connection-check';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceSyncPeriod,planMarketplaceMonths,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261209-account-periods';
 
@@ -773,13 +773,14 @@ function openSettings(startSync = false) {
       renderAccounts();
       tell('Проверяем доступ к кабинету…');
       const checkConnection = ()=>testMarketplaceConnection(settings,{...account,token},window.today(),{timing:requestTiming});
+      let notice;
       if (navigator.locks) {
-        await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>{
+        notice = await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>{
           if (!lock) throw new Error('Дождитесь завершения загрузки в другой вкладке и повторите проверку.');
           return checkConnection();
         });
-      } else await checkConnection();
-      tell('Соединение подтверждено.');
+      } else notice = await checkConnection();
+      tell(notice || 'Соединение подтверждено.');
     } catch (error) { tell(error.message); }
     finally {
       pendingCheck = false;
