@@ -1,7 +1,7 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261210-wb-stock';
-import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection}
-  from './marketplace-api.mjs?v=20261210-market-workers';
-import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceSyncPeriod,planMarketplaceMonths,wbAvailableFrom}
+import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
+  from './marketplace-api.mjs?v=20261210-finance-access';
+import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceSyncPeriod,planMarketplaceMonths,recentStart,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261209-account-periods';
 
 const {esc,fmtReportRub:rub} = window;
@@ -135,8 +135,11 @@ async function exportExcel(rows,name) {
 }
 
 const marketScope = scope=>({...scope,scheme,org:[...names()].find(([,name])=>name===scope.org)?.[0] || scope.org});
-window.marketplaceOrderSummary = scope => funnel(data(),marketScope(scope)).stages
-  .slice(0,4).map(([,value,,share])=>({value:display(value,integer),share:share == null ? null : fraction(share)}));
+const summarizeOrderStages = stages => stages.slice(0,4).map(([,value,rub,share,rubShare])=>({
+  value:display(value,integer),share:share == null ? null : fraction(share),
+  rub:display(rub,amount),rubShare:rubShare == null ? null : fraction(rubShare)
+}));
+window.marketplaceOrderSummary = scope => summarizeOrderStages(funnel(data(),marketScope(scope)).stages);
 
 window.renderMarketplaceFunnel = (scope, stats) => {
   const host = document.getElementById('skos-market-funnel');
@@ -161,6 +164,7 @@ window.renderMarketplaceFunnel = (scope, stats) => {
   label.hidden = scheme==='ALL';
   label.textContent = 'Финансовые суммы · все схемы';
   updateStatus();
+  return summarizeOrderStages(stages);
 };
 const schemeFilter = document.getElementById('market-scheme');
 schemeFilter.value = scheme;
@@ -542,6 +546,10 @@ function openSettings(startSync = false) {
       <button type="button" class="btn" data-connection-tab="archive" aria-pressed="false">Архивные</button>
       <button type="button" class="btn btn-primary" data-new-connection>+ Добавить кабинет / магазин</button>
     </div>
+    <label>Месяц проверки финансового API
+      <input type="month" class="input" data-finance-period min="${defaultMarketplaceMonth}" max="${window.today().slice(0,7)}"
+        value="${recentStart(window.today()).slice(0,7)}">
+    </label>
     <div data-accounts></div>
     <form data-market-account class="form-grid" hidden>
       <label>Юрлицо<select class="select" name="org" id="api-org" required></select></label>
@@ -682,6 +690,9 @@ function openSettings(startSync = false) {
       const change = patch=>saveConnections(entries.map(entry=>entry===account ? {...entry,...patch}:entry));
       if (!account.archived) {
         addAction('Редактировать',()=>editConnection(account));
+        if (!account.paused && tokenOf(settings,account)) {
+          addAction('Проверить финансовый API',()=>verifyAccountFinance(account));
+        }
         addAction(account.paused ? 'Активировать' : 'Пауза',()=>{
           if (account.paused && !tokenOf(settings,account)) return tell('Добавьте ключ API перед активацией.');
           change({paused:!account.paused});
@@ -702,6 +713,29 @@ function openSettings(startSync = false) {
     by('[data-clear-old-reports]').disabled = syncing || pendingCheck;
     by('[data-wb-period]').hidden = !entries.some(row=>row.market==='WB' && !row.archived);
   };
+  async function verifyAccountFinance(account) {
+    if (startingQueue || !marketplaceWorker(settings,account.market)) {
+      tell('Сначала сохраните адрес и ключ Worker для площадки.');
+      return;
+    }
+    const period = by('[data-finance-period]').value;
+    pendingCheck = true;
+    renderAccounts();
+    tell(marketNames[account.market]+' · Проверяем финансовый API…');
+    try {
+      const check = ()=>testMarketplaceFinance(settings,{...account,token:tokenOf(settings,account)},period,window.today(),
+        {timing:requestTiming});
+      const notice = navigator.locks ? await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>{
+        if (!lock) throw new Error('Дождитесь завершения загрузки в другой вкладке.');
+        return check();
+      }) : await check();
+      tell(marketNames[account.market]+' · '+period+' · '+notice);
+    } catch (error) { tell(error.message); }
+    finally {
+      pendingCheck = false;
+      if (dialog.open) renderAccounts();
+    }
+  }
   let wasSyncing;
   const putText = (selector,text) => {
     const element = by(selector);

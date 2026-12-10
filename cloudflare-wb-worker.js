@@ -6,6 +6,7 @@ const routes = {
   'wb-ping': statistics + '/ping',
   'wb-orders': statistics + '/api/v1/supplier/orders',
   'wb-sales': statistics + '/api/v1/supplier/sales',
+  'wb-finance': 'https://finance-api.wildberries.ru/api/finance/v1/sales-reports/detailed',
   'wb-stock-create': analytics + '/api/v1/warehouse_remains',
   'wb-stock-status': analytics + '/api/v1/warehouse_remains/tasks/{task}/status',
   'wb-stock-download': analytics + '/api/v1/warehouse_remains/tasks/{task}/download'
@@ -35,7 +36,7 @@ export default {
     let input;
     try { input = JSON.parse(source); }
     catch { return answer(400,'Некорректный JSON.'); }
-    const {operation,token,params} = input || {};
+    const {operation,token,params,body} = input || {};
     if (typeof operation!=='string' || !Object.hasOwn(routes,operation) || typeof token!=='string' || !token.trim() || token.length>3072) {
       return answer(400,'Неизвестная операция WB или пустой ключ.');
     }
@@ -58,8 +59,11 @@ export default {
     }
 
     try {
+      const finance = operation==='wb-finance';
+      const upstreamHeaders = {Accept:'application/json',Authorization:token};
+      if (finance) upstreamHeaders['Content-Type'] = 'application/json';
       const upstream = await fetch(url,{
-        headers:{Accept:'application/json',Authorization:token},
+        method:finance ? 'POST' : 'GET',headers:upstreamHeaders,body:finance ? JSON.stringify(body || {}) : undefined,
         redirect:'manual',signal:AbortSignal.timeout(30000)
       });
       const {status} = upstream;
@@ -68,7 +72,7 @@ export default {
         if (upstream.headers.has(name)) headers[name] = upstream.headers.get(name);
       }
       if (!upstream.ok) return answer(status,'Площадка отклонила запрос.');
-      if (operation==='wb-stock-download' && status===204) return Response.json([],{headers});
+      if ((operation==='wb-stock-download' || finance) && status===204) return Response.json([],{headers});
       return new Response(upstream.body,{status,headers:{...headers,'Content-Type':'application/json'}});
     } catch {
       return answer(502,'Не удалось связаться с площадкой.');

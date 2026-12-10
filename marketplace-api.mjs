@@ -7,6 +7,7 @@ const gatewayStatuses = new Set([502,503,504]);
 const transientStatuses = new Set([408,429,500,...gatewayStatuses]);
 const retryDelays = [10000,30000,60000];
 const wbStatistics = new Set(['wb-orders','wb-sales']);
+const financialChecks = new Set(['wb-finance','ozon-accruals','ozon-returns','ym-netting']);
 function sleep(ms,signal) {
   return new Promise((resolve,reject)=>{
     signal?.throwIfAborted();
@@ -63,6 +64,17 @@ function serverDelay(response,now) {
 
 async function requestError(response,operation,signal) {
   let message = `${operation}: HTTP ${response.status}.`;
+  if (financialChecks.has(operation) && [400,401,403,404].includes(response.status)) {
+    const reply = await response.json().catch(()=>null);
+    signal?.throwIfAborted();
+    if (reply?.error?.startsWith?.('Неизвестная операция') || response.status===404) {
+      message += ' Проверьте, опубликована ли версия Worker с методом финансового API.';
+    } else if (reply?.error==='Площадка отклонила запрос.' && [401,403].includes(response.status)) {
+      message += ' Проверьте права токена на чтение финансов и возвратов.';
+    } else if (reply?.error==='Проверьте ключ Worker.') {
+      message += ' Проверьте ключ Worker.';
+    }
+  }
   if (operation.startsWith('wb-stock-') && [401,403].includes(response.status)) {
     message += ' Проверьте срок токена и доступ к категории «Аналитика» в кабинете WB.';
   }
@@ -89,16 +101,18 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
       signal?.throwIfAborted();
       const paused = marketplacePauseUntil(timing,account.market);
       if (paused>now()) throw marketPauseError(paused);
-      const statistics = wbStatistics.has(operation);
+      const paced = wbStatistics.has(operation) ? ['wb-statistics',61000] :
+        operation==='wb-finance' ? ['wb-finance',61000] :
+        operation==='ym-netting' ? ['ym-netting-'+account.business,121000] : null;
       const pause = Math.max(2000, Number(config.pause) || 0) + 300 + Math.round(random()*500);
       const nextRequest = Math.max(timing.lastRequest!=null ? timing.lastRequest+pause : 0,
-        statistics ? scheduledAt(timing,'wb-statistics') : 0);
+        paced ? scheduledAt(timing,paced[0]) : 0);
       if (nextRequest>now()) await wait(nextRequest-now(),signal);
       signal?.throwIfAborted();
       const nextPause = marketplacePauseUntil(timing,account.market);
       if (nextPause>now()) throw marketPauseError(nextPause);
       timing.lastRequest = now();
-      if (statistics) scheduleAt(timing,'wb-statistics',timing.lastRequest+61000);
+      if (paced) scheduleAt(timing,paced[0],timing.lastRequest+paced[1]);
       let response;
       try {
         const timeout = AbortSignal.timeout(40000);
@@ -129,6 +143,57 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
       await wait(Math.max(retryDelays[attempt],retryAfter),signal);
     }
   };
+}
+
+export async function testMarketplaceFinance(config,account,period,today,dependencies) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period) ||
+      period>today.slice(0,7) || !marketplaceMonthInPeriod(account,period)) {
+    throw new Error('Выберите прошедший или текущий месяц из периода работы кабинета.');
+  }
+  const request = makeRequester(config,{...dependencies,retries:0});
+  const [year,month] = period.split('-').map(Number);
+  const from = period+'-01';
+  const end = new Date(Date.UTC(year,month,0)).toISOString().slice(0,10);
+  const through = today<end ? today : end;
+  if (account.market==='WB') {
+    const rows = check(await request(account,'wb-finance',{},{
+      dateFrom:from,dateTo:through,limit:1,rrdId:0,period:'daily'
+    }),'финансовый отчёт WB');
+    return rows.length ? 'WB подтвердил доступ. Получена первая строка финансового отчёта.' :
+      'WB подтвердил доступ. Финансовых строк за этот период в ответе нет.';
+  }
+  if (account.market==='OZON') {
+    const results = [];
+    try {
+      const page = await request(account,'ozon-accruals',{},{date:through,last_id:''});
+      const rows = check(page?.accruals,'финансовые начисления Ozon');
+      results.push('Начисления '+through+' — '+(rows.length ? 'ответ со строками получен.' : 'пустой ответ.'));
+    } catch (error) {
+      dependencies?.signal?.throwIfAborted();
+      results.push(error.message);
+    }
+    try {
+      const page = await request(account,'ozon-returns',{},{limit:1,last_id:0,filter:{logistic_return_date:{
+        time_from:from+'T00:00:00Z',time_to:through+'T23:59:59.999Z'
+      }}});
+      const rows = check(page?.returns,'возвраты Ozon');
+      results.push(rows.length ? 'Возвраты — ответ со строками получен.' : 'Возвраты — пустой ответ.');
+    } catch (error) {
+      dependencies?.signal?.throwIfAborted();
+      results.push(error.message);
+    }
+    return results.join(' ');
+  }
+  if (account.market==='YM') {
+    const reply = await request(account,'ym-netting',{},{
+      businessId:Number(account.business),campaignIds:[Number(account.store)],dateFrom:from,dateTo:through
+    });
+    if (reply?.status!=='OK' || !reply.result?.reportId) {
+      throw new Error('Яндекс Маркет не подтвердил формирование отчёта по платежам.');
+    }
+    return 'Яндекс Маркет принял запрос финансового отчёта по платежам за '+period+'.';
+  }
+  throw new Error('Выберите кабинет WB, Ozon или Яндекс Маркета.');
 }
 
 async function tokenPages(load, read) {

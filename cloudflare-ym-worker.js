@@ -5,6 +5,7 @@ const routes = {
   'ym-campaigns': ['/v2/campaigns','GET'],
   'ym-orders': ['/v1/businesses/{id}/orders','POST'],
   'ym-picked-returns': ['/v2/campaigns/{id}/returns','GET'],
+  'ym-netting': ['/v2/reports/united-netting/generate','POST'],
   'ym-stock': ['/v2/campaigns/{id}/offers/stocks','POST']
 };
 

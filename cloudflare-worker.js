@@ -6,15 +6,19 @@ const operations = {
   'wb-ping':['https://statistics-api.wildberries.ru','/ping','GET'],
   'wb-orders':['https://statistics-api.wildberries.ru','/api/v1/supplier/orders','GET'],
   'wb-sales':['https://statistics-api.wildberries.ru','/api/v1/supplier/sales','GET'],
+  'wb-finance':['https://finance-api.wildberries.ru','/api/finance/v1/sales-reports/detailed','POST'],
   'wb-stock-create':['https://seller-analytics-api.wildberries.ru','/api/v1/warehouse_remains','GET'],
   'wb-stock-status':['https://seller-analytics-api.wildberries.ru','/api/v1/warehouse_remains/tasks/{task}/status','GET'],
   'wb-stock-download':['https://seller-analytics-api.wildberries.ru','/api/v1/warehouse_remains/tasks/{task}/download','GET'],
   'ozon-fbo':['https://api-seller.ozon.ru','/v3/posting/fbo/list','POST'],
   'ozon-fbs':['https://api-seller.ozon.ru','/v4/posting/fbs/list','POST'],
   'ozon-stock':['https://api-seller.ozon.ru','/v2/analytics/stock_on_warehouses','POST'],
+  'ozon-accruals':['https://api-seller.ozon.ru','/v1/finance/accrual/by-day','POST'],
+  'ozon-returns':['https://api-seller.ozon.ru','/v1/returns/list','POST'],
   'ym-campaigns':['https://api.partner.market.yandex.ru','/v2/campaigns','GET'],
   'ym-orders':['https://api.partner.market.yandex.ru','/v1/businesses/{id}/orders','POST'],
   'ym-picked-returns':['https://api.partner.market.yandex.ru','/v2/campaigns/{id}/returns','GET'],
+  'ym-netting':['https://api.partner.market.yandex.ru','/v2/reports/united-netting/generate','POST'],
   'ym-stock':['https://api.partner.market.yandex.ru','/v2/campaigns/{id}/offers/stocks','POST']
 };
 
@@ -97,7 +101,7 @@ export default {
         if (upstream.headers.has(name)) cors[name] = upstream.headers.get(name);
       }
       if (!upstream.ok) return answer(status,'Площадка отклонила запрос.');
-      if (operation==='wb-stock-download' && status===204) return Response.json([], {headers:cors});
+      if ((operation==='wb-stock-download' || operation==='wb-finance') && status===204) return Response.json([], {headers:cors});
       return new Response(upstream.body,{status,headers:{...cors,'Content-Type':'application/json'}});
     } catch {
       return answer(502,'Не удалось связаться с площадкой.');

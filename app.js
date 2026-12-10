@@ -663,25 +663,6 @@
     return quantities;
   };
 
-  function reportBuyout(reports) {
-    let sold = 0, returned = 0, partial = false;
-    for (const detail of window.reportQuantities(reports).values()) {
-      sold += detail.sold;
-      returned += detail.returned;
-      partial ||= detail.missing;
-    }
-    const manual = reports.length === 1 && !reports[0].source && !reports[0].sources?.length &&
-      reports[0].bo != null ? window.num(reports[0].bo) : null;
-    return sold > 0
-      ? {bo: Math.max(0, 100 * (sold - returned) / sold), boPartial:partial}
-      : {bo:manual, boPartial:false};
-  }
-
-  const buyoutFormat = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:1});
-  const formatBuyout = stats => stats.bo === null
-    ? '—'
-    : buyoutFormat.format(stats.bo) + '%';
-
   function filterMarketplaceReports(reports, yr, mo, account, marketplace, scheme = 'ALL') {
     return reports.filter(report => {
       const [year, month] = window.reportPeriod(report).split('-');
@@ -1600,7 +1581,8 @@
     const marketplace = document.getElementById('f-mp').value || 'ALL';
     document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(marketplace);
     const st = window.calcPeriodStats(yr, mo, orgF, marketplace);
-    window.renderMarketplaceFunnel?.({year:yr,month:mo,org:orgF,market:marketplace},st);
+    const orderScope = {year:yr,month:mo,org:orgF,market:marketplace};
+    const funnelOrders = window.renderMarketplaceFunnel?.(orderScope,st) || [];
     let pYr = yr, pMo = mo;
     if ((cmp === 'YOY' || mo === 'ALL') && yr !== 'ALL') pYr = String(Number(yr) - 1);
     else if (cmp === 'MOM' && mo !== 'ALL') { const mN = Number(mo); if (mN === 1) { pMo = '12'; if (yr !== 'ALL') pYr = String(Number(yr) - 1); } else pMo = String(mN - 1).padStart(2, '0'); }
@@ -1610,7 +1592,6 @@
     document.getElementById('k-rev').textContent = formatReportAmount(st.rev);
     const allReports = window.db.reports || [];
     const visibleReports = filterMarketplaceReports(allReports, yr, mo, orgF, marketplace);
-    const buyout = reportBuyout(visibleReports);
     let reportNotice = document.getElementById('skos-report-filter-notice');
     const latestYear = visibleReports.length ? '' : allReports.map(window.reportPeriod).filter(Boolean).sort().at(-1)?.slice(0,4);
     if (latestYear) {
@@ -1631,8 +1612,7 @@
         year.dispatchEvent(new Event('change'));
       };
     } else if (reportNotice) reportNotice.hidden = true;
-    document.getElementById('k-bo').textContent = 'Выкуп ' + formatBuyout(buyout);
-    document.getElementById('k-bo-note').hidden = !buyout.boPartial;
+    document.getElementById('k-bo').textContent = 'Выкуп ' + (funnelOrders[1]?.share ?? '—');
     const kp = document.getElementById('k-prof'); kp.textContent = formatReportAmount(st.net); kp.className = 'kpi-val ' + (st.net >= 0 ? 'text-green' : 'text-red');
     document.getElementById('k-mar').textContent = 'Маржа ' + formatShare(st.net,st.rev);
     const showNetProfit = marketplace === 'ALL' && window.db.mode === 'FULL';
@@ -1684,17 +1664,17 @@
 
     document.getElementById('tb-mps').innerHTML = (marketplace === 'ALL' ? [...marketplaceNames.keys()] : [marketplace]).map(m => {
       const sub = visibleReports.filter(report => report.mp === m);
-      const {rev:r,ret:rt,log:lg,com:cm,cogs:cg,mpProf:pr} = window.calcPeriodStats(yr, mo, orgF, m);
-      const buyout = reportBuyout(sub);
+      const {rev:r,log:lg,com:cm,cogs:cg,mpProf:pr} = window.calcPeriodStats(yr, mo, orgF, m);
       const advertising = summarizeAdvertising(sub);
       const otherExpenses = summarizeReportAmount(sub, readOtherMarketplaceExpenses, formatReportAmount);
-      const bo = formatBuyout(buyout) + (buyout.boPartial ? ' *' : '');
-      const [ordered,sold,refused,returned] = window.marketplaceOrderSummary?.({year:yr,month:mo,org:orgF,market:m}) || [];
+      const [ordered,sold,refused,returned] = m===marketplace ? funnelOrders :
+        window.marketplaceOrderSummary?.({...orderScope,market:m}) || [];
+      const bo = sold?.share ?? '—';
       const orderCell = stage=>`${stage?.value ?? '—'}${stage?.share ? `<small class="market-report-amount">${stage.share}</small>` : ''}`;
       const moneyShare = (value,base=r) => formatReportAmount(value) + financialShare(value,base);
       return `<tr><th class="bold" scope="row">${marketplaceLabel(m)}</th>
         ${[ordered,sold,refused].map(value=>`<td class="num">${orderCell(value)}</td>`).join('')}
-        <td class="num">${returned?.share == null ? '' : `${returned.value} шт. · ${returned.share}`}<small class="market-report-amount text-red">${formatReportAmount(rt)} · ${formatShare(rt,r)}</small></td>
+        <td class="num">${orderCell(returned)}${returned?.rub && returned.rub !== '—' ? `<small class="market-report-amount text-red">${returned.rub}${returned.rubShare ? ' · '+returned.rubShare : ''}</small>` : ''}</td>
         <td class="num bold">${moneyShare(r,st.rev)}</td><td class="num">${withPartialMarker(advertising)}<small class="market-report-amount">${formatShare(advertising.total, r, advertising.partial)}</small></td>
         <td class="num">${withPartialMarker(otherExpenses)}${financialShare(otherExpenses.total,r)}</td><td class="num">${moneyShare(lg)}</td><td class="num">${moneyShare(cm)}</td><td class="num">${moneyShare(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${moneyShare(pr)}</td></tr>`;
     }).join('');
