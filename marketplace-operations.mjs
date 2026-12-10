@@ -151,9 +151,12 @@ export function reportStock(accounts, scope, day, metaFor) {
       group.sizes.set(size,sizeRow);
       group.markets.add(account.market);
       group.fbo += qty;
-      const toClient = number(stock.inWayToClient);
+      // WB's warehouse report includes transit only as a total across warehouses.
+      const cabinetTransit = stock.transitByCabinet && Boolean(stock.warehouse);
+      const toClient = cabinetTransit ? (scope.warehouse==='ALL' ? 0 : null) : number(stock.inWayToClient);
       // Older WB snapshots stored only the return journey in way.
-      const fromClient = number(stock.inWayFromClient ?? (account.market==='WB' ? stock.way : null));
+      const fromClient = cabinetTransit ? (scope.warehouse==='ALL' ? 0 : null) :
+        number(stock.inWayFromClient ?? (account.market==='WB' ? stock.way : null));
       group.toClient += toClient ?? 0;
       group.fromClient += fromClient ?? 0;
       group.toClientKnown &&= toClient!=null;
@@ -161,7 +164,8 @@ export function reportStock(accounts, scope, day, metaFor) {
       group.value += value ?? 0;
       if (value==null) group.unknownQty += qty;
       groups.set(key,group);
-      details.push({account,stock,article,title,size,color:meta.color,value,toClient,fromClient});
+      details.push({account,stock,article,title,size,color:meta.color,value,
+        toClient:cabinetTransit ? null : toClient,fromClient:cabinetTransit ? null : fromClient});
     }
   }
   const rows = [...groups.values()].map(group=>{

@@ -1,6 +1,6 @@
-import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261209-unit-margin';
+import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261210-wb-stock';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,testMarketplaceConnection}
-  from './marketplace-api.mjs?v=20261209-ozon-cursors';
+  from './marketplace-api.mjs?v=20261210-wb-stock';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceSyncPeriod,planMarketplaceMonths,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261209-account-periods';
 
@@ -280,7 +280,8 @@ window.renderMarketplaceStock = () => {
   button.onclick = async () => {
     const rows = [['Площадка','Юрлицо','Склад','Артикул','Название','ШК','SKU','Цвет','Размер','FBO, шт.','К клиенту, шт.','Возврат в пути, шт.','Себестоимость, ₽'],
       ...output.details.map(({account,stock,article,title,size,color,value,toClient,fromClient})=>
-        [account.market,orgName(account.org),stock.warehouse,article,title,stock.bc || '',stock.sku,color,size,stock.qty,toClient,fromClient,value])];
+        [account.market,orgName(account.org),stock.warehouse || (stock.transitByCabinet ? 'В пути · все склады' : ''),
+          article,title,stock.bc || '',stock.sku,color,size,stock.qty,toClient,fromClient,value])];
     button.disabled = true;
     try { await exportExcel(rows,'SKOS Остатки FBO '+date); }
     catch { window.showToastProgress('Не получилось выгрузить Excel.',3500); }
@@ -562,7 +563,7 @@ function openSettings(startSync = false) {
     </div>
     <p class="section-hint">Месяц «По» включён в период кабинета. После пустого месяца очередь сразу переходит к следующему. После месяца с операциями пауза составляет 5 минут.</p>
     <p class="section-hint" data-wb-period hidden>Для новой загрузки WB доступна история с ${wbAvailableFrom(window.today())}. Ранее сохранённые данные доступны в отчётах.</p>
-    <p class="section-hint">Ключи хранятся в этом браузере. WB отдаёт доступный период статистики. Расчёт выплат и ОПиУ использует финансовые отчёты.</p>
+    <p class="section-hint">Ключи хранятся в этом браузере. Для WB нужны категории «Статистика» и «Аналитика». Расчёт выплат и ОПиУ использует финансовые отчёты.</p>
     <p role="status" data-api-notice></p>`;
   const by = selector=>dialog.querySelector(selector);
   const status = by('[data-api-notice]');

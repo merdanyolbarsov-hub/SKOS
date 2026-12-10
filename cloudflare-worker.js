@@ -6,7 +6,9 @@ const operations = {
   'wb-ping':['https://statistics-api.wildberries.ru','/ping','GET'],
   'wb-orders':['https://statistics-api.wildberries.ru','/api/v1/supplier/orders','GET'],
   'wb-sales':['https://statistics-api.wildberries.ru','/api/v1/supplier/sales','GET'],
-  'wb-stock':['https://statistics-api.wildberries.ru','/api/v1/supplier/stocks','GET'],
+  'wb-stock-create':['https://seller-analytics-api.wildberries.ru','/api/v1/warehouse_remains','GET'],
+  'wb-stock-status':['https://seller-analytics-api.wildberries.ru','/api/v1/warehouse_remains/tasks/{task}/status','GET'],
+  'wb-stock-download':['https://seller-analytics-api.wildberries.ru','/api/v1/warehouse_remains/tasks/{task}/download','GET'],
   'ozon-fbo':['https://api-seller.ozon.ru','/v3/posting/fbo/list','POST'],
   'ozon-fbs':['https://api-seller.ozon.ru','/v4/posting/fbs/list','POST'],
   'ozon-stock':['https://api-seller.ozon.ru','/v2/analytics/stock_on_warehouses','POST'],
@@ -47,7 +49,17 @@ export default {
       const [base,path,method] = operations[operation];
       if (path.includes('{id}') && !/^\d{1,16}$/.test(pathId || '')) return answer(400,'Некорректный ID магазина.');
       if (operation.startsWith('ozon-') && !/^\d{1,16}$/.test(client || '')) return answer(400,'Некорректный Client ID.');
-      const url = new URL(path.replace('{id}',pathId),base);
+      const task = params?.taskId;
+      if (path.includes('{task}') && (typeof task!=='string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(task))) {
+        return answer(400,'Некорректный ID отчёта WB.');
+      }
+      const url = new URL(path.replace('{id}',pathId).replace('{task}',task),base);
+      if (operation==='wb-stock-create') {
+        url.searchParams.set('locale','ru');
+        for (const group of ['groupBySubject','groupBySa','groupByNm','groupByBarcode','groupBySize']) {
+          url.searchParams.set(group,'true');
+        }
+      }
       if (operation==='ym-picked-returns') {
         url.searchParams.set('type','UNREDEEMED');
         url.searchParams.set('shipmentStatuses','PICKED');
@@ -85,6 +97,7 @@ export default {
         if (upstream.headers.has(name)) cors[name] = upstream.headers.get(name);
       }
       if (!upstream.ok) return answer(status,'Площадка отклонила запрос.');
+      if (operation==='wb-stock-download' && status===204) return Response.json([], {headers:cors});
       return new Response(upstream.body,{status,headers:{...cors,'Content-Type':'application/json'}});
     } catch {
       return answer(502,'Не удалось связаться с площадкой.');

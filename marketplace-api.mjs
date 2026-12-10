@@ -6,7 +6,7 @@ import {coverageBounds,marketplaceMonthInPeriod,recentStart,syncedMonthRanges} f
 const gatewayStatuses = new Set([502,503,504]);
 const transientStatuses = new Set([408,429,500,...gatewayStatuses]);
 const retryDelays = [10000,30000,60000];
-const wbStatistics = new Set(['wb-orders','wb-sales','wb-stock']);
+const wbStatistics = new Set(['wb-orders','wb-sales']);
 function sleep(ms,signal) {
   return new Promise((resolve,reject)=>{
     signal?.throwIfAborted();
@@ -52,6 +52,9 @@ function serverDelay(response,now) {
 
 async function requestError(response,operation,signal) {
   let message = `${operation}: HTTP ${response.status}.`;
+  if (operation.startsWith('wb-stock-') && [401,403].includes(response.status)) {
+    message += ' Проверьте срок токена и доступ к категории «Аналитика» в кабинете WB.';
+  }
   if (operation.startsWith('ozon-') && gatewayStatuses.has(response.status)) {
     const reply = await response.json().catch(()=>null);
     signal?.throwIfAborted();
@@ -178,7 +181,68 @@ function wbScheme(warehouseType) {
   return '';
 }
 
-async function fetchWb({account,request,from,through,liveStock,onProgress}) {
+function wbWarehouseRows(payload) {
+  return check(payload,'отчёт об остатках WB').flatMap(item=>{
+    const bc = code(item.barcode), art = code(item.vendorCode), size = code(item.techSize);
+    const sku = bc || (item.nmId ? `wb:${item.nmId}:${size}` : '');
+    if (!sku) throw new Error('В отчёте остатков WB есть товар без штрихкода и артикула WB.');
+    const product = {sku,bc,art,size,title:code(item.subjectName),...colorFields(item)};
+    const amounts = new Map();
+    for (const row of check(item.warehouses,'склады в отчёте WB')) {
+      const warehouse = code(row.warehouseName), qty = number(row.quantity);
+      if (!warehouse || !Number.isSafeInteger(qty) || qty<0 || amounts.has(warehouse)) {
+        throw new Error('Некорректная разбивка остатков WB по складам.');
+      }
+      amounts.set(warehouse,qty);
+    }
+    const inWayToClient = amounts.get('В пути до получателей') ?? null;
+    const inWayFromClient = amounts.get('В пути возвраты на склад WB') ?? null;
+    const total = amounts.get('Всего находится на складах');
+    for (const label of ['Всего находится на складах','В пути до получателей','В пути возвраты на склад WB']) amounts.delete(label);
+    if (total!=null && total!==sum([...amounts.values()],qty=>qty)) {
+      throw new Error('Итог остатков WB расходится с разбивкой по складам.');
+    }
+    return [
+      ...[...amounts].map(([warehouse,qty])=>({...product,warehouse,qty,transitByCabinet:true})),
+      {...product,warehouse:'',qty:0,transitByCabinet:true,inWayToClient,inWayFromClient}
+    ];
+  });
+}
+
+async function fetchWbWarehouseStock({account,request,wait,signal,onProgress,wbStockTasks,now}) {
+  const key = accountKey(account);
+  let task = wbStockTasks.get(key);
+  if (!task || now()-task.createdAt>=110*60000) {
+    onProgress('Создаём отчёт по остаткам WB');
+    const id = (await request(account,'wb-stock-create')).data?.taskId;
+    if (typeof id!=='string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
+      throw new Error('WB не вернул ID отчёта по остаткам.');
+    }
+    const createdAt = now();
+    task = {id,createdAt,checkAt:createdAt+15000,ready:false};
+    wbStockTasks.set(key,task);
+  }
+  const params = {taskId:task.id};
+  for (let attempt=0; !task.ready && attempt<4; attempt++) {
+    const remaining = Math.max(0,task.checkAt-now());
+    onProgress('WB формирует отчёт по остаткам'+(remaining>=60000 ? ' · до проверки '+Math.ceil(remaining/60000)+' мин.' : ''));
+    if (remaining) await wait(remaining,signal);
+    task.checkAt = now()+15*60000;
+    const status = (await request(account,'wb-stock-status',params)).data?.status;
+    if (status==='done') task.ready = true;
+    else if (status!=='new' && status!=='processing') {
+      wbStockTasks.delete(key);
+      throw new Error('WB завершил формирование остатков без готового отчёта.');
+    }
+  }
+  if (!task.ready) throw Object.assign(new Error('WB ещё формирует отчёт по остаткам.'),{temporary:true,retryAt:task.checkAt});
+  onProgress('Скачиваем отчёт по остаткам WB');
+  const stock = wbWarehouseRows(await request(account,'wb-stock-download',params));
+  wbStockTasks.delete(key);
+  return stock;
+}
+
+async function fetchWb({account,request,from,through,liveStock,onProgress,wait = sleep,signal,wbStockTasks,now = Date.now}) {
   const load = async (operation,date)=>{
     const rows = check(await request(account,operation,{dateFrom:date,flag:1}),'WB');
     if (rows.length>=80000) throw new Error('WB вернул предельное число записей за '+date+'.');
@@ -212,10 +276,7 @@ async function fetchWb({account,request,from,through,liveStock,onProgress}) {
     line.wbOps.push([code(row.saleID),day(row.date),number(row.finishedPrice)==null ? null : Math.abs(Number(row.finishedPrice)),code(row.date)]);
     if (line.date) orders.set(key,line);
   }
-  const raw = liveStock ? check(await request(account,'wb-stock',{dateFrom:'2019-06-20'}),'остатки WB') : null;
-  const stock = raw?.flatMap(row=>row.barcode && row.warehouseName ? [{sku:code(row.barcode),bc:code(row.barcode),art:code(row.supplierArticle),
-    title:code(row.subject),size:code(row.techSize),...colorFields(row),warehouse:code(row.warehouseName),qty:positive(row.quantity),
-    inWayToClient:number(row.inWayToClient),inWayFromClient:number(row.inWayFromClient)}] : []);
+  const stock = liveStock ? await fetchWbWarehouseStock({account,request,wait,signal,onProgress,wbStockTasks,now}) : null;
   return {orders:[...orders.values()],stock,empty:!orderRows.length && !sales.length};
 }
 
@@ -423,6 +484,7 @@ export async function testMarketplaceConnection(config, account, today, dependen
 export function createMarketplaceMonthLoader(config,dependencies) {
   const request = makeRequester(config,dependencies);
   const campaigns = new Map();
+  const wbStockTasks = new Map();
   async function yandexCampaign(account) {
     const key = accountKey(account);
     if (campaigns.has(key)) return campaigns.get(key);
@@ -441,7 +503,7 @@ export function createMarketplaceMonthLoader(config,dependencies) {
     const activeNow = marketplaceMonthInPeriod(account,currentMonth);
     const liveStock = month===currentMonth, recent = through>=recentStart(today);
     const result = await connectors[account.market]({account,request,from,through,cached,liveStock,recent,activeNow,yandexCampaign,
-      signal:dependencies?.signal,wait:dependencies?.wait,onProgress});
+      signal:dependencies?.signal,wait:dependencies?.wait,now:dependencies?.now,wbStockTasks,onProgress});
     const orders = result.orders.filter(row=>row.date>=startDate);
     const syncedMonths = {...syncedMonthRanges(cached)};
     const prior = syncedMonths[month];
