@@ -6,6 +6,8 @@ import {pathToFileURL} from 'node:url';
 const ozon = 'https://api-seller.ozon.ru';
 const routes = [
   ['ozon-accruals','/v1/finance/accrual/by-day'],
+  ['ozon-accrual-types','/v1/finance/accrual/types'],
+  ['ozon-accrual-postings','/v1/finance/accrual/postings'],
   ['ozon-returns','/v1/returns/list']
 ];
 const routeCode = ([name,path]) => `'${name}':['${ozon}','${path}','POST']`;
@@ -104,7 +106,7 @@ async function update() {
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,body);
   };
   if (!added.length) {
-    await summary(['Оба маршрута Ozon уже опубликованы в skos-proxy.']);
+    await summary(['Маршруты Ozon уже опубликованы в skos-proxy.']);
     return;
   }
   if (process.env.APPLY!=='true') {
