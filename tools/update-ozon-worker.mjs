@@ -59,16 +59,30 @@ async function fingerprint({entrypoint,files}) {
   return hash.digest('hex');
 }
 
+export function cloudflareToken(value) {
+  const trimmed = value?.trim();
+  if (!trimmed) throw new Error('GitHub не передал секрет CLOUDFLARE_SKOS_PROXY_TOKEN.');
+  if (/^[\w.~-]{30,250}$/.test(trimmed)) return trimmed;
+  const matches = [...trimmed.matchAll(/(?:^|\s)CLOUDFLARE_API_TOKEN\s*=\s*(?:["']([\w.~-]{30,250})["']|([\w.~-]{30,250}))(?=\s|$)/g)];
+  const candidates = new Set(matches.map(([,quoted,bare])=>quoted || bare));
+  if (candidates.size===1) return candidates.values().next().value;
+  throw new Error('В секрете CLOUDFLARE_SKOS_PROXY_TOKEN должно быть только значение токена Cloudflare.');
+}
+
 async function update() {
-  const token = process.env.CLOUDFLARE_API_TOKEN;
+  const token = cloudflareToken(process.env.CLOUDFLARE_API_TOKEN);
   const account = process.env.CLOUDFLARE_ACCOUNT_ID;
-  if (!token) throw new Error('GitHub не передал секрет CLOUDFLARE_SKOS_PROXY_TOKEN.');
   if (!/^[a-f0-9]{32}$/i.test(account || '')) throw new Error('Укажите Cloudflare Account ID.');
   const endpoint = `https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/skos-proxy`;
   const request = async (path,options) => {
-    const result = await fetch(endpoint+path,{
-      ...options,headers:{Authorization:`Bearer ${token}`},redirect:'error',signal:AbortSignal.timeout(30000)
-    });
+    let result;
+    try {
+      result = await fetch(endpoint+path,{
+        ...options,headers:{Authorization:`Bearer ${token}`},redirect:'error',signal:AbortSignal.timeout(30000)
+      });
+    } catch {
+      throw new Error(`Запрос ${options?.method || 'GET'} ${path} к Cloudflare не выполнен.`);
+    }
     if (!result.ok) throw new Error(`Cloudflare вернул HTTP ${result.status} для ${options?.method || 'GET'} ${path}.`);
     return result;
   };
