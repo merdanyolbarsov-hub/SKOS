@@ -145,14 +145,16 @@ window.renderMarketplaceFunnel = (scope, stats) => {
   const official = scheme==='ALL' && stats.rev>0 && !isDemo() ?
     {rev:stats.rev,profit:stats.mpProf,cost:stats.cogs,ads:stats.ads,log:stats.log,com:stats.com} : null;
   const {stages,costs,count} = funnel(data(),current,official);
+  const incomplete = count && stages.some(([,units,value])=>units==null || value==null);
   const status = isDemo() ? '<span class="badge badge-amber">Тестовый набор</span>' :
-    count ? '<span class="badge badge-blue">Данные API</span>' : '<span class="badge badge-amber">Нет данных API за период</span>';
+    !count ? '<span class="badge badge-amber">Нет данных API за период</span>' :
+    incomplete ? '<span class="badge badge-amber">Данные API неполные</span>' : '<span class="badge badge-blue">Данные API</span>';
   host.innerHTML = `<div class="card-header"><h2 class="card-title">Воронка продаж</h2>${status}</div>
     <div class="market-table-scroll"><table><thead><tr><th>Этап</th><th class="num">Штуки</th><th class="num">₽</th>
       <th class="num">Доля, шт.</th><th class="num">Доля, ₽</th></tr></thead>
       <tbody>${stages.map(([label,units,value,unitsPct,rubPct])=>`<tr><th scope="row">${label}</th><td class="num">${display(units,integer)}</td>
         <td class="num">${display(value,amount)}</td><td class="num">${display(unitsPct,fraction)}</td><td class="num">${display(rubPct,fraction)}</td></tr>`).join('')}</tbody></table></div>
-    ${count ? '<p class="section-hint">По дате заказа. Доля возвратов — от выкупов.</p>' : ''}
+    ${count ? `<p class="section-hint">По дате заказа. Доля возвратов — от выкупов.${incomplete ? ' Прочерк означает, что данных API для показателя пока недостаточно.' : ''}</p>` : ''}
     ${costs.length ? `<div class="market-cost-shares" aria-label="Доли от чистой выручки">${costs.map(({name,share})=>
       `<div><span>${name}</span><strong>${display(share,fraction)}</strong></div>`).join('')}</div>` : ''}`;
   const label = document.getElementById('market-accounting-scope');

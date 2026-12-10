@@ -86,15 +86,26 @@
     };
     const selected = read(year,month);
     const full = window.db.mode === 'FULL' && market === 'ALL' && opiuScheme === 'ALL';
+    const currentPeriod = window.today().slice(0,7);
     const profitLabel = full ? 'Чистая прибыль / убыток' : 'Маржинальная прибыль / убыток';
     const periods = year === 'ALL' ? [...new Set((window.db.reports || []).map(row=>window.reportPeriod(row).slice(0,4))
       .concat((window.db.expenses || []).map(row=>String(row.yr)),(window.db.taxes || []).map(row=>String(row.yr))))]
       .filter(value=>/^\d{4}$/.test(value)).sort().map(value=>[value,month,value]) :
       monthNumbers.map(value=>[year,value,labelForMonth(year+'-'+value)]);
-    const data = periods.map(([yr,mo,label])=>({label,stats:read(yr,mo),chosen:year !== 'ALL' && mo === month}));
-    const overview = year === 'ALL' ? selected : month === 'ALL' ? selected : read(year,'ALL');
+    const data = periods.map(([yr,mo,label])=>{
+      const stats = read(yr,mo);
+      const inPastOrCurrent = (mo === 'ALL' ? yr+'-01' : yr+'-'+mo) <= currentPeriod;
+      return {label,stats:stats?.reportCount ? stats : null,missing:!stats?.reportCount && inPastOrCurrent,
+        chosen:year !== 'ALL' && mo === month};
+    });
+    const annual = year === 'ALL' || month === 'ALL' ? selected : read(year,'ALL');
+    const overview = annual?.reportCount ? annual : null;
     const totalLabel = year === 'ALL' ? (month === 'ALL' ? 'Итого за все годы' : 'Итого за выбранный месяц по годам') : 'Итого за '+year+' год';
     const noSchemeData = opiuScheme !== 'ALL' && !overview;
+    const partial = overview && data.some(row=>row.missing);
+    const missingReport = 'Нет финансового отчёта';
+    const bookedCosts = full && selected &&
+      (selected.hasOperatingExpenses || selected.hasTaxAccruals || selected.depMonth || selected.defectRub);
     const rowValues = stats => `<td class="num">${asRub(stats?.rev)}</td>
       <td class="num ${stats?.net < 0 ? 'is-negative' : ''}">${asRub(stats?.net)}</td>
       <td class="num">${asPercent(share(stats?.net, stats?.rev))}</td>`;
@@ -115,11 +126,14 @@
           </figure>
           <div class="finance-scroll"><table class="finance-table" aria-label="Итоги ОПиУ по периодам">
             <thead><tr><th>${year === 'ALL' ? 'Год' : 'Месяц'}</th><th class="num">Выручка (₽)</th><th class="num">Прибыль (₽)</th><th class="num">Рентаб. %</th></tr></thead>
-            <tbody>${data.map(({label,stats,chosen})=>`<tr${chosen ? ' class="finance-selected"' : ''}><th scope="row">${esc(label)}</th>${rowValues(stats)}</tr>`).join('')}</tbody>
-            <tfoot><tr><th scope="row">${esc(totalLabel)}</th>${rowValues(overview)}</tr></tfoot></table></div>
+            <tbody>${data.map(({label,stats,chosen,missing})=>`<tr${chosen ? ' class="finance-selected"' : ''}><th scope="row">${esc(label)}</th>
+              ${missing ? `<td colspan="3" class="num muted">${missingReport}</td>` : rowValues(stats)}</tr>`).join('')}</tbody>
+            <tfoot><tr><th scope="row">${esc(totalLabel)}${partial ? ' · по доступным отчётам' : ''}</th>${rowValues(overview)}</tr></tfoot></table></div>
         </div>`}</section>
       <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Структура прибыли за выбранный период</h2></div>
-        ${selected ? window.getOpiuRows(selected,full) : '<p class="section-hint">За выбранный период данных нет.</p>'}</section>`;
+        ${selected?.reportCount ? window.getOpiuRows(selected,full) :
+          `<p class="section-hint">За выбранный период нет финансовых отчётов МП.</p>
+          ${bookedCosts ? window.getOpiuRows(selected,full) : ''}`}</section>`;
     const filters = target.querySelector('[data-opiu-filters]');
     const addFilter = (title, options, value, onChange) => {
       const label = document.createElement('label');
@@ -175,11 +189,13 @@
           ${margins.some(Number.isFinite) ? `<text x="${right+6}" y="${yy+4}">${esc(asPercent(marginBottom+(marginTop-marginBottom)*f))}</text>` : ''}`;
       }).join('')}
       <line class="finance-baseline" x1="${left}" x2="${right}" y1="${y(0)}" y2="${y(0)}"/>
-      ${data.map(({label,stats},index)=>{
+      ${data.map(({label,stats,missing},index)=>{
         const center = x(index);
         const bars = stats ? [[stats.rev,center-bar-1,'finance-revenue'],[stats.net,center+1,stats.net < 0 ? 'finance-loss' : 'finance-profit']]
           .map(([value,xx,css])=>`<rect class="${css}" x="${xx}" y="${Math.min(y(0),y(value))}" width="${bar}" height="${Math.abs(y(0)-y(value))}" rx="2"/>`).join('') : '';
-        return `<g><title>${esc(label)} · Выручка ${asRub(stats?.rev)} · ${profitLabel} ${asRub(stats?.net)} · Рентабельность ${asPercent(margins[index])}</title>
+        const title = missing ? 'Нет финансового отчёта' :
+          `Выручка ${asRub(stats?.rev)} · ${profitLabel} ${asRub(stats?.net)} · Рентабельность ${asPercent(margins[index])}`;
+        return `<g><title>${esc(label)} · ${esc(title)}</title>
           ${bars}<text x="${center}" y="${bottom+18}" text-anchor="middle">${esc(label)}</text></g>`;
       }).join('')}
       ${linePlot(margins,x,marginY,'finance-margin')}
