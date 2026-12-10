@@ -7,7 +7,15 @@ const gatewayStatuses = new Set([502,503,504]);
 const transientStatuses = new Set([408,429,500,...gatewayStatuses]);
 const retryDelays = [10000,30000,60000];
 const wbStatistics = new Set(['wb-orders','wb-sales']);
-const financialChecks = new Set(['wb-finance','ozon-accruals','ozon-returns','ym-netting']);
+const ozonFinanceReads = new Set(['ozon-accruals','ozon-returns','ozon-accrual-types','ozon-accrual-postings']);
+const financialChecks = new Set(['wb-finance',...ozonFinanceReads,'ym-netting']);
+const ozonIdentifierFields = new Set(['accrual_id','id','sku','last_id']);
+
+function readOzonJson(text) {
+  return JSON.parse(text,(key,value,context)=>
+    ozonIdentifierFields.has(key) && Number.isInteger(value) && !Number.isSafeInteger(value) &&
+    /^\d+$/.test(context?.source || '') ? context.source : value);
+}
 function sleep(ms,signal) {
   return new Promise((resolve,reject)=>{
     signal?.throwIfAborted();
@@ -120,7 +128,8 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
           signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
           headers:{'Content-Type':'application/json','X-SKOS-Relay-Key':relay.relayKey},
           body:JSON.stringify({operation,params,body,token:account.token,client:account.client,store:account.store,business:account.business})});
-        if (response.ok) return await response.json();
+        if (response.ok) return ozonFinanceReads.has(operation) ?
+          readOzonJson(await response.text()) : await response.json();
       } catch {
         signal?.throwIfAborted();
         if (attempt===retries) {

@@ -1,4 +1,4 @@
-import {makeRequester} from './marketplace-api.mjs?v=20261210-finance-access';
+import {makeRequester} from './marketplace-api.mjs?v=20261210-finance-id';
 import {shiftDays} from './marketplace-operations.mjs?v=20261210-wb-stock';
 import {isMarketplaceMonth,marketplaceMonthInPeriod} from './marketplace-months.mjs?v=20261209-account-periods';
 
@@ -23,6 +23,13 @@ function rowId(value) {
   if (typeof value==='number' && !Number.isSafeInteger(value)) return '';
   const result = code(value);
   return /^\d+$/.test(result) ? result : '';
+}
+
+function optionalEmptyPage(page,itemsKey,cursorKey,done) {
+  const rows = page?.[itemsKey];
+  if (rows===undefined && done && page && typeof page==='object' && !Array.isArray(page) &&
+      Object.keys(page).every(key=>key===cursorKey)) return [];
+  return rows;
 }
 
 async function readPages(load,read,rows,idField,label) {
@@ -127,11 +134,12 @@ export async function auditOzonFinanceMonth(settings,account,period,today,orders
         if (page?.last_id!=null && typeof page.last_id!=='string' && !Number.isSafeInteger(page.last_id)) {
           throw new Error('Ozon не передал точный курсор начислений.');
         }
-        const next = page?.last_id===0 ? '' : code(page?.last_id);
-        if (Array.isArray(page?.accruals) && page.accruals.some(row=>!code(row?.date).startsWith(date))) {
+        const next = code(page?.last_id)==='0' ? '' : code(page?.last_id);
+        const accruals = optionalEmptyPage(page,'accruals','last_id',!next);
+        if (Array.isArray(accruals) && accruals.some(row=>code(row?.date).slice(0,10)!==date)) {
           throw new Error('Ozon прислал начисление за другой день.');
         }
-        return [page?.accruals,next];
+        return [accruals,next];
       },rows,'accrual_id','Начисления '+date
     );
     days++;
@@ -141,20 +149,20 @@ export async function auditOzonFinanceMonth(settings,account,period,today,orders
   onProgress('Сопоставляем возвраты с заказами '+period);
   try {
     await readPages(
-    cursor=>request(account,'ozon-returns',{},{limit:100,last_id:cursor ? Number(cursor) : 0,filter:{logistic_return_date:{
-      time_from:from+'T00:00:00Z',time_to:today+'T23:59:59.999Z'
-    }}}),
-    page=>{
-      const items = page?.returns;
-      if (typeof page?.has_next!=='boolean' && (page?.has_next!=null || items?.length>=100)) {
-        throw new Error('Ozon не подтвердил полноту списка возвратов.');
-      }
-      const next = page?.has_next ? rowId(items?.at(-1)?.id) : '';
-      if (page?.has_next && (!next || !Number.isSafeInteger(Number(next)))) {
-        throw new Error('Ozon не передал точный курсор возвратов.');
-      }
-      return [items,next];
-    },returns,'id','Возвраты Ozon'
+      cursor=>request(account,'ozon-returns',{},{limit:100,
+        last_id:Number.isSafeInteger(Number(cursor)) ? Number(cursor) : cursor,
+        filter:{logistic_return_date:{time_from:from+'T00:00:00Z',time_to:today+'T23:59:59.999Z'}}
+      }),
+      page=>{
+        const more = page?.has_next;
+        const items = optionalEmptyPage(page,'returns','has_next',more==null || more===false);
+        if (typeof more!=='boolean' && (more!=null || items?.length>=100)) {
+          throw new Error('Ozon не подтвердил полноту списка возвратов.');
+        }
+        const next = more && Array.isArray(items) ? rowId(items.at(-1)?.id) : '';
+        if (more && !next) throw new Error('Ozon не передал точный курсор возвратов.');
+        return [items,next];
+      },returns,'id','Возвраты Ozon'
     );
   } catch (error) {
     dependencies.signal?.throwIfAborted();

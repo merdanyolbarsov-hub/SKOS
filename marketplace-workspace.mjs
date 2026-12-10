@@ -1,9 +1,9 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261210-wb-stock';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261210-finance-access';
+  from './marketplace-api.mjs?v=20261210-finance-id';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceSyncPeriod,planMarketplaceMonths,recentStart,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261209-account-periods';
-import {auditOzonFinanceMonth} from './marketplace-ozon-finance.mjs?v=20261210-month-audit';
+import {auditOzonFinanceMonth} from './marketplace-ozon-finance.mjs?v=20261210-finance-id';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
