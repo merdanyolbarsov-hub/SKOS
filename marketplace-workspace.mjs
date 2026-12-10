@@ -3,6 +3,7 @@ import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePaus
   from './marketplace-api.mjs?v=20261210-finance-access';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceSyncPeriod,planMarketplaceMonths,recentStart,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261209-account-periods';
+import {auditOzonFinanceMonth} from './marketplace-ozon-finance.mjs?v=20261210-month-audit';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -546,7 +547,7 @@ function openSettings(startSync = false) {
       <button type="button" class="btn" data-connection-tab="archive" aria-pressed="false">Архивные</button>
       <button type="button" class="btn btn-primary" data-new-connection>+ Добавить кабинет / магазин</button>
     </div>
-    <label>Месяц проверки финансового API
+    <label>Месяц финансовой сверки
       <input type="month" class="input" data-finance-period min="${defaultMarketplaceMonth}" max="${window.today().slice(0,7)}"
         value="${recentStart(window.today()).slice(0,7)}">
     </label>
@@ -610,7 +611,7 @@ function openSettings(startSync = false) {
     try { storeSettings(next); Object.assign(settings,next); updateStatus(); return true; }
     catch { tell('Браузер не сохранил настройки.'); return false; }
   }
-  let editing = null, view = 'current', pendingCheck = false, startingQueue = false;
+  let editing = null, view = 'current', pendingCheck = false, startingQueue = false, auditController = null;
   const updateOrg = selected => {
     const orgs = window.directoryRows('orgs',window.today()).filter(row=>!row.arch);
     const field = cabinet.elements.org;
@@ -656,6 +657,7 @@ function openSettings(startSync = false) {
   by('[data-quick-org]').onclick = ()=>window.addDirectoryOrganization?.(orgId=>updateOrg(orgId),window.today());
   by('[data-close]').onclick = ()=>dialog.close();
   dialog.onclose = ()=>{
+    auditController?.abort();
     if (refreshQueueDialog===paintQueue) refreshQueueDialog = ()=>{};
     dialog.remove();
   };
@@ -692,6 +694,7 @@ function openSettings(startSync = false) {
         addAction('Редактировать',()=>editConnection(account));
         if (!account.paused && tokenOf(settings,account)) {
           addAction('Проверить финансовый API',()=>verifyAccountFinance(account));
+          if (account.market==='OZON') addAction('Сверить месяц Ozon',()=>auditOzonAccount(account));
         }
         addAction(account.paused ? 'Активировать' : 'Пауза',()=>{
           if (account.paused && !tokenOf(settings,account)) return tell('Добавьте ключ API перед активацией.');
@@ -732,6 +735,57 @@ function openSettings(startSync = false) {
       tell(marketNames[account.market]+' · '+period+' · '+notice);
     } catch (error) { tell(error.message); }
     finally {
+      pendingCheck = false;
+      if (dialog.open) renderAccounts();
+    }
+  }
+  async function auditOzonAccount(account) {
+    if (startingQueue || !marketplaceWorker(settings,account.market)) {
+      tell('Сначала сохраните адрес и ключ Worker для Ozon.');
+      return;
+    }
+    const period = by('[data-finance-period]').value;
+    const key = accountKey(account), today = window.today();
+    const prefix = 'Ozon · '+orgName(account.org)+' · '+period+' · ';
+    const controller = auditController = new AbortController();
+    pendingCheck = true;
+    renderAccounts();
+    tell(prefix+'начинаем сверку. Оставьте окно открытым до результата.');
+    try {
+      const run = ()=>auditOzonFinanceMonth(settings,{...account,token:tokenOf(settings,account)},period,today,
+        live().accounts?.[key]?.orders || [],{
+          timing:requestTiming,signal:controller.signal,
+          onProgress:step=>tell(prefix+step+'. Оставьте окно открытым.')
+        });
+      const result = navigator.locks ? await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>{
+        if (!lock) throw new Error('Дождитесь окончания другой синхронизации.');
+        return run();
+      }) : await run();
+      controller.signal.throwIfAborted();
+      const org = window.db.orgs.find(row=>row.id===account.org)?.name;
+      const unique = managedConnections(settings).filter(row=>row.market==='OZON' && row.org===account.org).length===1;
+      const saved = (window.db.reports || []).filter(row=>row.mp==='OZON' && row.org===org &&
+        window.reportPeriod(row)===period && (row.marketplaceShop===key || (unique && !row.marketplaceShop)));
+      const ref = period<today.slice(0,7) && saved.length && saved.every(row=>row.expectedPayout!=null &&
+        row.expectedPayout!=='' && !row.partialDetails?.includes('expectedPayout')) ?
+        sum(saved,row=>window.reportCents(window.num(row.expectedPayout))) : null;
+      const cents = value=>amount(value/100);
+      const linked = result.returns;
+      const reference = ref==null ? 'Сопоставимой суммы к выплате в сохранённых отчётах нет.' :
+        'Сохранённые отчёты '+cents(ref)+'. Разница с API '+cents(result.net-ref)+'.';
+      const returns = !linked ? 'Возвраты загружены не полностью. '+result.returnsError :
+        'Возвраты по загруженным заказам выбранного месяца (по '+today+'): после выкупа '+integer(linked.refunded)+
+        ' шт., подтверждённые невыкупы '+integer(linked.refused)+' шт. по '+integer(linked.orders)+
+        ' отправлениям. С типом, требующим проверки, '+integer(linked.unclassified)+
+        ' шт.; строк без однозначной позиции '+integer(linked.unmatched)+', вне выборки '+integer(linked.otherPeriods)+'.';
+      tell(prefix+'начисления по '+result.through+
+        '. Проверено дней '+integer(result.days)+', строк '+integer(result.accruals)+
+        '. Начисления '+cents(result.credits)+', списания '+cents(result.debits)+', итог API '+cents(result.net)+'. '+
+        reference+' '+returns+' Результат сверки. Записи в ОПиУ и воронке сохранены в прежнем виде.');
+    } catch (error) {
+      if (!controller.signal.aborted) tell(prefix+error.message);
+    } finally {
+      auditController = null;
       pendingCheck = false;
       if (dialog.open) renderAccounts();
     }
