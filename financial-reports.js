@@ -133,6 +133,7 @@
       <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Структура прибыли за выбранный период</h2></div>
         ${selected?.reportCount ? window.getOpiuRows(selected,full) :
           `<p class="section-hint">За выбранный период нет финансовых отчётов МП.</p>
+          ${window.ozonBalanceNotice?.(year,month,org,market) || ''}
           ${bookedCosts ? window.getOpiuRows(selected,full) : ''}`}</section>`;
     const filters = target.querySelector('[data-opiu-filters]');
     const addFilter = (title, options, value, onChange) => {

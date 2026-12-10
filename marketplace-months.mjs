@@ -50,7 +50,29 @@ export function coverageBounds(syncedMonths) {
 export const recentStart = today => shiftDays(today.slice(0,7)+'-01',-1).slice(0,7)+'-01';
 export const wbAvailableFrom = today => later(startDate,shiftDays(today,-89));
 
-export function planMarketplaceMonths(accounts,previous,today) {
+export function marketplaceOrderCoverage(connections, cached, scope, today) {
+  const accounts = new Map(Object.entries(cached));
+  for (const account of connections) accounts.set(accountKey(account),account);
+  let total = 0, missing = 0;
+  for (const [key,account] of accounts) {
+    if ((scope.org!=='ALL' && account.org!==scope.org) ||
+        (scope.market!=='ALL' && account.market!==scope.market)) continue;
+    const saved = syncedMonthRanges(cached[key]);
+    const {start,end} = marketplaceSyncPeriod(account);
+    const lastMonth = end || (account.archived ? Object.keys(saved).sort().at(-1) : today.slice(0,7));
+    if (!lastMonth) continue;
+    for (const {month,from,through} of periods(start+'-01',earlier(today,shiftDays(nextMonth(lastMonth),-1)))) {
+      if ((scope.year!=='ALL' && month.slice(0,4)!==scope.year) ||
+          (scope.month!=='ALL' && month.slice(5)!==scope.month)) continue;
+      total++;
+      const range = saved[month];
+      if (!range?.from || !range.through || range.from>from || range.through<through) missing++;
+    }
+  }
+  return {total,missing};
+}
+
+export function planMarketplaceMonths(accounts,previous,today,needsSupplement = ()=>false) {
   const refreshFrom = recentStart(today);
   // Capture FBS changes before a known Yandex FBY cabinet can report a stock increase.
   const yandexWarehouse = account => Number(account.market==='YM' && Boolean(previous[accountKey(account)]?.stockDay));
@@ -62,10 +84,12 @@ export function planMarketplaceMonths(accounts,previous,today) {
     const closed = Boolean(end && end<today.slice(0,7));
     const from = later(availableFrom,start+'-01');
     const to = closed ? shiftDays(nextMonth(end),-1) : today;
-    return [...periods(from,to)].filter(({month,from,through})=>{
+    return [...periods(from,to)].flatMap(({month,from,through})=>{
       const saved = cached[month];
-      if (!saved || saved.from>from || saved.through<through) return true;
-      return !closed && through>=refreshFrom && saved.checked!==today;
-    }).map(({month,from,through})=>({account,month,from,through}));
+      const task = {account,month,from,through};
+      if (!saved || saved.from>from || saved.through<through ||
+          (!closed && through>=refreshFrom && saved.checked!==today)) return [task];
+      return needsSupplement(task,previous[accountKey(account)]) ? [{...task,onlySupplement:true}] : [];
+    });
   });
 }

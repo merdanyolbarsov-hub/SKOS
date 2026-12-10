@@ -1,8 +1,8 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261210-ozon-returns';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261210-ozon-balance';
-import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceSyncPeriod,planMarketplaceMonths,recentStart,wbAvailableFrom}
-  from './marketplace-months.mjs?v=20261209-account-periods';
+  from './marketplace-api.mjs?v=20261210-ym-funnel';
+import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceMonths,recentStart,wbAvailableFrom}
+  from './marketplace-months.mjs?v=20261210-coverage';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails}
   from './marketplace-ozon-finance.mjs?v=20261210-ozon-balance-details';
 
@@ -141,7 +141,37 @@ const summarizeOrderStages = stages => stages.slice(0,4).map(([,value,rub,share,
   value:display(value,integer),share:share == null ? null : fraction(share),
   rub:display(rub,amount),rubShare:rubShare == null ? null : fraction(rubShare)
 }));
-window.marketplaceOrderSummary = scope => summarizeOrderStages(funnel(data(),marketScope(scope)).stages);
+function scopedFunnel(scope,official) {
+  const result = funnel(data(),scope,official);
+  const coverage = isDemo() ? {total:0,missing:0} :
+    marketplaceOrderCoverage(managedConnections(getSettings()),live().accounts || {},scope,window.today());
+  if (!result.count && coverage.total && !coverage.missing) {
+    result.stages = result.stages.map(([label])=>[label,0,0,null,null]);
+  }
+  return {...result,coverage};
+}
+
+window.marketplaceOrderSummary = scope => summarizeOrderStages(scopedFunnel(marketScope(scope)).stages);
+
+window.ozonBalanceNotice = (year,month,org,market) => {
+  if (market!=='OZON' || !isMarketplaceMonth(year+'-'+month) || isDemo()) return '';
+  const {org:orgId} = marketScope({org});
+  const period = year+'-'+month;
+  const balances = Object.values(live().accounts || {}).filter(account=>account.market==='OZON' &&
+    (orgId==='ALL' || orgId===account.org)).flatMap(account=>{
+    const balance = account.ozonBalanceMonths?.[period];
+    if (!Number.isSafeInteger(balance?.accrued)) return [];
+    return [{balance,name:orgName(account.org)}];
+  });
+  if (!balances.length) return '';
+  return '<ul class="section-hint">'+balances.map(({balance,name})=>{
+    const breakdown = (balance.details || []).filter(([,value])=>Number.isSafeInteger(value));
+    return '<li>'+esc(name)+' · по отчёту «Баланс» Ozon начислено <strong>'+esc(amount(balance.accrued/100))+
+      '</strong> · по '+esc(balance.through)+(breakdown.length ?
+        '<details><summary>Детализация Ozon</summary><dl class="kpi-breakdown">'+breakdown.map(([label,value])=>
+          '<div><dt>'+esc(label)+'</dt><dd>'+esc(amount(value/100))+'</dd></div>').join('')+'</dl></details>' : '')+'</li>';
+  }).join('')+'</ul>';
+};
 
 window.renderMarketplaceFunnel = (scope, stats) => {
   const host = document.getElementById('skos-market-funnel');
@@ -149,9 +179,11 @@ window.renderMarketplaceFunnel = (scope, stats) => {
   const current = marketScope(scope);
   const official = scheme==='ALL' && stats.rev>0 && !isDemo() ?
     {rev:stats.rev,profit:stats.mpProf,cost:stats.cogs,ads:stats.ads,log:stats.log,com:stats.com} : null;
-  const {stages,costs,count} = funnel(data(),current,official);
+  const {stages,costs,count,coverage} = scopedFunnel(current,official);
   const incomplete = count && stages.some(([,units,value])=>units==null || value==null);
   const status = isDemo() ? '<span class="badge badge-amber">Тестовый набор</span>' :
+    coverage.missing ? '<span class="badge badge-amber">Загружены не все месяцы</span>' :
+    !count && coverage.total ? '<span class="badge badge-blue">Заказов за период нет</span>' :
     !count ? '<span class="badge badge-amber">Нет данных API за период</span>' :
     incomplete ? '<span class="badge badge-amber">Данные API неполные</span>' : '<span class="badge badge-blue">Данные API</span>';
   host.innerHTML = `<div class="card-header"><h2 class="card-title">Воронка продаж</h2>${status}</div>
@@ -159,7 +191,9 @@ window.renderMarketplaceFunnel = (scope, stats) => {
       <th class="num">Доля, шт.</th><th class="num">Доля, ₽</th></tr></thead>
       <tbody>${stages.map(([label,units,value,unitsPct,rubPct])=>`<tr><th scope="row">${label}</th><td class="num">${display(units,integer)}</td>
         <td class="num">${display(value,amount)}</td><td class="num">${display(unitsPct,fraction)}</td><td class="num">${display(rubPct,fraction)}</td></tr>`).join('')}</tbody></table></div>
-    ${count ? `<p class="section-hint">По дате заказа. Доля возвратов — от выкупов.${incomplete ? ' Прочерк означает, что данных API для показателя пока недостаточно.' : ''}</p>` : ''}
+    ${count || coverage.missing ? `<p class="section-hint">По дате заказа. Доля возвратов — от выкупов.${coverage.missing ?
+      ' По кабинетам полностью загружено '+integer(coverage.total-coverage.missing)+' из '+integer(coverage.total)+' месяцев.' : ''}${
+      incomplete ? ' Прочерк означает, что данных API для показателя пока недостаточно.' : ''}</p>` : ''}
     ${costs.length ? `<div class="market-cost-shares" aria-label="Доли от чистой выручки">${costs.map(({name,share})=>
       `<div><span>${name}</span><strong>${display(share,fraction)}</strong></div>`).join('')}</div>` : ''}`;
   const label = document.getElementById('market-accounting-scope');
@@ -397,6 +431,18 @@ function monthlyApiPatch(baseline, accounts, settings, connections, task, today)
   }
   return {...baseline,accounts,stockValueMonths,revision:crypto.randomUUID()};
 }
+
+function ozonMonthWork(task,cached,today) {
+  if (task.account.market!=='OZON') return {};
+  const {month,through} = task;
+  const returns = cached?.ozonReturnMonths?.[month], balance = cached?.ozonBalanceMonths?.[month];
+  const recent = month>=recentStart(today).slice(0,7);
+  return {
+    returns:!window.db.locked?.[month] && (!returns || (recent && returns.checked!==today)),
+    balance:!balance || balance.through<through || (recent && balance.checked!==today)
+  };
+}
+
 async function syncMarketplaceMonths(settings) {
   const failed = new Map();
   const accounts = activeAccounts(settings).filter(account=>{
@@ -408,14 +454,18 @@ async function syncMarketplaceMonths(settings) {
   const run = queue = {controller:new AbortController(),skip:null};
   const {signal} = run.controller;
   const retrying = new Map(), retried = new Set();
-  const returnsIssues = new Map();
+  const extraIssues = new Map(), attemptedSupplements = new Set();
   let done = 0, localOnly = false, delayUntil = nextMonthAt();
   syncing = true;
   queueView = {};
   setQueueView({detail:'Проверяем сохранённые месяцы…'});
   function nextTask() {
+    const today = window.today();
     const tasks = planMarketplaceMonths(accounts.filter(account=>!failed.has(accountKey(account))),
-      live().accounts || {},window.today());
+      live().accounts || {},today,(task,cached)=>{
+        const work = ozonMonthWork(task,cached,today);
+        return !attemptedSupplements.has(accountKey(task.account)+'/'+task.month) && (work.returns || work.balance);
+      });
     const considered = new Set();
     let next;
     for (const task of tasks) {
@@ -430,7 +480,7 @@ async function syncMarketplaceMonths(settings) {
   }
   const persist = async checkpoint=>{
     const marker = checkpoint.info;
-    const result = (marker.empty ? 'Пустой период: 0 ₽ по данным API · ' : 'Готово: ')+marker.label;
+    const result = (marker.empty ? 'Нет операций в загруженных данных API · ' : 'Готово: ')+marker.label;
     setQueueView({compact:'API · облако · '+marker.month,detail:'Сохраняем месяц · '+marker.label,until:0});
     const status = await window.publishSkosMarketplaceCheckpoint(checkpoint);
     if (status==='pending') {
@@ -466,7 +516,8 @@ async function syncMarketplaceMonths(settings) {
       setQueueView({compact:'API · '+task.month,detail:'Загружаем · '+label,until:0});
       let next, range = '';
       try {
-        next = await loadMonth(baseline.accounts || {},task,today,(from,through)=>{
+        next = task.onlySupplement ? {...baseline.accounts,[key]:{...baseline.accounts[key]}} :
+          await loadMonth(baseline.accounts || {},task,today,(from,through)=>{
           range = from+(through && through!==from ? ' — '+through : '');
           setQueueView({detail:'Загружаем · '+label+' · '+range});
         });
@@ -492,26 +543,51 @@ async function syncMarketplaceMonths(settings) {
         const pending = [...retrying.values()].at(-1);
         setQueueView({error:pending ? 'Отложено до повтора · '+pending.note : ''});
       }
-      if (task.account.market==='OZON' && baseline.accounts?.[key]?.ozonReturnsEnabled &&
-          task.month>=recentStart(today).slice(0,7) && !window.db.locked?.[task.month]) {
+      const work = ozonMonthWork(task,baseline.accounts?.[key],today);
+      let updatedSupplement = false;
+      if (work.returns) {
         try {
           setQueueView({detail:'Обновляем возвраты · '+label});
           const result = await loadOzonOrderReturns(config,task.account,task.month,today,next[key],
             {timing:requestTiming,signal});
-          if (!window.db.locked?.[task.month]) next[key].orders = result.facts;
-          returnsIssues.delete(attempt);
+          if (!window.db.locked?.[task.month]) {
+            next[key].orders = result.facts;
+            next[key].ozonReturnMonths = {...next[key].ozonReturnMonths,[task.month]:{...result.summary,checked:today}};
+            updatedSupplement = true;
+          }
+          extraIssues.delete(attempt+'/returns');
         } catch (error) {
           if (signal.aborted) break;
-          returnsIssues.set(attempt,'Возвраты · '+label+' · '+error.message);
+          extraIssues.set(attempt+'/returns','Возвраты · '+label+' · '+error.message);
         }
       }
+      if (work.balance) {
+        try {
+          setQueueView({detail:'Загружаем начисления · '+label});
+          const result = await readOzonBalanceDetails(config,task.account,task.month,today,{timing:requestTiming,signal});
+          next[key].ozonBalanceMonths = {...next[key].ozonBalanceMonths,[task.month]:{...result,through:task.through,checked:today}};
+          updatedSupplement = true;
+          extraIssues.delete(attempt+'/balance');
+        } catch (error) {
+          if (signal.aborted) break;
+          extraIssues.set(attempt+'/balance','Начисления · '+label+' · '+error.message);
+        }
+      }
+      attemptedSupplements.add(attempt);
       if (signal.aborted) break;
       if (!canManage() || window.db!==base || (live().revision ?? null)!==revision) {
         throw new Error('База изменилась во время загрузки. Откройте текущую версию и запустите очередь снова.');
       }
+      if (task.onlySupplement && !updatedSupplement) continue;
       const patch = monthlyApiPatch(baseline,next,config,managedConnections(settings),task,today);
-      const empty = next[key].syncedMonths[task.month].empty;
-      const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month:task.month,label,empty});
+      const requestFailed = [...extraIssues.keys()].some(issue=>issue.startsWith(attempt+'/'));
+      const returns = next[key].ozonReturnMonths?.[task.month];
+      const note = requestFailed ? ' · часть данных API недоступна' :
+        returns?.unclassified || returns?.unmatched ? ' · часть возвратов или невыкупов требует проверки' : '';
+      const empty = next[key].syncedMonths?.[task.month]?.empty && !note &&
+        (task.account.market!=='OZON' || next[key].ozonBalanceMonths?.[task.month]?.accrued===0);
+      const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month:task.month,
+        label:label+note,empty:Boolean(empty)});
       await persist(checkpoint);
     }
     const noWork = 'В заданных периодах нет месяцев для загрузки.';
@@ -519,7 +595,7 @@ async function syncMarketplaceMonths(settings) {
     const detail = signal.aborted ? 'Очередь остановлена.' : failed.size ? (done ? complete+' ' : '')+
       'Кабинетов с ошибками: '+failed.size+'. '+[...failed.values()].join(' / ') : done ? complete : noWork;
     setQueueView({detail:detail+(localOnly ? ' Первая публикация доступна по кнопке «Облако».' : '')+
-      (returnsIssues.size ? ' '+[...returnsIssues.values()].join(' / ') : '')});
+      (extraIssues.size ? ' '+[...extraIssues.values()].join(' / ') : '')});
   } catch (error) {
     setQueueView({detail:signal.aborted ? 'Очередь остановлена.' : error.message});
   } finally {
@@ -713,24 +789,31 @@ function openSettings(startSync = false) {
       if (start!==defaultMarketplaceMonth || end) key.textContent += ' · с '+start+(end ? ' по '+end : '');
       const actions = document.createElement('div');
       actions.className = 'row-actions';
-      const addAction = (title,action)=>{
+      const addAction = (title,action,host = actions)=>{
         const button = document.createElement('button');
         button.className = 'btn';
         button.type = 'button';
         button.textContent = title;
         button.disabled = syncing || pendingCheck;
         button.onclick = () => { if (canManage() && !syncing && !pendingCheck) action(); };
-        actions.append(button);
+        host.append(button);
       };
       const change = patch=>saveConnections(entries.map(entry=>entry===account ? {...entry,...patch}:entry));
       if (!account.archived) {
         addAction('Редактировать',()=>editConnection(account));
         if (!account.paused && tokenOf(settings,account)) {
-          addAction('Проверить финансовый API',()=>verifyAccountFinance(account));
+          const diagnostics = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = 'Диагностика API';
+          const buttons = document.createElement('div');
+          buttons.className = 'row-actions';
+          diagnostics.append(summary,buttons);
+          actions.append(diagnostics);
+          addAction('Проверить финансовый API',()=>verifyAccountFinance(account),buttons);
           if (account.market==='OZON') {
-            addAction('Сверить месяц Ozon',()=>auditOzonAccount(account));
-            addAction('Проверить итог по балансу Ozon',()=>verifyAccountFinance(account,true));
-            addAction('Обновить возвраты Ozon',()=>syncOzonAccountReturns(account));
+            addAction('Сверить месяц Ozon',()=>auditOzonAccount(account),buttons);
+            addAction('Проверить итог по балансу Ozon',()=>verifyAccountFinance(account,true),buttons);
+            addAction('Обновить возвраты Ozon',()=>syncOzonAccountReturns(account),buttons);
           }
         }
         addAction(account.paused ? 'Активировать' : 'Пауза',()=>{
@@ -873,7 +956,8 @@ function openSettings(startSync = false) {
           throw new Error('Данные API изменились во время загрузки. Повторите обновление.');
         }
         if (window.db.locked?.[period]) throw new Error('Месяц закрыли во время загрузки. Возвраты не сохранены.');
-        const updated = {...cached,orders:result.facts,ozonReturnsEnabled:true};
+        const updated = {...cached,orders:result.facts,
+          ozonReturnMonths:{...cached.ozonReturnMonths,[period]:{...result.summary,checked:today}}};
         const patch = {...baseline,accounts:{...baseline.accounts,[key]:updated},revision:crypto.randomUUID()};
         const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month:period,
           label:prefix+'возвраты Ozon',empty:false});

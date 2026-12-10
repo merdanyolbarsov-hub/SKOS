@@ -1605,7 +1605,8 @@
       reportNotice.hidden = false;
       const latestYear = allReports.map(window.reportPeriod).filter(Boolean).sort().at(-1)?.slice(0,4);
       reportNotice.innerHTML = '<span>По выбранным фильтрам нет финансовых отчётов МП.</span>' +
-        (latestYear ? '<button type="button" class="btn">Показать ' + latestYear + ' год</button>' : '');
+        (latestYear ? '<button type="button" class="btn">Показать ' + latestYear + ' год</button>' : '') +
+        (window.ozonBalanceNotice?.(yr,mo,orgF,marketplace) || '');
       if (latestYear) reportNotice.querySelector('button').onclick = () => {
         const year = document.getElementById('f-yr');
         year.value = latestYear;

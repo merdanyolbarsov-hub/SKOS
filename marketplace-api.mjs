@@ -455,6 +455,11 @@ function ymPrice(prices) {
   return payment==null ? null : payment + (number(prices.cashback?.value) ?? 0);
 }
 
+function wholeYmLineAmount(quantity,total,amount) {
+  if (quantity===0) return 0;
+  return quantity===total ? amount : null;
+}
+
 async function fetchYandex({account,request,from,through,liveStock,recent,activeNow,cached,yandexCampaign,onProgress}) {
   const campaign = await yandexCampaign(account);
   const orders = [];
@@ -474,17 +479,18 @@ async function fetchYandex({account,request,from,through,liveStock,recent,active
         if (!item.offerId || !item.count) continue;
         const unitStates = Array.isArray(item.itemStatuses) ? item.itemStatuses : [];
         const units = status=>sum(unitStates.filter(row=>row.status===status),row=>positive(row.count));
-        const complete = unitStates.length && sum(unitStates,row=>positive(row.count))===Number(item.count);
+        const quantity = positive(item.count);
+        const complete = unitStates.length && sum(unitStates,row=>positive(row.count))===quantity;
         const sold = complete ? units('DELIVERED_TO_BUYER')+units('RETURNED') :
-          order.status==='DELIVERED' ? positive(item.count) : null;
+          order.status==='DELIVERED' ? quantity : null;
+        const refused = complete ? units('REJECTED') : null, returned = complete ? units('RETURNED') : null;
         const orderAmount = ymPrice(item.prices);
         const shipped = day(order.delivery?.shipments?.find(shipment=>shipment.shipmentDate)?.shipmentDate);
         orders.push({id:code(order.orderId),line:code(item.id),sku:code(item.offerId),art:code(item.offerId),
           title:code(item.offerName),...colorFields(item),date:placed,scheme:order.programType==='FBY' ? 'FBO' : order.programType==='FBS' ? 'FBS' : '',
-          ordered:positive(item.count),orderedRub:orderAmount,sold,soldRub:sold===item.count ? orderAmount : sold===0 ? 0 : null,
-          refused:complete ? units('REJECTED') : null,returned:complete ? units('RETURNED') : null,
-          returnedRub:complete && !units('RETURNED') ? 0 : null,
-          ...(order.programType==='FBS' && complete ? {fbsReturnQty:units('REJECTED'),fbsReturnAt:code(order.updateDate)} : {}),
+          ordered:quantity,orderedRub:orderAmount,sold,soldRub:wholeYmLineAmount(sold,quantity,orderAmount),
+          refused,returned,returnedRub:wholeYmLineAmount(returned,quantity,orderAmount),
+          ...(order.programType==='FBS' && complete ? {fbsReturnQty:refused,fbsReturnAt:code(order.updateDate)} : {}),
           shippedAt:order.programType==='FBS' ? shipped : ''});
       }
     }
