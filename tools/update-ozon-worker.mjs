@@ -62,10 +62,16 @@ async function fingerprint({entrypoint,files}) {
 export function cloudflareToken(value) {
   const trimmed = value?.trim();
   if (!trimmed) throw new Error('GitHub не передал секрет CLOUDFLARE_SKOS_PROXY_TOKEN.');
-  if (/^[\w.~-]{30,250}$/.test(trimmed)) return trimmed;
+  const bare = trimmed.replace(/^(['"])([^'"]+)\1$/,'$2');
+  if (/^[\w.~/+-]{30,250}={0,2}$/.test(bare) && !/^[a-f0-9]{32}$/i.test(bare)) return bare;
   const matches = [...trimmed.matchAll(/(?:^|\s)CLOUDFLARE_API_TOKEN\s*=\s*(?:["']([\w.~-]{30,250})["']|([\w.~-]{30,250}))(?=\s|$)/g)];
   const candidates = new Set(matches.map(([,quoted,bare])=>quoted || bare));
+  for (const token of trimmed.match(/(?<![\w-])cf(?:at|ut)_[\w-]{40,245}(?![\w-])/g) || []) candidates.add(token);
   if (candidates.size===1) return candidates.values().next().value;
+  if (candidates.size>1) throw new Error('В GitHub Secret сохранено несколько токенов Cloudflare.');
+  if (trimmed==='CLOUDFLARE_SKOS_PROXY_TOKEN') throw new Error('В GitHub Secret сохранено имя секрета вместо токена.');
+  if (/^[a-f0-9]{32}$/i.test(bare)) throw new Error('В GitHub Secret сохранён Account ID вместо токена.');
+  if (/^https?:\/\//i.test(trimmed)) throw new Error('В GitHub Secret сохранена ссылка вместо токена.');
   throw new Error('В секрете CLOUDFLARE_SKOS_PROXY_TOKEN должно быть только значение токена Cloudflare.');
 }
 
