@@ -8,6 +8,7 @@ const routes = [
   ['ozon-accruals','/v1/finance/accrual/by-day'],
   ['ozon-accrual-types','/v1/finance/accrual/types'],
   ['ozon-accrual-postings','/v1/finance/accrual/postings'],
+  ['ozon-balance','/v1/finance/balance'],
   ['ozon-returns','/v1/returns/list']
 ];
 const routeCode = ([name,path]) => `'${name}':['${ozon}','${path}','POST']`;

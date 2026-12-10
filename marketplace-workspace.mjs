@@ -1,9 +1,10 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261210-ozon-returns';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261210-finance-id';
+  from './marketplace-api.mjs?v=20261210-ozon-balance';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceSyncPeriod,planMarketplaceMonths,recentStart,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261209-account-periods';
-import {auditOzonFinanceMonth,loadOzonOrderReturns} from './marketplace-ozon-finance.mjs?v=20261210-ozon-reasons';
+import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonAccruedBalance}
+  from './marketplace-ozon-finance.mjs?v=20261210-ozon-balance';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -712,6 +713,7 @@ function openSettings(startSync = false) {
           addAction('Проверить финансовый API',()=>verifyAccountFinance(account));
           if (account.market==='OZON') {
             addAction('Сверить месяц Ozon',()=>auditOzonAccount(account));
+            addAction('Проверить итог по балансу Ozon',()=>verifyAccountFinance(account,true));
             addAction('Обновить возвраты Ozon',()=>syncOzonAccountReturns(account));
           }
         }
@@ -735,7 +737,7 @@ function openSettings(startSync = false) {
     by('[data-clear-old-reports]').disabled = syncing || pendingCheck;
     by('[data-wb-period]').hidden = !entries.some(row=>row.market==='WB' && !row.archived);
   };
-  async function verifyAccountFinance(account) {
+  async function verifyAccountFinance(account,checkBalance = false) {
     if (startingQueue || !marketplaceWorker(settings,account.market)) {
       tell('Сначала сохраните адрес и ключ Worker для площадки.');
       return;
@@ -743,10 +745,12 @@ function openSettings(startSync = false) {
     const period = by('[data-finance-period]').value;
     pendingCheck = true;
     renderAccounts();
-    tell(marketNames[account.market]+' · Проверяем финансовый API…');
+    tell(marketNames[account.market]+(checkBalance ? ' · Запрашиваем отчёт «Баланс»…' : ' · Проверяем финансовый API…'));
     try {
-      const check = ()=>testMarketplaceFinance(settings,{...account,token:tokenOf(settings,account)},period,window.today(),
-        {timing:requestTiming});
+      const selected = {...account,token:tokenOf(settings,account)}, today = window.today();
+      const check = async () => checkBalance ?
+        'Начислено по отчёту «Баланс» '+amount(await readOzonAccruedBalance(settings,selected,period,today,{timing:requestTiming})/100)+'.' :
+        testMarketplaceFinance(settings,selected,period,today,{timing:requestTiming});
       const notice = navigator.locks ? await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>{
         if (!lock) throw new Error('Дождитесь завершения загрузки в другой вкладке.');
         return check();
@@ -794,6 +798,9 @@ function openSettings(startSync = false) {
       const linked = result.returns;
       const reference = ref==null ? 'Сопоставимой суммы к выплате в сохранённых отчётах нет.' :
         'Сохранённые отчёты '+cents(ref)+'. Разница с API '+cents(result.net-ref)+'.';
+      const balance = result.balanceAccrued==null ? ' Сверка с балансом Ozon не получена.' :
+        ' По отчёту «Баланс» Ozon начислено '+cents(result.balanceAccrued)+
+        '. Разница с детализацией '+cents(result.net-result.balanceAccrued)+'.';
       const returns = !linked ? 'Возвраты загружены не полностью. '+result.returnsError :
         'Возвраты по загруженным заказам выбранного месяца (по '+today+'): после выкупа '+integer(linked.refunded)+
         ' шт., подтверждённые невыкупы '+integer(linked.refused)+' шт. по '+integer(linked.orders)+
@@ -802,7 +809,7 @@ function openSettings(startSync = false) {
       tell(prefix+'начисления по '+result.through+
         '. Проверено дней '+integer(result.days)+', строк '+integer(result.accruals)+
         '. Начисления '+cents(result.credits)+', списания '+cents(result.debits)+', итог API '+cents(result.net)+'. '+
-        reference+' '+returns+' Результат сверки. Записи в ОПиУ и воронке сохранены в прежнем виде.');
+        reference+balance+' '+returns+' Результат сверки. Записи в ОПиУ и воронке сохранены в прежнем виде.');
       const dailyText = [prefix+'дневные итоги начислений',...result.daily.map(row=>
         [row.date,integer(row.rows),cents(row.net)].join(' · '))].join('\n');
       copyAudit.textContent = 'Скопировать сверку по дням';

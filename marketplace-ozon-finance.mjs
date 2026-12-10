@@ -1,4 +1,4 @@
-import {makeRequester} from './marketplace-api.mjs?v=20261210-finance-id';
+import {makeRequester} from './marketplace-api.mjs?v=20261210-ozon-balance';
 import {shiftDays} from './marketplace-operations.mjs?v=20261210-wb-stock';
 import {isMarketplaceMonth,marketplaceMonthInPeriod,syncedMonthRanges} from './marketplace-months.mjs?v=20261209-account-periods';
 
@@ -187,6 +187,24 @@ async function fetchOzonReturns(request,account,from,today) {
   return returns;
 }
 
+async function fetchOzonAccruedBalance(request,account,from,through) {
+  let cents = 0;
+  for (let start=from;start<=through;start=shiftDays(start,30)) {
+    const end = shiftDays(start,29);
+    const page = await request(account,'ozon-balance',{},{date_from:start,date_to:end<through ? end : through});
+    const accrued = page?.total?.accrued;
+    if (!accrued) throw new Error('В отчёте «Баланс» Ozon нет итоговой суммы начислений.');
+    cents += amountCents({amount:accrued.value,currency:accrued.currency_code});
+  }
+  if (!Number.isSafeInteger(cents)) throw new Error('Итог баланса Ozon выходит за пределы точного расчёта.');
+  return cents;
+}
+
+export async function readOzonAccruedBalance(settings,account,period,today,dependencies) {
+  const {from,through} = ozonPeriod(account,period,today);
+  return fetchOzonAccruedBalance(makeRequester(settings,{...dependencies,retries:0}),account,from,through);
+}
+
 export async function loadOzonOrderReturns(settings,account,period,today,cached,dependencies) {
   const {from,through} = ozonPeriod(account,period,today);
   const coverage = syncedMonthRanges(cached)[period];
@@ -222,12 +240,20 @@ export async function auditOzonFinanceMonth(settings,account,period,today,orders
     );
   }
   const totals = {period,through,days:daily.size,accruals:rows.size,...summarizeAccruals(rows,daily),daily:[...daily.values()]};
+  let balance;
+  try {
+    onProgress('Проверяем итог отчёта «Баланс» Ozon');
+    balance = {balanceAccrued:await fetchOzonAccruedBalance(request,account,from,through)};
+  } catch (error) {
+    dependencies.signal?.throwIfAborted();
+    balance = {balanceError:error.message};
+  }
   onProgress('Сопоставляем возвраты с заказами '+period);
   try {
     const returns = await fetchOzonReturns(request,account,from,today);
-    return {...totals,returns:summarizeReturns(returns,orders,period).summary};
+    return {...totals,...balance,returns:summarizeReturns(returns,orders,period).summary};
   } catch (error) {
     dependencies.signal?.throwIfAborted();
-    return {...totals,returnsError:error.message};
+    return {...totals,...balance,returnsError:error.message};
   }
 }

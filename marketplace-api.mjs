@@ -7,7 +7,7 @@ const gatewayStatuses = new Set([502,503,504]);
 const transientStatuses = new Set([408,429,500,...gatewayStatuses]);
 const retryDelays = [10000,30000,60000];
 const wbStatistics = new Set(['wb-orders','wb-sales']);
-const ozonFinanceReads = new Set(['ozon-accruals','ozon-returns','ozon-accrual-types','ozon-accrual-postings']);
+const ozonFinanceReads = new Set(['ozon-accruals','ozon-returns','ozon-accrual-types','ozon-accrual-postings','ozon-balance']);
 const financialChecks = new Set(['wb-finance',...ozonFinanceReads,'ym-netting']);
 const ozonIdentifierFields = new Set(['accrual_id','id','sku','last_id']);
 

@@ -16,6 +16,7 @@ const operations = {
   'ozon-accruals':['https://api-seller.ozon.ru','/v1/finance/accrual/by-day','POST'],
   'ozon-accrual-types':['https://api-seller.ozon.ru','/v1/finance/accrual/types','POST'],
   'ozon-accrual-postings':['https://api-seller.ozon.ru','/v1/finance/accrual/postings','POST'],
+  'ozon-balance':['https://api-seller.ozon.ru','/v1/finance/balance','POST'],
   'ozon-returns':['https://api-seller.ozon.ru','/v1/returns/list','POST'],
   'ym-campaigns':['https://api.partner.market.yandex.ru','/v2/campaigns','GET'],
   'ym-orders':['https://api.partner.market.yandex.ru','/v1/businesses/{id}/orders','POST'],
