@@ -43,6 +43,17 @@ function scheduleAt(timing,key,until) {
 export const marketplacePauseUntil = (timing,market) => scheduledAt(timing,'pause-'+market);
 export const isTemporaryMarketplaceError = error => error?.temporary || transientStatuses.has(error?.status);
 
+export function marketplaceWorker(config,market) {
+  const dedicated = market==='WB' || market==='YM' ? config.workers?.[market] : null;
+  const relay = dedicated ?? config;
+  if (typeof relay.proxy!=='string' || typeof relay.relayKey!=='string' || !relay.relayKey.trim()) return null;
+  try {
+    const url = new URL(relay.proxy);
+    if (url.protocol==='https:' && !url.username && !url.password && !url.search && !url.hash) return relay;
+  } catch {}
+  return null;
+}
+
 function serverDelay(response,now) {
   const value = response.headers.get('Retry-After');
   const parsed = /^\d+(\.\d+)?$/.test(value || '') ? Number(value)*1000 : Date.parse(value)-now;
@@ -69,6 +80,8 @@ async function requestError(response,operation,signal) {
 
 export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,random=Math.random,signal,timing={},retries=retryDelays.length}={}) {
   return async function request(account,operation,params={},body) {
+    const relay = marketplaceWorker(config,account.market);
+    if (!relay) throw new Error('Сначала сохраните HTTPS-адрес и ключ Worker для выбранной площадки.');
     const marketPauseError = (retryAt,status) => Object.assign(
       new Error(operation+(status ? ': HTTP '+status : '')+' · пауза API до '+new Date(retryAt).toLocaleString('ru-RU')+'.'),
       {status,retryAt,temporary:true});
@@ -89,9 +102,9 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
       let response;
       try {
         const timeout = AbortSignal.timeout(40000);
-        response = await fetcher(config.proxy,{method:'POST',cache:'no-store',redirect:'error',credentials:'omit',
+        response = await fetcher(relay.proxy,{method:'POST',cache:'no-store',redirect:'error',credentials:'omit',
           signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
-          headers:{'Content-Type':'application/json','X-SKOS-Relay-Key':config.relayKey},
+          headers:{'Content-Type':'application/json','X-SKOS-Relay-Key':relay.relayKey},
           body:JSON.stringify({operation,params,body,token:account.token,client:account.client,store:account.store,business:account.business})});
         if (response.ok) return await response.json();
       } catch {

@@ -1,6 +1,6 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261210-wb-stock';
-import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,testMarketplaceConnection}
-  from './marketplace-api.mjs?v=20261210-wb-stock';
+import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection}
+  from './marketplace-api.mjs?v=20261210-market-workers';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceSyncPeriod,planMarketplaceMonths,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261209-account-periods';
 
@@ -338,12 +338,6 @@ function sampleData() {
 
 window.marketplaceAbcDemo = () => isDemo() ? demoAbc : null;
 
-function validProxy(value) {
-  try {
-    const url = new URL(value);
-    return url.protocol==='https:' && !url.username && !url.password && !url.search && !url.hash;
-  } catch { return false; }
-}
 function storeSettings(settings) { localStorage.setItem(settingsKey,JSON.stringify(settings)); }
 
 const queueLabel = ({account,month}) =>
@@ -396,11 +390,15 @@ function monthlyApiPatch(baseline, accounts, settings, connections, task, today)
   return {...baseline,accounts,stockValueMonths,revision:crypto.randomUUID()};
 }
 async function syncMarketplaceMonths(settings) {
-  const accounts = activeAccounts(settings);
+  const failed = new Map();
+  const accounts = activeAccounts(settings).filter(account=>{
+    if (marketplaceWorker(settings,account.market)) return true;
+    failed.set(accountKey(account),marketNames[account.market]+' / '+orgName(account.org)+' · сохраните адрес и ключ Worker.');
+    return false;
+  });
   if (!accounts.length || syncing) return;
   const run = queue = {controller:new AbortController(),skip:null};
   const {signal} = run.controller;
-  const failed = new Map();
   const retrying = new Map(), retried = new Set();
   let done = 0, localOnly = false, delayUntil = nextMonthAt();
   syncing = true;
@@ -516,11 +514,20 @@ function openSettings(startSync = false) {
   dialog.id = 'skos-api-dialog';
   dialog.innerHTML = `<div class="card-header"><h2>API настройки</h2><button type="button" class="btn" data-close>Закрыть</button></div>
     <form data-relay class="form-grid" autocomplete="off">
-      <label>Proxy / Worker URL<input type="url" class="input" name="skos-worker-url" autocomplete="off" value="${esc(settings.proxy)}" placeholder="https://…workers.dev"></label>
-      <label>Ключ Worker<input type="password" class="input" name="relayKey" autocomplete="off" value="${esc(settings.relayKey)}"></label>
+      <label>Адрес Worker Ozon / общий<input type="url" class="input" name="skos-worker-url" autocomplete="off" value="${esc(settings.proxy)}" placeholder="https://…workers.dev"></label>
+      <label>Ключ Worker Ozon / общий<input type="password" class="input" name="relayKey" autocomplete="off" value="${esc(settings.relayKey)}"></label>
       <label>Пауза между запросами, мс<input class="input" type="number" min="2000" max="60000" step="100" name="pause" value="${esc(settings.pause)}"></label>
       <button class="btn" type="submit">Сохранить Worker</button>
     </form>
+    <details>
+      <summary class="btn">Отдельные Worker для WB и Яндекс Маркета</summary>
+      ${['WB','YM'].map(market=>`<form data-market-relay="${market}" class="form-grid" autocomplete="off">
+        <label>Адрес Worker ${marketNames[market]}<input type="url" class="input" name="proxy" autocomplete="off" value="${esc(settings.workers?.[market]?.proxy || '')}" placeholder="https://…workers.dev"></label>
+        <label>Ключ Worker ${marketNames[market]}<input type="password" class="input" name="relayKey" autocomplete="off" value="${esc(settings.workers?.[market]?.relayKey || '')}"></label>
+        <button class="btn" type="submit">Сохранить Worker ${marketNames[market]}</button>
+      </form>`).join('')}
+      <p class="section-hint">Площадки без отдельного адреса используют общий Worker.</p>
+    </details>
     <div class="row-actions">
       <button type="button" class="btn" data-connection-tab="current" aria-pressed="true">Кабинеты</button>
       <button type="button" class="btn" data-connection-tab="archive" aria-pressed="false">Архивные</button>
@@ -572,8 +579,8 @@ function openSettings(startSync = false) {
   const stockFlag = by('[data-stock-accounting] input');
   stockFlag.checked = Boolean(window.db.erp?.marketplaceStockInAssets);
   const tell = message => { status.textContent = message; };
-  function saveSettings() {
-    try { storeSettings(settings); updateStatus(); return true; }
+  function saveSettings(next = settings) {
+    try { storeSettings(next); Object.assign(settings,next); updateStatus(); return true; }
     catch { tell('Браузер не сохранил настройки.'); return false; }
   }
   let editing = null, view = 'current', pendingCheck = false, startingQueue = false;
@@ -719,12 +726,28 @@ function openSettings(startSync = false) {
   renderAccounts();
   relay.onsubmit = event => {
     event.preventDefault();
-    if (!canManage() || syncing) return;
+    if (!canManage() || syncing || pendingCheck || startingQueue) return;
     const proxy = relay.elements.namedItem('skos-worker-url').value.trim();
-    if (!validProxy(proxy) || !relay.elements.relayKey.value.trim()) return tell('Укажите HTTPS-адрес Worker и его ключ.');
-    Object.assign(settings,{proxy,relayKey:relay.elements.relayKey.value.trim(),pause:Number(relay.elements.pause.value) || 2000});
-    if (saveSettings()) tell('Настройки Worker сохранены в браузере.');
+    const relayKey = relay.elements.relayKey.value.trim();
+    if (!marketplaceWorker({proxy,relayKey},'OZON')) return tell('Укажите HTTPS-адрес Worker и его ключ.');
+    const next = {...settings,proxy,relayKey,pause:Number(relay.elements.pause.value) || 2000};
+    if (saveSettings(next)) tell('Настройки Worker Ozon сохранены в браузере.');
   };
+  dialog.querySelectorAll('[data-market-relay]').forEach(form=>{
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (!canManage() || syncing || pendingCheck || startingQueue) return;
+      const market = form.dataset.marketRelay;
+      const proxy = form.elements.proxy.value.trim(), relayKey = form.elements.relayKey.value.trim();
+      const workers = {...settings.workers};
+      if (proxy || relayKey) {
+        workers[market] = {proxy,relayKey};
+        if (!marketplaceWorker({...settings,workers},market)) return tell('Укажите HTTPS-адрес и ключ Worker для '+marketNames[market]+'.');
+      } else delete workers[market];
+      if (saveSettings({...settings,workers})) tell(proxy ?
+        'Настройки Worker '+marketNames[market]+' сохранены в браузере.' : marketNames[market]+' использует общий Worker.');
+    };
+  });
   function formAccount() {
     const get = name=>cabinet.elements[name].value.trim();
     const market = get('market'), client = market==='OZON' ? get('client') : '', business = market==='YM' ? get('business') : '';
@@ -770,7 +793,7 @@ function openSettings(startSync = false) {
     const button = by('[data-test-connection]');
     try {
       const {account,token} = formAccount();
-      if (!validProxy(settings.proxy) || !settings.relayKey || !token) throw new Error('Введите ключи Worker и кабинета.');
+      if (!marketplaceWorker(settings,account.market) || !token) throw new Error('Сохраните адрес и ключ Worker для площадки и введите ключ кабинета.');
       if (editing?.archived) throw new Error('Восстановите кабинет для проверки.');
       pendingCheck = true;
       button.disabled = true;
@@ -832,7 +855,9 @@ function openSettings(startSync = false) {
   };
   by('[data-sync]').onclick = async () => {
     if (!canManage() || syncing || startingQueue || pendingCheck) return;
-    if (!validProxy(settings.proxy) || !settings.relayKey) return tell('Сначала сохраните адрес и ключ Worker.');
+    if (!activeAccounts(settings).some(account=>marketplaceWorker(settings,account.market))) {
+      return tell('Сначала сохраните адрес и ключ Worker для площадки.');
+    }
     startingQueue = true;
     by('[data-sync]').disabled = true;
     tell('');
