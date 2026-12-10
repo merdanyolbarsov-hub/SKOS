@@ -1438,13 +1438,14 @@
       (marketplace === 'ALL' || marketplace === entryMp);
     const received = receipts.filter(({org,mp,period})=>inPayoutScope(org,mp,period));
     const gross = stats.sourceRevenue + stats.ret - compensation;
+    const reportMoney = amount => reports.length ? formatReportAmount(amount) : '—';
     const receivedTotal = received.length ? received.reduce((sum,entry) => sum + entry.amount,0)/100 : null;
     write('k-rev-breakdown', [
       ['До возвратов и корректировок', gross], ['Возвраты', stats.ret],
       ...(compensation ? [['Компенсации', compensation]] : []),
       ...(stats.discounts ? [['Баллы и скидки',-stats.discounts]] : []),
       ...(stats.reconciliation ? [['Сверка с начислениями',stats.reconciliation]] : [])
-    ].map(([label, amount])=>[label, formatReportAmount(amount), null, formatShare(amount,gross)]));
+    ].map(([label, amount])=>[label, reportMoney(amount), null, formatShare(amount,gross)]));
     write('k-payout-breakdown', [
       ...payoutRows,
       ['Всего поступило от МП по ДДС',receivedTotal == null ? '—' : payoutFormat.format(receivedTotal), null, shareOfRevenue(receivedTotal)]
@@ -1455,7 +1456,7 @@
         if (item.textContent.includes(' *')) item.title = 'Расчёт по доступным данным';
       }
     }
-    const profit = [['Себестоимость', stats.cogs]];
+    const profit = [['Себестоимость', reports.length ? stats.cogs : null]];
     if (window.db.mode === 'FULL' && marketplace === 'ALL') {
       profit.push(['Налоги', stats.taxMonth], ['Операционные расходы', stats.expRub],
         ['Амортизация',stats.depMonth], ['Брак',stats.defectRub]);
@@ -1464,7 +1465,8 @@
       const payoutCogs = reports.reduce((sum, report) => sum + (report.expectedPayout == null ? 0 : num(report.cogs)), 0);
       if (payout.partial) profit.push(['К выплате за вычетом себестоимости', payout.total - payoutCogs, true]);
     }
-    write('k-profit-breakdown', profit.map(([label,amount,partial])=>[label,formatReportAmount(amount)+(partial ? ' *' : ''),null,formatShare(amount,stats.rev,partial)]));
+    write('k-profit-breakdown', profit.map(([label,amount,partial])=>[label,amount==null ? '—' :
+      formatReportAmount(amount)+(partial ? ' *' : ''),null,formatShare(amount,stats.rev,partial)]));
     const advertising = summarizeAdvertising(reports);
     document.getElementById('k-ads').textContent = withPartialMarker(advertising);
     const drr = document.getElementById('k-drr');
@@ -1501,11 +1503,11 @@
       return [[label, summarizeReportDetail(selected, 'marketplacePoints')]];
     });
     const fees = stats.log + stats.com;
-    document.getElementById('k-fee').textContent = formatReportAmount(fees);
+    document.getElementById('k-fee').textContent = reportMoney(fees);
     document.getElementById('k-fee-share').textContent = formatShare(fees, stats.rev);
     write('k-fee-breakdown', [
       [bundled ? 'Комиссия и услуги' : 'Комиссия', bundled ? {text:formatReportAmount(stats.com),total:stats.com} : commission],
-      ['Логистика', reports.length ? logistics : {text:formatReportAmount(stats.log),total:stats.log}],
+      ['Логистика', logistics],
       ['Хранение', storage],
       ['Штрафы', penalties],
       ['Прочие расходы', other]
@@ -1587,14 +1589,13 @@
     if ((cmp === 'YOY' || mo === 'ALL') && yr !== 'ALL') pYr = String(Number(yr) - 1);
     else if (cmp === 'MOM' && mo !== 'ALL') { const mN = Number(mo); if (mN === 1) { pMo = '12'; if (yr !== 'ALL') pYr = String(Number(yr) - 1); } else pMo = String(mN - 1).padStart(2, '0'); }
     const prev = pYr !== yr || pMo !== mo ? window.calcPeriodStats(pYr, pMo, orgF, marketplace) : null;
-    const diff = prev?.net ? ((st.net - prev.net) / Math.abs(prev.net)) * 100 : null;
-
-    document.getElementById('k-rev').textContent = formatReportAmount(st.rev);
     const allReports = window.db.reports || [];
     const visibleReports = filterMarketplaceReports(allReports, yr, mo, orgF, marketplace);
+    const hasReports = visibleReports.length>0;
+    const diff = hasReports && prev?.reportCount && prev.net ? ((st.net - prev.net) / Math.abs(prev.net)) * 100 : null;
+    document.getElementById('k-rev').textContent = hasReports ? formatReportAmount(st.rev) : '—';
     let reportNotice = document.getElementById('skos-report-filter-notice');
-    const latestYear = visibleReports.length ? '' : allReports.map(window.reportPeriod).filter(Boolean).sort().at(-1)?.slice(0,4);
-    if (latestYear) {
+    if (!hasReports) {
       if (!reportNotice) {
         reportNotice = document.createElement('div');
         reportNotice.id = 'skos-report-filter-notice';
@@ -1602,8 +1603,10 @@
         document.querySelector('#tab-dash .summary-filters').before(reportNotice);
       }
       reportNotice.hidden = false;
-      reportNotice.innerHTML = '<span>По выбранным фильтрам отчётов МП нет.</span><button type="button" class="btn">Показать ' + latestYear + ' год</button>';
-      reportNotice.querySelector('button').onclick = () => {
+      const latestYear = allReports.map(window.reportPeriod).filter(Boolean).sort().at(-1)?.slice(0,4);
+      reportNotice.innerHTML = '<span>По выбранным фильтрам нет финансовых отчётов МП.</span>' +
+        (latestYear ? '<button type="button" class="btn">Показать ' + latestYear + ' год</button>' : '');
+      if (latestYear) reportNotice.querySelector('button').onclick = () => {
         const year = document.getElementById('f-yr');
         year.value = latestYear;
         document.getElementById('f-mo').value = 'ALL';
@@ -1613,7 +1616,9 @@
       };
     } else if (reportNotice) reportNotice.hidden = true;
     document.getElementById('k-bo').textContent = 'Выкуп ' + (funnelOrders[1]?.share ?? '—');
-    const kp = document.getElementById('k-prof'); kp.textContent = formatReportAmount(st.net); kp.className = 'kpi-val ' + (st.net >= 0 ? 'text-green' : 'text-red');
+    const kp = document.getElementById('k-prof');
+    kp.textContent = hasReports ? formatReportAmount(st.net) : '—';
+    kp.className = 'kpi-val' + (hasReports ? (st.net >= 0 ? ' text-green' : ' text-red') : '');
     document.getElementById('k-mar').textContent = 'Маржа ' + formatShare(st.net,st.rev);
     const showNetProfit = marketplace === 'ALL' && window.db.mode === 'FULL';
     const profitTitle = showNetProfit ? 'Чистая прибыль' : 'Маржинальная прибыль';
@@ -1631,12 +1636,12 @@
     const previousPayout = comparisonReports.some(report => report.expectedPayout != null)
       ? marketplacePayoutBalance(allReports,comparisonReports,receipts,today) : null;
     const comparison = document.getElementById('director-comparison');
-    if (comparison) renderDirectorComparison(comparison,st,comparisonReports.length ? prev : null,currentPayout,previousPayout,
+    if (comparison) renderDirectorComparison(comparison,hasReports ? st : {...st,net:null},comparisonReports.length ? prev : null,currentPayout,previousPayout,
       prev ? [pYr === 'ALL' ? 'Все годы' : pYr,pMo === 'ALL' ? '' : pMo].filter(Boolean).join(' · ') : '');
     const checks = document.getElementById('director-checks');
     const checkRows = directorReportChecks(visibleReports,yr,mo,orgF,marketplace);
     if (checks) renderDirectorChecks(checks,checkRows,yr,mo);
-    renderProfitReview(st,checkRows,showNetProfit,visibleReports.length > 0);
+    renderProfitReview(st,checkRows,showNetProfit,hasReports);
         /* === Часть 6А: Таблицы ИП/МП и Каскад прибыли === */
     const directoryOrgs = window.directoryRows('orgs',yr + '-' + mo);
     const visNames = directoryOrgs.filter(row=>!row.arch).map(row=>row.name);
@@ -1671,7 +1676,7 @@
         window.marketplaceOrderSummary?.({...orderScope,market:m}) || [];
       const bo = sold?.share ?? '—';
       const orderCell = stage=>`${stage?.value ?? '—'}${stage?.share ? `<small class="market-report-amount">${stage.share}</small>` : ''}`;
-      const moneyShare = (value,base=r) => formatReportAmount(value) + financialShare(value,base);
+      const moneyShare = (value,base=r) => sub.length ? formatReportAmount(value) + financialShare(value,base) : '—';
       return `<tr><th class="bold" scope="row">${marketplaceLabel(m)}</th>
         ${[ordered,sold,refused].map(value=>`<td class="num">${orderCell(value)}</td>`).join('')}
         <td class="num">${orderCell(returned)}${returned?.rub && returned.rub !== '—' ? `<small class="market-report-amount text-red">${returned.rub}${returned.rubShare ? ' · '+returned.rubShare : ''}</small>` : ''}</td>

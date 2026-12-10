@@ -3,8 +3,8 @@ import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePaus
   from './marketplace-api.mjs?v=20261210-ozon-balance';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceSyncPeriod,planMarketplaceMonths,recentStart,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261209-account-periods';
-import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonAccruedBalance}
-  from './marketplace-ozon-finance.mjs?v=20261210-ozon-balance';
+import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails}
+  from './marketplace-ozon-finance.mjs?v=20261210-ozon-balance-details';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -623,7 +623,23 @@ function openSettings(startSync = false) {
   });
   const stockFlag = by('[data-stock-accounting] input');
   stockFlag.checked = Boolean(window.db.erp?.marketplaceStockInAssets);
-  const tell = message => { status.textContent = message; };
+  const copyAudit = by('[data-copy-ozon-audit]');
+  const tell = message => {
+    status.textContent = message;
+    copyAudit.hidden = true;
+  };
+  const offerAuditCopy = (label,content,filename) => {
+    copyAudit.textContent = label;
+    copyAudit.hidden = false;
+    copyAudit.onclick = async ()=>{
+      try {
+        await navigator.clipboard.writeText(content);
+        copyAudit.textContent = 'Сверка скопирована';
+      } catch {
+        window.skosDownload(new Blob([content],{type:'text/plain;charset=utf-8'}),filename);
+      }
+    };
+  };
   function saveSettings(next = settings) {
     try { storeSettings(next); Object.assign(settings,next); updateStatus(); return true; }
     catch { tell('Браузер не сохранил настройки.'); return false; }
@@ -748,14 +764,21 @@ function openSettings(startSync = false) {
     tell(marketNames[account.market]+(checkBalance ? ' · Запрашиваем отчёт «Баланс»…' : ' · Проверяем финансовый API…'));
     try {
       const selected = {...account,token:tokenOf(settings,account)}, today = window.today();
-      const check = async () => checkBalance ?
-        'Начислено по отчёту «Баланс» '+amount(await readOzonAccruedBalance(settings,selected,period,today,{timing:requestTiming})/100)+'.' :
+      const check = () => checkBalance ?
+        readOzonBalanceDetails(settings,selected,period,today,{timing:requestTiming}) :
         testMarketplaceFinance(settings,selected,period,today,{timing:requestTiming});
-      const notice = navigator.locks ? await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>{
+      const result = navigator.locks ? await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>{
         if (!lock) throw new Error('Дождитесь завершения загрузки в другой вкладке.');
         return check();
       }) : await check();
-      tell(marketNames[account.market]+' · '+period+' · '+notice);
+      if (checkBalance) {
+        const heading = 'Ozon · '+orgName(account.org)+' · '+period+' · Начислено по отчёту «Баланс» '+amount(result.accrued/100)+'.';
+        const lines = result.details.map(([label,value])=>label+' · '+(value==null ? '—' : amount(value/100)));
+        tell(heading+' '+lines.slice(0,4).join(' · ')+'.');
+        offerAuditCopy('Скопировать детализацию баланса',[heading,...lines].join('\n'),'Ozon-'+period+'-баланс.txt');
+      } else {
+        tell(marketNames[account.market]+' · '+period+' · '+result);
+      }
     } catch (error) { tell(error.message); }
     finally {
       pendingCheck = false;
@@ -770,8 +793,6 @@ function openSettings(startSync = false) {
     const period = by('[data-finance-period]').value;
     const key = accountKey(account), today = window.today();
     const prefix = 'Ozon · '+orgName(account.org)+' · '+period+' · ';
-    const copyAudit = by('[data-copy-ozon-audit]');
-    copyAudit.hidden = true;
     const controller = auditController = new AbortController();
     pendingCheck = true;
     renderAccounts();
@@ -812,16 +833,7 @@ function openSettings(startSync = false) {
         reference+balance+' '+returns+' Результат сверки. Записи в ОПиУ и воронке сохранены в прежнем виде.');
       const dailyText = [prefix+'дневные итоги начислений',...result.daily.map(row=>
         [row.date,integer(row.rows),cents(row.net)].join(' · '))].join('\n');
-      copyAudit.textContent = 'Скопировать сверку по дням';
-      copyAudit.hidden = false;
-      copyAudit.onclick = async ()=>{
-        try {
-          await navigator.clipboard.writeText(dailyText);
-          copyAudit.textContent = 'Сверка скопирована';
-        } catch {
-          window.skosDownload(new Blob([dailyText],{type:'text/plain;charset=utf-8'}),'Ozon-'+period+'-по-дням.txt');
-        }
-      };
+      offerAuditCopy('Скопировать сверку по дням',dailyText,'Ozon-'+period+'-по-дням.txt');
     } catch (error) {
       if (!controller.signal.aborted) tell(prefix+error.message);
     } finally {

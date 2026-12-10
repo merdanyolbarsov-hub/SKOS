@@ -187,11 +187,18 @@ async function fetchOzonReturns(request,account,from,today) {
   return returns;
 }
 
-async function fetchOzonAccruedBalance(request,account,from,through) {
-  let cents = 0;
+async function fetchOzonBalance(request,account,from,through) {
+  const pages = [];
   for (let start=from;start<=through;start=shiftDays(start,30)) {
     const end = shiftDays(start,29);
-    const page = await request(account,'ozon-balance',{},{date_from:start,date_to:end<through ? end : through});
+    pages.push(await request(account,'ozon-balance',{},{date_from:start,date_to:end<through ? end : through}));
+  }
+  return pages;
+}
+
+function balanceAccrued(pages) {
+  let cents = 0;
+  for (const page of pages) {
     const accrued = page?.total?.accrued;
     if (!accrued) throw new Error('В отчёте «Баланс» Ozon нет итоговой суммы начислений.');
     cents += amountCents({amount:accrued.value,currency:accrued.currency_code});
@@ -200,9 +207,41 @@ async function fetchOzonAccruedBalance(request,account,from,through) {
   return cents;
 }
 
-export async function readOzonAccruedBalance(settings,account,period,today,dependencies) {
+function balanceDetailCents(amounts) {
+  try {
+    let cents = 0;
+    for (const amount of amounts) {
+      if (amount?.value==null) return null;
+      cents += amountCents({amount:amount.value,currency:amount.currency_code});
+    }
+    return Number.isSafeInteger(cents) ? cents : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function readOzonBalanceDetails(settings,account,period,today,dependencies) {
   const {from,through} = ozonPeriod(account,period,today);
-  return fetchOzonAccruedBalance(makeRequester(settings,{...dependencies,retries:0}),account,from,through);
+  const pages = await fetchOzonBalance(makeRequester(settings,{...dependencies,retries:0}),account,from,through);
+  const read = (side,field)=>balanceDetailCents(pages.map(page=>page?.cashflows?.[side]?.[field]));
+  const details = [
+    ['Продажи',read('sales','amount')],
+    ['Возвраты',read('returns','amount')],
+    ['Комиссия с продаж',read('sales','fee')],
+    ['Комиссия по возвратам',read('returns','fee')]
+  ];
+  const services = pages.map(page=>page?.cashflows?.services);
+  if (services.every(Array.isArray)) {
+    const groups = new Map();
+    for (const service of services.flat()) {
+      const name = code(service?.name);
+      if (!name) continue;
+      if (!groups.has(name)) groups.set(name,[]);
+      groups.get(name).push(service.amount);
+    }
+    for (const [name,amounts] of groups) details.push([name,balanceDetailCents(amounts)]);
+  }
+  return {accrued:balanceAccrued(pages),details};
 }
 
 export async function loadOzonOrderReturns(settings,account,period,today,cached,dependencies) {
@@ -243,7 +282,7 @@ export async function auditOzonFinanceMonth(settings,account,period,today,orders
   let balance;
   try {
     onProgress('Проверяем итог отчёта «Баланс» Ozon');
-    balance = {balanceAccrued:await fetchOzonAccruedBalance(request,account,from,through)};
+    balance = {balanceAccrued:balanceAccrued(await fetchOzonBalance(request,account,from,through))};
   } catch (error) {
     dependencies.signal?.throwIfAborted();
     balance = {balanceError:error.message};
