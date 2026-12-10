@@ -1,0 +1,41 @@
+name: SKOS — обновить маршруты Ozon
+
+on:
+  workflow_dispatch:
+    inputs:
+      account_id:
+        description: Cloudflare Account ID (если не задана переменная репозитория)
+        type: string
+        required: false
+      apply:
+        description: Опубликовать после успешной проверки
+        type: boolean
+        default: false
+      expected_sha256:
+        description: Отпечаток Worker из проверочного запуска
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: skos-proxy-production
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Проверить или обновить skos-proxy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_SKOS_PROXY_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account_id || vars.CLOUDFLARE_ACCOUNT_ID }}
+          APPLY: ${{ inputs.apply }}
+          EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
+        run: node tools/update-ozon-worker.mjs
