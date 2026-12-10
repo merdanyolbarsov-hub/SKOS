@@ -133,6 +133,9 @@ tbody tr:hover > td { background-color: var(--hover); }
 .market-api-dialog [data-accounts] > div { padding-block: 5px; }
 .market-api-dialog :is([data-relay],[data-market-account]) label[hidden] { display: none; }
 .market-api-dialog label:not([hidden]) { display: block; }
+.worker-key-control { display: flex; align-items: center; gap: 6px; }
+.worker-key-control .input { min-width: 0; flex: 1; }
+.worker-key-control .btn { flex: none; }
 .market-api-dialog::backdrop { background: #08111e9c; }
 .market-api-dialog [data-queue-progress] {
   padding: 10px 12px;

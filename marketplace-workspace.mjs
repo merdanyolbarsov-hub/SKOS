@@ -512,10 +512,17 @@ function openSettings(startSync = false) {
   const dialog = document.createElement('dialog');
   dialog.className = 'card market-api-dialog';
   dialog.id = 'skos-api-dialog';
+  const workerKeyField = (id,label,value) => `<div>
+    <label for="${id}">${esc(label)}</label>
+    <div class="worker-key-control">
+      <input id="${id}" type="password" class="input" name="relayKey" autocomplete="off" spellcheck="false" value="${esc(value)}">
+      <button type="button" class="btn" data-worker-key-toggle="${esc(label)}" aria-controls="${id}" aria-label="Показать ${esc(label)}">Показать</button>
+    </div>
+  </div>`;
   dialog.innerHTML = `<div class="card-header"><h2>API настройки</h2><button type="button" class="btn" data-close>Закрыть</button></div>
     <form data-relay class="form-grid" autocomplete="off">
       <label>Адрес Worker Ozon / общий<input type="url" class="input" name="skos-worker-url" autocomplete="off" value="${esc(settings.proxy)}" placeholder="https://…workers.dev"></label>
-      <label>Ключ Worker Ozon / общий<input type="password" class="input" name="relayKey" autocomplete="off" value="${esc(settings.relayKey)}"></label>
+      ${workerKeyField('skos-worker-key-ozon','Ключ Worker Ozon / общий',settings.relayKey)}
       <label>Пауза между запросами, мс<input class="input" type="number" min="2000" max="60000" step="100" name="pause" value="${esc(settings.pause)}"></label>
       <button class="btn" type="submit">Сохранить Worker</button>
     </form>
@@ -523,7 +530,7 @@ function openSettings(startSync = false) {
       <summary class="btn">Отдельные Worker для WB и Яндекс Маркета</summary>
       ${['WB','YM'].map(market=>`<form data-market-relay="${market}" class="form-grid" autocomplete="off">
         <label>Адрес Worker ${marketNames[market]}<input type="url" class="input" name="proxy" autocomplete="off" value="${esc(settings.workers?.[market]?.proxy || '')}" placeholder="https://…workers.dev"></label>
-        <label>Ключ Worker ${marketNames[market]}<input type="password" class="input" name="relayKey" autocomplete="off" value="${esc(settings.workers?.[market]?.relayKey || '')}"></label>
+        ${workerKeyField('skos-worker-key-'+market.toLowerCase(),'Ключ Worker '+marketNames[market],settings.workers?.[market]?.relayKey || '')}
         <button class="btn" type="submit">Сохранить Worker ${marketNames[market]}</button>
       </form>`).join('')}
       <p class="section-hint">Площадки без отдельного адреса используют общий Worker.</p>
@@ -576,6 +583,16 @@ function openSettings(startSync = false) {
   const status = by('[data-api-notice]');
   const relay = by('[data-relay]');
   const cabinet = by('[data-market-account]');
+  dialog.querySelectorAll('[data-worker-key-toggle]').forEach(button=>{
+    const input = by('#'+button.getAttribute('aria-controls'));
+    button.onclick = () => {
+      const showing = input.type==='password';
+      input.type = showing ? 'text' : 'password';
+      const action = showing ? 'Скрыть' : 'Показать';
+      button.textContent = action;
+      button.setAttribute('aria-label',action+' '+button.dataset.workerKeyToggle);
+    };
+  });
   const stockFlag = by('[data-stock-accounting] input');
   stockFlag.checked = Boolean(window.db.erp?.marketplaceStockInAssets);
   const tell = message => { status.textContent = message; };
