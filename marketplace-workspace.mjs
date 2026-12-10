@@ -1,9 +1,9 @@
-import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261210-wb-stock';
+import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261210-ozon-returns';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
   from './marketplace-api.mjs?v=20261210-finance-id';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceSyncPeriod,planMarketplaceMonths,recentStart,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261209-account-periods';
-import {auditOzonFinanceMonth} from './marketplace-ozon-finance.mjs?v=20261210-finance-id';
+import {auditOzonFinanceMonth,loadOzonOrderReturns} from './marketplace-ozon-finance.mjs?v=20261210-ozon-returns';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -407,6 +407,7 @@ async function syncMarketplaceMonths(settings) {
   const run = queue = {controller:new AbortController(),skip:null};
   const {signal} = run.controller;
   const retrying = new Map(), retried = new Set();
+  const returnsIssues = new Map();
   let done = 0, localOnly = false, delayUntil = nextMonthAt();
   syncing = true;
   queueView = {};
@@ -490,6 +491,19 @@ async function syncMarketplaceMonths(settings) {
         const pending = [...retrying.values()].at(-1);
         setQueueView({error:pending ? 'Отложено до повтора · '+pending.note : ''});
       }
+      if (task.account.market==='OZON' && baseline.accounts?.[key]?.ozonReturnsEnabled &&
+          task.month>=recentStart(today).slice(0,7)) {
+        try {
+          setQueueView({detail:'Обновляем возвраты · '+label});
+          const result = await loadOzonOrderReturns(config,task.account,task.month,today,next[key],
+            {timing:requestTiming,signal});
+          next[key].orders = result.facts;
+          returnsIssues.delete(attempt);
+        } catch (error) {
+          if (signal.aborted) break;
+          returnsIssues.set(attempt,'Возвраты · '+label+' · '+error.message);
+        }
+      }
       if (signal.aborted) break;
       if (!canManage() || window.db!==base || (live().revision ?? null)!==revision) {
         throw new Error('База изменилась во время загрузки. Откройте текущую версию и запустите очередь снова.');
@@ -503,7 +517,8 @@ async function syncMarketplaceMonths(settings) {
     const complete = 'Загружено месяцев: '+done+'.';
     const detail = signal.aborted ? 'Очередь остановлена.' : failed.size ? (done ? complete+' ' : '')+
       'Кабинетов с ошибками: '+failed.size+'. '+[...failed.values()].join(' / ') : done ? complete : noWork;
-    setQueueView({detail:detail+(localOnly ? ' Первая публикация доступна по кнопке «Облако».' : '')});
+    setQueueView({detail:detail+(localOnly ? ' Первая публикация доступна по кнопке «Облако».' : '')+
+      (returnsIssues.size ? ' '+[...returnsIssues.values()].join(' / ') : '')});
   } catch (error) {
     setQueueView({detail:signal.aborted ? 'Очередь остановлена.' : error.message});
   } finally {
@@ -589,7 +604,8 @@ function openSettings(startSync = false) {
     <p class="section-hint">Месяц «По» включён в период кабинета. После пустого месяца очередь сразу переходит к следующему. После месяца с операциями пауза составляет 5 минут.</p>
     <p class="section-hint" data-wb-period hidden>Для новой загрузки WB доступна история с ${wbAvailableFrom(window.today())}. Ранее сохранённые данные доступны в отчётах.</p>
     <p class="section-hint">Ключи хранятся в этом браузере. Для WB нужны категории «Статистика» и «Аналитика». Расчёт выплат и ОПиУ использует финансовые отчёты.</p>
-    <p role="status" data-api-notice></p>`;
+    <p role="status" data-api-notice></p>
+    <button type="button" class="btn" data-copy-ozon-audit hidden>Скопировать сверку по дням</button>`;
   const by = selector=>dialog.querySelector(selector);
   const status = by('[data-api-notice]');
   const relay = by('[data-relay]');
@@ -694,7 +710,10 @@ function openSettings(startSync = false) {
         addAction('Редактировать',()=>editConnection(account));
         if (!account.paused && tokenOf(settings,account)) {
           addAction('Проверить финансовый API',()=>verifyAccountFinance(account));
-          if (account.market==='OZON') addAction('Сверить месяц Ozon',()=>auditOzonAccount(account));
+          if (account.market==='OZON') {
+            addAction('Сверить месяц Ozon',()=>auditOzonAccount(account));
+            addAction('Обновить возвраты Ozon',()=>syncOzonAccountReturns(account));
+          }
         }
         addAction(account.paused ? 'Активировать' : 'Пауза',()=>{
           if (account.paused && !tokenOf(settings,account)) return tell('Добавьте ключ API перед активацией.');
@@ -747,6 +766,8 @@ function openSettings(startSync = false) {
     const period = by('[data-finance-period]').value;
     const key = accountKey(account), today = window.today();
     const prefix = 'Ozon · '+orgName(account.org)+' · '+period+' · ';
+    const copyAudit = by('[data-copy-ozon-audit]');
+    copyAudit.hidden = true;
     const controller = auditController = new AbortController();
     pendingCheck = true;
     renderAccounts();
@@ -782,6 +803,70 @@ function openSettings(startSync = false) {
         '. Проверено дней '+integer(result.days)+', строк '+integer(result.accruals)+
         '. Начисления '+cents(result.credits)+', списания '+cents(result.debits)+', итог API '+cents(result.net)+'. '+
         reference+' '+returns+' Результат сверки. Записи в ОПиУ и воронке сохранены в прежнем виде.');
+      const dailyText = [prefix+'дневные итоги начислений',...result.daily.map(row=>
+        [row.date,integer(row.rows),cents(row.net)].join(' · '))].join('\n');
+      copyAudit.textContent = 'Скопировать сверку по дням';
+      copyAudit.hidden = false;
+      copyAudit.onclick = async ()=>{
+        try {
+          await navigator.clipboard.writeText(dailyText);
+          copyAudit.textContent = 'Сверка скопирована';
+        } catch {
+          window.skosDownload(new Blob([dailyText],{type:'text/plain;charset=utf-8'}),'Ozon-'+period+'-по-дням.txt');
+        }
+      };
+    } catch (error) {
+      if (!controller.signal.aborted) tell(prefix+error.message);
+    } finally {
+      auditController = null;
+      pendingCheck = false;
+      if (dialog.open) renderAccounts();
+    }
+  }
+  async function syncOzonAccountReturns(account) {
+    if (startingQueue || !marketplaceWorker(settings,account.market)) {
+      tell('Сначала сохраните адрес и ключ Worker для Ozon.');
+      return;
+    }
+    const period = by('[data-finance-period]').value;
+    const key = accountKey(account), today = window.today();
+    const prefix = 'Ozon · '+orgName(account.org)+' · '+period+' · ';
+    const controller = auditController = new AbortController();
+    pendingCheck = true;
+    renderAccounts();
+    tell(prefix+'загружаем возвраты по заказам месяца…');
+    try {
+      const run = async () => {
+        const pending = await window.readSkosMarketplaceCheckpoint();
+        if (pending && await window.publishSkosMarketplaceCheckpoint(pending)==='pending') {
+          throw new Error('Сначала завершите публикацию сохранённой синхронизации.');
+        }
+        const baseline = live(), revision = baseline.revision ?? null;
+        const cached = baseline.accounts?.[key];
+        const result = await loadOzonOrderReturns(settings,{...account,token:tokenOf(settings,account)},period,today,cached,
+          {timing:requestTiming,signal:controller.signal});
+        controller.signal.throwIfAborted();
+        if (!canManage() || (live().revision ?? null)!==revision) {
+          throw new Error('Данные API изменились во время загрузки. Повторите обновление.');
+        }
+        const updated = {...cached,orders:result.facts,ozonReturnsEnabled:true};
+        const patch = {...baseline,accounts:{...baseline.accounts,[key]:updated},revision:crypto.randomUUID()};
+        const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month:period,
+          label:prefix+'возвраты Ozon',empty:false});
+        const saved = await window.publishSkosMarketplaceCheckpoint(checkpoint);
+        return {...result.summary,saved};
+      };
+      const result = navigator.locks ? await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>{
+        if (!lock) throw new Error('Дождитесь окончания другой синхронизации.');
+        return run();
+      }) : await run();
+      demo = null;
+      demoAbc = null;
+      window.render();
+      const saved = result.saved==='published' ? 'Сохранено в облаке.' :
+        result.saved==='pending' ? 'Сохранено в браузере. Для публикации запустите обновление ещё раз.' : 'Сохранено в браузере.';
+      tell(prefix+'подтверждено возвратов после выкупа '+integer(result.refunded)+' шт., невыкупов '+integer(result.refused)+
+        ' шт.; ещё требуют классификации '+integer(result.unclassified)+' шт. '+saved);
     } catch (error) {
       if (!controller.signal.aborted) tell(prefix+error.message);
     } finally {

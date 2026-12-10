@@ -42,12 +42,23 @@ function salesOf(row) {
   return {sold,returned,net:sold-returned};
 }
 
+function ozonFunnelLine(order) {
+  const facts = order.ozonFunnel;
+  if (!facts || facts.ordered!==order.ordered || facts.sold!==order.sold) return order;
+  const money = count => count===0 ? 0 : count==null || !order.ordered || order.orderedRub==null ?
+    null : Math.round(order.orderedRub*count*100/order.ordered)/100;
+  const sold = facts.partial ? order.sold-facts.partial : order.sold;
+  return {...order,sold,soldRub:facts.partial ? money(sold) : order.soldRub,
+    refused:facts.refused,refusedRub:money(facts.refused),
+    returned:facts.refunded,returnedRub:money(facts.refunded)};
+}
+
 export function funnel(accounts, scope, official) {
   const scoped = accounts.filter(row=>(scope.org==='ALL' || scope.org===row.org) &&
     (scope.market==='ALL' || scope.market===row.market));
   const lines = scoped.flatMap(account=>account.orders).filter(order=>(scope.scheme==='ALL' || order.scheme===scope.scheme) &&
     (scope.year==='ALL' || order.date.startsWith(scope.year+'-')) &&
-    (scope.month==='ALL' || order.date.slice(5,7)===scope.month));
+    (scope.month==='ALL' || order.date.slice(5,7)===scope.month)).map(ozonFunnelLine);
   const amounts = lines.map(salesOf);
   const placed = lines.filter(row=>row.ordered!=null), purchased = lines.filter(row=>row.sold!=null);
   const refusals = lines.filter(row=>row.refused!=null), refunds = lines.filter(row=>row.returned!=null);
@@ -75,7 +86,7 @@ export function funnel(accounts, scope, official) {
     stages:[
       ['Заказано',orders,orderedRub,ratio(orders,orders),ratio(orderedRub,orderedRub)],
       ['Выкуплено до возвратов',sold,soldRub,ratio(sold,orders),ratio(soldRub,orderedRub)],
-      ['Невыкуп на ПВЗ',refused,refusedRub,ratio(refused,orders),ratio(refusedRub,orderedRub)],
+      [scope.market==='OZON' ? 'Невыкуп при вручении' : 'Невыкуп',refused,refusedRub,ratio(refused,orders),ratio(refusedRub,orderedRub)],
       ['Возвраты после выкупа',returned,returnedRub,ratio(returned,sold),ratio(returnedRub,soldRub)],
       ['Чистые продажи',net,netRub,ratio(net,orders),ratio(netRub,orderedRub)]
     ]

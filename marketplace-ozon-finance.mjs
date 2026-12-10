@@ -1,6 +1,6 @@
 import {makeRequester} from './marketplace-api.mjs?v=20261210-finance-id';
 import {shiftDays} from './marketplace-operations.mjs?v=20261210-wb-stock';
-import {isMarketplaceMonth,marketplaceMonthInPeriod} from './marketplace-months.mjs?v=20261209-account-periods';
+import {isMarketplaceMonth,marketplaceMonthInPeriod,syncedMonthRanges} from './marketplace-months.mjs?v=20261209-account-periods';
 
 const code = value => String(value ?? '').trim();
 const outsideSales = new Set(['cancelled','rejected','crmrejected','cancelleddisputenotopen']);
@@ -53,10 +53,13 @@ async function readPages(load,read,rows,idField,label) {
   } while (cursor);
 }
 
-function summarizeAccruals(rows) {
+function summarizeAccruals(rows,daily) {
   const totals = {credits:0,debits:0,net:0};
   for (const row of rows.values()) {
     const value = amountCents(row.total_amount);
+    const day = daily.get(code(row.date).slice(0,10));
+    day.net += value;
+    day.rows++;
     if (value<0) totals.debits -= value;
     else totals.credits += value;
   }
@@ -77,6 +80,7 @@ function summarizeReturns(returns,orders,period) {
   }
   const totals = {refunded:0,refused:0,unclassified:0,unmatched:0,otherPeriods:0};
   const matched = new Map();
+  const uncertain = new Set();
   for (const row of returns.values()) {
     const status = code(row.visual?.status?.sys_name).toLowerCase();
     if (outsideSales.has(status)) continue;
@@ -94,39 +98,92 @@ function summarizeReturns(returns,orders,period) {
     const quantity = Number(row.product?.quantity);
     if (matching.length!==1 || !Number.isSafeInteger(quantity) || quantity<=0) {
       totals.unmatched++;
+      for (const order of matching.length ? matching : items) uncertain.add(order);
       continue;
     }
-    const kind = (status && returnTypes.get(code(row.type).toLowerCase())) || 'unclassified';
+    const type = code(row.type).toLowerCase();
+    const kind = (status && returnTypes.get(type)) || 'unclassified';
     const order = matching[0];
-    const counts = matched.get(order) || {refunded:0,refused:0,unclassified:0,rows:0};
+    const counts = matched.get(order) || {refunded:0,refused:0,partial:0,unclassified:0,rows:0};
     counts[kind] += quantity;
+    if (kind==='refused' && type==='partialreturn' && order.sold>0) counts.partial += quantity;
     counts.rows++;
     matched.set(order,counts);
   }
   for (const [order,counts] of matched) {
-    if (counts.refunded>order.sold || counts.refunded+counts.refused>order.ordered) {
+    if (counts.refunded+counts.partial>order.sold || counts.refunded+counts.refused>order.ordered ||
+        order.sold>0 && counts.refused>counts.partial) {
       totals.unmatched += counts.rows;
+      uncertain.add(order);
       continue;
     }
     totals.refunded += counts.refunded;
     totals.refused += counts.refused;
     totals.unclassified += counts.unclassified;
   }
-  return {...totals,orders:postings.size};
+  return {summary:{...totals,orders:postings.size},facts:orders.map(order=>{
+    if (!order.date.startsWith(period+'-')) return order;
+    const counts = matched.get(order);
+    const valid = Number.isSafeInteger(order.sold) && Number.isSafeInteger(order.ordered) &&
+      !uncertain.has(order);
+    const ambiguousSale = counts?.unclassified>0 && order.sold>0;
+    const ozonFunnel = {ordered:order.ordered,sold:order.sold,
+      partial:valid && !ambiguousSale ? counts?.partial ?? 0 : null,
+      refunded:valid && !ambiguousSale ? counts?.refunded ?? 0 : null,
+      refused:valid && !counts?.unclassified ? counts?.refused ?? 0 : null};
+    return {...order,ozonFunnel};
+  })};
 }
 
-export async function auditOzonFinanceMonth(settings,account,period,today,orders,{onProgress=()=>{},...dependencies} = {}) {
+function ozonPeriod(account,period,today) {
   if (account.market!=='OZON' || !isMarketplaceMonth(period) || period>today.slice(0,7) ||
       !marketplaceMonthInPeriod(account,period)) {
     throw new Error('Выберите прошедший или текущий месяц из периода работы кабинета Ozon.');
   }
-  const request = makeRequester(settings,dependencies);
   const [year,month] = period.split('-').map(Number);
   const from = period+'-01', end = new Date(Date.UTC(year,month,0)).toISOString().slice(0,10);
-  const through = today<end ? today : end;
+  return {from,through:today<end ? today : end};
+}
+
+async function fetchOzonReturns(request,account,from,today) {
+  const returns = new Map();
+  await readPages(
+    cursor=>request(account,'ozon-returns',{},{limit:100,
+      last_id:Number.isSafeInteger(Number(cursor)) ? Number(cursor) : cursor,
+      filter:{logistic_return_date:{time_from:from+'T00:00:00Z',time_to:today+'T23:59:59.999Z'}}
+    }),
+    page=>{
+      const more = page?.has_next;
+      const items = optionalEmptyPage(page,'returns','has_next',more==null || more===false);
+      if (typeof more!=='boolean' && (more!=null || items?.length>=100)) {
+        throw new Error('Ozon не подтвердил полноту списка возвратов.');
+      }
+      const next = more && Array.isArray(items) ? rowId(items.at(-1)?.id) : '';
+      if (more && !next) throw new Error('Ozon не передал точный курсор возвратов.');
+      return [items,next];
+    },returns,'id','Возвраты Ozon'
+  );
+  return returns;
+}
+
+export async function loadOzonOrderReturns(settings,account,period,today,cached,dependencies) {
+  const {from,through} = ozonPeriod(account,period,today);
+  const coverage = syncedMonthRanges(cached)[period];
+  if (!coverage?.from || !coverage.through || coverage.from>from || coverage.through<through) {
+    throw new Error('Сначала синхронизируйте заказы Ozon за выбранный месяц целиком.');
+  }
+  const request = makeRequester(settings,dependencies);
+  const returns = await fetchOzonReturns(request,account,from,today);
+  return summarizeReturns(returns,cached.orders,period);
+}
+
+export async function auditOzonFinanceMonth(settings,account,period,today,orders,{onProgress=()=>{},...dependencies} = {}) {
+  const {from,through} = ozonPeriod(account,period,today);
+  const request = makeRequester(settings,dependencies);
   const rows = new Map();
-  let days = 0;
+  const daily = new Map();
   for (let date=from; date<=through; date=shiftDays(date,1)) {
+    daily.set(date,{date,net:0,rows:0});
     onProgress('Загружаем начисления за '+date);
     await readPages(
       last_id=>request(account,'ozon-accruals',{},{date,last_id}),
@@ -142,31 +199,14 @@ export async function auditOzonFinanceMonth(settings,account,period,today,orders
         return [accruals,next];
       },rows,'accrual_id','Начисления '+date
     );
-    days++;
   }
-  const totals = summarizeAccruals(rows);
-  const returns = new Map();
+  const totals = {period,through,days:daily.size,accruals:rows.size,...summarizeAccruals(rows,daily),daily:[...daily.values()]};
   onProgress('Сопоставляем возвраты с заказами '+period);
   try {
-    await readPages(
-      cursor=>request(account,'ozon-returns',{},{limit:100,
-        last_id:Number.isSafeInteger(Number(cursor)) ? Number(cursor) : cursor,
-        filter:{logistic_return_date:{time_from:from+'T00:00:00Z',time_to:today+'T23:59:59.999Z'}}
-      }),
-      page=>{
-        const more = page?.has_next;
-        const items = optionalEmptyPage(page,'returns','has_next',more==null || more===false);
-        if (typeof more!=='boolean' && (more!=null || items?.length>=100)) {
-          throw new Error('Ozon не подтвердил полноту списка возвратов.');
-        }
-        const next = more && Array.isArray(items) ? rowId(items.at(-1)?.id) : '';
-        if (more && !next) throw new Error('Ozon не передал точный курсор возвратов.');
-        return [items,next];
-      },returns,'id','Возвраты Ozon'
-    );
+    const returns = await fetchOzonReturns(request,account,from,today);
+    return {...totals,returns:summarizeReturns(returns,orders,period).summary};
   } catch (error) {
     dependencies.signal?.throwIfAborted();
-    return {period,through,days,accruals:rows.size,...totals,returnsError:error.message};
+    return {...totals,returnsError:error.message};
   }
-  return {period,through,days,accruals:rows.size,...totals,returns:summarizeReturns(returns,orders,period)};
 }
