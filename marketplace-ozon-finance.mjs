@@ -7,6 +7,26 @@ const outsideSales = new Set(['cancelled','rejected','crmrejected','cancelleddis
 const returnTypes = new Map([
   ['clientreturn','refunded'],['fullreturn','refused'],['partialreturn','refused']
 ]);
+const knownCancellationReasons = new Set([
+  'покупатель не предоставил паспортные данные',
+  'товар закончился на складе',
+  'вы не отгрузили заказ вовремя',
+  'вы отменили заказ',
+  'не удалось доставить заказ',
+  'не удалось обработать заказ',
+  'не удалось зарегистрировать отправление в службе доставки'
+]);
+
+function returnKind(row,status,type) {
+  if (!status) return 'unclassified';
+  if (type!=='cancellation') return returnTypes.get(type) || 'unclassified';
+  const reason = code(row.return_reason_name).toLowerCase().replace(/ё/g,'е')
+    .replace(/\s+/g,' ').replace(/\.$/,'');
+  if (reason==='покупатель не забрал заказ' || /^покупатель отказался при вручении(?:\s*:|$)/.test(reason)) {
+    return 'refused';
+  }
+  return knownCancellationReasons.has(reason) ? 'cancelled' : 'unclassified';
+}
 
 function amountCents(money) {
   const currency = code(money?.currency).toUpperCase();
@@ -78,7 +98,7 @@ function summarizeReturns(returns,orders,period) {
     rows.push(order);
     postings.set(order.id,rows);
   }
-  const totals = {refunded:0,refused:0,unclassified:0,unmatched:0,otherPeriods:0};
+  const totals = {refunded:0,refused:0,cancelled:0,unclassified:0,unmatched:0,otherPeriods:0};
   const matched = new Map();
   const uncertain = new Set();
   for (const row of returns.values()) {
@@ -102,23 +122,24 @@ function summarizeReturns(returns,orders,period) {
       continue;
     }
     const type = code(row.type).toLowerCase();
-    const kind = (status && returnTypes.get(type)) || 'unclassified';
+    const kind = returnKind(row,status,type);
     const order = matching[0];
-    const counts = matched.get(order) || {refunded:0,refused:0,partial:0,unclassified:0,rows:0};
+    const counts = matched.get(order) || {refunded:0,refused:0,partial:0,cancelled:0,unclassified:0,rows:0};
     counts[kind] += quantity;
     if (kind==='refused' && type==='partialreturn' && order.sold>0) counts.partial += quantity;
     counts.rows++;
     matched.set(order,counts);
   }
   for (const [order,counts] of matched) {
-    if (counts.refunded+counts.partial>order.sold || counts.refunded+counts.refused>order.ordered ||
-        order.sold>0 && counts.refused>counts.partial) {
+    if (counts.refunded+counts.partial>order.sold || counts.refunded+counts.refused+counts.cancelled>order.ordered ||
+        order.sold>0 && (counts.cancelled>0 || counts.refused>counts.partial)) {
       totals.unmatched += counts.rows;
       uncertain.add(order);
       continue;
     }
     totals.refunded += counts.refunded;
     totals.refused += counts.refused;
+    totals.cancelled += counts.cancelled;
     totals.unclassified += counts.unclassified;
   }
   return {summary:{...totals,orders:postings.size},facts:orders.map(order=>{

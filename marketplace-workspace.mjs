@@ -3,7 +3,7 @@ import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePaus
   from './marketplace-api.mjs?v=20261210-finance-id';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceSyncPeriod,planMarketplaceMonths,recentStart,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261209-account-periods';
-import {auditOzonFinanceMonth,loadOzonOrderReturns} from './marketplace-ozon-finance.mjs?v=20261210-ozon-returns';
+import {auditOzonFinanceMonth,loadOzonOrderReturns} from './marketplace-ozon-finance.mjs?v=20261210-ozon-reasons';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -797,7 +797,7 @@ function openSettings(startSync = false) {
       const returns = !linked ? 'Возвраты загружены не полностью. '+result.returnsError :
         'Возвраты по загруженным заказам выбранного месяца (по '+today+'): после выкупа '+integer(linked.refunded)+
         ' шт., подтверждённые невыкупы '+integer(linked.refused)+' шт. по '+integer(linked.orders)+
-        ' отправлениям. С типом, требующим проверки, '+integer(linked.unclassified)+
+        ' отправлениям. Прочие отмены '+integer(linked.cancelled)+' шт. С типом, требующим проверки, '+integer(linked.unclassified)+
         ' шт.; строк без однозначной позиции '+integer(linked.unmatched)+', вне выборки '+integer(linked.otherPeriods)+'.';
       tell(prefix+'начисления по '+result.through+
         '. Проверено дней '+integer(result.days)+', строк '+integer(result.accruals)+
@@ -871,7 +871,7 @@ function openSettings(startSync = false) {
       const saved = result.saved==='published' ? 'Сохранено в облаке.' :
         result.saved==='pending' ? 'Сохранено в браузере. Для публикации запустите обновление ещё раз.' : 'Сохранено в браузере.';
       tell(prefix+'подтверждено возвратов после выкупа '+integer(result.refunded)+' шт., невыкупов '+integer(result.refused)+
-        ' шт.; ещё требуют классификации '+integer(result.unclassified)+' шт. '+saved);
+        ' шт., прочих отмен '+integer(result.cancelled)+' шт.; ещё требуют классификации '+integer(result.unclassified)+' шт. '+saved);
     } catch (error) {
       if (!controller.signal.aborted) tell(prefix+error.message);
     } finally {
