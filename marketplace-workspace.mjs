@@ -492,12 +492,12 @@ async function syncMarketplaceMonths(settings) {
         setQueueView({error:pending ? 'Отложено до повтора · '+pending.note : ''});
       }
       if (task.account.market==='OZON' && baseline.accounts?.[key]?.ozonReturnsEnabled &&
-          task.month>=recentStart(today).slice(0,7)) {
+          task.month>=recentStart(today).slice(0,7) && !window.db.locked?.[task.month]) {
         try {
           setQueueView({detail:'Обновляем возвраты · '+label});
           const result = await loadOzonOrderReturns(config,task.account,task.month,today,next[key],
             {timing:requestTiming,signal});
-          next[key].orders = result.facts;
+          if (!window.db.locked?.[task.month]) next[key].orders = result.facts;
           returnsIssues.delete(attempt);
         } catch (error) {
           if (signal.aborted) break;
@@ -829,6 +829,10 @@ function openSettings(startSync = false) {
       return;
     }
     const period = by('[data-finance-period]').value;
+    if (window.db.locked?.[period]) {
+      tell('Месяц '+period+' закрыт. Для проверки данных доступна сверка без записи.');
+      return;
+    }
     const key = accountKey(account), today = window.today();
     const prefix = 'Ozon · '+orgName(account.org)+' · '+period+' · ';
     const controller = auditController = new AbortController();
@@ -849,6 +853,7 @@ function openSettings(startSync = false) {
         if (!canManage() || (live().revision ?? null)!==revision) {
           throw new Error('Данные API изменились во время загрузки. Повторите обновление.');
         }
+        if (window.db.locked?.[period]) throw new Error('Месяц закрыли во время загрузки. Возвраты не сохранены.');
         const updated = {...cached,orders:result.facts,ozonReturnsEnabled:true};
         const patch = {...baseline,accounts:{...baseline.accounts,[key]:updated},revision:crypto.randomUUID()};
         const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month:period,
