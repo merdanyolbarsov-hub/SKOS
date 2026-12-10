@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/svg+xml" href="assets/skos-finance.svg" />
-  <link rel="stylesheet" href="style.css?v=20261209-guide-colors" />
+  <link rel="stylesheet" href="style.css?v=20261210-payout-reconciliation" />
   <link rel="stylesheet" href="themes.css?v=20261210-worker-key-toggle" />
   <script src="themes.js?v=20261209-tables"></script>
 </head>
@@ -161,6 +161,10 @@
         <section class="card summary-payouts" aria-labelledby="summary-payout-title">
           <div class="card-header"><h2 id="summary-payout-title" class="card-title">Выплаты маркетплейсов</h2></div>
           <dl class="kpi-breakdown summary-payout-grid" id="k-payout-breakdown"></dl>
+          <details id="payout-details" class="payout-details">
+            <summary>Сверка по месяцам</summary>
+            <div id="payout-details-content"></div>
+          </details>
         </section>
         <section class="card summary-cash" id="summary-cash" aria-labelledby="summary-cash-title">
           <div class="card-header">
@@ -608,7 +612,7 @@
   <script src="browser-compat.js?v=20261130-4"></script>
   <script src="abc-xyz.js?v=20261209-tables"></script>
   <script src="marketplace-colors.js?v=20261209-guide-colors"></script>
-  <script src="app.js?v=20261209-guide-colors"></script>
+  <script src="app.js?v=20261210-payout-reconciliation"></script>
   <script type="module" src="marketplace-workspace.mjs?v=20261210-worker-key-toggle"></script>
   <script src="unit.js?v=20261209-production"></script>
   <script src="directory-folders.js?v=20261209-guide-colors"></script>

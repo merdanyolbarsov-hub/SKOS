@@ -887,14 +887,25 @@
     });
   }
 
-  function marketplacePayoutBalance(reports, visibleReports, receipts, today) {
+  function marketplacePayoutBalance(reports, visibleReports, receipts, today, detailsFor) {
     const selected = new Set(visibleReports);
     const groups = new Map();
     const result = {paid:0, remaining:0, adjusted:false, partial:false};
+    if (detailsFor) {
+      result.periods = [];
+      result.paidFromOtherPeriods = 0;
+      result.receiptsToOtherPeriods = 0;
+    }
     const currentPeriod = today.slice(0,7);
+    const groupFor = (org,mp) => {
+      const key = payoutAccountKey(org,mp);
+      if (!groups.has(key)) groups.set(key,{org,mp,months:new Map()});
+      return groups.get(key);
+    };
     const monthFor = (group, period) => {
       if (!group.has(period)) group.set(period, {
-        expected:0, incoming:0, remaining:0, paid:0, adjustment:0, selected:false, missing:false
+        expected:0, incoming:0, remaining:0, paid:0, adjustment:0, selected:false, missing:false,
+        reports:0, hasPayout:false, unapplied:0
       });
       return group.get(period);
     };
@@ -908,28 +919,33 @@
         }
         continue;
       }
-      const key = payoutAccountKey(report.org, report.mp);
-      if (!groups.has(key)) groups.set(key, new Map());
-      const month = monthFor(groups.get(key), period);
+      const month = monthFor(groupFor(report.org,report.mp).months,period);
       month.expected += known ? verificationCents(window.num(report.expectedPayout)) : 0;
+      month.reports++;
+      month.hasPayout ||= known;
       month.missing ||= !known;
       month.selected ||= selected.has(report);
     }
     for (const {org,mp,period,amount} of receipts) {
-      const group = groups.get(payoutAccountKey(org,mp));
-      if (group) monthFor(group,period).incoming += amount;
+      const group = detailsFor ? groupFor(org,mp) : groups.get(payoutAccountKey(org,mp));
+      if (group) monthFor(group.months,period).incoming += amount;
     }
-    for (const group of groups.values()) {
-      if (![...group.values()].some(month => month.selected)) continue;
+    for (const {org,mp,months:group} of groups.values()) {
+      const hasSelected = [...group.values()].some(month => month.selected);
+      if (!hasSelected && !detailsFor) continue;
       const months = [...group.entries()].sort(([a],[b]) => a.localeCompare(b));
       const open = [];
       let cursor = 0, credit = 0;
-      const settle = (amount, field) => {
+      const settle = (amount, field, inBankPeriod) => {
         while (amount > 0 && cursor < open.length) {
           const month = open[cursor];
           const applied = Math.min(month.remaining, amount);
           month.remaining -= applied;
           month[field] += applied;
+          if (detailsFor && field === 'paid' && inBankPeriod !== month.selected) {
+            if (inBankPeriod) result.receiptsToOtherPeriods += applied;
+            else result.paidFromOtherPeriods += applied;
+          }
           amount -= applied;
           if (!month.remaining) cursor++;
         }
@@ -948,10 +964,11 @@
           month.remaining = month.expected - month.adjustment;
           if (month.remaining) open.push(month);
         }
-        settle(month.incoming, 'paid');
+        month.unapplied = settle(month.incoming,'paid',detailsFor?.(org,mp,period));
       }
-      result.partial ||= months.some(([period,month]) => month.missing && period <= currentPeriod);
-      for (const [, month] of months) {
+      result.partial ||= hasSelected && months.some(([period,month]) => month.missing && period <= currentPeriod);
+      for (const [period, month] of months) {
+        if (detailsFor?.(org,mp,period)) result.periods.push({org,mp,period,...month});
         if (!month.selected) continue;
         result.paid += month.paid;
         result.remaining += month.remaining;
@@ -959,6 +976,49 @@
       }
     }
     return result;
+  }
+
+  function renderMarketplacePayoutDetails(reports, receipts, today, inScope) {
+    const details = document.getElementById('payout-details');
+    const body = document.getElementById('payout-details-content');
+    const render = () => {
+      if (!details.open) return;
+      const {periods,paidFromOtherPeriods,receiptsToOtherPeriods} =
+        marketplacePayoutBalance(window.db.reports || [],reports,receipts,today,inScope);
+      if (!periods.length) {
+        body.innerHTML = '<p class="section-hint">За выбранный период нет отчётов и поступлений.</p>';
+        return;
+      }
+      const money = cents => payoutFormat.format(cents/100);
+      const unapplied = periods.reduce((total,row) => total+row.unapplied,0);
+      const outside = [
+        ['Из поступлений периода зачтено в другие периоды',receiptsToOtherPeriods],
+        ['Отчёты периода погашены поступлениями из других периодов',paidFromOtherPeriods]
+      ].filter(([,value])=>value);
+      const periodOrder = (a,b) => a.period.localeCompare(b.period) ||
+        a.mp.localeCompare(b.mp) || a.org.localeCompare(b.org,'ru');
+      body.innerHTML = `<p class="section-hint">Поступления показаны по дате банка. Зачёт в отчёты идёт от ранних начислений к поздним.</p>
+        ${outside.map(([label,value])=>`<p class="section-hint">${label} — <strong>${money(value)}</strong></p>`).join('')}
+        <div class="director-table" role="region" aria-label="Сверка выплат по месяцам" tabindex="0">
+          <table class="payout-detail-table">
+            <thead><tr><th>Месяц</th><th>Юрлицо</th><th>Площадка</th><th class="num">Начислено</th>
+              <th class="num">Погашено по отчётам</th><th class="num">Поступило в банк</th>
+              <th class="num">Из поступлений без зачёта</th></tr></thead>
+            <tbody>${periods.sort(periodOrder).map(row=>{
+              const expected = row.hasPayout ? money(row.expected)+(row.missing ? ' *' : '') :
+                row.reports ? 'Нет суммы выплаты' : 'Нет отчёта';
+              return `<tr><th scope="row">${row.period}</th><td>${window.esc(row.org)}</td>
+                <td>${marketplaceLabel(row.mp)}</td><td class="num">${expected}</td>
+                <td class="num">${row.hasPayout ? money(row.paid) : '—'}</td>
+                <td class="num">${money(row.incoming)}</td><td class="num">${money(row.unapplied)}</td></tr>`;
+            }).join('')}</tbody>
+            <tfoot><tr><th colspan="6" scope="row">Всего поступлений без зачёта за период</th>
+              <td class="num">${money(unapplied)}</td></tr></tfoot>
+          </table>
+        </div>`;
+    };
+    details.ontoggle = render;
+    render();
   }
 
   const verificationMetrics = [
@@ -1391,9 +1451,11 @@
       payoutRows.push(['Начислено к выплате', '—'], ['Оплачено по отчётам (ДДС)', '—'], ['Ожидаем к оплате', '—']);
     }
     const compensation = reports.reduce((total,report) => total + num(reportDocumentAmounts(report).compensation),0);
-    const received = receipts.filter(entry => (year === 'ALL' || entry.period.slice(0,4) === year) &&
-      (month === 'ALL' || entry.period.slice(5) === month) && (org === 'ALL' || normalizePayoutText(org) === normalizePayoutText(entry.org)) &&
-      (marketplace === 'ALL' || marketplace === entry.mp));
+    const orgKey = normalizePayoutText(org);
+    const inPayoutScope = (entryOrg,entryMp,period) => (year === 'ALL' || period.slice(0,4) === year) &&
+      (month === 'ALL' || period.slice(5) === month) && (org === 'ALL' || orgKey === normalizePayoutText(entryOrg)) &&
+      (marketplace === 'ALL' || marketplace === entryMp);
+    const received = receipts.filter(({org,mp,period})=>inPayoutScope(org,mp,period));
     const gross = stats.sourceRevenue + stats.ret - compensation;
     const receivedTotal = received.length ? received.reduce((sum,entry) => sum + entry.amount,0)/100 : null;
     write('k-rev-breakdown', [
@@ -1406,6 +1468,7 @@
       ...payoutRows,
       ['Всего поступило от МП по ДДС',receivedTotal == null ? '—' : payoutFormat.format(receivedTotal), null, shareOfRevenue(receivedTotal)]
     ]);
+    renderMarketplacePayoutDetails(reports,receipts,today,inPayoutScope);
     if (payoutBalance?.partial) {
       for (const item of document.querySelectorAll('#k-payout-breakdown dd')) {
         if (item.textContent.includes(' *')) item.title = 'Расчёт по доступным данным';

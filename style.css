@@ -126,6 +126,12 @@ tbody tr:hover > td { background-color: #f6f9fd; }
 .summary-payout-grid > div { display: grid; gap: 3px; }
 .summary-payout-grid dd { margin-inline-start: 0; }
 .summary-payouts .section-hint { margin-bottom: 0; }
+.payout-details { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 9px; }
+.payout-details > summary { color: var(--ink); font-weight: 650; }
+.payout-details .director-table { margin-top: 8px; }
+.payout-detail-table { font-variant-numeric: tabular-nums; }
+.payout-detail-table td.num { white-space: nowrap; }
+.payout-detail-table tfoot { font-weight: 700; border-top: 1px solid var(--line); }
 .summary-cash .card-header { flex-wrap: wrap; }
 .summary-cash .section-hint { margin: 0; }
 .summary-cash-groups { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(270px,100%),1fr)); gap: 14px 24px; align-items:start; }
