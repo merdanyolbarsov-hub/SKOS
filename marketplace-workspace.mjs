@@ -170,12 +170,13 @@ window.ozonBalanceNotice = (year,month,org,market) => {
   const {org:orgId} = marketScope({org});
   const period = year+'-'+month;
   const settings = managedConnections(getSettings());
-  const canCompare = period<window.today().slice(0,7);
+  const end = window.stockMonthEnd(period);
   const balances = Object.values(live().accounts || {}).filter(account=>account.market==='OZON' &&
     (orgId==='ALL' || orgId===account.org)).flatMap(account=>{
     const balance = account.ozonBalanceMonths?.[period];
     if (!Number.isSafeInteger(balance?.accrued)) return [];
-    return [{balance,name:orgName(account.org),reference:canCompare ? savedOzonAccrual(account,period,settings) : null}];
+    return [{balance,name:orgName(account.org),reference:balance.through===end && end<window.today() ?
+      savedOzonAccrual(account,period,settings) : null}];
   });
   if (!balances.length) return '';
   return '<ul class="section-hint">'+balances.map(({balance,name,reference})=>{
