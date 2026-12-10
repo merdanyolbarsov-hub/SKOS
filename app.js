@@ -1595,7 +1595,8 @@
     const diff = hasReports && prev?.reportCount && prev.net ? ((st.net - prev.net) / Math.abs(prev.net)) * 100 : null;
     document.getElementById('k-rev').textContent = hasReports ? formatReportAmount(st.rev) : '—';
     let reportNotice = document.getElementById('skos-report-filter-notice');
-    if (!hasReports) {
+    const balanceNotice = window.ozonBalanceNotice?.(yr,mo,orgF,marketplace) || '';
+    if (!hasReports || balanceNotice) {
       if (!reportNotice) {
         reportNotice = document.createElement('div');
         reportNotice.id = 'skos-report-filter-notice';
@@ -1603,10 +1604,9 @@
         document.querySelector('#tab-dash .summary-filters').before(reportNotice);
       }
       reportNotice.hidden = false;
-      const latestYear = allReports.map(window.reportPeriod).filter(Boolean).sort().at(-1)?.slice(0,4);
-      reportNotice.innerHTML = '<span>По выбранным фильтрам нет финансовых отчётов МП.</span>' +
-        (latestYear ? '<button type="button" class="btn">Показать ' + latestYear + ' год</button>' : '') +
-        (window.ozonBalanceNotice?.(yr,mo,orgF,marketplace) || '');
+      const latestYear = hasReports ? '' : allReports.map(window.reportPeriod).filter(Boolean).sort().at(-1)?.slice(0,4);
+      reportNotice.innerHTML = (hasReports ? '' : '<span>По выбранным фильтрам нет финансовых отчётов МП.</span>') +
+        (latestYear ? '<button type="button" class="btn">Показать ' + latestYear + ' год</button>' : '') + balanceNotice;
       if (latestYear) reportNotice.querySelector('button').onclick = () => {
         const year = document.getElementById('f-yr');
         year.value = latestYear;

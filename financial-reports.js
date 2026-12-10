@@ -131,9 +131,9 @@
             <tfoot><tr><th scope="row">${esc(totalLabel)}${partial ? ' · по доступным отчётам' : ''}</th>${rowValues(overview)}</tr></tfoot></table></div>
         </div>`}</section>
       <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Структура прибыли за выбранный период</h2></div>
+        ${opiuScheme==='ALL' ? window.ozonBalanceNotice?.(year,month,org,market) || '' : ''}
         ${selected?.reportCount ? window.getOpiuRows(selected,full) :
           `<p class="section-hint">За выбранный период нет финансовых отчётов МП.</p>
-          ${window.ozonBalanceNotice?.(year,month,org,market) || ''}
           ${bookedCosts ? window.getOpiuRows(selected,full) : ''}`}</section>`;
     const filters = target.querySelector('[data-opiu-filters]');
     const addFilter = (title, options, value, onChange) => {

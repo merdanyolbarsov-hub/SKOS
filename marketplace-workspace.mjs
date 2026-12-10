@@ -153,21 +153,36 @@ function scopedFunnel(scope,official) {
 
 window.marketplaceOrderSummary = scope => summarizeOrderStages(scopedFunnel(marketScope(scope)).stages);
 
+function savedOzonAccrual(account,period,connections) {
+  const key = accountKey(account);
+  const org = window.db.orgs.find(row=>row.id===account.org)?.name;
+  const known = connections.filter(row=>row.market==='OZON' && row.org===account.org);
+  const unique = known.length===1 && accountKey(known[0])===key;
+  const reports = (window.db.reports || []).filter(row=>row.mp==='OZON' && row.org===org &&
+    window.reportPeriod(row)===period && (row.marketplaceShop===key || (unique && !row.marketplaceShop)));
+  return reports.length && reports.every(row=>row.expectedPayout!=null &&
+    String(row.expectedPayout).trim() && !row.partialDetails?.includes('expectedPayout')) ?
+    sum(reports,row=>window.reportCents(window.num(row.expectedPayout))) : null;
+}
+
 window.ozonBalanceNotice = (year,month,org,market) => {
   if (market!=='OZON' || !isMarketplaceMonth(year+'-'+month) || isDemo()) return '';
   const {org:orgId} = marketScope({org});
   const period = year+'-'+month;
+  const settings = managedConnections(getSettings());
+  const canCompare = period<window.today().slice(0,7);
   const balances = Object.values(live().accounts || {}).filter(account=>account.market==='OZON' &&
     (orgId==='ALL' || orgId===account.org)).flatMap(account=>{
     const balance = account.ozonBalanceMonths?.[period];
     if (!Number.isSafeInteger(balance?.accrued)) return [];
-    return [{balance,name:orgName(account.org)}];
+    return [{balance,name:orgName(account.org),reference:canCompare ? savedOzonAccrual(account,period,settings) : null}];
   });
   if (!balances.length) return '';
-  return '<ul class="section-hint">'+balances.map(({balance,name})=>{
+  return '<ul class="section-hint">'+balances.map(({balance,name,reference})=>{
     const breakdown = (balance.details || []).filter(([,value])=>Number.isSafeInteger(value));
     return '<li>'+esc(name)+' · по отчёту «Баланс» Ozon начислено <strong>'+esc(amount(balance.accrued/100))+
-      '</strong> · по '+esc(balance.through)+(breakdown.length ?
+      '</strong> · по '+esc(balance.through)+(reference==null ? '' :
+        ' · разница с сохранёнными отчётами '+esc(amount((balance.accrued-reference)/100)))+(breakdown.length ?
         '<details><summary>Детализация Ozon</summary><dl class="kpi-breakdown">'+breakdown.map(([label,value])=>
           '<div><dt>'+esc(label)+'</dt><dd>'+esc(amount(value/100))+'</dd></div>').join('')+'</dl></details>' : '')+'</li>';
   }).join('')+'</ul>';
@@ -891,13 +906,7 @@ function openSettings(startSync = false) {
         return run();
       }) : await run();
       controller.signal.throwIfAborted();
-      const org = window.db.orgs.find(row=>row.id===account.org)?.name;
-      const unique = managedConnections(settings).filter(row=>row.market==='OZON' && row.org===account.org).length===1;
-      const saved = (window.db.reports || []).filter(row=>row.mp==='OZON' && row.org===org &&
-        window.reportPeriod(row)===period && (row.marketplaceShop===key || (unique && !row.marketplaceShop)));
-      const ref = period<today.slice(0,7) && saved.length && saved.every(row=>row.expectedPayout!=null &&
-        row.expectedPayout!=='' && !row.partialDetails?.includes('expectedPayout')) ?
-        sum(saved,row=>window.reportCents(window.num(row.expectedPayout))) : null;
+      const ref = period<today.slice(0,7) ? savedOzonAccrual(account,period,managedConnections(settings)) : null;
       const cents = value=>amount(value/100);
       const linked = result.returns;
       const reference = ref==null ? 'Сопоставимой суммы к выплате в сохранённых отчётах нет.' :
