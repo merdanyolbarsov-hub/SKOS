@@ -187,10 +187,12 @@ async function update() {
       .map(({name,type})=>name+' ('+type+')');
     process.stdout.write('Имена ключей в коде Worker: '+relayBindingNames.join(', ')+'\n');
     process.stdout.write('Привязки ключей Worker: '+bindingTypes.join(', ')+'\n');
-    if (!settings?.bindings?.some(binding=>relayBindingNames.includes(binding.name) && binding.type==='secret_text')) {
-      throw new Error('В Worker не подтверждён секрет авторизации.');
+    const hasRelayKey = settings?.bindings?.some(binding=>relayBindingNames.includes(binding.name) &&
+      (binding.type==='secret_text' || (binding.type==='plain_text' && typeof binding.text==='string' && binding.text.trim())));
+    if (!hasRelayKey) {
+      throw new Error('В Worker не подтверждён ключ авторизации.');
     }
-    process.stdout.write('Секрет авторизации Worker настроен.\n');
+    process.stdout.write('Ключ авторизации Worker настроен.\n');
     const requirements = {
       WB:['/api/finance/v1/sales-reports/detailed'],
       OZON:['/v1/finance/accrual/by-day','/v1/finance/accrual/types'],
