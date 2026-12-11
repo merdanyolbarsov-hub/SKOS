@@ -38,6 +38,44 @@ export function addOzonRoutes(source) {
   };
 }
 
+export function addYandexFinanceRoutes(source) {
+  const orders = /^([ \t]*)(['"]ym-orders['"]\s*:\s*\[)(['"]https:\/\/api\.partner\.market\.yandex\.ru['"]\s*,\s*)?['"]\/v1\/businesses\/\{id\}\/orders['"]\s*,\s*['"]POST['"]\s*\],?[ \t]*(?=\r?$)/gm;
+  const anchors = [...source.matchAll(orders)];
+  if (anchors.length!==1) throw new Error('Таблица маршрутов Яндекс Маркета в Worker не распознана.');
+  const [line,indent,,base=''] = anchors[0];
+  const paths = {
+    'ym-finance-orders': ['/v2/reports/united-orders/generate','POST'],
+    'ym-report-info': ['/v2/reports/info/{report}','GET']
+  };
+  const added = Object.keys(paths).filter(name=>!new RegExp(`['"]${name}['"]\\s*:`).test(source));
+  if (!added.length) {
+    if (!source.includes(paths['ym-finance-orders'][0]) || !source.includes(paths['ym-report-info'][0]) ||
+        !source.includes("replace('{report}',report)")) {
+      throw new Error('Существующие маршруты финансов Яндекс Маркета требуют проверки.');
+    }
+    return {source,added};
+  }
+  if (added.length!==2) throw new Error('В Worker уже есть часть маршрутов финансов Яндекс Маркета.');
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const route = name => {
+    const [path,method] = paths[name];
+    const query = name==='ym-finance-orders' ? '?format=FILE&language=RU' : '';
+    return indent+`'${name}':[${base}'${path}${query}','${method}'],`;
+  };
+  source = source.replace(line,added.map(route).join(newline)+newline+line);
+  const urlLine = /^([ \t]*)const url = new URL\((path\.replace\('\{id\}',(?:pathId|id)\)(?:\.replace\('\{task\}',task\))?),(base|market)\);[ \t]*$/gm;
+  const urls = [...source.matchAll(urlLine)];
+  if (urls.length!==1) throw new Error('Сборка URL в существующем Worker не распознана.');
+  const [oldUrl,prefix,expression,origin] = urls[0];
+  return {added,source:source.replace(oldUrl,[
+    prefix+'const report = params?.reportId;',
+    prefix+"if (path.includes('{report}') && (typeof report!=='string' || !/^[A-Za-z0-9_-]{1,128}$/.test(report))) {",
+    prefix+"  return answer(400,'Некорректный ID отчёта Яндекс Маркета.');",
+    prefix+'}',
+    prefix+`const url = new URL(${expression}.replace('{report}',report),${origin});`
+  ].join(newline))};
+}
+
 async function readWorker(request) {
   const response = await request('/content/v2');
   if (!response.headers.get('content-type')?.startsWith('multipart/form-data')) {
@@ -80,25 +118,48 @@ export function cloudflareToken(value) {
 
 async function update() {
   const token = cloudflareToken(process.env.CLOUDFLARE_API_TOKEN);
-  const account = process.env.CLOUDFLARE_ACCOUNT_ID;
-  if (!/^[a-f0-9]{32}$/i.test(account || '')) throw new Error('Укажите Cloudflare Account ID.');
-  const endpoint = `https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/skos-proxy`;
-  const request = async (path,options) => {
+  const mode = process.env.MARKETPLACE_WORKER_MODE || 'ozon';
+  const worker = process.env.SKOS_WORKER || 'skos-proxy';
+  if (!['ozon','yandex','inspect'].includes(mode) || !/^skos-[a-z0-9-]{1,55}$/.test(worker)) {
+    throw new Error('Укажите режим и имя Worker проекта SKOS.');
+  }
+  const cf = async (path,options) => {
     let result;
     try {
-      result = await fetch(endpoint+path,{
+      result = await fetch('https://api.cloudflare.com/client/v4'+path,{
         ...options,headers:{Authorization:`Bearer ${token}`},redirect:'error',signal:AbortSignal.timeout(30000)
       });
     } catch {
-      throw new Error(`Запрос ${options?.method || 'GET'} ${path} к Cloudflare не выполнен.`);
+      throw new Error('Запрос к Cloudflare не выполнен.');
     }
+    return result;
+  };
+  let account = process.env.CLOUDFLARE_ACCOUNT_ID;
+  if (!account && mode!=='ozon') {
+    const response = await cf('/accounts?per_page=2');
+    const accounts = response.ok ? (await response.json()).result : null;
+    if (accounts?.length===1) account = accounts[0].id;
+  }
+  if (!/^[a-f0-9]{32}$/.test(account || '')) throw new Error('Укажите Cloudflare Account ID.');
+  const root = `/accounts/${account}/workers/scripts`;
+  const request = async (path,options) => {
+    const result = await cf(root+'/'+worker+path,options);
     if (!result.ok) throw new Error(`Cloudflare вернул HTTP ${result.status} для ${options?.method || 'GET'} ${path}.`);
     return result;
   };
+  if (mode==='inspect') {
+    const response = await cf(root+'?per_page=100');
+    const scripts = response.ok ? (await response.json()).result : null;
+    if (!Array.isArray(scripts)) throw new Error('Cloudflare не разрешил прочитать список Worker.');
+    const names = scripts.map(row=>row.id).filter(name=>/^skos-[a-z0-9-]{1,55}$/.test(name));
+    process.stdout.write('Worker SKOS: '+names.join(', ')+'\n');
+    return;
+  }
   const current = await readWorker(request);
   const digest = await fingerprint(current);
   const main = current.files.get(current.entrypoint);
-  const {source,added} = addOzonRoutes(await main.text());
+  const transform = mode==='yandex' ? addYandexFinanceRoutes : addOzonRoutes;
+  const {source,added} = transform(await main.text());
   const check = spawnSync(process.execPath,['--input-type=module','--check'],{input:source,stdio:['pipe','ignore','ignore']});
   if (check.status!==0) throw new Error('Синтаксис подготовленного JavaScript не прошёл проверку.');
   const summary = async (lines) => {
@@ -107,11 +168,11 @@ async function update() {
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,body);
   };
   if (!added.length) {
-    await summary(['Маршруты Ozon уже опубликованы в skos-proxy.']);
+    await summary(['Требуемые маршруты уже опубликованы в '+worker+'.']);
     return;
   }
   if (process.env.APPLY!=='true') {
-    await summary(['Проверка skos-proxy пройдена. К добавлению: '+added.join(', ')+'.','Отпечаток Worker: '+digest]);
+    await summary(['Проверка '+worker+' пройдена. К добавлению: '+added.join(', ')+'.','Отпечаток Worker: '+digest]);
     return;
   }
   if (digest!==process.env.EXPECTED_SHA256) throw new Error('Содержимое Worker изменилось. Нужен новый проверочный запуск.');
@@ -131,7 +192,7 @@ async function update() {
       throw new Error('Содержимое одного из модулей после публикации отличается.');
     }
   }
-  await summary(['Опубликованы и проверены маршруты skos-proxy: '+added.join(', ')+'.']);
+  await summary(['Опубликованы и проверены маршруты '+worker+': '+added.join(', ')+'.']);
 }
 
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
