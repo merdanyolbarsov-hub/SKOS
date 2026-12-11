@@ -50,6 +50,22 @@ export function coverageBounds(syncedMonths) {
 export const recentStart = today => shiftDays(today.slice(0,7)+'-01',-1).slice(0,7)+'-01';
 export const wbAvailableFrom = today => later(startDate,shiftDays(today,-89));
 
+export function planMarketplaceFinanceMonths(accounts,checks,today,selectedMonth) {
+  const recent = recentStart(today).slice(0,7);
+  const tasks = accounts.flatMap(account=>{
+    const checked = checks[accountKey(account)] || {};
+    const {start,end} = marketplaceSyncPeriod(account);
+    const to = end && end<today.slice(0,7) ? shiftDays(nextMonth(end),-1) : today;
+    const from = selectedMonth ? later(start,selectedMonth) : start;
+    const through = selectedMonth ? earlier(to,shiftDays(nextMonth(selectedMonth),-1)) : to;
+    return [...periods(from+'-01',through)].filter(({month,through:endOfRange})=>{
+      const day = checked[month]?.checked;
+      return selectedMonth || (month>=recent ? day!==today : !day || day<=endOfRange);
+    }).map(period=>({...period,account}));
+  });
+  return tasks.sort((a,b)=>Number(b.month>=recent)-Number(a.month>=recent) || a.month.localeCompare(b.month));
+}
+
 export function marketplaceOrderCoverage(connections, cached, scope, today) {
   const accounts = new Map(Object.entries(cached));
   for (const account of connections) accounts.set(accountKey(account),account);

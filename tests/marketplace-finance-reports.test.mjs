@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {applyFinanceReport,financeReportCovered,makeFinanceReport} from '../marketplace-finance-reports.mjs';
+import {applyFinanceReport,financeReportCovered,makeFinanceReport,scopeYandexFinanceTables} from '../marketplace-finance-reports.mjs';
 import {wbFinanceTable} from '../marketplace-finance-tables.mjs';
 import {ozonAccrualTable} from '../marketplace-ozon-finance.mjs';
 
@@ -57,4 +57,21 @@ test('Ozon parses a sale and a service only if their components match the API to
   assert.deepEqual([sale[2],commission[2],shipping[2],storage[2]],['200.00','-30.00','-15.00','-5.00']);
   assert.throws(()=>ozonAccrualTable([{...posting,total_amount:money('156')}],types),/не сходится/);
   assert.throws(()=>ozonAccrualTable([fees],[]),/неизвестным типом/);
+});
+
+test('Yandex multi-store reports only include the requested shop and its linked service rows',()=>{
+  const orders = {
+    layout:{columns:new Map([['номер заказа',0],['id магазинов',1]]),lineIndex:0},
+    rows:[['Заказ','Магазин'],['a','42'],['b','99']]
+  };
+  const services = {
+    layout:{columns:new Map([['номер заказа',0]]),lineIndex:0},
+    rows:[['Заказ','Логистика'],['a','21.00'],['b','500.00']]
+  };
+  const [scopedOrders,scopedServices] = scopeYandexFinanceTables([orders,services],42);
+  assert.deepEqual(scopedOrders.rows,[orders.rows[0],orders.rows[1]]);
+  assert.deepEqual(scopedServices.rows,[services.rows[0],services.rows[1]]);
+  assert.throws(()=>scopeYandexFinanceTables([orders,services],600),/без строк магазина 600/);
+  assert.throws(()=>scopeYandexFinanceTables([orders,{...services,rows:[...services.rows,['unknown','15']]}],42),
+    /без однозначной привязки/);
 });

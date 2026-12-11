@@ -49,7 +49,8 @@ function scheduleAt(timing,key,until) {
   (timing.deadlines ||= new Map()).set(key,until);
   timing.write?.(key,until);
 }
-export const marketplacePauseUntil = (timing,market) => scheduledAt(timing,'pause-'+market);
+const marketplacePauseKey = (market,scope) => 'pause-'+market+(scope ? '-'+scope : '');
+export const marketplacePauseUntil = (timing,market,scope) => scheduledAt(timing,marketplacePauseKey(market,scope));
 export const isTemporaryMarketplaceError = error => error?.temporary || transientStatuses.has(error?.status);
 
 function validMarketplaceWorker(relay) {
@@ -141,7 +142,7 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
         headers:{'Content-Type':'application/json','X-SKOS-Relay-Key':destination.relayKey},
         body:JSON.stringify({operation,params,body,token:account.token,client:account.client,store:account.store,business:account.business})});
     };
-    const pauseKey = 'pause-'+account.market+(rateScope ? '-'+rateScope : '');
+    const pauseKey = marketplacePauseKey(account.market,rateScope);
     const marketPauseError = (retryAt,status) => Object.assign(
       new Error(operation+(status ? ': HTTP '+status : '')+' · пауза API до '+new Date(retryAt).toLocaleString('ru-RU')+'.'),
       {status,retryAt,temporary:true});

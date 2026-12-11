@@ -5612,7 +5612,7 @@
     return parseYmRealization(sheets, month);
   }
 
-  async function excelReportTables(file, buffer, market, month, org, automatic = false) {
+  async function excelReportTables(file, buffer, market, month, org, automatic = false, store) {
     const {readMarketplaceWorkbook} = await import('./marketplace-excel.mjs?v=20261205-ozon');
     const sheets = await readMarketplaceWorkbook(buffer, file.name);
     if (market === 'YM') {
@@ -5628,7 +5628,7 @@
       const layout = detectReportColumns(sheet.rows, market, true, automatic);
       return layout?.found >= 2 ? [{...sheet, layout}] : [];
     });
-    const tables = [];
+    let tables = [];
     const preferredSheets = {YM_ITEMS:'Транзакции по заказам и товарам', YM_SERVICES:'Услуги и маржа по заказам'};
     for (const type of new Set(candidates.map(table => table.layout.type))) {
       const matches = candidates.filter(table => table.layout.type === type && !table.layout.missing.length);
@@ -5640,6 +5640,10 @@
     }
     if (tables.length) {
       if (market === 'YM') {
+        if (automatic) {
+          const {scopeYandexFinanceTables} = await import('./marketplace-finance-reports.mjs?v=20261211-history');
+          tables = scopeYandexFinanceTables(tables,store);
+        }
         const accounts = new Set(tables.flatMap(({layout, rows}) => {
           const index = layout.raw.map(normalizeReportHeading).indexOf('инн');
           if (index < 0) return [];
@@ -6016,10 +6020,10 @@
   window.parseMarketplaceFinanceReport = async (account, month, input) => {
     const org = window.db.orgs.find(row=>row.id===account.org)?.name;
     if (!org) throw new Error('Юрлицо кабинета отсутствует в справочнике.');
-    const {makeFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261211-finance');
+    const {makeFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261211-history');
     const file = {name:'API '+account.market+' '+month+'.xlsx'};
     const tables = Array.isArray(input) ? input.map(rows=>({rows,layout:detectReportColumns(rows,account.market,true,true)})) :
-      (await excelReportTables(file,input,account.market,month,org,true)).tables;
+      (await excelReportTables(file,input,account.market,month,org,true,account.store)).tables;
     if (!tables?.length || tables.some(table=>!table.layout) || (account.market==='YM' &&
         !['YM_ITEMS','YM_SERVICES'].every(type=>tables.some(table=>table.layout.type===type)))) {
       throw new Error('В отчёте API отсутствуют обязательные листы финансовой детализации.');
@@ -6028,11 +6032,6 @@
     const rate = window.getAccountingRate(month);
     const parsed = [];
     for (const table of tables) {
-      const storeColumn = table.layout.columns.get('id магазинов');
-      if (account.market==='YM' && storeColumn!=null && table.rows.slice(table.layout.lineIndex+1).some(row=>
-        /^\d+$/.test(row[storeColumn] || '') && String(row[storeColumn])!==String(account.store))) {
-        throw new Error('Отчёт Яндекс Маркета содержит данные другого магазина.');
-      }
       const item = await parseUnitReport(file,rate,index,new Set(),null,table,true);
       if (item.mp!==account.market || item.periodRows?.undated) {
         throw new Error('В отчёте API есть строки с неподтверждённым периодом.');

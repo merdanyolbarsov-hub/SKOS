@@ -40,3 +40,41 @@ export function applyFinanceReport(data,patch) {
   data.reports = [report,...reports.filter(row=>row.id!==report.id)];
   data.itemSales = [...(data.itemSales || []).filter(row=>itemReportId(row)!==report.id),...items];
 }
+
+export function scopeYandexFinanceTables(tables,store) {
+  const campaign = String(store);
+  const stores = new Set();
+  const orders = new Map();
+  const candidates = tables.map(table=>{
+    const {columns,lineIndex} = table.layout;
+    const order = columns.get('номер заказа');
+    const shop = columns.get('id магазинов');
+    const rows = table.rows.slice(lineIndex+1).map(row=>{
+      const number = String(row[order] ?? '').trim();
+      const id = String(row[shop] ?? '').trim();
+      if (number && /^\d+$/.test(id)) {
+        stores.add(id);
+        if (!orders.has(number)) orders.set(number,new Set());
+        orders.get(number).add(id);
+      }
+      return {row,number,id};
+    });
+    return {table,lineIndex,rows};
+  });
+  if (!stores.size || (stores.size===1 && stores.has(campaign))) return tables;
+  if (!stores.has(campaign)) {
+    throw new Error('Яндекс Маркет вернул отчёт без строк магазина '+campaign+'. Проверьте ID магазина (Campaign ID) в настройках кабинета.');
+  }
+  return candidates.map(({table,lineIndex,rows})=>{
+    const scoped = rows.filter(({number,id})=>{
+      if (!number) return true;
+      if (/^\d+$/.test(id)) return id===campaign;
+      const matches = orders.get(number);
+      if (matches?.size!==1) {
+        throw new Error('Яндекс Маркет вернул строки без однозначной привязки к магазину. Суммы отчёта требуют сверки.');
+      }
+      return matches.has(campaign);
+    });
+    return {...table,rows:[...table.rows.slice(0,lineIndex+1),...scoped.map(({row})=>row)]};
+  });
+}

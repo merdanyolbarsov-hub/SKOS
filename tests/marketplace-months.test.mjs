@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {planMarketplaceMonths} from '../marketplace-months.mjs';
+import {planMarketplaceFinanceMonths,planMarketplaceMonths} from '../marketplace-months.mjs';
 import {accountKey} from '../marketplace-operations.mjs';
 
 const today = '2026-12-11';
@@ -33,4 +33,33 @@ test('selecting a month respects the Wildberries API history window',()=>{
   const pending = planMarketplaceMonths(olderAccounts,{},today,undefined,{month});
   assert.deepEqual(pending.map(task=>task.account.market),['OZON','YM']);
   assert.ok(pending.every(task=>task.month===month));
+});
+
+test('a full financial sync schedules January through the current month for all three marketplaces',()=>{
+  const full = accounts.map(account=>({...account,syncFrom:'2026-01',syncTo:''}));
+  const tasks = planMarketplaceFinanceMonths(full,{},today);
+  assert.equal(tasks.length,36);
+  assert.deepEqual(tasks.filter(task=>task.month==='2026-01').map(task=>task.account.market),['WB','OZON','YM']);
+  assert.deepEqual(tasks.filter(task=>task.month==='2026-12').map(task=>task.through),[today,today,today]);
+  assert.ok(!tasks.some(task=>task.month==='2027-01'));
+});
+
+test('history resumes unfinished coverage and moves forward into a new year without reloading complete past months',()=>{
+  const [wb,ozon,ym] = accounts.map(account=>({...account,syncFrom:'2026-01',syncTo:''}));
+  const checks = {
+    [accountKey(wb)]:{'2026-01':{checked:'2026-02-01'},'2026-02':{checked:'2026-02-14'}},
+    [accountKey(ozon)]:{'2026-12':{checked:'2027-01-02'},'2027-01':{checked:'2027-01-02'}}
+  };
+  const tasks = planMarketplaceFinanceMonths([wb,ozon,ym],checks,'2027-01-02');
+  assert.ok(!tasks.some(task=>task.account===wb && task.month==='2026-01'));
+  assert.ok(tasks.some(task=>task.account===wb && task.month==='2026-02' && task.through==='2026-02-28'));
+  assert.ok(tasks.some(task=>task.account===ym && task.month==='2027-01' && task.through==='2027-01-02'));
+  assert.ok(!tasks.some(task=>task.account===ozon && ['2026-12','2027-01'].includes(task.month)));
+});
+
+test('the financial planner limits an explicit retry to the selected month and cabinet period',()=>{
+  assert.deepEqual(planMarketplaceFinanceMonths(accounts,{},today,'2026-01'),[]);
+  const tasks = planMarketplaceFinanceMonths(accounts,{},today,'2026-11');
+  assert.equal(tasks.length,3);
+  assert.ok(tasks.every(task=>task.month==='2026-11' && task.through==='2026-11-30'));
 });

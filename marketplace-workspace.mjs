@@ -1,16 +1,16 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261211-wb-status';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261211-worker-fallback';
-import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceMonths,recentStart,wbAvailableFrom}
-  from './marketplace-months.mjs?v=20261211-month-refresh';
+  from './marketplace-api.mjs?v=20261211-history';
+import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom}
+  from './marketplace-months.mjs?v=20261211-history';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails,readOzonFinanceTable}
-  from './marketplace-ozon-finance.mjs?v=20261211-worker-fallback';
-import {createWbStatusLoader,wbFbsArchiveBoundary} from './marketplace-wb-status.mjs?v=20261211-worker-fallback';
+  from './marketplace-ozon-finance.mjs?v=20261211-history';
+import {createWbStatusLoader,wbFbsArchiveBoundary} from './marketplace-wb-status.mjs?v=20261211-history';
 
 import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,requestYandexFinanceMonth}
-  from './marketplace-finance-sources.mjs?v=20261211-worker-fallback';
+  from './marketplace-finance-sources.mjs?v=20261211-history';
 import {wbFinanceTable} from './marketplace-finance-tables.mjs?v=20261211-finance';
-import {financeReportCovered} from './marketplace-finance-reports.mjs?v=20261211-finance';
+import {financeReportCovered} from './marketplace-finance-reports.mjs?v=20261211-history';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -27,6 +27,27 @@ let queue = null, queueView = {}, refreshQueueDialog = () => {};
 const queueDelay = 300000;
 const queueDelayKey = 'skos_marketplace_next_month';
 const marketplaceQueueLock = 'skos-marketplace-sync';
+const autoSyncEnabledKey = 'skos_marketplace_auto_sync';
+const autoSyncScheduleKey = 'skos_marketplace_auto_schedule';
+const autoSyncRetryDelay = 15*60*1000;
+let autoStarting = false, marketplaceSettingsBusy = ()=>false;
+
+function automaticSyncEnabled() {
+  try { return localStorage.getItem(autoSyncEnabledKey)!=='off'; }
+  catch { return false; }
+}
+function automaticSyncDue() {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(autoSyncScheduleKey)); } catch {}
+  return saved?.day!==window.today() || (saved.retryAt>0 && saved.retryAt<=Date.now());
+}
+function rememberAutomaticSync(retryAt = 0, day = window.today()) {
+  try { localStorage.setItem(autoSyncScheduleKey,JSON.stringify({day,retryAt})); } catch {}
+}
+function withMarketplaceQueue(work,onBusy) {
+  return navigator.locks ? navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>
+    lock ? work() : onBusy?.()) : work();
+}
 const requestTiming = {
   read(key) {
     try { return Number(localStorage.getItem('skos_marketplace_timing_'+key)) || 0; }
@@ -545,7 +566,7 @@ async function loadFinanceReport(config,account,month,today,signal,onProgress) {
     onProgress('Яндекс Маркет формирует отчёт');
     await waitForCloudRetry(5000,signal);
   }
-  throw new Error('Яндекс Маркет ещё формирует отчёт. Следующий запуск продолжит проверку готовности.');
+  throw Object.assign(new Error('Яндекс Маркет ещё формирует отчёт. Следующий запуск продолжит проверку готовности.'),{temporary:true});
 }
 
 async function syncMarketplaceMonths(settings,selectedMonth) {
@@ -556,12 +577,17 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
     return false;
   });
   if (!accounts.length || syncing) return;
+  const syncDay = window.today();
   const run = queue = {controller:new AbortController(),skip:null};
   const {signal} = run.controller;
   const config = {...settings,accounts};
   const wbStatuses = createWbStatusLoader(config,{signal,timing:requestTiming});
   const retrying = new Map(), retried = new Set(), refreshed = new Set();
   const extraIssues = new Map(), attemptedSupplements = new Set(), attemptedWbStock = new Set();
+  let retryAt = 0;
+  const defer = (until = 0)=>{
+    retryAt = Math.min(retryAt || Infinity,Math.max(Date.now()+autoSyncRetryDelay,until));
+  };
   let done = 0, financeDone = 0, financeEmpty = 0, stockUpdates = 0, statusUpdates = 0, localOnly = false, delayUntil = nextMonthAt();
   syncing = true;
   queueView = {};
@@ -637,53 +663,70 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
     const prepared = await window.readSkosMarketplaceCheckpoint();
     signal.throwIfAborted();
     if (prepared) await persist(prepared);
-    const financeToday = window.today();
-    const financeMonths = selectedMonth ? [selectedMonth] : [...new Set([recentStart(financeToday).slice(0,7),financeToday.slice(0,7)])];
-    for (const month of financeMonths) {
-      for (const account of accounts) {
-        signal.throwIfAborted();
-        if (!canManage()) throw new Error('Требуется вход владельца.');
-        if (!marketplaceMonthInPeriod(account,month) || window.db.locked?.[month]) continue;
-        const key = accountKey(account);
-        const baseline = live(), revision = baseline.revision ?? null, base = window.db;
-        const cached = baseline.financeChecks?.[key]?.[month];
-        if (!selectedMonth && cached?.checked===financeToday) continue;
-        const label = queueLabel({account,month})+' · финансовый отчёт';
-        let finance;
-        let note = '';
-        try {
-          const org = window.db.orgs.find(row=>row.id===account.org)?.name;
-          if (financeReportCovered(window.db,account,org,month)) continue;
-          setQueueView({compact:'API · '+month,detail:'Загружаем · '+label,until:0});
-          finance = await loadFinanceReport(config,account,month,financeToday,signal,
-            progress=>setQueueView({detail:label+' · '+progress}));
-          if (!finance) note = ' · площадка не передала операций';
-        } catch (error) {
-          signal.throwIfAborted();
-          extraIssues.set(key+'/'+month+'/finance',label+' · '+error.message);
+    const financeToday = syncDay;
+    const financeTasks = planMarketplaceFinanceMonths(accounts,live().financeChecks || {},financeToday,selectedMonth);
+    const financeAttempts = new Set(), financeBlocked = new Set();
+    function nextFinanceTask() {
+      for (const task of financeTasks) {
+        const {account,month} = task, key = accountKey(account), attempt = key+'/'+month;
+        if (financeAttempts.has(attempt) || financeBlocked.has(key) || window.db.locked?.[month]) continue;
+        const until = marketplacePauseUntil(requestTiming,account.market,'finance');
+        if (until>Date.now()) {
+          defer(until);
           continue;
         }
-        if (!canManage() || window.db!==base || (live().revision ?? null)!==revision) {
-          throw new Error('База изменилась во время загрузки финансового отчёта. Повторите из текущей версии.');
-        }
-        const financeChecks = {...baseline.financeChecks,[key]:{...baseline.financeChecks?.[key],
-          [month]:{checked:financeToday,empty:!finance}}};
-        const patch = {...baseline,financeChecks,revision:crypto.randomUUID()};
-        const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,
-          {month,label:label+note,financeOnly:true,empty:!finance},finance);
-        await persist(checkpoint);
-        if (account.market==='YM') localStorage.removeItem(yandexFinanceJobKey(account,month));
+        financeAttempts.add(attempt);
+        return task;
       }
     }
+    async function syncFinanceTask({account,month}) {
+      signal.throwIfAborted();
+      const key = accountKey(account);
+      const baseline = live(), revision = baseline.revision ?? null, base = window.db;
+      const label = queueLabel({account,month})+' · финансовый отчёт';
+      const org = base.orgs.find(row=>row.id===account.org)?.name;
+      if (financeReportCovered(base,account,org,month)) return;
+      setQueueView({compact:'API · '+month,detail:'Загружаем · '+label,until:0});
+      let finance;
+      try {
+        finance = await loadFinanceReport(config,account,month,financeToday,signal,
+          progress=>setQueueView({detail:label+' · '+progress}));
+      } catch (error) {
+        signal.throwIfAborted();
+        if (isTemporaryMarketplaceError(error)) defer(error.retryAt);
+        if ([401,403].includes(error.status) || error.message.includes('опубликована ли версия Worker')) financeBlocked.add(key);
+        extraIssues.set(key+'/'+month+'/finance',label+' · '+error.message);
+        return;
+      }
+      if (!canManage() || window.db!==base || (live().revision ?? null)!==revision) {
+        throw new Error('База изменилась во время загрузки финансового отчёта. Повторите из текущей версии.');
+      }
+      const financeChecks = {...baseline.financeChecks,[key]:{...baseline.financeChecks?.[key],
+        [month]:{checked:financeToday,empty:!finance}}};
+      const patch = {...baseline,financeChecks,revision:crypto.randomUUID()};
+      const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,
+        {month,label,financeOnly:true,empty:!finance},finance);
+      await persist(checkpoint);
+      if (account.market==='YM') localStorage.removeItem(yandexFinanceJobKey(account,month));
+    }
+    let preferFinance = true;
     const loadMonth = createMarketplaceMonthLoader(config,{signal,timing:requestTiming});
     while (!signal.aborted && canManage()) {
       const nextTaskPlan = nextTask();
+      const operationsReady = nextTaskPlan && Date.now()>=Math.max(delayUntil,nextTaskPlan.until);
+      const financeTask = preferFinance || !operationsReady ? nextFinanceTask() : null;
+      if (financeTask) {
+        await syncFinanceTask(financeTask);
+        preferFinance = false;
+        continue;
+      }
       if (!nextTaskPlan) break;
       const {task,until} = nextTaskPlan;
-      if (Date.now()<Math.max(delayUntil,until)) {
+      if (!operationsReady) {
         if (await waitForNextMonth(run,task,Math.max(delayUntil,until),until>Date.now())) delayUntil = 0;
         continue;
       }
+      preferFinance = true;
       const key = accountKey(task.account), attempt = key+'/'+task.month;
       const baseline = live(), today = window.today(), base = window.db;
       const wbStatusTask = task.account.market==='WB' && task.onlySupplement &&
@@ -718,6 +761,7 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
           continue;
         }
         failed.set(key,note);
+        if (isTemporaryMarketplaceError(error)) defer(error.retryAt);
         if (!isTemporaryMarketplaceError(error)) {
           delayUntil = Date.now()+queueDelay;
           rememberQueueDelay(delayUntil);
@@ -750,6 +794,7 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
             setQueueView({error:'Отложено до повтора · '+note});
             continue;
           }
+          if (retryable.length) defer(Math.max(...retryable.map(error=>error.retryAt || 0)));
           extraIssues.set(statusAttempt,note);
         }
       }
@@ -766,6 +811,7 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
           extraIssues.delete(attempt+'/returns');
         } catch (error) {
           if (signal.aborted) break;
+          if (isTemporaryMarketplaceError(error)) defer(error.retryAt);
           extraIssues.set(attempt+'/returns','Возвраты · '+label+' · '+error.message);
         }
       }
@@ -778,6 +824,7 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
           extraIssues.delete(attempt+'/balance');
         } catch (error) {
           if (signal.aborted) break;
+          if (isTemporaryMarketplaceError(error)) defer(error.retryAt);
           extraIssues.set(attempt+'/balance','Начисления · '+label+' · '+error.message);
         }
       }
@@ -802,8 +849,8 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
       if (!task.onlySupplement) refreshed.add(key);
     }
     const noWork = selectedMonth
-      ? 'За '+selectedMonth+' нет доступных операционных данных для загрузки. Проверьте периоды активных кабинетов и глубину истории API.'
-      : 'Очередь не нашла новых операционных данных в периодах активных кабинетов. Для повторной загрузки выберите месяц.';
+      ? 'За '+selectedMonth+' нет доступных данных для загрузки. Проверьте периоды активных кабинетов и глубину истории API.'
+      : 'Доступные данные в периодах активных кабинетов уже проверены. Для повторной загрузки выберите месяц.';
     const complete = [
       financeDone ? 'Финансовых отчётов загружено: '+financeDone+'.' : '',
       financeEmpty ? 'Финансовых периодов без операций: '+financeEmpty+'.' : '',
@@ -816,11 +863,31 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
     setQueueView({detail:detail+(localOnly ? ' Первая публикация доступна по кнопке «Облако».' : '')+
       (extraIssues.size ? ' '+[...extraIssues.values()].join(' / ') : '')});
   } catch (error) {
+    if (!signal.aborted) defer();
     setQueueView({detail:signal.aborted ? 'Очередь остановлена.' : error.message});
   } finally {
+    if ((!selectedMonth || signal.aborted) && canManage()) rememberAutomaticSync(signal.aborted ? 0 : retryAt,syncDay);
     syncing = false;
     queue = null;
     setQueueView({compact:'',until:0,nextMonth:''});
+  }
+}
+
+async function checkAutomaticSync() {
+  const ready = ()=>canManage() && !syncing && !marketplaceSettingsBusy() &&
+    navigator.onLine!==false && automaticSyncEnabled() && automaticSyncDue();
+  if (autoStarting || !ready()) return;
+  const settings = getSettings();
+  if (!activeAccounts(settings).some(account=>marketplaceWorker(settings,account.market))) return;
+  autoStarting = true;
+  try {
+    await withMarketplaceQueue(()=>{
+      if (ready()) return syncMarketplaceMonths(settings);
+    });
+  } catch {
+    rememberAutomaticSync(Date.now()+autoSyncRetryDelay);
+  } finally {
+    autoStarting = false;
   }
 }
 
@@ -876,16 +943,17 @@ function openSettings(startSync = false) {
         <button class="btn" type="button" data-cancel-connection>Отмена</button>
       </div>
     </form>
+    <label><input type="checkbox" data-auto-sync> Обновлять данные ежедневно, пока SKOS открыт</label>
     <label data-stock-accounting><input type="checkbox"> Включать сверенные остатки FBO в активы. Склад РФ учитывается отдельно.</label>
     <div class="row-actions">
-      <button class="btn btn-primary" type="button" data-sync>Синхронизировать по месяцам</button>
+      <button class="btn btn-primary" type="button" data-sync>Синхронизировать с января 2026</button>
       <label>Месяц повторной загрузки <input type="month" class="input" data-sync-month min="${defaultMarketplaceMonth}" max="${window.today().slice(0,7)}" value="${recentStart(window.today()).slice(0,7)}"></label>
       <button class="btn" type="button" data-refresh-month>Загрузить выбранный месяц повторно</button>
       <button class="btn" type="button" data-demo>Загрузить тестовые данные 2026</button>
       <button class="btn" type="button" data-clean-demo>Очистить тестовые данные</button>
       <button class="btn btn-danger" type="button" data-clear-old-reports>Очистить старые отчёты МП (старт с 2026 по API)</button>
     </div>
-    <p class="section-hint">Очередь загружает финансовые отчёты и операции по API для активных кабинетов.</p>
+    <p class="section-hint">Очередь догружает историю финансов и операций с января 2026 в пределах настроенных периодов. После этого обновляет текущий и предыдущий месяцы.</p>
     <div data-queue-progress hidden>
       <p data-queue-last></p>
       <p data-queue-detail role="status"></p>
@@ -896,7 +964,7 @@ function openSettings(startSync = false) {
         <button class="btn btn-danger" type="button" data-queue-stop>Остановить очередь</button>
       </div>
     </div>
-    <p class="section-hint">Месяц «По» включён в период кабинета. После пустого месяца очередь сразу переходит к следующему. После месяца с операциями пауза составляет 5 минут.</p>
+    <p class="section-hint">Оставьте «По» пустым для обновления новых месяцев. После пустого месяца очередь сразу переходит к следующему. После месяца с операциями пауза составляет 5 минут.</p>
     <p class="section-hint" data-wb-period hidden>Статистика WB доступна с ${wbAvailableFrom(window.today())}. Через отдельный Worker также загружаются недавняя лента заказов и архив статусов FBS.</p>
     <p class="section-hint">Ключи хранятся в этом браузере. Для WB нужны категории «Финансы», «Статистика», «Аналитика» и «Маркетплейс» для статусов FBS. Расчёт выплат и ОПиУ использует финансовые отчёты.</p>
     <p role="status" data-api-notice></p>
@@ -915,6 +983,12 @@ function openSettings(startSync = false) {
       button.setAttribute('aria-label',action+' '+button.dataset.workerKeyToggle);
     };
   });
+  const autoFlag = by('[data-auto-sync]');
+  autoFlag.checked = automaticSyncEnabled();
+  autoFlag.onchange = ()=>{
+    localStorage.setItem(autoSyncEnabledKey,autoFlag.checked ? 'on' : 'off');
+    if (autoFlag.checked) localStorage.removeItem(autoSyncScheduleKey);
+  };
   const stockFlag = by('[data-stock-accounting] input');
   stockFlag.checked = Boolean(window.db.erp?.marketplaceStockInAssets);
   const copyAudit = by('[data-copy-ozon-audit]');
@@ -939,6 +1013,8 @@ function openSettings(startSync = false) {
     catch { tell('Браузер не сохранил настройки.'); return false; }
   }
   let editing = null, view = 'current', pendingCheck = false, startingQueue = false, auditController = null;
+  marketplaceSettingsBusy = ()=>pendingCheck || startingQueue || !cabinet.hidden ||
+    (dialog.contains(document.activeElement) && Boolean(document.activeElement?.closest('form')));
   let financePeriod = recentStart(window.today()).slice(0,7);
   const updateOrg = selected => {
     const orgs = window.directoryRows('orgs',window.today()).filter(row=>!row.arch);
@@ -985,6 +1061,7 @@ function openSettings(startSync = false) {
   by('[data-quick-org]').onclick = ()=>window.addDirectoryOrganization?.(orgId=>updateOrg(orgId),window.today());
   by('[data-close]').onclick = ()=>dialog.close();
   dialog.onclose = ()=>{
+    marketplaceSettingsBusy = ()=>false;
     auditController?.abort();
     if (refreshQueueDialog===paintQueue) refreshQueueDialog = ()=>{};
     dialog.remove();
@@ -1386,10 +1463,21 @@ function openSettings(startSync = false) {
     renderAccounts();
     tell('');
     try {
-      if (navigator.locks) {
-        await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>
-          lock ? syncMarketplaceMonths(settings,selectedMonth) : tell('Очередь уже запущена в другой вкладке браузера.'));
-      } else await syncMarketplaceMonths(settings,selectedMonth);
+      await withMarketplaceQueue(()=>{
+        if (!selectedMonth) {
+          const connections = managedConnections(settings);
+          const fullHistory = new Set(activeAccounts(settings).map(accountKey));
+          const needsHistory = connections.filter(account=>{
+            const {start,end} = marketplaceSyncPeriod(account);
+            return fullHistory.has(accountKey(account)) && (start!==defaultMarketplaceMonth || end);
+          });
+          if (needsHistory.length) {
+            saveConnections(connections.map(account=>needsHistory.includes(account)
+              ? {...account,syncFrom:defaultMarketplaceMonth,syncTo:''} : account));
+          }
+        }
+        return syncMarketplaceMonths(settings,selectedMonth);
+      },()=>tell('Очередь уже запущена в другой вкладке браузера.'));
     } catch {
       tell('Не удалось запустить очередь. Повторите попытку.');
     } finally {
@@ -1416,3 +1504,7 @@ document.addEventListener('skos-cloud-role-change',()=>{
   if (!canManage()) queue?.controller.abort();
   updateStatus();
 });
+
+document.addEventListener('visibilitychange',checkAutomaticSync);
+window.addEventListener('online',checkAutomaticSync);
+setInterval(checkAutomaticSync,60000);

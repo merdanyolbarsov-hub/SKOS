@@ -1,4 +1,4 @@
-import {makeRequester} from './marketplace-api.mjs?v=20261211-worker-fallback';
+import {makeRequester} from './marketplace-api.mjs?v=20261211-history';
 import {isMarketplaceMonth,marketplaceMonthInPeriod} from './marketplace-months.mjs?v=20261211-month-refresh';
 
 function monthRange(account,month,today) {
