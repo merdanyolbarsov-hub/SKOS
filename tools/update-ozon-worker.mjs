@@ -182,8 +182,13 @@ async function update() {
     const current = await readWorker(request);
     const code = await current.files.get(current.entrypoint).text();
     const settings = (await (await request('/settings')).json()).result;
-    if (!settings?.bindings?.some(binding=>binding.name==='SKOS_RELAY_KEY' && binding.type==='secret_text')) {
-      throw new Error('В Worker не найден секрет SKOS_RELAY_KEY.');
+    const relayBindingNames = [...new Set([...code.matchAll(/\benv\.([A-Z][A-Z0-9_]*KEY[A-Z0-9_]*)\b/g)].map(match=>match[1]))];
+    const bindingTypes = (settings?.bindings || []).filter(binding=>/KEY/i.test(binding.name || ''))
+      .map(({name,type})=>name+' ('+type+')');
+    process.stdout.write('Имена ключей в коде Worker: '+relayBindingNames.join(', ')+'\n');
+    process.stdout.write('Привязки ключей Worker: '+bindingTypes.join(', ')+'\n');
+    if (!settings?.bindings?.some(binding=>relayBindingNames.includes(binding.name) && binding.type==='secret_text')) {
+      throw new Error('В Worker не подтверждён секрет авторизации.');
     }
     process.stdout.write('Секрет авторизации Worker настроен.\n');
     const requirements = {
