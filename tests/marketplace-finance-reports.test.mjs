@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {applyFinanceReport,financeReportCovered,makeFinanceReport} from '../marketplace-finance-reports.mjs';
+import {wbFinanceTable} from '../marketplace-finance-tables.mjs';
+import {ozonAccrualTable} from '../marketplace-ozon-finance.mjs';
+
+const ym = {market:'YM',org:'o1',store:'42'};
+const org = 'ООО Магазин';
+const period = '2026-11';
+
+test('the report and its sales are replaced by cabinet and month',()=>{
+  const old = {id:'other',mp:'OZON',org,per:period};
+  const db = {reports:[old],itemSales:[{repId:old.id}]};
+  const first = makeFinanceReport(ym,org,period,[{rev:100,cogs:30},{log:10,expectedPayout:85}]);
+  const second = makeFinanceReport(ym,org,period,[{rev:110,cogs:35},{log:10,expectedPayout:95}]);
+  assert.equal(first.id,second.id);
+  applyFinanceReport(db,{report:first,items:[{repId:first.id,rev:100}]});
+  applyFinanceReport(db,{report:second,items:[{repId:second.id,rev:110}]});
+  assert.deepEqual(db.reports,[second,old]);
+  assert.deepEqual(db.itemSales,[{repId:old.id},{repId:second.id,rev:110}]);
+  assert.equal(second.expectedPayout,95);
+});
+
+test('a closed month, existing rollup or edited report survives an API retry',()=>{
+  const report = makeFinanceReport(ym,org,period,[{rev:110}]);
+  const older = {id:'legacy',mp:'YM',org,yr:2026,mo:11};
+  const data = {reports:[older],itemSales:[]};
+  assert.equal(financeReportCovered(data,ym,org,period),true);
+  assert.throws(()=>applyFinanceReport(data,{report,items:[]}),/уже есть/);
+  assert.throws(()=>applyFinanceReport({locked:{[period]:true}},{report,items:[]}),/закрыт/);
+  assert.throws(()=>applyFinanceReport({reports:[{...report,apiEdited:true}]},{report,items:[]}),/уже есть/);
+  assert.deepEqual(data.reports,[older]);
+});
+
+test('WB finance uses the current API field names for barcode, logistics, commission and loyalty',()=>{
+  const [head,row] = wbFinanceTable([{sellerOperName:'Продажа',quantity:2,retailAmount:'100',forPay:'80',
+    vendorCode:'SKU',sku:'0000000123',deliveryService:'15',paidStorage:'2',vw:'11',vwNds:'2.2',
+    cashbackAmount:'3',cashbackDiscount:'4',cashbackCommissionChange:'5',currency:'RUB'}]);
+  const record = Object.fromEntries(head.map((name,i)=>[name,row[i]]));
+  assert.equal(record['баркод'],'0000000123');
+  assert.equal(record['хранение'],'2');
+  assert.equal(record['вознаграждение вайлдберриз вв без ндс'],'11');
+  assert.equal(record['компенсация скидки по программе лояльности'],'4');
+  assert.equal(record['сумма баллов удержанных по программе лояльности'],'3');
+  assert.throws(()=>wbFinanceTable([{sellerOperName:'Продажа',retailAmount:'100'}]),/отсутствуют/);
+});
+
+test('Ozon parses a sale and a service only if their components match the API total',()=>{
+  const money = amount=>({amount,currency:'RUB'});
+  const posting = {accrued_category:'POSTING',date:'2026-11-12',accrual_id:'15',unit_number:'P',
+    posting:{products:[{sku:'42',commission:{sale_amount:money('200'),commission:money('-30')},
+      delivery:{services:[{type_id:7,accrued:money('-15')}]}}]},total_amount:money('155')};
+  const fees = {accrued_category:'NON_ITEM',date:'2026-11-14',accrual_id:'16',
+    non_item_fee:{type_id:8,accrued:money('-5')},total_amount:money('-5')};
+  const types = [{id:7,name:'Доставка'},{id:8,description:'Хранение'}];
+  const [,sale,commission,shipping,storage] = ozonAccrualTable([posting,fees],types);
+  assert.deepEqual([sale[2],commission[2],shipping[2],storage[2]],['200.00','-30.00','-15.00','-5.00']);
+  assert.throws(()=>ozonAccrualTable([{...posting,total_amount:money('156')}],types),/не сходится/);
+  assert.throws(()=>ozonAccrualTable([fees],[]),/неизвестным типом/);
+});

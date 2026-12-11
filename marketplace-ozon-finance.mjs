@@ -256,7 +256,7 @@ export async function loadOzonOrderReturns(settings,account,period,today,cached,
   return summarizeReturns(returns,cached.orders,period);
 }
 
-export async function auditOzonFinanceMonth(settings,account,period,today,orders,{onProgress=()=>{},...dependencies} = {}) {
+export async function readOzonAccrualMonth(settings,account,period,today,{onProgress=()=>{},...dependencies} = {}) {
   const {from,through} = ozonPeriod(account,period,today);
   const request = makeRequester(settings,dependencies);
   const rows = new Map();
@@ -279,7 +279,73 @@ export async function auditOzonFinanceMonth(settings,account,period,today,orders
       },rows,'accrual_id','Начисления '+date
     );
   }
-  const totals = {period,through,days:daily.size,accruals:rows.size,...summarizeAccruals(rows,daily),daily:[...daily.values()]};
+  return {from,through,rows:[...rows.values()],totals:{period,through,days:daily.size,
+    accruals:rows.size,...summarizeAccruals(rows,daily),daily:[...daily.values()]}};
+}
+
+export async function readOzonFinanceTable(settings,account,period,today,dependencies) {
+  const {rows} = await readOzonAccrualMonth(settings,account,period,today,dependencies);
+  if (!rows.length) return null;
+  const request = makeRequester(settings,dependencies);
+  const types = (await request(account,'ozon-accrual-types',{},{}))?.accrual_types;
+  if (!Array.isArray(types)) throw new Error('Ozon не вернул справочник типов начислений.');
+  return ozonAccrualTable(rows,types);
+}
+
+export function ozonAccrualTable(rows,types) {
+  const labels = new Map(types.map(row=>[code(row.id),code(row.description || row.name)]));
+  const table = [['группа услуг','тип начисления','сумма итого','количество','sku','идентификатор начисления','дата начисления','номер отправления']];
+  for (const row of rows) {
+    let sum = 0;
+    const post = (group,kind,cents,sku = '') => {
+      if (!cents) return;
+      sum += cents;
+      table.push([group,kind,(cents/100).toFixed(2),'0',code(sku),code(row.accrual_id),code(row.date),code(row.unit_number)]);
+    };
+    const fee = (entry,sku,group = 'Услуги') => {
+      const amount = amountCents(entry?.accrued);
+      const label = labels.get(code(entry?.type_id));
+      if (amount && !label) throw new Error('Ozon вернул начисление с неизвестным типом.');
+      post(group,label,amount,sku);
+    };
+    switch (row.accrued_category) {
+      case 'POSTING':
+        for (const product of row.posting?.products || []) {
+          const charge = product.commission;
+          if (charge) {
+            const sale = charge.sale_amount == null ? 0 : amountCents(charge.sale_amount);
+            post(sale<0 ? 'Возвраты' : 'Продажи',sale<0 ? 'Возврат суммы реализации' : 'Сумма реализации',sale,product.sku);
+            if (charge.commission != null) post('Услуги','Вознаграждение Ozon',amountCents(charge.commission),product.sku);
+          }
+          for (const entry of product.delivery?.services || []) fee(entry,product.sku,'Доставка');
+          if (!product.delivery?.services?.length && product.delivery?.total_accrued != null) {
+            post('Доставка','Доставка',amountCents(product.delivery.total_accrued),product.sku);
+          }
+        }
+        break;
+      case 'ITEM':
+        for (const item of row.item_fees?.fees || []) for (const entry of item.fees || []) fee(entry,item.sku);
+        break;
+      case 'NON_ITEM':
+        if (row.non_item_fee) fee(row.non_item_fee);
+        break;
+      case 'CONTAINER_FEES':
+        for (const entry of row.container_fees?.fees || []) fee(entry);
+        break;
+      default:
+        if (amountCents(row.total_amount)) throw new Error('Ozon прислал неизвестную категорию финансовой операции.');
+    }
+    if (sum!==amountCents(row.total_amount)) {
+      throw new Error('Состав начисления Ozon не сходится с итогом API. Отчёт требует сверки.');
+    }
+  }
+  return table;
+}
+
+export async function auditOzonFinanceMonth(settings,account,period,today,orders,{onProgress=()=>{},...dependencies} = {}) {
+  const {from,through,totals} = await readOzonAccrualMonth(settings,account,period,today,{onProgress,...dependencies});
+  const request = makeRequester(settings,dependencies);
+
   let balance;
   try {
     onProgress('Проверяем итог отчёта «Баланс» Ozon');

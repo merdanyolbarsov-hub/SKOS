@@ -22,6 +22,8 @@ const operations = {
   'ym-orders':['https://api.partner.market.yandex.ru','/v1/businesses/{id}/orders','POST'],
   'ym-picked-returns':['https://api.partner.market.yandex.ru','/v2/campaigns/{id}/returns','GET'],
   'ym-netting':['https://api.partner.market.yandex.ru','/v2/reports/united-netting/generate','POST'],
+  'ym-finance-orders':['https://api.partner.market.yandex.ru','/v2/reports/united-orders/generate','POST'],
+  'ym-report-info':['https://api.partner.market.yandex.ru','/v2/reports/info/{report}','GET'],
   'ym-stock':['https://api.partner.market.yandex.ru','/v2/campaigns/{id}/offers/stocks','POST']
 };
 
@@ -60,12 +62,20 @@ export default {
       if (path.includes('{task}') && (typeof task!=='string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(task))) {
         return answer(400,'Некорректный ID отчёта WB.');
       }
-      const url = new URL(path.replace('{id}',pathId).replace('{task}',task),base);
+      const report = params?.reportId;
+      if (path.includes('{report}') && (typeof report!=='string' || !/^[A-Za-z0-9_-]{1,128}$/.test(report))) {
+        return answer(400,'Некорректный ID отчёта Яндекс Маркета.');
+      }
+      const url = new URL(path.replace('{id}',pathId).replace('{task}',task).replace('{report}',report),base);
       if (operation==='wb-stock-create') {
         url.searchParams.set('locale','ru');
         for (const group of ['groupBySubject','groupBySa','groupByNm','groupByBarcode','groupBySize']) {
           url.searchParams.set(group,'true');
         }
+      }
+      if (['ym-netting','ym-finance-orders'].includes(operation) && params?.format==='FILE') {
+        url.searchParams.set('format','FILE');
+        if (params.language==='RU') url.searchParams.set('language','RU');
       }
       if (operation==='ym-picked-returns') {
         url.searchParams.set('type','UNREDEEMED');

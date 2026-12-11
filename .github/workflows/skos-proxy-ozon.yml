@@ -1,8 +1,17 @@
-name: SKOS — обновить маршруты Ozon
+name: SKOS — проверить и обновить Worker
 
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: Проверить Worker SKOS или обновить маршруты
+        type: choice
+        options: [ozon, yandex, wb, inspect]
+        default: ozon
+      worker:
+        description: Имя существующего Worker SKOS
+        type: string
+        default: skos-proxy
       account_id:
         description: Cloudflare Account ID (если не задана переменная репозитория)
         type: string
@@ -36,6 +45,8 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_SKOS_PROXY_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ inputs.account_id || vars.CLOUDFLARE_ACCOUNT_ID }}
+          MARKETPLACE_WORKER_MODE: ${{ inputs.mode }}
+          SKOS_WORKER: ${{ inputs.worker }}
           APPLY: ${{ inputs.apply }}
           EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
         run: node tools/update-ozon-worker.mjs

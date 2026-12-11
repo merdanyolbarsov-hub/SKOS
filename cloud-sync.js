@@ -513,9 +513,22 @@
       throw new Error('Для загрузки API откройте текущую базу под аккаунтом владельца.');
     }
   }
-  function applyMarketplaceCheckpoint(checkpoint) {
-    if (apiRevision(window.db)===checkpoint.api.revision) return;
+  async function applyMarketplaceFinance(data, finance) {
+    if (!finance) return;
+    const {applyFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261211-finance');
+    applyFinanceReport(data,finance);
+  }
+  async function applyMarketplaceCheckpoint(checkpoint,active) {
+    const applyFinance = checkpoint.finance
+      ? (await import('./marketplace-finance-reports.mjs?v=20261211-finance')).applyFinanceReport : null;
+    checkMarketplaceOwner(active);
+    const revision = apiRevision(window.db);
+    if (revision===checkpoint.api.revision) return;
+    if (revision!==checkpoint.localRevision && revision!==checkpoint.baseRevision) {
+      throw new Error('База изменилась во время сохранения месяца. Откройте текущую версию.');
+    }
     const api = window.skosClone(checkpoint.api);
+    applyFinance?.(window.db,checkpoint.finance);
     window.ensureStore().marketplaceApi = api;
     window.registerMarketplaceColors(window.db,api);
     window.flushLocalSave();
@@ -541,6 +554,7 @@
     if (published!==saved.baseRevision ||
         ![saved.baseRevision,saved.localRevision,saved.api.revision].includes(apiRevision(window.db))) {
       const snapshot = window.skosClone(capture());
+      await applyMarketplaceFinance(snapshot.data,saved.finance);
       snapshot.data.erp.marketplaceApi = saved.api;
       window.registerMarketplaceColors(snapshot.data,saved.api);
       const key = await signature(snapshot);
@@ -549,23 +563,28 @@
       await draftStore('delete',id);
       throw new Error('В облаке обновлены данные API. Локальный месяц доступен в «Версии и восстановление». Запустите очередь из актуальной версии.');
     }
-    applyMarketplaceCheckpoint(saved);
+    await applyMarketplaceCheckpoint(saved,active);
     return saved;
   };
-  window.saveSkosMarketplaceCheckpoint = async (api,localRevision,info) => {
+  window.saveSkosMarketplaceCheckpoint = async (api,localRevision,info,finance) => {
     const active = session;
     checkMarketplaceOwner(active);
     const baseRevision = publishedApiRevision();
     if (apiRevision(window.db)!==localRevision || (ownerLatest && baseRevision!==localRevision)) {
       throw new Error('Данные API изменились во время загрузки. Запустите очередь из текущей версии.');
     }
-    const checkpoint = {id:marketplaceCheckpointId(),api,baseRevision,localRevision,info};
+    if (finance) {
+      await applyMarketplaceFinance({...window.db},finance);
+      if (ownerLatest?.snapshot) await applyMarketplaceFinance({...ownerLatest.snapshot.data},finance);
+    }
+    checkMarketplaceOwner(active);
+    const checkpoint = {id:marketplaceCheckpointId(),api,baseRevision,localRevision,info,finance};
     await draftStore(checkpoint);
     checkMarketplaceOwner(active);
     if (publishedApiRevision()!==baseRevision || apiRevision(window.db)!==localRevision) {
       throw new Error('Данные API изменились. Загруженный месяц сохранён в браузере.');
     }
-    applyMarketplaceCheckpoint(checkpoint);
+    await applyMarketplaceCheckpoint(checkpoint,active);
     return checkpoint;
   };
   window.publishSkosMarketplaceCheckpoint = async (checkpoint,reportFailure) => {
@@ -573,7 +592,7 @@
     checkMarketplaceOwner(active);
     if (!ownerLatest?.snapshot) return 'local';
     const published = publishedApiRevision()===checkpoint.api.revision ||
-      await window.syncCloud({marketplaceApi:checkpoint.api,marketplaceBaseRevision:checkpoint.baseRevision,reportFailure});
+      await window.syncCloud({marketplaceApi:checkpoint.api,marketplaceBaseRevision:checkpoint.baseRevision,finance:checkpoint.finance,reportFailure});
     if (!published) return 'pending';
     if (active===session) await draftStore('delete',checkpoint.id).catch(()=>{});
     return 'published';
@@ -611,6 +630,7 @@
       window.flushLocalSave();
       snapshot = window.skosClone(apiPatch ? previousVersion.snapshot : capture());
       if (apiPatch) {
+        await applyMarketplaceFinance(snapshot.data,options.finance);
         snapshot.data.erp = {...snapshot.data.erp,marketplaceApi:apiPatch};
         window.registerMarketplaceColors(snapshot.data,apiPatch);
       }
