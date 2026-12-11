@@ -76,6 +76,32 @@ export function addYandexFinanceRoutes(source) {
   ].join(newline))};
 }
 
+export function addWbFinanceRoute(source) {
+  const path = 'https://finance-api.wildberries.ru';
+  const endpoint = '/api/finance/v1/sales-reports/detailed';
+  const matches = [...source.matchAll(/['"]wb-finance['"]\s*:/g)];
+  const commonRoute = "'wb-finance':['"+path+"','"+endpoint+"','POST']";
+  const emptyResponse = /^([ \t]*)return new Response\(upstream\.body,\{status,headers:\{\.\.\.cors,/gm;
+  const emptyCheck = /operation\s*===\s*'wb-finance'[^\n]*status\s*===\s*204/;
+  const added = [];
+  if (matches.length) {
+    if (matches.length!==1 || !source.includes(commonRoute) || !emptyCheck.test(source)) {
+      throw new Error('Маршрут финансов WB уже есть, но требует проверки ответа без строк.');
+    }
+    return {source,added};
+  }
+  const wb = /^([ \t]*)['"]wb-sales['"]\s*:\s*\[['"]https:\/\/statistics-api\.wildberries\.ru['"],['"]\/api\/v1\/supplier\/sales['"],['"]GET['"]\],?[ \t]*(?=\r?$)/gm;
+  const sales = [...source.matchAll(wb)];
+  const responses = [...source.matchAll(emptyResponse)];
+  if (sales.length!==1 || responses.length!==1) throw new Error('Маршруты или ответы WB не распознаны.');
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const [oldRoute,indent] = sales[0];
+  const [oldResponse,prefix] = responses[0];
+  source = source.replace(oldRoute,indent+commonRoute+','+newline+oldRoute)
+    .replace(oldResponse,prefix+"if (operation==='wb-finance' && status===204) return Response.json([], {headers:cors});"+newline+oldResponse);
+  return {source,added:['wb-finance']};
+}
+
 async function readWorker(request) {
   const response = await request('/content/v2');
   if (!response.headers.get('content-type')?.startsWith('multipart/form-data')) {
@@ -120,7 +146,7 @@ async function update() {
   const token = cloudflareToken(process.env.CLOUDFLARE_API_TOKEN);
   const mode = process.env.MARKETPLACE_WORKER_MODE || 'ozon';
   const worker = process.env.SKOS_WORKER || 'skos-proxy';
-  if (!['ozon','yandex','inspect'].includes(mode) || !/^skos-[a-z0-9-]{1,55}$/.test(worker)) {
+  if (!['ozon','yandex','wb','inspect'].includes(mode) || !/^skos-[a-z0-9-]{1,55}$/.test(worker)) {
     throw new Error('Укажите режим и имя Worker проекта SKOS.');
   }
   const cf = async (path,options) => {
@@ -169,7 +195,7 @@ async function update() {
   const current = await readWorker(request);
   const digest = await fingerprint(current);
   const main = current.files.get(current.entrypoint);
-  const transform = mode==='yandex' ? addYandexFinanceRoutes : addOzonRoutes;
+  const transform = {ozon:addOzonRoutes,yandex:addYandexFinanceRoutes,wb:addWbFinanceRoute}[mode];
   const {source,added} = transform(await main.text());
   const check = spawnSync(process.execPath,['--input-type=module','--check'],{input:source,stdio:['pipe','ignore','ignore']});
   if (check.status!==0) throw new Error('Синтаксис подготовленного JavaScript не прошёл проверку.');

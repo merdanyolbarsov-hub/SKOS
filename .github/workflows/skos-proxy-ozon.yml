@@ -6,7 +6,7 @@ on:
       mode:
         description: Проверить Worker SKOS или обновить маршруты
         type: choice
-        options: [ozon, yandex, inspect]
+        options: [ozon, yandex, wb, inspect]
         default: ozon
       worker:
         description: Имя существующего Worker SKOS
