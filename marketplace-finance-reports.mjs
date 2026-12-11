@@ -29,7 +29,7 @@ function financeReportScope(data,market,org,month,shop) {
   const conflicts = reports.filter(row=>row.id!==id);
   const api = reports.find(row=>row.id===id);
   const frozen = linked.has(id) || Boolean(api?.apiEdited || api?.ymPdfProof || api?.ymShops?.length);
-  return {conflicts,linked,frozen};
+  return {conflicts,linked,frozen,api};
 }
 
 function canReplaceManual(row,linked) {
@@ -38,13 +38,18 @@ function canReplaceManual(row,linked) {
     row.wbPayoutReference==null && row.marketplacePayoutReference==null;
 }
 
-export function planFinanceReportImport(data,account,org,month,{allowReplacement = false,unscoped = false} = {}) {
-  const {conflicts,linked,frozen} = financeReportScope(data,account.market,org,month,accountKey(account));
+export function planFinanceReportImport(data,account,org,month,{allowReplacement = false,unscoped = false,auditProtected = false} = {}) {
+  const {conflicts,linked,frozen,api} = financeReportScope(data,account.market,org,month,accountKey(account));
   let reason = '';
-  if (frozen) reason = 'в реестре есть исправленный отчёт API или отчёт связан с партиями';
-  else if (conflicts.length && !allowReplacement) reason = 'сверка сохранённого отчёта доступна после окончания месяца';
+  if ((frozen || conflicts.length) && !allowReplacement) reason = 'сверка сохранённого отчёта доступна после окончания месяца';
   else if (!unscoped && conflicts.some(row=>!row.marketplaceShop)) reason = 'сохранённый отчёт требует уточнения магазина';
-  else if (conflicts.some(row=>!canReplaceManual(row,linked))) reason = 'сохранённый отчёт требует сверки по документам или партиям';
+  else if (frozen || conflicts.some(row=>!canReplaceManual(row,linked))) {
+    const previous = frozen ? (api && !conflicts.length ? [api] : []) : conflicts;
+    if (auditProtected && previous.length && previous.every(row=>!row.scheme)) {
+      return {blocked:false,previous,auditOnly:true};
+    }
+    reason = 'сохранённый отчёт требует уточнения состава или связи с партиями';
+  }
   return reason ? {blocked:true,previous:[],reason} : {blocked:false,previous:conflicts};
 }
 
@@ -65,7 +70,7 @@ function payoutCents(report) {
   return Number.isSafeInteger(cents) ? (Number(value)<0 ? -cents : cents) : null;
 }
 
-export function reconcileFinanceReport(finance,previous) {
+export function reconcileFinanceReport(finance,previous,{auditOnly = false} = {}) {
   if (!previous.length) return {finance,state:finance ? 'loaded' : 'empty'};
   const oldAmounts = previous.map(payoutCents);
   const oldTotal = oldAmounts.reduce((sum,amount)=>sum+amount,0);
@@ -74,6 +79,7 @@ export function reconcileFinanceReport(finance,previous) {
     return {finance:null,state:'unverified'};
   }
   if (Math.abs(oldTotal-apiTotal)<=1) return {finance:null,state:'matched'};
+  if (auditOnly) return {finance:null,state:'review',payout:{saved:oldTotal,api:apiTotal}};
   const replaces = previous.map(report=>({id:report.id,fingerprint:reportFingerprint(report)}));
   return {finance:{...finance,replaces},state:'replaced'};
 }
@@ -99,17 +105,25 @@ export function applyFinanceReport(data,patch) {
   data.itemSales = [...(data.itemSales || []).filter(row=>!replacedIds.has(itemReportId(row))),...items];
 }
 
-export function scopeYandexFinanceTables(tables,store) {
+function yandexFinanceOrderNumber(value) {
+  const number = String(value ?? '').trim();
+  return /^\d+$/.test(number) && Number.isSafeInteger(Number(number)) ? String(Number(number)) : number;
+}
+
+export function scopeYandexFinanceTables(tables,store,verifiedStores) {
   const campaign = String(store);
   const stores = new Set();
   const orders = new Map();
+  const orderNumbers = new Set();
   const candidates = tables.map(table=>{
-    const {columns,lineIndex} = table.layout;
+    const {columns,lineIndex,type} = table.layout;
     const order = columns.get('номер заказа');
     const shop = columns.get('id магазинов');
+    const status = columns.get(type==='YM_ITEMS' ? 'статус товара' : 'статус заказа');
     const rows = table.rows.slice(lineIndex+1).map(row=>{
-      const number = String(row[order] ?? '').trim();
+      const number = status==null || row[status] ? yandexFinanceOrderNumber(row[order]) : '';
       const id = String(row[shop] ?? '').trim();
+      if (number) orderNumbers.add(number);
       if (number && /^\d+$/.test(id)) {
         stores.add(id);
         if (!orders.has(number)) orders.set(number,new Set());
@@ -119,20 +133,29 @@ export function scopeYandexFinanceTables(tables,store) {
     });
     return {table,lineIndex,rows};
   });
-  if (!stores.size || (stores.size===1 && stores.has(campaign))) return tables;
-  if (!stores.has(campaign)) {
-    throw new Error('Яндекс Маркет вернул отчёт без строк магазина '+campaign+'. Проверьте ID магазина (Campaign ID) в настройках кабинета.');
+
+  let belongs;
+  if (verifiedStores) {
+    const unknown = [...orderNumbers].filter(number=>!verifiedStores.has(number));
+    if (unknown.length) {
+      throw new Error('API Яндекс Маркета не подтвердил магазин для '+unknown.length+' заказов из финансового отчёта.');
+    }
+    if (![...orderNumbers].some(number=>verifiedStores.get(number)===campaign)) {
+      throw new Error('По номерам заказов API подтвердил, что отчёт относится к другим магазинам. Кабинет '+campaign+' в отчёте отсутствует.');
+    }
+    belongs = ({number})=>verifiedStores.get(number)===campaign;
+  } else {
+    if (!stores.size || (stores.size===1 && stores.has(campaign))) return tables;
+    const ambiguous = [...orders.values()].some(ids=>ids.size>1) || candidates.some(({rows})=>rows.some(({number,id})=>
+      number && !/^\d+$/.test(id) && orders.get(number)?.size!==1));
+    if (!stores.has(campaign) || ambiguous) {
+      const message = !stores.has(campaign) ? 'В XLSX Яндекс Маркета нет ID магазина '+campaign+'.' :
+        'Яндекс Маркет вернул строки без однозначной привязки к магазину. Суммы отчёта требуют сверки.';
+      throw Object.assign(new Error(message),{orderNumbers:[...orderNumbers]});
+    }
+    belongs = ({number,id})=>/^\d+$/.test(id) ? id===campaign : orders.get(number).has(campaign);
   }
-  return candidates.map(({table,lineIndex,rows})=>{
-    const scoped = rows.filter(({number,id})=>{
-      if (!number) return true;
-      if (/^\d+$/.test(id)) return id===campaign;
-      const matches = orders.get(number);
-      if (matches?.size!==1) {
-        throw new Error('Яндекс Маркет вернул строки без однозначной привязки к магазину. Суммы отчёта требуют сверки.');
-      }
-      return matches.has(campaign);
-    });
-    return {...table,rows:[...table.rows.slice(0,lineIndex+1),...scoped.map(({row})=>row)]};
-  });
+
+  return candidates.map(({table,lineIndex,rows})=>({...table,rows:[...table.rows.slice(0,lineIndex+1),
+    ...rows.filter(row=>!row.number || belongs(row)).map(({row})=>row)]}));
 }

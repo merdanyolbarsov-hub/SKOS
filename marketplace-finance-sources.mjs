@@ -65,6 +65,43 @@ export async function readYandexFinanceStatus(config,account,reportId,dependenci
     (result.subStatus==='TOO_LARGE' ? ' · превышен размер' : '')+'.'),{reportFailed:true});
 }
 
+export async function readYandexReportOrderStores(config,account,month,today,orderNumbers,cachedOrders,dependencies) {
+  const request = makeRequester(config,dependencies);
+  const wanted = new Set(orderNumbers);
+  const known = new Map();
+  for (const order of cachedOrders || []) {
+    const id = String(order.id);
+    if (wanted.has(id)) known.set(id,String(account.store));
+  }
+  const missing = ()=>[...wanted].filter(id=>!known.has(id) && /^\d+$/.test(id) && Number.isSafeInteger(Number(id)) && Number(id)>0);
+  const dates = monthRange(account,month,today);
+  const [year,number] = month.split('-').map(Number);
+  const date = (offset,day)=>new Date(Date.UTC(year,number-1+offset,day)).toISOString().slice(0,10);
+  const windows = [null,{creationDateFrom:dates.from,creationDateTo:dates.through},
+    {creationDateFrom:date(-1,1),creationDateTo:date(0,0)}];
+
+  for (const window of windows) {
+    const ids = missing();
+    for (let offset=0; offset<ids.length; offset+=50) {
+      const batch = ids.slice(offset,offset+50);
+      const result = await request(account,'ym-orders',{limit:50},{
+        orderIds:batch.map(Number),fake:false,...(window ? {dates:window} : {})
+      });
+      if (!Array.isArray(result?.orders) || result.paging?.nextPageToken) {
+        throw new Error('Яндекс Маркет не подтвердил полноту сверки заказов.');
+      }
+      for (const order of result.orders) {
+        const id = String(order.orderId ?? ''), store = String(order.campaignId ?? '');
+        if (order.fake || !batch.includes(id) || !/^\d+$/.test(store) || (known.has(id) && known.get(id)!==store)) {
+          throw new Error('Ответ API содержит неоднозначную привязку заказа к магазину.');
+        }
+        known.set(id,store);
+      }
+    }
+  }
+  return known;
+}
+
 export async function downloadYandexFinanceFile(status,{fetcher=fetch,signal} = {}) {
   const url = URL.canParse(status?.url) ? new URL(status.url) : null;
   if (status?.state!=='ready' || url?.protocol!=='https:' || url.username || url.password) {

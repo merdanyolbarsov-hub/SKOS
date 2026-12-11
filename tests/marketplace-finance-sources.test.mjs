@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,requestYandexFinanceMonth}
+import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,readYandexReportOrderStores,requestYandexFinanceMonth}
   from '../marketplace-finance-sources.mjs';
 import {readOzonAccrualMonth} from '../marketplace-ozon-finance.mjs';
 
@@ -77,4 +77,26 @@ test('both Workers restrict Yandex report status lookup to the official API and 
   assert.deepEqual(requests,Array.from({length:2},()=>({
     url:'https://api.partner.market.yandex.ru/v2/reports/info/report-1',method:'GET',key:'yandex'
   })));
+});
+
+test('Yandex order scoping uses saved confirmed orders and queries unresolved IDs within historical windows',async ()=>{
+  const account = client('YM'), calls = [];
+  const known = await readYandexReportOrderStores(config,account,'2026-11','2026-12-11',['201','202','203','204'],
+    [{id:'201'},{id:'208'}],relay(({operation,params,body})=>{
+      calls.push(body);
+      assert.equal(operation,'ym-orders');
+      assert.equal(params.limit,50);
+      assert.ok(!body.orderIds.includes(201));
+      if (!body.dates) return {orders:[{orderId:202,campaignId:999}]};
+      if (body.dates.creationDateFrom==='2026-11-01') return {orders:[{orderId:203,campaignId:12}]};
+      return {orders:[]};
+    }));
+  assert.deepEqual([...known],[['201','12'],['202','999'],['203','12']]);
+  assert.deepEqual(calls.map(call=>call.orderIds),[[202,203,204],[203,204],[204]]);
+  assert.equal(calls[2].dates.creationDateFrom,'2026-10-01');
+});
+
+test('Yandex order scoping rejects unrelated or ambiguous API rows',async ()=>{
+  await assert.rejects(readYandexReportOrderStores(config,client('YM'),'2026-11','2026-12-11',['5'],[],
+    relay(()=>({orders:[{orderId:55,campaignId:12}]}))),/неоднозначную привязку/);
 });

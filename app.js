@@ -5612,7 +5612,7 @@
     return parseYmRealization(sheets, month);
   }
 
-  async function excelReportTables(file, buffer, market, month, org, automatic = false, store) {
+  async function excelReportTables(file, buffer, market, month, org, automatic = false, store, lookupOrderStores) {
     const {readMarketplaceWorkbook} = await import('./marketplace-excel.mjs?v=20261205-ozon');
     const sheets = await readMarketplaceWorkbook(buffer, file.name);
     if (market === 'YM') {
@@ -5641,8 +5641,13 @@
     if (tables.length) {
       if (market === 'YM') {
         if (automatic) {
-          const {scopeYandexFinanceTables} = await import('./marketplace-finance-reports.mjs?v=20261211-reconcile');
-          tables = scopeYandexFinanceTables(tables,store);
+          const {scopeYandexFinanceTables} = await import('./marketplace-finance-reports.mjs?v=20261211-order-scope');
+          try {
+            tables = scopeYandexFinanceTables(tables,store);
+          } catch (error) {
+            if (!lookupOrderStores || !error.orderNumbers?.length) throw error;
+            tables = scopeYandexFinanceTables(tables,store,await lookupOrderStores(error.orderNumbers));
+          }
         }
         const accounts = new Set(tables.flatMap(({layout, rows}) => {
           const index = layout.raw.map(normalizeReportHeading).indexOf('инн');
@@ -6020,13 +6025,13 @@
     return out;
   }
 
-  window.parseMarketplaceFinanceReport = async (account, month, input) => {
+  window.parseMarketplaceFinanceReport = async (account, month, input, lookupOrderStores) => {
     const org = window.db.orgs.find(row=>row.id===account.org)?.name;
     if (!org) throw new Error('Юрлицо кабинета отсутствует в справочнике.');
-    const {makeFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261211-reconcile');
+    const {makeFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261211-order-scope');
     const file = {name:'API '+account.market+' '+month+'.xlsx'};
     const tables = Array.isArray(input) ? input.map(rows=>({rows,layout:detectReportColumns(rows,account.market,true,true)})) :
-      (await excelReportTables(file,input,account.market,month,org,true,account.store)).tables;
+      (await excelReportTables(file,input,account.market,month,org,true,account.store,lookupOrderStores)).tables;
     if (!tables?.length || tables.some(table=>!table.layout) || (account.market==='YM' &&
         !['YM_ITEMS','YM_SERVICES'].every(type=>tables.some(table=>table.layout.type===type)))) {
       throw new Error('В отчёте API отсутствуют обязательные листы финансовой детализации.');

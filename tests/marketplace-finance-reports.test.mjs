@@ -71,7 +71,7 @@ test('Yandex multi-store reports only include the requested shop and its linked 
   const [scopedOrders,scopedServices] = scopeYandexFinanceTables([orders,services],42);
   assert.deepEqual(scopedOrders.rows,[orders.rows[0],orders.rows[1]]);
   assert.deepEqual(scopedServices.rows,[services.rows[0],services.rows[1]]);
-  assert.throws(()=>scopeYandexFinanceTables([orders,services],600),/без строк магазина 600/);
+  assert.throws(()=>scopeYandexFinanceTables([orders,services],600),/нет ID магазина 600/);
   assert.throws(()=>scopeYandexFinanceTables([orders,{...services,rows:[...services.rows,['unknown','15']]}],42),
     /без однозначной привязки/);
 });
@@ -116,4 +116,30 @@ test('unscoped multi-shop reports, linked item rows and concurrent edits are pro
   manual.expectedPayout = 85;
   assert.throws(()=>applyFinanceReport(db,finance),{financeConflict:true});
   assert.deepEqual(db.reports,[manual]);
+});
+
+test('the orders API can resolve an ID mismatch between a Yandex XLSX and the cabinet',()=>{
+  const table = {
+    layout:{columns:new Map([['номер заказа',0],['id магазинов',1]]),lineIndex:0},
+    rows:[['Заказ','ID магазина'],['000123','991'],['124','991'],['125','992']]
+  };
+  assert.throws(()=>scopeYandexFinanceTables([table],42),{orderNumbers:['123','124','125']});
+  const verified = new Map([['123','42'],['124','43'],['125','42']]);
+  const [scoped] = scopeYandexFinanceTables([table],42,verified);
+  assert.deepEqual(scoped.rows,[table.rows[0],table.rows[1],table.rows[3]]);
+  assert.throws(()=>scopeYandexFinanceTables([table],42,new Map([['123','42']])),/не подтвердил магазин для 2/);
+  assert.throws(()=>scopeYandexFinanceTables([table],50,verified),/отчёт относится к другим магазинам/);
+});
+
+test('a protected manual report is checked without replacing its documents or lot links',()=>{
+  const manual = {id:'manual',mp:'YM',org,per:period,expectedPayout:80,ymPdfProof:{version:1}};
+  const data = {reports:[manual],itemSales:[{repId:manual.id,lotCosts:[{qty:1}]}]};
+  const plan = planFinanceReportImport(data,ym,org,period,{allowReplacement:true,unscoped:true,auditProtected:true});
+  assert.deepEqual(plan,{blocked:false,previous:[manual],auditOnly:true});
+  const patch = {report:makeFinanceReport(ym,org,period,[{expectedPayout:95}]),items:[]};
+  const audit = reconcileFinanceReport(patch,plan.previous,{auditOnly:plan.auditOnly});
+  assert.deepEqual(audit,{finance:null,state:'review',payout:{saved:8000,api:9500}});
+  applyFinanceReport(data,audit.finance);
+  assert.deepEqual(data.reports,[manual]);
+  assert.deepEqual(data.itemSales,[{repId:manual.id,lotCosts:[{qty:1}]}]);
 });
