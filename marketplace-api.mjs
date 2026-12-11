@@ -52,15 +52,26 @@ function scheduleAt(timing,key,until) {
 export const marketplacePauseUntil = (timing,market) => scheduledAt(timing,'pause-'+market);
 export const isTemporaryMarketplaceError = error => error?.temporary || transientStatuses.has(error?.status);
 
-export function marketplaceWorker(config,market) {
-  const dedicated = market==='WB' || market==='YM' ? config.workers?.[market] : null;
-  const relay = dedicated ?? config;
-  if (typeof relay.proxy!=='string' || typeof relay.relayKey!=='string' || !relay.relayKey.trim()) return null;
+function validMarketplaceWorker(relay) {
+  if (typeof relay?.proxy!=='string' || typeof relay.relayKey!=='string' || !relay.relayKey.trim()) return null;
   try {
     const url = new URL(relay.proxy);
     if (url.protocol==='https:' && !url.username && !url.password && !url.search && !url.hash) return relay;
   } catch {}
   return null;
+}
+
+export function marketplaceWorker(config,market) {
+  const dedicated = market==='WB' || market==='YM' ? config.workers?.[market] : null;
+  return validMarketplaceWorker(dedicated ?? config);
+}
+
+async function workerLacksOperation(response,signal) {
+  if (response.status!==400) return false;
+  const reply = await response.clone().json().catch(()=>null);
+  signal?.throwIfAborted();
+  return ['Неизвестная операция или пустой ключ.','Неизвестная операция Яндекс Маркета или пустой ключ.',
+    'Неизвестная операция WB или пустой ключ.'].includes(reply?.error);
 }
 
 function serverDelay(response,now) {
@@ -114,9 +125,22 @@ async function requestError(response,operation,signal) {
 }
 
 export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,random=Math.random,signal,timing={},rateScope,retries=retryDelays.length}={}) {
+  const common = validMarketplaceWorker(config);
+  const commonOperations = new Set();
   return async function request(account,operation,params={},body) {
-    const relay = marketplaceWorker(config,account.market);
-    if (!relay) throw new Error('Сначала сохраните HTTPS-адрес и ключ Worker для выбранной площадки.');
+    const primary = marketplaceWorker(config,account.market);
+    if (!primary) throw new Error('Сначала сохраните HTTPS-адрес и ключ Worker для выбранной площадки.');
+    const operationKey = account.market+'/'+operation;
+    const fallback = primary!==common && common && new URL(primary.proxy).href!==new URL(common.proxy).href &&
+      typeof account.token==='string' && account.token.trim() && account.token.length<=3072 ? common : null;
+    let relay = fallback && commonOperations.has(operationKey) ? fallback : primary;
+    const send = destination => {
+      const timeout = AbortSignal.timeout(40000);
+      return fetcher(destination.proxy,{method:'POST',cache:'no-store',redirect:'error',credentials:'omit',
+        signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
+        headers:{'Content-Type':'application/json','X-SKOS-Relay-Key':destination.relayKey},
+        body:JSON.stringify({operation,params,body,token:account.token,client:account.client,store:account.store,business:account.business})});
+    };
     const pauseKey = 'pause-'+account.market+(rateScope ? '-'+rateScope : '');
     const marketPauseError = (retryAt,status) => Object.assign(
       new Error(operation+(status ? ': HTTP '+status : '')+' · пауза API до '+new Date(retryAt).toLocaleString('ru-RU')+'.'),
@@ -140,13 +164,18 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
       if (paced) scheduleAt(timing,paced[0],timing.lastRequest+paced[1]);
       let response;
       try {
-        const timeout = AbortSignal.timeout(40000);
-        response = await fetcher(relay.proxy,{method:'POST',cache:'no-store',redirect:'error',credentials:'omit',
-          signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
-          headers:{'Content-Type':'application/json','X-SKOS-Relay-Key':relay.relayKey},
-          body:JSON.stringify({operation,params,body,token:account.token,client:account.client,store:account.store,business:account.business})});
-        if (response.ok) return (ozonFinanceReads.has(operation) || operation==='wb-finance') ?
-          readFinanceJson(await response.text()) : await response.json();
+        response = await send(relay);
+        if (fallback && relay===primary && await workerLacksOperation(response,signal)) {
+          relay = fallback;
+          response = null;
+          response = await send(relay);
+        }
+        if (response.ok) {
+          const payload = (ozonFinanceReads.has(operation) || operation==='wb-finance') ?
+            readFinanceJson(await response.text()) : await response.json();
+          if (relay===fallback) commonOperations.add(operationKey);
+          return payload;
+        }
       } catch {
         signal?.throwIfAborted();
         if (attempt===retries) {
