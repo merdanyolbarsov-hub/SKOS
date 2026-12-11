@@ -256,7 +256,7 @@ export async function loadOzonOrderReturns(settings,account,period,today,cached,
   return summarizeReturns(returns,cached.orders,period);
 }
 
-export async function auditOzonFinanceMonth(settings,account,period,today,orders,{onProgress=()=>{},...dependencies} = {}) {
+export async function readOzonAccrualMonth(settings,account,period,today,{onProgress=()=>{},...dependencies} = {}) {
   const {from,through} = ozonPeriod(account,period,today);
   const request = makeRequester(settings,dependencies);
   const rows = new Map();
@@ -279,7 +279,14 @@ export async function auditOzonFinanceMonth(settings,account,period,today,orders
       },rows,'accrual_id','Начисления '+date
     );
   }
-  const totals = {period,through,days:daily.size,accruals:rows.size,...summarizeAccruals(rows,daily),daily:[...daily.values()]};
+  return {from,through,rows:[...rows.values()],totals:{period,through,days:daily.size,
+    accruals:rows.size,...summarizeAccruals(rows,daily),daily:[...daily.values()]}};
+}
+
+export async function auditOzonFinanceMonth(settings,account,period,today,orders,{onProgress=()=>{},...dependencies} = {}) {
+  const {from,through,totals} = await readOzonAccrualMonth(settings,account,period,today,{onProgress,...dependencies});
+  const request = makeRequester(settings,dependencies);
+
   let balance;
   try {
     onProgress('Проверяем итог отчёта «Баланс» Ozon');
