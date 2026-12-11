@@ -181,6 +181,11 @@ async function update() {
     process.stdout.write('Worker SKOS: '+names.join(', ')+'\n');
     const current = await readWorker(request);
     const code = await current.files.get(current.entrypoint).text();
+    const settings = (await (await request('/settings')).json()).result;
+    if (!settings?.bindings?.some(binding=>binding.name==='SKOS_RELAY_KEY' && binding.type==='secret_text')) {
+      throw new Error('В Worker не найден секрет SKOS_RELAY_KEY.');
+    }
+    process.stdout.write('Секрет авторизации Worker настроен.\n');
     const requirements = {
       WB:['/api/finance/v1/sales-reports/detailed'],
       OZON:['/v1/finance/accrual/by-day','/v1/finance/accrual/types'],
