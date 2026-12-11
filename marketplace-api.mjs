@@ -1,4 +1,4 @@
-import {accountKey, mergeAccount, number, shiftDays, startDate, sum} from './marketplace-operations.mjs?v=20261209-unit-margin';
+import {accountKey, mergeAccount, number, shiftDays, startDate, sum} from './marketplace-operations.mjs?v=20261211-wb-sales';
 import {reconcileFbsReturns} from './marketplace-fbs-fifo.mjs?v=20261209-api-months';
 import './marketplace-colors.js?v=20261209-guide-colors';
 import {coverageBounds,marketplaceMonthInPeriod,recentStart,syncedMonthRanges} from './marketplace-months.mjs?v=20261209-account-periods';
@@ -310,7 +310,7 @@ async function fetchWbWarehouseStock({account,request,wait,signal,onProgress,wbS
     wbStockTasks.set(key,task);
   }
   const params = {taskId:task.id};
-  for (let attempt=0; !task.ready && attempt<4; attempt++) {
+  if (!task.ready) {
     const remaining = Math.max(0,task.checkAt-now());
     onProgress('WB формирует отчёт по остаткам'+(remaining>=60000 ? ' · до проверки '+Math.ceil(remaining/60000)+' мин.' : ''));
     if (remaining) await wait(remaining,signal);
@@ -329,7 +329,7 @@ async function fetchWbWarehouseStock({account,request,wait,signal,onProgress,wbS
   return stock;
 }
 
-async function fetchWb({account,request,from,through,liveStock,onProgress,wait = sleep,signal,wbStockTasks,now = Date.now}) {
+async function fetchWb({account,request,from,through,onProgress}) {
   const load = async (operation,date)=>{
     const rows = check(await request(account,operation,{dateFrom:date,flag:1}),'WB');
     if (rows.length>=80000) throw new Error('WB вернул предельное число записей за '+date+'.');
@@ -343,28 +343,29 @@ async function fetchWb({account,request,from,through,liveStock,onProgress,wait =
   }
   const orders = new Map();
   for (const row of orderRows) {
-    const key = JSON.stringify([row.srid,code(row.barcode)]);
-    if (!row.srid || !row.barcode || !day(row.date)) continue;
+    const id = code(row.srid), barcode = code(row.barcode);
+    if (!id || !barcode || !day(row.date)) continue;
+    const key = JSON.stringify([id,barcode]);
     const scheme = wbScheme(row.warehouseType), cancelled = row.isCancel===true && day(row.cancelDate)>=day(row.date);
-    orders.set(key,{id:code(row.srid),sku:code(row.barcode),bc:code(row.barcode),title:code(row.subject),
+    orders.set(key,{id,sku:barcode,bc:barcode,title:code(row.subject),
       art:code(row.supplierArticle),size:code(row.techSize),scheme,date:day(row.date),...colorFields(row),
       ...(scheme==='FBS' ? {fbsReturnQty:cancelled ? 1 : 0, fbsReturnAt:cancelled ? code(row.cancelDate) : ''} : {}),
-      ordered:1,orderedRub:number(row.finishedPrice),wbOps:[]});
+      ordered:1,orderedRub:number(row.finishedPrice)>0 ? number(row.finishedPrice) : null,wbOps:[]});
   }
   const unique = new Map(sales.filter(row=>row.saleID && row.srid && row.barcode).map(row=>[row.saleID,row]));
   for (const row of unique.values()) {
-    const key = JSON.stringify([row.srid,code(row.barcode)]);
+    const key = JSON.stringify([code(row.srid),code(row.barcode)]);
     const order = orders.get(key);
     const sale = /^S/.test(row.saleID), refund = /^R/.test(row.saleID);
     if (!sale && !refund) continue;
     const line = order || {id:code(row.srid),sku:code(row.barcode),bc:code(row.barcode),art:code(row.supplierArticle),
       title:code(row.subject),size:code(row.techSize),scheme:wbScheme(row.warehouseType),date:day(row.date),wbOps:[]};
     if (!line.color) Object.assign(line,colorFields(row));
-    line.wbOps.push([code(row.saleID),day(row.date),number(row.finishedPrice)==null ? null : Math.abs(Number(row.finishedPrice)),code(row.date)]);
+    const price = number(row.finishedPrice);
+    line.wbOps.push([code(row.saleID),day(row.date),price ? Math.abs(price) : null,code(row.date)]);
     if (line.date) orders.set(key,line);
   }
-  const stock = liveStock ? await fetchWbWarehouseStock({account,request,wait,signal,onProgress,wbStockTasks,now}) : null;
-  return {orders:[...orders.values()],stock,empty:!orderRows.length && !sales.length};
+  return {orders:[...orders.values()],empty:!orderRows.length && !sales.length};
 }
 
 function ozonPostingRequest(since,to,limit,cursor = '') {
@@ -590,11 +591,18 @@ export function createMarketplaceMonthLoader(config,dependencies) {
     campaigns.set(key,campaign);
     return campaign;
   }
-  return async (previous,{account,month,from,through},today,onProgress = ()=>{}) => {
+  return async (previous,{account,month,from,through,onlySupplement},today,onProgress = ()=>{}) => {
     const key = accountKey(account), cached = previous[key];
     const currentMonth = today.slice(0,7);
     const activeNow = marketplaceMonthInPeriod(account,currentMonth);
     const liveStock = month===currentMonth, recent = through>=recentStart(today);
+    if (account.market==='WB' && onlySupplement) {
+      const stock = await fetchWbWarehouseStock({account,request,onProgress,wbStockTasks,
+        signal:dependencies?.signal,wait:dependencies?.wait || sleep,now:dependencies?.now || Date.now});
+      const next = {...previous,[key]:{...cached,stock,stockDay:today}};
+      reconcileFbsReturns(previous,next,new Map([[key,[]]]),today);
+      return next;
+    }
     const result = await connectors[account.market]({account,request,from,through,cached,liveStock,recent,activeNow,yandexCampaign,
       signal:dependencies?.signal,wait:dependencies?.wait,now:dependencies?.now,wbStockTasks,onProgress});
     const orders = result.orders.filter(row=>row.date>=startDate);

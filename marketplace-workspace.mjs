@@ -1,6 +1,6 @@
-import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking} from './marketplace-operations.mjs?v=20261210-ozon-returns';
+import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261211-wb-sales';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261210-ym-funnel';
+  from './marketplace-api.mjs?v=20261211-wb-sales';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceMonths,recentStart,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261210-coverage';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails}
@@ -141,14 +141,16 @@ const summarizeOrderStages = stages => stages.slice(0,4).map(([,value,rub,share,
   value:display(value,integer),share:share == null ? null : fraction(share),
   rub:display(rub,amount),rubShare:rubShare == null ? null : fraction(rubShare)
 }));
-function scopedFunnel(scope,official) {
+function scopedFunnel(scope,official,showWbTransactions = false) {
   const result = funnel(data(),scope,official);
   const coverage = isDemo() ? {total:0,missing:0} :
     marketplaceOrderCoverage(managedConnections(getSettings()),live().accounts || {},scope,window.today());
-  if (!result.count && coverage.total && !coverage.missing) {
+  const wb = !isDemo() && scope.market==='WB' && (showWbTransactions || !result.count) ?
+    wbTransactionSummary(data(),scope) : null;
+  if (!result.count && coverage.total && !coverage.missing && !wb?.unlinked && !wb?.unspecified) {
     result.stages = result.stages.map(([label])=>[label,0,0,null,null]);
   }
-  return {...result,coverage};
+  return {...result,coverage,wb};
 }
 
 window.marketplaceOrderSummary = scope => summarizeOrderStages(scopedFunnel(marketScope(scope)).stages);
@@ -195,11 +197,11 @@ window.renderMarketplaceFunnel = (scope, stats) => {
   const current = marketScope(scope);
   const official = scheme==='ALL' && stats.rev>0 && !isDemo() ?
     {rev:stats.rev,profit:stats.mpProf,cost:stats.cogs,ads:stats.ads,log:stats.log,com:stats.com} : null;
-  const {stages,costs,count,coverage} = scopedFunnel(current,official);
+  const {stages,costs,count,coverage,wb} = scopedFunnel(current,official,true);
   const incomplete = count && stages.some(([,units,value])=>units==null || value==null);
   const status = isDemo() ? '<span class="badge badge-amber">Тестовый набор</span>' :
     coverage.missing ? '<span class="badge badge-amber">Загружены не все месяцы</span>' :
-    !count && coverage.total ? '<span class="badge badge-blue">Заказов за период нет</span>' :
+    !count && coverage.total && !wb?.unlinked && !wb?.unspecified ? '<span class="badge badge-blue">Заказов за период нет</span>' :
     !count ? '<span class="badge badge-amber">Нет данных API за период</span>' :
     incomplete ? '<span class="badge badge-amber">Данные API неполные</span>' : '<span class="badge badge-blue">Данные API</span>';
   host.innerHTML = `<div class="card-header"><h2 class="card-title">Воронка продаж</h2>${status}</div>
@@ -211,7 +213,16 @@ window.renderMarketplaceFunnel = (scope, stats) => {
       ' По кабинетам полностью загружено '+integer(coverage.total-coverage.missing)+' из '+integer(coverage.total)+' месяцев.' : ''}${
       incomplete ? ' Прочерк означает, что данных API для показателя пока недостаточно.' : ''}</p>` : ''}
     ${costs.length ? `<div class="market-cost-shares" aria-label="Доли от чистой выручки">${costs.map(({name,share})=>
-      `<div><span>${name}</span><strong>${display(share,fraction)}</strong></div>`).join('')}</div>` : ''}`;
+      `<div><span>${name}</span><strong>${display(share,fraction)}</strong></div>`).join('')}</div>` : ''}
+    ${wb?.rows.length ? `<h3 class="card-title">Выкупы и возвраты WB по дате операции</h3>
+      <div class="market-table-scroll"><table aria-label="Выкупы и возвраты WB по дате операции">
+        <thead><tr><th>Схема</th><th class="num">Выкуплено, шт.</th><th class="num">Выкуплено, ₽</th>
+        <th class="num">Возвращено, шт.</th><th class="num">Возвращено, ₽</th></tr></thead>
+        <tbody>${wb.rows.map(({label,sold,soldRub,returned,returnedRub})=>
+          `<tr><th scope="row">${label}</th><td class="num">${integer(sold)}</td><td class="num">${display(soldRub,amount)}</td>
+          <td class="num">${integer(returned)}</td><td class="num">${display(returnedRub,amount)}</td></tr>`).join('')}</tbody>
+      </table></div><p class="section-hint">Суммы по оперативной статистике WB.${
+        wb.unlinked ? ' Операций без загруженного заказа — '+integer(wb.unlinked)+'. Они учтены в этой таблице.' : ''}</p>` : ''}`;
   const label = document.getElementById('market-accounting-scope');
   label.hidden = scheme==='ALL';
   label.textContent = 'Финансовые суммы · все схемы';
@@ -437,7 +448,9 @@ function monthlyApiPatch(baseline, accounts, settings, connections, task, today)
   const inPeriod = account=>marketplaceMonthInPeriod(account,task.month);
   const allCurrent = task.month===today.slice(0,7) && settings.accounts.filter(inPeriod).every(account=>
     accounts[accountKey(account)]?.syncedMonths?.[task.month]?.checked===today);
-  if (allCurrent && window.db.erp?.marketplaceStockInAssets && today===window.stockMonthEnd(task.month)) {
+  const wbStockReady = settings.accounts.filter(account=>account.market==='WB' && inPeriod(account)).every(account=>
+    accounts[accountKey(account)]?.stockDay===today);
+  if (allCurrent && wbStockReady && window.db.erp?.marketplaceStockInAssets && today===window.stockMonthEnd(task.month)) {
     const excluded = new Set(connections.filter(account=>account.archived || !inPeriod(account)).map(accountKey));
     const stockAccounts = Object.entries(accounts)
       .filter(([key,row])=>row.stockDay && (!excluded.has(key) || row.stockDay===today)).map(([,row])=>row);
@@ -471,7 +484,7 @@ async function syncMarketplaceMonths(settings) {
   const {signal} = run.controller;
   const retrying = new Map(), retried = new Set();
   const extraIssues = new Map(), attemptedSupplements = new Set();
-  let done = 0, localOnly = false, delayUntil = nextMonthAt();
+  let done = 0, stockUpdates = 0, localOnly = false, delayUntil = nextMonthAt();
   syncing = true;
   queueView = {};
   setQueueView({detail:'Проверяем сохранённые месяцы…'});
@@ -479,8 +492,11 @@ async function syncMarketplaceMonths(settings) {
     const today = window.today();
     const tasks = planMarketplaceMonths(accounts.filter(account=>!failed.has(accountKey(account))),
       live().accounts || {},today,(task,cached)=>{
+        const key = accountKey(task.account)+'/'+task.month;
+        if (attemptedSupplements.has(key)) return false;
+        if (task.account.market==='WB') return task.month===today.slice(0,7) && cached?.stockDay!==today;
         const work = ozonMonthWork(task,cached,today);
-        return !attemptedSupplements.has(accountKey(task.account)+'/'+task.month) && (work.returns || work.balance);
+        return work.returns || work.balance;
       });
     const considered = new Set();
     let next;
@@ -506,7 +522,8 @@ async function syncMarketplaceMonths(settings) {
     demo = null;
     demoAbc = null;
     localOnly = status==='local';
-    done++;
+    if (marker.stockOnly) stockUpdates++;
+    else done++;
     delayUntil = marker.empty ? 0 : Date.now()+queueDelay;
     rememberQueueDelay(delayUntil);
     setQueueView({last:result+(localOnly ? ' · сохранено в браузере' : ' · сохранено в облаке')});
@@ -526,13 +543,15 @@ async function syncMarketplaceMonths(settings) {
         continue;
       }
       const key = accountKey(task.account), attempt = key+'/'+task.month;
+      const wbStockTask = task.account.market==='WB' && task.onlySupplement;
+      const attemptKey = wbStockTask ? attempt+'/stock' : attempt;
       const label = queueLabel(task);
       const baseline = live(), today = window.today(), base = window.db;
       const revision = baseline.revision ?? null;
       setQueueView({compact:'API · '+task.month,detail:'Загружаем · '+label,until:0});
       let next, range = '';
       try {
-        next = task.onlySupplement ? {...baseline.accounts,[key]:{...baseline.accounts[key]}} :
+        next = task.onlySupplement && !wbStockTask ? {...baseline.accounts,[key]:{...baseline.accounts[key]}} :
           await loadMonth(baseline.accounts || {},task,today,(from,through)=>{
           range = from+(through && through!==from ? ' — '+through : '');
           setQueueView({detail:'Загружаем · '+label+' · '+range});
@@ -540,13 +559,19 @@ async function syncMarketplaceMonths(settings) {
       } catch (error) {
         if (signal.aborted) break;
         const note = label+(range && !error.message.includes(range) ? ' · '+range : '')+' · '+error.message;
-        if (isTemporaryMarketplaceError(error) && !retried.has(attempt)) {
-          retried.add(attempt);
+        if (isTemporaryMarketplaceError(error) && !retried.has(attemptKey)) {
+          retried.add(attemptKey);
           retrying.set(key,{until:Math.max(Date.now()+queueDelay,error.retryAt || 0),note});
           setQueueView({error:'Отложено до повтора · '+note});
           continue;
         }
         retrying.delete(key);
+        if (wbStockTask) {
+          attemptedSupplements.add(attempt);
+          extraIssues.set(attemptKey,'Остатки WB · '+note);
+          setQueueView({error:'Остатки WB · '+error.message});
+          continue;
+        }
         failed.set(key,note);
         if (!isTemporaryMarketplaceError(error)) {
           delayUntil = Date.now()+queueDelay;
@@ -560,7 +585,8 @@ async function syncMarketplaceMonths(settings) {
         setQueueView({error:pending ? 'Отложено до повтора · '+pending.note : ''});
       }
       const work = ozonMonthWork(task,baseline.accounts?.[key],today);
-      let updatedSupplement = false;
+      let updatedSupplement = Boolean(wbStockTask);
+      if (wbStockTask) extraIssues.delete(attemptKey);
       if (work.returns) {
         try {
           setQueueView({detail:'Обновляем возвраты · '+label});
@@ -589,7 +615,7 @@ async function syncMarketplaceMonths(settings) {
           extraIssues.set(attempt+'/balance','Начисления · '+label+' · '+error.message);
         }
       }
-      attemptedSupplements.add(attempt);
+      if (task.account.market!=='WB' || wbStockTask) attemptedSupplements.add(attempt);
       if (signal.aborted) break;
       if (!canManage() || window.db!==base || (live().revision ?? null)!==revision) {
         throw new Error('База изменилась во время загрузки. Откройте текущую версию и запустите очередь снова.');
@@ -600,16 +626,19 @@ async function syncMarketplaceMonths(settings) {
       const returns = next[key].ozonReturnMonths?.[task.month];
       const note = requestFailed ? ' · часть данных API недоступна' :
         returns?.unclassified || returns?.unmatched ? ' · часть возвратов или невыкупов требует проверки' : '';
-      const empty = next[key].syncedMonths?.[task.month]?.empty && !note &&
+      const empty = !wbStockTask && next[key].syncedMonths?.[task.month]?.empty && !note &&
         (task.account.market!=='OZON' || next[key].ozonBalanceMonths?.[task.month]?.accrued===0);
       const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month:task.month,
-        label:label+note,empty:Boolean(empty)});
+        label:label+(wbStockTask ? ' · остатки WB' : '')+note,empty:Boolean(empty),stockOnly:Boolean(wbStockTask)});
       await persist(checkpoint);
     }
     const noWork = 'В заданных периодах нет месяцев для загрузки.';
-    const complete = 'Загружено месяцев: '+done+'.';
-    const detail = signal.aborted ? 'Очередь остановлена.' : failed.size ? (done ? complete+' ' : '')+
-      'Кабинетов с ошибками: '+failed.size+'. '+[...failed.values()].join(' / ') : done ? complete : noWork;
+    const complete = [
+      done ? 'Загружено месяцев: '+done+'.' : '',
+      stockUpdates ? 'Обновлено складских отчётов WB: '+stockUpdates+'.' : '',
+      failed.size ? 'Кабинетов с ошибками: '+failed.size+'. '+[...failed.values()].join(' / ') : ''
+    ].filter(Boolean).join(' ');
+    const detail = signal.aborted ? 'Очередь остановлена.' : complete || (extraIssues.size ? '' : noWork);
     setQueueView({detail:detail+(localOnly ? ' Первая публикация доступна по кнопке «Облако».' : '')+
       (extraIssues.size ? ' '+[...extraIssues.values()].join(' / ') : '')});
   } catch (error) {

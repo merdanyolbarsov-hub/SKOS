@@ -19,8 +19,8 @@ export function mergeAccount(previous, batch) {
       result.wbOps = [...operations.values()];
       if (old?.ordered!=null && line.ordered==null) {
         result.date = old.date;
-        result.scheme = old.scheme || line.scheme;
       }
+      result.scheme = (line.ordered!=null ? line.scheme || old?.scheme : old?.scheme || line.scheme) || '';
       const sales = result.wbOps.filter(row=>row[0].startsWith('S'));
       const returns = result.wbOps.filter(row=>row[0].startsWith('R'));
       result.sold = sales.length || (result.ordered!=null ? 0 : null);
@@ -53,12 +53,20 @@ function ozonFunnelLine(order) {
     returned:facts.refunded,returnedRub:money(facts.refunded)};
 }
 
+function wbFunnelLine(order) {
+  if (!Array.isArray(order.wbOps)) return order;
+  if (order.returned>order.sold) return {...order,returned:null,returnedRub:null};
+  return {...order,orderedRub:order.orderedRub || null,soldRub:order.sold && !order.soldRub ? null : order.soldRub,
+    returnedRub:order.returned && !order.returnedRub ? null : order.returnedRub};
+}
+
 export function funnel(accounts, scope, official) {
   const scoped = accounts.filter(row=>(scope.org==='ALL' || scope.org===row.org) &&
     (scope.market==='ALL' || scope.market===row.market));
   const lines = scoped.flatMap(account=>account.orders).filter(order=>(scope.scheme==='ALL' || order.scheme===scope.scheme) &&
     (scope.year==='ALL' || order.date.startsWith(scope.year+'-')) &&
-    (scope.month==='ALL' || order.date.slice(5,7)===scope.month)).map(ozonFunnelLine);
+    (scope.month==='ALL' || order.date.slice(5,7)===scope.month) &&
+    (!Array.isArray(order.wbOps) || order.ordered!=null)).map(order=>wbFunnelLine(ozonFunnelLine(order)));
   const amounts = lines.map(salesOf);
   const placed = lines.filter(row=>row.ordered!=null), purchased = lines.filter(row=>row.sold!=null);
   const refusals = lines.filter(row=>row.refused!=null), refunds = lines.filter(row=>row.returned!=null);
@@ -91,6 +99,45 @@ export function funnel(accounts, scope, official) {
       ['Чистые продажи',net,netRub,ratio(net,orders),ratio(netRub,orderedRub)]
     ]
   };
+}
+
+export function wbTransactionSummary(accounts, scope) {
+  const labels = new Map([['FBO','FBO'],['FBS','FBS'],['','Схема не указана']]);
+  const groups = new Map();
+  let unlinked = 0, unspecified = 0;
+  for (const account of accounts) {
+    if (account.market!=='WB' || (scope.org!=='ALL' && scope.org!==account.org)) continue;
+    const operations = new Map();
+    for (const line of account.orders) {
+      const scheme = labels.has(line.scheme) ? line.scheme : '';
+      for (const [id,date,amount] of line.wbOps || []) {
+        if (!/^[SR]/.test(id) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+        const old = operations.get(id);
+        const entry = {date,scheme,amount:number(amount)>0 ? number(amount) : null,linked:line.ordered!=null};
+        if (old) {
+          if (old.date!==date) entry.date = '';
+          if (old.scheme!==scheme) entry.scheme = '';
+          if (old.amount!==entry.amount) entry.amount = null;
+          entry.linked ||= old.linked;
+        }
+        operations.set(id,entry);
+      }
+    }
+    for (const [id,{date,scheme,amount,linked}] of operations) {
+      if (!date || (scope.year!=='ALL' && date.slice(0,4)!==scope.year) ||
+          (scope.month!=='ALL' && date.slice(5,7)!==scope.month)) continue;
+      if (!scheme) unspecified++;
+      if (scope.scheme!=='ALL' && scope.scheme!==scheme) continue;
+      if (!linked) unlinked++;
+      if (!groups.has(scheme)) groups.set(scheme,{sold:[],returned:[]});
+      groups.get(scheme)[id.startsWith('S') ? 'sold' : 'returned'].push(amount);
+    }
+  }
+  return {unlinked,unspecified,rows:[...labels].flatMap(([scheme,label])=>{
+    const row = groups.get(scheme);
+    return row ? [{scheme,label,sold:row.sold.length,returned:row.returned.length,
+      soldRub:row.sold.length ? optionalSum(row.sold) : 0,returnedRub:row.returned.length ? optionalSum(row.returned) : 0}] : [];
+  })};
 }
 
 function confirmedFboTransfers(orders, previous = [], through = '9999-12-31') {
