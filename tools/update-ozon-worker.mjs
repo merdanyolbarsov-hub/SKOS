@@ -153,6 +153,17 @@ async function update() {
     if (!Array.isArray(scripts)) throw new Error('Cloudflare не разрешил прочитать список Worker.');
     const names = scripts.map(row=>row.id).filter(name=>/^skos-[a-z0-9-]{1,55}$/.test(name));
     process.stdout.write('Worker SKOS: '+names.join(', ')+'\n');
+    const current = await readWorker(request);
+    const code = await current.files.get(current.entrypoint).text();
+    const requirements = {
+      WB:['/api/finance/v1/sales-reports/detailed'],
+      OZON:['/v1/finance/accrual/by-day','/v1/finance/accrual/types'],
+      YM:['/v2/reports/united-orders/generate','/v2/reports/info/{report}']
+    };
+    for (const [market,paths] of Object.entries(requirements)) {
+      process.stdout.write('Финансовые маршруты '+worker+' '+market+': '+
+        (paths.every(path=>code.includes(path)) ? 'есть' : 'неполный набор')+'\n');
+    }
     return;
   }
   const current = await readWorker(request);
