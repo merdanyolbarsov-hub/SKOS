@@ -10,7 +10,7 @@ import {createWbStatusLoader,wbFbsArchiveBoundary} from './marketplace-wb-status
 import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,requestYandexFinanceMonth}
   from './marketplace-finance-sources.mjs?v=20261211-history';
 import {wbFinanceTable} from './marketplace-finance-tables.mjs?v=20261211-finance';
-import {financeReportCovered} from './marketplace-finance-reports.mjs?v=20261211-history';
+import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261211-reconcile';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -588,7 +588,7 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
   const defer = (until = 0)=>{
     retryAt = Math.min(retryAt || Infinity,Math.max(Date.now()+autoSyncRetryDelay,until));
   };
-  let done = 0, financeDone = 0, financeEmpty = 0, stockUpdates = 0, statusUpdates = 0, localOnly = false, delayUntil = nextMonthAt();
+  let done = 0, financeDone = 0, financeEmpty = 0, financeMatched = 0, financeReplaced = 0, stockUpdates = 0, statusUpdates = 0, localOnly = false, delayUntil = nextMonthAt();
   syncing = true;
   queueView = {};
   setQueueView({detail:'Проверяем сохранённые месяцы…'});
@@ -649,8 +649,12 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
     demo = null;
     demoAbc = null;
     localOnly = status==='local';
-    if (marker.financeOnly) marker.empty ? financeEmpty++ : financeDone++;
-    else if (marker.stockOnly) stockUpdates++;
+    if (marker.financeOnly) {
+      if (marker.financeState==='matched') financeMatched++;
+      else if (marker.financeState==='replaced') financeReplaced++;
+      else if (marker.empty) financeEmpty++;
+      else if (marker.financeState!=='unverified') financeDone++;
+    } else if (marker.stockOnly) stockUpdates++;
     else if (marker.statusOnly) statusUpdates++;
     else done++;
     if (!marker.financeOnly) {
@@ -684,8 +688,19 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
       const key = accountKey(account);
       const baseline = live(), revision = baseline.revision ?? null, base = window.db;
       const label = queueLabel({account,month})+' · финансовый отчёт';
-      const org = base.orgs.find(row=>row.id===account.org)?.name;
-      if (financeReportCovered(base,account,org,month)) return;
+      const rawOrgName = id=>base.orgs.find(row=>row.id===id)?.name;
+      const org = rawOrgName(account.org);
+      const shops = managedConnections(settings).filter(row=>row.market===account.market && rawOrgName(row.org)===org &&
+        marketplaceMonthInPeriod(row,month));
+      const scope = planFinanceReportImport(base,account,org,month,{
+        allowReplacement:month<financeToday.slice(0,7),
+        unscoped:shops.length===1 && accountKey(shops[0])===key
+      });
+      if (scope.blocked) {
+        extraIssues.set(key+'/'+month+'/finance',label+' · '+scope.reason);
+        return;
+      }
+      const previous = window.skosClone(scope.previous);
       setQueueView({compact:'API · '+month,detail:'Загружаем · '+label,until:0});
       let finance;
       try {
@@ -701,11 +716,27 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
       if (!canManage() || window.db!==base || (live().revision ?? null)!==revision) {
         throw new Error('База изменилась во время загрузки финансового отчёта. Повторите из текущей версии.');
       }
+      const reconciled = reconcileFinanceReport(finance,previous);
+      const {state} = reconciled;
+      const empty = state==='empty';
+      const descriptions = {
+        matched:' · сумма к выплате совпала',
+        replaced:' · прежний отчёт заменён после сверки суммы к выплате',
+        unverified:' · недостаточно данных о сумме к выплате для замены'
+      };
+      if (state==='unverified') extraIssues.set(key+'/'+month+'/finance',label+descriptions.unverified);
       const financeChecks = {...baseline.financeChecks,[key]:{...baseline.financeChecks?.[key],
-        [month]:{checked:financeToday,empty:!finance}}};
+        [month]:{checked:financeToday,empty,state}}};
       const patch = {...baseline,financeChecks,revision:crypto.randomUUID()};
-      const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,
-        {month,label,financeOnly:true,empty:!finance},finance);
+      let checkpoint;
+      try {
+        checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,
+          {month,label:label+(descriptions[state] || ''),financeOnly:true,financeState:state,empty},reconciled.finance);
+      } catch (error) {
+        if (!error.financeConflict) throw error;
+        extraIssues.set(key+'/'+month+'/finance',label+' · '+error.message);
+        return;
+      }
       await persist(checkpoint);
       if (account.market==='YM') localStorage.removeItem(yandexFinanceJobKey(account,month));
     }
@@ -854,6 +885,8 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
     const complete = [
       financeDone ? 'Финансовых отчётов загружено: '+financeDone+'.' : '',
       financeEmpty ? 'Финансовых периодов без операций: '+financeEmpty+'.' : '',
+      financeMatched ? 'Отчётов с совпадающей суммой: '+financeMatched+'.' : '',
+      financeReplaced ? 'Отчётов заменено после сверки: '+financeReplaced+'.' : '',
       done ? 'Загружено месяцев по кабинетам: '+done+'.' : '',
       stockUpdates ? 'Обновлено складских отчётов WB: '+stockUpdates+'.' : '',
       statusUpdates ? 'Обновлено месяцев со статусами WB: '+statusUpdates+'.' : '',

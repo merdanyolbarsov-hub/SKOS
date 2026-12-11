@@ -12,33 +12,91 @@ export function makeFinanceReport(account,org,month,files) {
     if (values.some(value=>!Number.isFinite(value))) throw new Error('Некорректная сумма финансового отчёта.');
     if (values.length) report[field] = values.reduce((total,value)=>total+value,0);
   }
+  const partialDetails = [...new Set(files.flatMap(file=>file.partialDetails || []))];
+  if (partialDetails.length) report.partialDetails = partialDetails;
   return report;
 }
 
 const financeId = (shop,month) => 'api-finance:'+JSON.stringify([shop,month]);
 const itemReportId = row => row.repId || row.rId || row.reportId;
 
-export function financeReportCovered(data,account,org,month,shop = accountKey(account)) {
+function financeReportScope(data,market,org,month,shop) {
   const id = financeId(shop,month);
-  if ((data.itemSales || []).some(row=>itemReportId(row)===id && row.lotCosts?.length)) return true;
-  return (data.reports || []).some(row=>{
-    if (row.id===id) return Boolean(row.apiEdited || row.ymPdfProof || row.ymShops?.length);
-    return row.org===org && row.mp===account.market &&
-      (row.per || String(row.yr)+'-'+String(row.mo).padStart(2,'0'))===month &&
-      (!row.marketplaceShop || row.marketplaceShop===shop);
-  });
+  const reports = (data.reports || []).filter(row=>row.org===org && row.mp===market &&
+    (row.per || String(row.yr)+'-'+String(row.mo).padStart(2,'0'))===month &&
+    (!row.marketplaceShop || row.marketplaceShop===shop));
+  const linked = new Set((data.itemSales || []).filter(row=>row.lotCosts?.length).map(itemReportId));
+  const conflicts = reports.filter(row=>row.id!==id);
+  const api = reports.find(row=>row.id===id);
+  const frozen = linked.has(id) || Boolean(api?.apiEdited || api?.ymPdfProof || api?.ymShops?.length);
+  return {conflicts,linked,frozen};
+}
+
+function canReplaceManual(row,linked) {
+  return typeof row.id==='string' && row.id && row.source!=='marketplace-api' && !linked.has(row.id) &&
+    !row.scheme && !row.ymPdfProof && !row.ymShops?.length &&
+    row.wbPayoutReference==null && row.marketplacePayoutReference==null;
+}
+
+export function planFinanceReportImport(data,account,org,month,{allowReplacement = false,unscoped = false} = {}) {
+  const {conflicts,linked,frozen} = financeReportScope(data,account.market,org,month,accountKey(account));
+  let reason = '';
+  if (frozen) reason = 'в реестре есть исправленный отчёт API или отчёт связан с партиями';
+  else if (conflicts.length && !allowReplacement) reason = 'сверка сохранённого отчёта доступна после окончания месяца';
+  else if (!unscoped && conflicts.some(row=>!row.marketplaceShop)) reason = 'сохранённый отчёт требует уточнения магазина';
+  else if (conflicts.some(row=>!canReplaceManual(row,linked))) reason = 'сохранённый отчёт требует сверки по документам или партиям';
+  return reason ? {blocked:true,previous:[],reason} : {blocked:false,previous:conflicts};
+}
+
+export function financeReportCovered(data,account,org,month) {
+  return planFinanceReportImport(data,account,org,month).blocked;
+}
+
+function reportFingerprint(report) {
+  return JSON.stringify(Object.keys(report).sort().map(key=>[key,report[key]]));
+}
+
+function payoutCents(report) {
+  const value = report.expectedPayout;
+  if ((typeof value!=='number' && typeof value!=='string') || !String(value).trim() ||
+      report.partialDetails?.includes('expectedPayout')) return null;
+  const scaled = Math.abs(Number(value))*100;
+  const cents = Math.round(scaled+Number.EPSILON*scaled);
+  return Number.isSafeInteger(cents) ? (Number(value)<0 ? -cents : cents) : null;
+}
+
+export function reconcileFinanceReport(finance,previous) {
+  if (!previous.length) return {finance,state:finance ? 'loaded' : 'empty'};
+  const oldAmounts = previous.map(payoutCents);
+  const oldTotal = oldAmounts.reduce((sum,amount)=>sum+amount,0);
+  const apiTotal = finance ? payoutCents(finance.report) : null;
+  if (apiTotal==null || oldAmounts.some(amount=>amount==null) || !Number.isSafeInteger(oldTotal)) {
+    return {finance:null,state:'unverified'};
+  }
+  if (Math.abs(oldTotal-apiTotal)<=1) return {finance:null,state:'matched'};
+  const replaces = previous.map(report=>({id:report.id,fingerprint:reportFingerprint(report)}));
+  return {finance:{...finance,replaces},state:'replaced'};
+}
+
+function reportConflict(message) {
+  return Object.assign(new Error(message),{financeConflict:true});
 }
 
 export function applyFinanceReport(data,patch) {
   if (!patch) return;
-  const {report,items} = patch;
-  if (data.locked?.[report.per]) throw new Error('Месяц '+report.per+' закрыт для изменений.');
-  const reports = data.reports || [];
-  if (financeReportCovered(data,{market:report.mp},report.org,report.per,report.marketplaceShop)) {
-    throw new Error('За '+report.per+' уже есть финансовый отчёт, покрывающий этот кабинет.');
+  const {report,items,replaces = []} = patch;
+  if (data.locked?.[report.per]) throw reportConflict('Месяц '+report.per+' закрыт для изменений.');
+  const {conflicts,linked,frozen} = financeReportScope(data,report.mp,report.org,report.per,report.marketplaceShop);
+  const expected = new Map(replaces.map(row=>[row.id,row.fingerprint]));
+  const scoped = new Set(conflicts);
+  const moved = (data.reports || []).some(row=>expected.has(row.id) && !scoped.has(row));
+  if (frozen || moved || conflicts.some(row=>!canReplaceManual(row,linked) ||
+      expected.get(row.id)!==reportFingerprint(row))) {
+    throw reportConflict('За '+report.per+' уже есть финансовый отчёт, покрывающий этот кабинет, или данные изменились во время сверки.');
   }
-  data.reports = [report,...reports.filter(row=>row.id!==report.id)];
-  data.itemSales = [...(data.itemSales || []).filter(row=>itemReportId(row)!==report.id),...items];
+  const replacedIds = new Set([report.id,...conflicts.map(row=>row.id)]);
+  data.reports = [report,...(data.reports || []).filter(row=>!replacedIds.has(row.id))];
+  data.itemSales = [...(data.itemSales || []).filter(row=>!replacedIds.has(itemReportId(row))),...items];
 }
 
 export function scopeYandexFinanceTables(tables,store) {

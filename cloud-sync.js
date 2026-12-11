@@ -515,12 +515,12 @@
   }
   async function applyMarketplaceFinance(data, finance) {
     if (!finance) return;
-    const {applyFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261211-finance');
+    const {applyFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261211-reconcile');
     applyFinanceReport(data,finance);
   }
   async function applyMarketplaceCheckpoint(checkpoint,active) {
     const applyFinance = checkpoint.finance
-      ? (await import('./marketplace-finance-reports.mjs?v=20261211-finance')).applyFinanceReport : null;
+      ? (await import('./marketplace-finance-reports.mjs?v=20261211-reconcile')).applyFinanceReport : null;
     checkMarketplaceOwner(active);
     const revision = apiRevision(window.db);
     if (revision===checkpoint.api.revision) return;

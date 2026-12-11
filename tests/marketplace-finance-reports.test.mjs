@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {applyFinanceReport,financeReportCovered,makeFinanceReport,scopeYandexFinanceTables} from '../marketplace-finance-reports.mjs';
+import {applyFinanceReport,financeReportCovered,makeFinanceReport,planFinanceReportImport,reconcileFinanceReport,scopeYandexFinanceTables} from '../marketplace-finance-reports.mjs';
 import {wbFinanceTable} from '../marketplace-finance-tables.mjs';
 import {ozonAccrualTable} from '../marketplace-ozon-finance.mjs';
 
@@ -74,4 +74,46 @@ test('Yandex multi-store reports only include the requested shop and its linked 
   assert.throws(()=>scopeYandexFinanceTables([orders,services],600),/без строк магазина 600/);
   assert.throws(()=>scopeYandexFinanceTables([orders,{...services,rows:[...services.rows,['unknown','15']]}],42),
     /без однозначной привязки/);
+});
+
+test('a verified API discrepancy replaces the old report and its item rows without duplicates',()=>{
+  const manual = {id:'manual',mp:'YM',org,per:period,expectedPayout:80};
+  const unaffected = {id:'other',mp:'OZON',org,per:period};
+  const db = {reports:[manual,unaffected],itemSales:[{repId:manual.id},{repId:unaffected.id}]};
+  const plan = planFinanceReportImport(db,ym,org,period,{allowReplacement:true,unscoped:true});
+  assert.deepEqual(plan,{blocked:false,previous:[manual]});
+  const report = makeFinanceReport(ym,org,period,[{rev:100,expectedPayout:95}]);
+  const {state,finance} = reconcileFinanceReport({report,items:[{repId:report.id}]},plan.previous);
+  assert.equal(state,'replaced');
+  const published = {reports:[unaffected],itemSales:[{repId:unaffected.id}]};
+  applyFinanceReport(published,finance);
+  assert.deepEqual(published.reports,[report,unaffected]);
+  applyFinanceReport(db,finance);
+  assert.deepEqual(db.reports,[report,unaffected]);
+  assert.deepEqual(db.itemSales,[{repId:unaffected.id},{repId:report.id}]);
+  applyFinanceReport(db,{report,items:[{repId:report.id}]});
+  assert.equal(db.reports.length,2);
+  assert.equal(db.itemSales.length,2);
+});
+
+test('matching amounts and incomplete amounts leave a single old report',()=>{
+  const manual = {id:'manual',mp:'YM',org,per:period,expectedPayout:95};
+  const report = makeFinanceReport(ym,org,period,[{rev:100,expectedPayout:95.01}]);
+  assert.deepEqual(reconcileFinanceReport({report,items:[]},[manual]),{finance:null,state:'matched'});
+  const partial = makeFinanceReport(ym,org,period,[{rev:100,expectedPayout:0,partialDetails:['expectedPayout']}]);
+  assert.deepEqual(reconcileFinanceReport({report:partial,items:[]},[manual]),{finance:null,state:'unverified'});
+  assert.deepEqual(reconcileFinanceReport(null,[manual]),{finance:null,state:'unverified'});
+});
+
+test('unscoped multi-shop reports, linked item rows and concurrent edits are protected',()=>{
+  const manual = {id:'manual',mp:'YM',org,per:period,expectedPayout:80};
+  const db = {reports:[manual],itemSales:[{repId:manual.id}]};
+  assert.equal(planFinanceReportImport(db,ym,org,period,{allowReplacement:true}).blocked,true);
+  const linked = {...db,itemSales:[{repId:manual.id,lotCosts:[{qty:1}]}]};
+  assert.equal(planFinanceReportImport(linked,ym,org,period,{allowReplacement:true,unscoped:true}).blocked,true);
+  const report = makeFinanceReport(ym,org,period,[{rev:100,expectedPayout:95}]);
+  const {finance} = reconcileFinanceReport({report,items:[]},[manual]);
+  manual.expectedPayout = 85;
+  assert.throws(()=>applyFinanceReport(db,finance),{financeConflict:true});
+  assert.deepEqual(db.reports,[manual]);
 });

@@ -5641,7 +5641,7 @@
     if (tables.length) {
       if (market === 'YM') {
         if (automatic) {
-          const {scopeYandexFinanceTables} = await import('./marketplace-finance-reports.mjs?v=20261211-history');
+          const {scopeYandexFinanceTables} = await import('./marketplace-finance-reports.mjs?v=20261211-reconcile');
           tables = scopeYandexFinanceTables(tables,store);
         }
         const accounts = new Set(tables.flatMap(({layout, rows}) => {
@@ -5995,6 +5995,9 @@
         continue;
       }
       if (ym && !inReportPeriod(operationDate)) continue;
+      if (automatic && ym && out.expectedPayout!=null && (!value('ожидаем к оплате') || /^[-—–]$/.test(value('ожидаем к оплате')))) {
+        out.partialDetails = ['expectedPayout'];
+      }
       const cogs = meta && meta.usd > 0 ? (sold - returned) * (meta.rub ?? meta.usd * rate) : 0;
       out.rev += rev; out.ret += refunds; out.sQty += sold; out.rQty += returned;
       out.log += log; out.com += com; out.ads += ads; out.cogs += cogs;
@@ -6020,7 +6023,7 @@
   window.parseMarketplaceFinanceReport = async (account, month, input) => {
     const org = window.db.orgs.find(row=>row.id===account.org)?.name;
     if (!org) throw new Error('Юрлицо кабинета отсутствует в справочнике.');
-    const {makeFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261211-history');
+    const {makeFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261211-reconcile');
     const file = {name:'API '+account.market+' '+month+'.xlsx'};
     const tables = Array.isArray(input) ? input.map(rows=>({rows,layout:detectReportColumns(rows,account.market,true,true)})) :
       (await excelReportTables(file,input,account.market,month,org,true,account.store)).tables;
