@@ -402,7 +402,8 @@
     let timeout;
     try {
       return await Promise.race([operation, new Promise((_, reject) => {
-        timeout = setTimeout(() => reject(new Error('Облако отвечает слишком долго.')), timeoutMs);
+        timeout = setTimeout(() => reject(Object.assign(new Error('Облако отвечает слишком долго.'),
+          {code:'deadline-exceeded'})), timeoutMs);
       })]);
     } finally { clearTimeout(timeout); }
   }
@@ -567,12 +568,12 @@
     applyMarketplaceCheckpoint(checkpoint);
     return checkpoint;
   };
-  window.publishSkosMarketplaceCheckpoint = async checkpoint => {
+  window.publishSkosMarketplaceCheckpoint = async (checkpoint,reportFailure) => {
     const active = session;
     checkMarketplaceOwner(active);
     if (!ownerLatest?.snapshot) return 'local';
     const published = publishedApiRevision()===checkpoint.api.revision ||
-      await window.syncCloud({marketplaceApi:checkpoint.api,marketplaceBaseRevision:checkpoint.baseRevision});
+      await window.syncCloud({marketplaceApi:checkpoint.api,marketplaceBaseRevision:checkpoint.baseRevision,reportFailure});
     if (!published) return 'pending';
     if (active===session) await draftStore('delete',checkpoint.id).catch(()=>{});
     return 'published';
@@ -580,12 +581,21 @@
 
   window.syncCloud = async (options = {}) => {
     const apiPatch = options.marketplaceApi;
-    if (role !== 'owner' || (!apiPatch && cloud.hidden) || window.__skosReadOnly || !ownerCloudReady || publishing || updating) return false;
+    const fail = (message,retryable = false) => {
+      options.reportFailure?.({message,retryable});
+      return false;
+    };
+    if (role !== 'owner' || (!apiPatch && cloud.hidden) || window.__skosReadOnly || !ownerCloudReady) {
+      return fail('Для отправки в облако требуется вход владельца.');
+    }
+    if (publishing || updating) return fail('Облако занято обновлением базы.',true);
     if (apiPatch && (openedArchive || !ownerLatest?.snapshot || publishedApiRevision()!==options.marketplaceBaseRevision ||
-      apiRevision(window.db)!==apiPatch.revision)) return false;
+      apiRevision(window.db)!==apiPatch.revision)) {
+      return fail('Облачная база изменилась. Откройте актуальную версию через «Управление → Версии и восстановление».');
+    }
     if (navigator.onLine === false) {
       window.showToastProgress('Нет сети. Изменения не опубликованы.', 3500);
-      return;
+      return fail('Нет связи с облаком.',true);
     }
     publishing = true;
     cloud.disabled = true;
@@ -656,7 +666,15 @@
       } else {
         notice = error.status === 409 ? error.message :
           error.status === 403 ? 'Облако отклонило публикацию. Проверьте вход владельца.' :
+          error.code === 'resource-exhausted' || error.status === 429 ? 'Облако сообщило о превышении лимита.' :
           'Облако не подтвердило публикацию. Проверьте связь и повторите или скачайте «Бэкап».';
+      }
+      if (!published) {
+        const retryable = ![403,409,413,429].includes(error.status) &&
+          ([408,500,502,503,504].includes(error.status) ||
+            ['unavailable','deadline-exceeded','aborted','internal'].includes(error.code));
+        const reason = retryable ? 'Облако временно недоступно.' : notice;
+        fail(reason,retryable);
       }
     } finally {
       publishing = false;

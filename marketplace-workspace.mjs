@@ -423,6 +423,20 @@ function nextMonthAt() {
 function rememberQueueDelay(time) {
   try { localStorage.setItem(queueDelayKey,String(time)); } catch {}
 }
+function waitForCloudRetry(ms,signal) {
+  return new Promise((resolve,reject)=>{
+    signal.throwIfAborted();
+    const timer = setTimeout(()=>{
+      signal.removeEventListener('abort',cancel);
+      resolve();
+    },ms);
+    const cancel = ()=>{
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort',cancel,{once:true});
+  });
+}
 function waitForNextMonth(run,task,until,coolingDown) {
   return new Promise(resolve=>{
     const finish = (skipped = false) => {
@@ -513,11 +527,25 @@ async function syncMarketplaceMonths(settings) {
   const persist = async checkpoint=>{
     const marker = checkpoint.info;
     const result = (marker.empty ? 'Нет операций в загруженных данных API · ' : 'Готово: ')+marker.label;
-    setQueueView({compact:'API · облако · '+marker.month,detail:'Сохраняем месяц · '+marker.label,until:0});
-    const status = await window.publishSkosMarketplaceCheckpoint(checkpoint);
+    const localNotice = 'В браузере сохранено: '+marker.label;
+    let failure;
+    const publish = () => {
+      signal.throwIfAborted();
+      failure = null;
+      setQueueView({compact:'API · облако · '+marker.month,detail:'Отправляем в облако · '+marker.label,until:0});
+      return window.publishSkosMarketplaceCheckpoint(checkpoint,reason=>{failure = reason;});
+    };
+    let status = await publish();
+    for (const seconds of [10,30]) {
+      if (status!=='pending' || !failure?.retryable) break;
+      setQueueView({last:localNotice,detail:failure.message+' Повтор отправки через '+seconds+' сек.'});
+      await waitForCloudRetry(seconds*1000,signal);
+      status = await publish();
+    }
     if (status==='pending') {
-      setQueueView({last:marker.empty ? result+' · сохранено в браузере' : 'В браузере сохранено: '+marker.label});
-      throw new Error('Запустите очередь снова для публикации сохранённого месяца.');
+      setQueueView({last:localNotice});
+      throw new Error((failure?.message || 'Облако пока не подтвердило отправку.')+
+        ' При следующем запуске очередь начнёт с сохранённого месяца.');
     }
     demo = null;
     demoAbc = null;
@@ -625,7 +653,7 @@ async function syncMarketplaceMonths(settings) {
       const requestFailed = [...extraIssues.keys()].some(issue=>issue.startsWith(attempt+'/'));
       const returns = next[key].ozonReturnMonths?.[task.month];
       const note = requestFailed ? ' · часть данных API недоступна' :
-        returns?.unclassified || returns?.unmatched ? ' · часть возвратов или невыкупов требует проверки' : '';
+        returns?.unclassified || returns?.unmatched ? ' · для части операций API не подтвердил тип возврата' : '';
       const empty = !wbStockTask && next[key].syncedMonths?.[task.month]?.empty && !note &&
         (task.account.market!=='OZON' || next[key].ozonBalanceMonths?.[task.month]?.accrued===0);
       const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month:task.month,
@@ -684,10 +712,6 @@ function openSettings(startSync = false) {
       <button type="button" class="btn" data-connection-tab="archive" aria-pressed="false">Архивные</button>
       <button type="button" class="btn btn-primary" data-new-connection>+ Добавить кабинет / магазин</button>
     </div>
-    <label>Месяц финансовой сверки
-      <input type="month" class="input" data-finance-period min="${defaultMarketplaceMonth}" max="${window.today().slice(0,7)}"
-        value="${recentStart(window.today()).slice(0,7)}">
-    </label>
     <div data-accounts></div>
     <form data-market-account class="form-grid" hidden>
       <label>Юрлицо<select class="select" name="org" id="api-org" required></select></label>
@@ -713,6 +737,7 @@ function openSettings(startSync = false) {
       <button class="btn" type="button" data-clean-demo>Очистить тестовые данные</button>
       <button class="btn btn-danger" type="button" data-clear-old-reports>Очистить старые отчёты МП (старт с 2026 по API)</button>
     </div>
+    <p class="section-hint">Очередь сама загружает доступные данные и сохраняет каждый месяц в облако.</p>
     <div data-queue-progress hidden>
       <p data-queue-last></p>
       <p data-queue-detail role="status"></p>
@@ -766,6 +791,7 @@ function openSettings(startSync = false) {
     catch { tell('Браузер не сохранил настройки.'); return false; }
   }
   let editing = null, view = 'current', pendingCheck = false, startingQueue = false, auditController = null;
+  let financePeriod = recentStart(window.today()).slice(0,7);
   const updateOrg = selected => {
     const orgs = window.directoryRows('orgs',window.today()).filter(row=>!row.arch);
     const field = cabinet.elements.org;
@@ -850,9 +876,19 @@ function openSettings(startSync = false) {
           const diagnostics = document.createElement('details');
           const summary = document.createElement('summary');
           summary.textContent = 'Диагностика API';
+          const periodLabel = document.createElement('label');
+          const period = document.createElement('input');
+          period.type = 'month';
+          period.className = 'input';
+          period.dataset.financePeriod = '';
+          period.min = defaultMarketplaceMonth;
+          period.max = window.today().slice(0,7);
+          period.value = financePeriod;
+          period.oninput = ()=>{financePeriod = period.value;};
+          periodLabel.append('Месяц проверки',period);
           const buttons = document.createElement('div');
           buttons.className = 'row-actions';
-          diagnostics.append(summary,buttons);
+          diagnostics.append(summary,periodLabel,buttons);
           actions.append(diagnostics);
           addAction('Проверить финансовый API',()=>verifyAccountFinance(account),buttons);
           if (account.market==='OZON') {
@@ -886,7 +922,7 @@ function openSettings(startSync = false) {
       tell('Сначала сохраните адрес и ключ Worker для площадки.');
       return;
     }
-    const period = by('[data-finance-period]').value;
+    const period = financePeriod;
     pendingCheck = true;
     renderAccounts();
     tell(marketNames[account.market]+(checkBalance ? ' · Запрашиваем отчёт «Баланс»…' : ' · Проверяем финансовый API…'));
@@ -918,7 +954,7 @@ function openSettings(startSync = false) {
       tell('Сначала сохраните адрес и ключ Worker для Ozon.');
       return;
     }
-    const period = by('[data-finance-period]').value;
+    const period = financePeriod;
     const key = accountKey(account), today = window.today();
     const prefix = 'Ozon · '+orgName(account.org)+' · '+period+' · ';
     const controller = auditController = new AbortController();
@@ -969,7 +1005,7 @@ function openSettings(startSync = false) {
       tell('Сначала сохраните адрес и ключ Worker для Ozon.');
       return;
     }
-    const period = by('[data-finance-period]').value;
+    const period = financePeriod;
     if (window.db.locked?.[period]) {
       tell('Месяц '+period+' закрыт. Для проверки данных доступна сверка без записи.');
       return;
