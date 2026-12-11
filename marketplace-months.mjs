@@ -82,14 +82,18 @@ export function planMarketplaceMonths(accounts,previous,today,needsSupplement = 
     const availableFrom = account.market==='WB' ? wbAvailableFrom(today) : startDate;
     const {start,end} = marketplaceSyncPeriod(account);
     const closed = Boolean(end && end<today.slice(0,7));
-    const from = later(availableFrom,start+'-01');
     const to = closed ? shiftDays(nextMonth(end),-1) : today;
-    return [...periods(from,to)].flatMap(({month,from,through})=>{
+    const tasks = [...periods(start+'-01',to)].flatMap(({month,from,through})=>{
       const saved = cached[month];
       const task = {account,month,from,through};
-      if (!saved || saved.from>from || saved.through<through ||
-          (!closed && through>=refreshFrom && saved.checked!==today)) return [task];
+      const available = later(from,availableFrom);
+      if (available<=through && (!saved || saved.from>available || saved.through<through ||
+          (!closed && through>=refreshFrom && saved.checked!==today))) return [{...task,from:available}];
       return needsSupplement(task,previous[accountKey(account)]) ? [{...task,onlySupplement:true}] : [];
     });
+    return account.market==='WB' ? tasks.sort((a,b)=>{
+      if (a.onlySupplement && b.onlySupplement) return b.month.localeCompare(a.month);
+      return Number(Boolean(a.onlySupplement))-Number(Boolean(b.onlySupplement));
+    }) : tasks;
   });
 }

@@ -1,0 +1,193 @@
+import {makeRequester} from './marketplace-api.mjs?v=20261211-wb-status';
+import {accountKey,shiftDays} from './marketplace-operations.mjs?v=20261211-wb-status';
+
+const pageSize = 1000;
+const unavailable = error => [400,401,402,403,404].includes(error.status);
+const localDay = value => {
+  if (typeof value!=='string') return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? new Date(parsed+10800000).toISOString().slice(0,10) : '';
+};
+const midnight = day=>Date.parse(day+'T00:00:00+03:00')/1000;
+const nonempty = value=>typeof value==='string' && value.trim();
+
+export function wbFbsArchiveBoundary(today) {
+  const [year,month,day] = today.split('-').map(Number);
+  const last = new Date(Date.UTC(year,month-3,0)).getUTCDate();
+  return new Date(Date.UTC(year,month-4,Math.min(day,last))).toISOString().slice(0,10);
+}
+
+function evidence(refused = null,sold = null,returned = null) {
+  return {refused,sold,returned};
+}
+
+function feedEvidence({status,cancelType}) {
+  if (status==='buyout') return evidence(0,1,null);
+  if (status==='return' || status==='returnDefective') return evidence(0,1,1);
+  if (status==='cancel' && ['receipt','expire'].includes(cancelType)) return evidence(1,0,0);
+  if (status==='cancel' && cancelType==='app') return evidence(0,0,0);
+  return evidence();
+}
+
+function fbsEvidence(status) {
+  if (status==='canceled_by_client') return evidence(1,0,0);
+  if (status==='declined_by_client') return evidence(0,0,0);
+  if (status==='sold') return evidence(0,1,null);
+  return evidence();
+}
+
+async function loadFbsPages(load) {
+  const seen = new Set(), rows = [];
+  let next = 0;
+  do {
+    if (seen.has(next) || seen.size>=1000) throw new Error('WB повторил страницу сборочных заданий.');
+    seen.add(next);
+    const page = await load(next);
+    if (!Array.isArray(page?.orders) || (page.next!==null && (!Number.isSafeInteger(page.next) || page.next<0))) {
+      throw new Error('WB прислал неполную страницу сборочных заданий.');
+    }
+    rows.push(...page.orders);
+    next = page.orders.length ? page.next : 0;
+  } while (next);
+  return rows;
+}
+
+async function fbsArchive(request, account, month, from, through) {
+  const [year,number] = month.split('-').map(Number);
+  const rows = await loadFbsPages(next=>request(account,'wb-fbs-archive',{year,month:number,next,limit:pageSize}));
+  return rows.map(({rid,createdAt,wbStatus})=>{
+    const date = localDay(createdAt);
+    if (!nonempty(rid) || !date || !nonempty(wbStatus)) throw new Error('WB прислал архивное задание без даты, ID или статуса.');
+    return {id:rid.trim(),date,scheme:'FBS',...fbsEvidence(wbStatus)};
+  }).filter(row=>row.date>=from && row.date<=through);
+}
+
+async function currentFbs(request, account, from, through, onProgress) {
+  const tasks = new Map();
+  for (let first=from;first<=through;first=shiftDays(first,28)) {
+    const last = shiftDays(first,27);
+    const end = last<through ? last : through;
+    const rows = await loadFbsPages(next=>request(account,'wb-fbs-orders',
+      {dateFrom:midnight(first),dateTo:midnight(shiftDays(end,1))-1,next,limit:pageSize}));
+    for (const {id,rid,createdAt,deliveryType} of rows) {
+      const date = localDay(createdAt);
+      if (!Number.isSafeInteger(id) || id<=0 || !nonempty(rid) || !date) {
+        throw new Error('WB прислал сборочное задание без даты или ID.');
+      }
+      if (date<first || date>end || (deliveryType && deliveryType!=='fbs')) continue;
+      const row = {id:rid.trim(),date,scheme:'FBS'};
+      const prior = tasks.get(id);
+      if (prior && (prior.id!==row.id || prior.date!==row.date)) throw new Error('WB прислал противоречивые ID сборки.');
+      tasks.set(id,row);
+    }
+  }
+  const keys = [...tasks.keys()], records = [];
+  for (let offset=0;offset<keys.length;offset+=pageSize) {
+    onProgress('Запрашиваем статусы заказов FBS');
+    const batch = new Set(keys.slice(offset,offset+pageSize));
+    const response = await request(account,'wb-fbs-status',{},{orders:[...batch]});
+    if (!Array.isArray(response?.orders)) throw new Error('WB прислал неизвестный формат статусов FBS.');
+    for (const {id,wbStatus} of response.orders) {
+      if (!batch.delete(id) || !nonempty(wbStatus)) throw new Error('WB не подтвердил однозначную привязку статуса FBS.');
+      records.push({...tasks.get(id),...fbsEvidence(wbStatus)});
+    }
+  }
+  return records;
+}
+
+async function orderFeed(request, account, from, through, today, onProgress) {
+  const rows = new Map();
+  const selectedPeriod = {start:from+'T00:00:00+03:00',...(through<today ? {end:through+'T23:59:59+03:00'} : {})};
+  let snapshotTime, offset = 0;
+  for (let pageNumber=1;pageNumber<=1000;pageNumber++) {
+    onProgress('Лента заказов WB · страница '+pageNumber);
+    const {data} = await request(account,'wb-order-feed',{},
+      {selectedPeriod,pagination:{offset,limit:pageSize,...(snapshotTime ? {snapshotTime} : {})}});
+    if (!Array.isArray(data?.orders) || data.orders.length>pageSize || !nonempty(data.snapshotTime) ||
+        (snapshotTime && data.snapshotTime!==snapshotTime)) throw new Error('WB не подтвердил единый снимок ленты заказов.');
+    snapshotTime = data.snapshotTime;
+    let added = 0;
+    for (const row of data.orders) {
+      const date = localDay(row.createdAt);
+      if (!nonempty(row.srid) || !date || !nonempty(row.status)) throw new Error('WB прислал заказ без даты, ID или статуса.');
+      const entry = {id:row.srid.trim(),date,scheme:row.isMp===false ? 'FBO' : row.isMp===true ? 'FBS' : '',...feedEvidence(row)};
+      const prior = rows.get(entry.id);
+      if (prior && JSON.stringify(prior)!==JSON.stringify(entry)) throw new Error('WB прислал разные статусы заказа в одном снимке.');
+      if (!prior) added++;
+      rows.set(entry.id,entry);
+    }
+    if (data.orders.length<pageSize) return [...rows.values()];
+    if (!added) throw new Error('WB повторил страницу ленты заказов.');
+    offset += data.orders.length;
+  }
+  throw new Error('Превышен размер одной выгрузки ленты заказов WB.');
+}
+
+function combine(left,right) {
+  if (!left) return right;
+  const conflict = left.conflict || left.date!==right.date || (left.scheme && right.scheme && left.scheme!==right.scheme) ||
+    ['refused','sold','returned'].some(field=>left[field]!=null && right[field]!=null && left[field]!==right[field]);
+  if (conflict) return {...right,scheme:'',...evidence(),conflict:true};
+  return {...right,scheme:right.scheme || left.scheme,
+    ...evidence(right.refused ?? left.refused,right.sold ?? left.sold,right.returned ?? left.returned)};
+}
+
+export function createWbStatusLoader(config,dependencies) {
+  const request = makeRequester(config,dependencies);
+  const blocked = new Map(), feeds = new Map();
+  const disabled = (key,source)=>blocked.get(key)?.has(source);
+  const canLoad = (account,through,today)=>{
+    const key = accountKey(account);
+    return !disabled(key,'fbs') || (through>=shiftDays(today,-29) && !disabled(key,'feed'));
+  };
+  return {canLoad,async load(account,task,today,previous = {},onProgress = ()=>{}) {
+    const key = accountKey(account);
+    const {month,from,through} = task;
+    const cutoff = wbFbsArchiveBoundary(today);
+    const groups = {}, issues = [];
+    const read = async (source,load)=>{
+      if (disabled(key,source)) return;
+      try {
+        groups[source] = await load();
+      } catch (error) {
+        dependencies?.signal?.throwIfAborted();
+        issues.push(error);
+        if (unavailable(error)) {
+          if (!blocked.has(key)) blocked.set(key,new Set());
+          blocked.get(key).add(source);
+        }
+      }
+    };
+    const recent = shiftDays(today,-29);
+    if (through>=recent) {
+      await read('feed',async ()=>{
+        const last = account.syncTo && account.syncTo<today.slice(0,7) ?
+          (through<today ? through : today) : today;
+        const cacheKey = key+'/'+recent+'/'+last;
+        if (!feeds.has(cacheKey)) feeds.set(cacheKey,await orderFeed(request,account,recent,last,today,onProgress));
+        return feeds.get(cacheKey);
+      });
+    }
+    await read('fbs',async ()=>{
+      const archive = from<cutoff ? await fbsArchive(request,account,month,from,
+        through<cutoff ? through : shiftDays(cutoff,-1)) : [];
+      const active = through>=cutoff ? await currentFbs(request,account,from>cutoff ? from : cutoff,through,onProgress) : [];
+      return [...archive,...active];
+    });
+    if (!Object.keys(groups).length) return {months:previous,issues,updated:false};
+    const months = {...previous};
+    const rows = new Map();
+    for (const row of [...(groups.fbs || []),...(groups.feed || [])]) {
+      if (row.date<from || row.date>through) continue;
+      rows.set(row.id,combine(rows.get(row.id),row));
+    }
+    const saved = new Map((previous[month]?.facts || []).map(row=>[row.id,row]));
+    for (const [id,row] of rows) {
+      if (row.refused==null && row.sold==null && row.returned==null) saved.delete(id);
+      else saved.set(id,row);
+    }
+    months[month] = {checked:today,facts:[...saved.values()],sources:Object.keys(groups)};
+    return {months,issues,updated:true};
+  }};
+}

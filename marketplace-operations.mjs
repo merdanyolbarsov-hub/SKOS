@@ -60,13 +60,41 @@ function wbFunnelLine(order) {
     returnedRub:order.returned && !order.returnedRub ? null : order.returnedRub};
 }
 
+function wbFunnelEvidence(order,fact) {
+  if (!fact || order.date!==fact.date || (order.scheme && fact.scheme && order.scheme!==fact.scheme)) return order;
+  const sold = fact.sold===1 && !order.sold ? 1 : order.sold ?? fact.sold;
+  const refusedBeforeBuyout = fact.refused===1 && sold===0;
+  const returned = refusedBeforeBuyout ? 0 : fact.returned===1 && !order.returned ? 1 : order.returned ?? fact.returned;
+  const conflict = fact.refused===1 && sold>0;
+  return {...order,sold,returned,refused:conflict ? null : fact.refused ?? order.refused,
+    soldRub:sold===0 ? 0 : sold!==order.sold ? null : order.soldRub,
+    returnedRub:returned===0 ? 0 : returned!==order.returned ? null : order.returnedRub};
+}
+
 export function funnel(accounts, scope, official) {
   const scoped = accounts.filter(row=>(scope.org==='ALL' || scope.org===row.org) &&
     (scope.market==='ALL' || scope.market===row.market));
-  const lines = scoped.flatMap(account=>account.orders).filter(order=>(scope.scheme==='ALL' || order.scheme===scope.scheme) &&
+  const inPeriod = order=>(scope.scheme==='ALL' || order.scheme===order.scheme) &&
     (scope.year==='ALL' || order.date.startsWith(scope.year+'-')) &&
-    (scope.month==='ALL' || order.date.slice(5,7)===scope.month) &&
-    (!Array.isArray(order.wbOps) || order.ordered!=null)).map(order=>wbFunnelLine(ozonFunnelLine(order)));
+    (scope.month==='ALL' || order.date.slice(5,7)===scope.month);
+  let unmatchedRefusals = 0;
+  const lines = scoped.flatMap(account=>{
+    const orders = account.orders.filter(order=>!Array.isArray(order.wbOps) || order.ordered!=null);
+    if (account.market!=='WB' || !account.wbStatusMonths) {
+      return orders.filter(inPeriod).map(order=>wbFunnelLine(ozonFunnelLine(order)));
+    }
+    const byId = new Map(orders.map(order=>[order.id,0]));
+    for (const order of orders) byId.set(order.id,byId.get(order.id)+1);
+    const facts = new Map();
+    for (const month of Object.values(account.wbStatusMonths)) {
+      for (const fact of month.facts || []) {
+        if (!inPeriod(fact)) continue;
+        if (!byId.has(fact.id) && fact.refused===1) unmatchedRefusals++;
+        if (byId.get(fact.id)===1) facts.set(fact.id,fact);
+      }
+    }
+    return orders.filter(inPeriod).map(order=>wbFunnelLine(wbFunnelEvidence(order,facts.get(order.id))));
+  });
   const amounts = lines.map(salesOf);
   const placed = lines.filter(row=>row.ordered!=null), purchased = lines.filter(row=>row.sold!=null);
   const refusals = lines.filter(row=>row.refused!=null), refunds = lines.filter(row=>row.returned!=null);
@@ -76,8 +104,8 @@ export function funnel(accounts, scope, official) {
   const orderedRub = allPlaced ? optionalSum(placed.map(row=>row.orderedRub)) : null;
   const sold = allPurchased ? optionalSum(purchased.map(row=>row.sold)) : null;
   const soldRub = allPurchased ? optionalSum(purchased.map(row=>row.soldRub)) : null;
-  const refused = refusals.length===lines.length ? optionalSum(refusals.map(row=>row.refused)) : null;
-  const confirmedRefusals = sum(lines,row=>{
+  const refused = !unmatchedRefusals && refusals.length===lines.length ? optionalSum(refusals.map(row=>row.refused)) : null;
+  const confirmedRefusals = unmatchedRefusals + sum(lines,row=>{
     const quantity = row.refused ?? row.confirmedRefused;
     return Number.isSafeInteger(quantity) && quantity>0 ? quantity : 0;
   });

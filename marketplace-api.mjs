@@ -86,6 +86,11 @@ async function requestError(response,operation,signal) {
   if (operation.startsWith('wb-stock-') && [401,403].includes(response.status)) {
     message += ' Проверьте срок токена и доступ к категории «Аналитика» в кабинете WB.';
   }
+  if (operation==='wb-order-feed' || operation.startsWith('wb-fbs-')) {
+    if ([400,404].includes(response.status)) message += ' Проверьте версию отдельного Worker WB.';
+    if ([401,403].includes(response.status)) message += operation==='wb-order-feed' ?
+      ' Проверьте доступ токена WB к «Аналитике».' : ' Проверьте доступ токена WB к «Маркетплейсу».';
+  }
   if (operation.startsWith('ozon-') && gatewayStatuses.has(response.status)) {
     const reply = await response.json().catch(()=>null);
     signal?.throwIfAborted();
@@ -111,6 +116,7 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
       if (paused>now()) throw marketPauseError(paused);
       const paced = wbStatistics.has(operation) ? ['wb-statistics',61000] :
         operation==='wb-finance' ? ['wb-finance',61000] :
+        operation==='wb-order-feed' ? ['wb-order-feed',61000] :
         operation==='ym-netting' ? ['ym-netting-'+account.business,121000] : null;
       const pause = Math.max(2000, Number(config.pause) || 0) + 300 + Math.round(random()*500);
       const nextRequest = Math.max(timing.lastRequest!=null ? timing.lastRequest+pause : 0,

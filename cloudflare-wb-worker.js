@@ -2,6 +2,7 @@
 const defaultOrigin = 'https://merdanyolbarsov-hub.github.io';
 const statistics = 'https://statistics-api.wildberries.ru';
 const analytics = 'https://seller-analytics-api.wildberries.ru';
+const marketplace = 'https://marketplace-api.wildberries.ru';
 const routes = {
   'wb-ping': statistics + '/ping',
   'wb-orders': statistics + '/api/v1/supplier/orders',
@@ -9,8 +10,42 @@ const routes = {
   'wb-finance': 'https://finance-api.wildberries.ru/api/finance/v1/sales-reports/detailed',
   'wb-stock-create': analytics + '/api/v1/warehouse_remains',
   'wb-stock-status': analytics + '/api/v1/warehouse_remains/tasks/{task}/status',
-  'wb-stock-download': analytics + '/api/v1/warehouse_remains/tasks/{task}/download'
+  'wb-stock-download': analytics + '/api/v1/warehouse_remains/tasks/{task}/download',
+  'wb-order-feed': analytics + '/api/analytics/v1/order-feed',
+  'wb-fbs-orders': marketplace + '/api/v3/orders',
+  'wb-fbs-status': marketplace + '/api/v3/orders/status',
+  'wb-fbs-archive': marketplace + '/api/marketplace/v3/fbs/orders/archive'
 };
+
+const isInteger = (value,min,max = Number.MAX_SAFE_INTEGER)=>
+  Number.isSafeInteger(value) && value>=min && value<=max;
+
+function orderFeedBody(body) {
+  const {start,end} = body?.selectedPeriod || {};
+  const {offset,limit,snapshotTime} = body?.pagination || {};
+  const dateTime = value=>typeof value==='string' && value.length<=40 && Number.isFinite(Date.parse(value));
+  if (!dateTime(start) || (end!=null && (!dateTime(end) || Date.parse(end)<Date.parse(start))) ||
+      !isInteger(offset,0) || !isInteger(limit,1,1000) || (offset>0 && !dateTime(snapshotTime))) return null;
+  return {selectedPeriod:{start,...(end ? {end} : {})},pagination:{offset,limit,...(offset ? {snapshotTime} : {})}};
+}
+
+function statusPayload(operation,payload) {
+  const mapOrders = (rows,select)=>Array.isArray(rows) ? rows.map(row=>select(row || {})) : null;
+  if (operation==='wb-order-feed') {
+    const data = payload?.data || {};
+    return {data:{snapshotTime:data.snapshotTime,orders:mapOrders(data.orders,
+      ({srid,createdAt,updatedAt,status,cancelType,isMp})=>({srid,createdAt,updatedAt,status,cancelType,isMp}))}};
+  }
+  if (operation==='wb-fbs-archive') {
+    return {next:payload?.next,orders:mapOrders(payload?.orders,
+      ({id,rid,createdAt,status})=>({id,rid,createdAt,wbStatus:status?.wbStatus}))};
+  }
+  if (operation==='wb-fbs-orders') {
+    return {next:payload?.next,orders:mapOrders(payload?.orders,
+      ({id,rid,createdAt,deliveryType})=>({id,rid,createdAt,deliveryType}))};
+  }
+  return {orders:mapOrders(payload?.orders,({id,wbStatus})=>({id,wbStatus}))};
+}
 
 export default {
   async fetch(request, env) {
@@ -57,13 +92,36 @@ export default {
         if (params?.[name]!=null) url.searchParams.set(name,String(params[name]).slice(0,2000));
       }
     }
+    let postBody;
+    if (operation==='wb-finance') postBody = body || {};
+    if (operation==='wb-order-feed') {
+      postBody = orderFeedBody(body);
+      if (!postBody) return answer(400,'Некорректный период или страница ленты заказов WB.');
+    }
+    if (operation==='wb-fbs-status') {
+      const orders = body?.orders;
+      if (!Array.isArray(orders) || !isInteger(orders.length,1,1000) || !orders.every(id=>isInteger(id,1))) {
+        return answer(400,'Некорректные ID сборочных заданий WB.');
+      }
+      postBody = {orders};
+    }
+    if (operation==='wb-fbs-orders' || operation==='wb-fbs-archive') {
+      const {limit,next,dateFrom,dateTo,year,month} = params || {};
+      if (!isInteger(limit,100,1000) || !isInteger(next,0)) return answer(400,'Некорректная страница заданий WB.');
+      const query = operation==='wb-fbs-orders' ? {dateFrom,dateTo} : {year,month};
+      const valid = operation==='wb-fbs-orders' ?
+        isInteger(dateFrom,1) && isInteger(dateTo,dateFrom,dateFrom+30*86400) :
+        isInteger(year,2026,9999) && isInteger(month,1,12);
+      if (!valid) return answer(400,'Некорректный период заданий WB.');
+      for (const [name,value] of Object.entries({limit,next,...query})) url.searchParams.set(name,String(value));
+    }
 
     try {
       const finance = operation==='wb-finance';
       const upstreamHeaders = {Accept:'application/json',Authorization:token};
-      if (finance) upstreamHeaders['Content-Type'] = 'application/json';
+      if (postBody) upstreamHeaders['Content-Type'] = 'application/json';
       const upstream = await fetch(url,{
-        method:finance ? 'POST' : 'GET',headers:upstreamHeaders,body:finance ? JSON.stringify(body || {}) : undefined,
+        method:postBody ? 'POST' : 'GET',headers:upstreamHeaders,body:postBody ? JSON.stringify(postBody) : undefined,
         redirect:'manual',signal:AbortSignal.timeout(30000)
       });
       const {status} = upstream;
@@ -72,6 +130,9 @@ export default {
         if (upstream.headers.has(name)) headers[name] = upstream.headers.get(name);
       }
       if (!upstream.ok) return answer(status,'Площадка отклонила запрос.');
+      if (operation==='wb-order-feed' || operation.startsWith('wb-fbs-')) {
+        return Response.json(statusPayload(operation,await upstream.json()),{headers});
+      }
       if ((operation==='wb-stock-download' || finance) && status===204) return Response.json([],{headers});
       return new Response(upstream.body,{status,headers:{...headers,'Content-Type':'application/json'}});
     } catch {
