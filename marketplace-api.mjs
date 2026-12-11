@@ -72,6 +72,21 @@ function serverDelay(response,now) {
 
 async function requestError(response,operation,signal) {
   let message = `${operation}: HTTP ${response.status}.`;
+  if (operation.startsWith('wb-') && [401,403].includes(response.status)) {
+    const reply = await response.json().catch(()=>null);
+    signal?.throwIfAborted();
+    if (reply?.error==='Проверьте ключ Worker.') {
+      message += ' Worker WB отклонил ключ. В поле «Ключ Worker Wildberries» сохраните значение секрета SKOS_RELAY_KEY из Cloudflare.';
+    } else if (reply?.error==='Площадка отклонила запрос.') {
+      const category = operation.startsWith('wb-fbs-') ? 'Маркетплейс' :
+        operation==='wb-order-feed' || operation.startsWith('wb-stock-') ? 'Аналитика' :
+        operation==='wb-finance' ? 'Финансы' : 'Статистика';
+      message += ' Wildberries отклонил API-токен кабинета. Проверьте срок токена и категорию «'+category+'».';
+    } else {
+      message += ' Проверьте секрет Worker WB и отдельно API-токен кабинета WB.';
+    }
+    return Object.assign(new Error(message),{status:response.status});
+  }
   if (financialChecks.has(operation) && [400,401,403,404].includes(response.status)) {
     const reply = await response.json().catch(()=>null);
     signal?.throwIfAborted();
@@ -83,13 +98,8 @@ async function requestError(response,operation,signal) {
       message += ' Проверьте ключ Worker.';
     }
   }
-  if (operation.startsWith('wb-stock-') && [401,403].includes(response.status)) {
-    message += ' Проверьте срок токена и доступ к категории «Аналитика» в кабинете WB.';
-  }
   if (operation==='wb-order-feed' || operation.startsWith('wb-fbs-')) {
     if ([400,404].includes(response.status)) message += ' Проверьте версию отдельного Worker WB.';
-    if ([401,403].includes(response.status)) message += operation==='wb-order-feed' ?
-      ' Проверьте доступ токена WB к «Аналитике».' : ' Проверьте доступ токена WB к «Маркетплейсу».';
   }
   if (operation.startsWith('ozon-') && gatewayStatuses.has(response.status)) {
     const reply = await response.json().catch(()=>null);
