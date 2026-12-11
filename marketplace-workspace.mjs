@@ -2,7 +2,7 @@ import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum,
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
   from './marketplace-api.mjs?v=20261211-wb-401';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceMonths,recentStart,wbAvailableFrom}
-  from './marketplace-months.mjs?v=20261211-wb-status';
+  from './marketplace-months.mjs?v=20261211-month-refresh';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails}
   from './marketplace-ozon-finance.mjs?v=20261211-confirmed-refusals';
 import {createWbStatusLoader,wbFbsArchiveBoundary} from './marketplace-wb-status.mjs?v=20261211-wb-401';
@@ -499,7 +499,7 @@ function ozonMonthWork(task,cached,today) {
   };
 }
 
-async function syncMarketplaceMonths(settings) {
+async function syncMarketplaceMonths(settings,selectedMonth) {
   const failed = new Map();
   const accounts = activeAccounts(settings).filter(account=>{
     if (marketplaceWorker(settings,account.market)) return true;
@@ -511,7 +511,7 @@ async function syncMarketplaceMonths(settings) {
   const {signal} = run.controller;
   const config = {...settings,accounts};
   const wbStatuses = createWbStatusLoader(config,{signal,timing:requestTiming});
-  const retrying = new Map(), retried = new Set();
+  const retrying = new Map(), retried = new Set(), refreshed = new Set();
   const extraIssues = new Map(), attemptedSupplements = new Set(), attemptedWbStock = new Set();
   let done = 0, stockUpdates = 0, statusUpdates = 0, localOnly = false, delayUntil = nextMonthAt();
   syncing = true;
@@ -535,7 +535,7 @@ async function syncMarketplaceMonths(settings) {
         if (attemptedSupplements.has(key)) return false;
         const work = ozonMonthWork(task,cached,today);
         return work.returns || work.balance;
-      });
+      },{month:selectedMonth,refreshed});
     const considered = new Set();
     let next;
     for (const task of tasks) {
@@ -709,10 +709,13 @@ async function syncMarketplaceMonths(settings) {
         label:label+(wbStockTask ? ' · остатки WB' : wbStatusTask ? ' · статусы WB' : '')+note,
         empty:Boolean(empty),stockOnly:Boolean(wbStockTask),statusOnly:Boolean(wbStatusTask)});
       await persist(checkpoint);
+      if (!task.onlySupplement) refreshed.add(key);
     }
-    const noWork = 'В заданных периодах нет месяцев для загрузки.';
+    const noWork = selectedMonth
+      ? 'За '+selectedMonth+' нет доступных операционных данных для загрузки. Проверьте периоды активных кабинетов и глубину истории API.'
+      : 'Очередь не нашла новых операционных данных в периодах активных кабинетов. Для повторной загрузки выберите месяц.';
     const complete = [
-      done ? 'Загружено месяцев: '+done+'.' : '',
+      done ? 'Загружено месяцев по кабинетам: '+done+'.' : '',
       stockUpdates ? 'Обновлено складских отчётов WB: '+stockUpdates+'.' : '',
       statusUpdates ? 'Обновлено месяцев со статусами WB: '+statusUpdates+'.' : '',
       failed.size ? 'Кабинетов с ошибками: '+failed.size+'. '+[...failed.values()].join(' / ') : ''
@@ -784,11 +787,13 @@ function openSettings(startSync = false) {
     <label data-stock-accounting><input type="checkbox"> Включать сверенные остатки FBO в активы. Склад РФ учитывается отдельно.</label>
     <div class="row-actions">
       <button class="btn btn-primary" type="button" data-sync>Синхронизировать по месяцам</button>
+      <label>Месяц повторной загрузки <input type="month" class="input" data-sync-month min="${defaultMarketplaceMonth}" max="${window.today().slice(0,7)}" value="${recentStart(window.today()).slice(0,7)}"></label>
+      <button class="btn" type="button" data-refresh-month>Загрузить выбранный месяц повторно</button>
       <button class="btn" type="button" data-demo>Загрузить тестовые данные 2026</button>
       <button class="btn" type="button" data-clean-demo>Очистить тестовые данные</button>
       <button class="btn btn-danger" type="button" data-clear-old-reports>Очистить старые отчёты МП (старт с 2026 по API)</button>
     </div>
-    <p class="section-hint">Очередь сама загружает доступные данные и сохраняет каждый месяц в облако.</p>
+    <p class="section-hint">Очередь загружает операционные данные API по активным кабинетам. Финансовые отчёты для реестра загружаются через «Резервный импорт вручную».</p>
     <div data-queue-progress hidden>
       <p data-queue-last></p>
       <p data-queue-detail role="status"></p>
@@ -964,6 +969,7 @@ function openSettings(startSync = false) {
     }));
     if (!rows.length) host.textContent = view==='archive' ? 'Архивных кабинетов нет.' : 'Кабинеты пока не добавлены.';
     by('[data-sync]').disabled = syncing || startingQueue || pendingCheck || !activeAccounts(settings).length;
+    by('[data-refresh-month]').disabled = by('[data-sync]').disabled;
     by('[data-clean-demo]').disabled = !isDemo();
     by('[data-clear-old-reports]').disabled = syncing || pendingCheck;
     by('[data-wb-period]').hidden = !entries.some(row=>row.market==='WB' && !row.archived);
@@ -992,7 +998,7 @@ function openSettings(startSync = false) {
         tell(heading+' '+lines.slice(0,4).join(' · ')+'.');
         offerAuditCopy('Скопировать детализацию баланса',[heading,...lines].join('\n'),'Ozon-'+period+'-баланс.txt');
       } else {
-        tell(marketNames[account.market]+' · '+period+' · '+result);
+        tell(marketNames[account.market]+' · '+period+' · '+result+' Проверка доступа не сохраняет финансовый отчёт в реестре.');
       }
     } catch (error) { tell(error.message); }
     finally {
@@ -1279,25 +1285,33 @@ function openSettings(startSync = false) {
     window.render();
     tell('Тестовый набор очищен.');
   };
-  by('[data-sync]').onclick = async () => {
+  async function startQueue(selectedMonth) {
     if (!canManage() || syncing || startingQueue || pendingCheck) return;
     if (!activeAccounts(settings).some(account=>marketplaceWorker(settings,account.market))) {
       return tell('Сначала сохраните адрес и ключ Worker для площадки.');
     }
     startingQueue = true;
-    by('[data-sync]').disabled = true;
+    renderAccounts();
     tell('');
     try {
       if (navigator.locks) {
         await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>
-          lock ? syncMarketplaceMonths(settings) : tell('Очередь уже запущена в другой вкладке браузера.'));
-      } else await syncMarketplaceMonths(settings);
+          lock ? syncMarketplaceMonths(settings,selectedMonth) : tell('Очередь уже запущена в другой вкладке браузера.'));
+      } else await syncMarketplaceMonths(settings,selectedMonth);
     } catch {
       tell('Не удалось запустить очередь. Повторите попытку.');
     } finally {
       startingQueue = false;
       if (dialog.open) renderAccounts();
     }
+  }
+  by('[data-sync]').onclick = () => startQueue();
+  by('[data-refresh-month]').onclick = () => {
+    const month = by('[data-sync-month]').value;
+    if (!isMarketplaceMonth(month) || month>window.today().slice(0,7)) {
+      return tell('Выберите прошедший или текущий месяц.');
+    }
+    return startQueue(month);
   };
   document.body.append(dialog);
   dialog.showModal();

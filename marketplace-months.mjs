@@ -72,7 +72,7 @@ export function marketplaceOrderCoverage(connections, cached, scope, today) {
   return {total,missing};
 }
 
-export function planMarketplaceMonths(accounts,previous,today,needsSupplement = ()=>false) {
+export function planMarketplaceMonths(accounts,previous,today,needsSupplement = ()=>false, {month: selectedMonth, refreshed = new Set()} = {}) {
   const refreshFrom = recentStart(today);
   // Capture FBS changes before a known Yandex FBY cabinet can report a stock increase.
   const yandexWarehouse = account => Number(account.market==='YM' && Boolean(previous[accountKey(account)]?.stockDay));
@@ -83,12 +83,15 @@ export function planMarketplaceMonths(accounts,previous,today,needsSupplement = 
     const {start,end} = marketplaceSyncPeriod(account);
     const closed = Boolean(end && end<today.slice(0,7));
     const to = closed ? shiftDays(nextMonth(end),-1) : today;
-    const tasks = [...periods(start+'-01',to)].flatMap(({month,from,through})=>{
+    const selectedFrom = selectedMonth ? later(start+'-01',selectedMonth+'-01') : start+'-01';
+    const selectedThrough = selectedMonth ? earlier(to,shiftDays(nextMonth(selectedMonth),-1)) : to;
+    const tasks = [...periods(selectedFrom,selectedThrough)].flatMap(({month,from,through})=>{
       const saved = cached[month];
       const task = {account,month,from,through};
       const available = later(from,availableFrom);
-      if (available<=through && (!saved || saved.from>available || saved.through<through ||
-          (!closed && through>=refreshFrom && saved.checked!==today))) return [{...task,from:available}];
+      const force = selectedMonth===month && !refreshed.has(accountKey(account));
+      if (available<=through && (force || !saved || saved.from>available || saved.through<through ||
+          (through>=refreshFrom && saved.checked!==today))) return [{...task,from:available}];
       return needsSupplement(task,previous[accountKey(account)]) ? [{...task,onlySupplement:true}] : [];
     });
     return account.market==='WB' ? tasks.sort((a,b)=>{
