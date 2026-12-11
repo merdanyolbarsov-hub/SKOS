@@ -49,7 +49,7 @@ function ozonFunnelLine(order) {
     null : Math.round(order.orderedRub*count*100/order.ordered)/100;
   const sold = facts.partial ? order.sold-facts.partial : order.sold;
   return {...order,sold,soldRub:facts.partial ? money(sold) : order.soldRub,
-    refused:facts.refused,refusedRub:money(facts.refused),
+    refused:facts.refused,refusedRub:money(facts.refused),confirmedRefused:facts.confirmedRefused,
     returned:facts.refunded,returnedRub:money(facts.refunded)};
 }
 
@@ -77,6 +77,10 @@ export function funnel(accounts, scope, official) {
   const sold = allPurchased ? optionalSum(purchased.map(row=>row.sold)) : null;
   const soldRub = allPurchased ? optionalSum(purchased.map(row=>row.soldRub)) : null;
   const refused = refusals.length===lines.length ? optionalSum(refusals.map(row=>row.refused)) : null;
+  const confirmedRefusals = sum(lines,row=>{
+    const quantity = row.refused ?? row.confirmedRefused;
+    return Number.isSafeInteger(quantity) && quantity>0 ? quantity : 0;
+  });
   const refusedRub = refused == null ? null : optionalSum(refusals.map(row=>row.refusedRub ??
     (row.refused===0 ? 0 : row.refused===row.ordered ? row.orderedRub : null)));
   const returned = completeReturns ? optionalSum(refunds.map(row=>row.returned)) : null;
@@ -90,7 +94,7 @@ export function funnel(accounts, scope, official) {
     costs = metrics.map(([name,value])=>({name,value,share:ratio(value,official.rev)}));
   }
   return {
-    count:lines.length, costs,
+    count:lines.length, costs, confirmedRefusals,
     stages:[
       ['Заказано',orders,orderedRub,ratio(orders,orders),ratio(orderedRub,orderedRub)],
       ['Выкуплено до возвратов',sold,soldRub,ratio(sold,orders),ratio(soldRub,orderedRub)],

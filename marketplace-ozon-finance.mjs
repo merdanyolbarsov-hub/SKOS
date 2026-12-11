@@ -151,7 +151,8 @@ function summarizeReturns(returns,orders,period) {
     const ozonFunnel = {ordered:order.ordered,sold:order.sold,
       partial:valid && !ambiguousSale ? counts?.partial ?? 0 : null,
       refunded:valid && !ambiguousSale ? counts?.refunded ?? 0 : null,
-      refused:valid && !counts?.unclassified ? counts?.refused ?? 0 : null};
+      refused:valid && !counts?.unclassified ? counts?.refused ?? 0 : null,
+      ...(valid && counts?.unclassified && counts.refused>0 ? {confirmedRefused:counts.refused} : {})};
     return {...order,ozonFunnel};
   })};
 }

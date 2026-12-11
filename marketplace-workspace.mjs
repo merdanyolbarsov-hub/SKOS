@@ -1,10 +1,10 @@
-import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261211-wb-sales';
+import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261211-confirmed-refusals';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
   from './marketplace-api.mjs?v=20261211-wb-sales';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceMonths,recentStart,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261210-coverage';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails}
-  from './marketplace-ozon-finance.mjs?v=20261210-ozon-balance-details';
+  from './marketplace-ozon-finance.mjs?v=20261211-confirmed-refusals';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -137,8 +137,11 @@ async function exportExcel(rows,name) {
 }
 
 const marketScope = scope=>({...scope,scheme,org:[...names()].find(([,name])=>name===scope.org)?.[0] || scope.org});
-const summarizeOrderStages = stages => stages.slice(0,4).map(([,value,rub,share,rubShare])=>({
-  value:display(value,integer),share:share == null ? null : fraction(share),
+const refusalStage = 2;
+const refusalText = confirmed => confirmed>0 ? integer(confirmed)+' подтверждено' : 'Нет данных API';
+const summarizeOrderStages = ({stages,confirmedRefusals,count}) => stages.slice(0,4).map(([,value,rub,share,rubShare],index)=>({
+  value:index===refusalStage && value==null && count ? refusalText(confirmedRefusals) : display(value,integer),
+  share:share == null ? null : fraction(share),
   rub:display(rub,amount),rubShare:rubShare == null ? null : fraction(rubShare)
 }));
 function scopedFunnel(scope,official,showWbTransactions = false) {
@@ -150,10 +153,13 @@ function scopedFunnel(scope,official,showWbTransactions = false) {
   if (!result.count && coverage.total && !coverage.missing && !wb?.unlinked && !wb?.unspecified) {
     result.stages = result.stages.map(([label])=>[label,0,0,null,null]);
   }
+  if (coverage.missing) {
+    result.stages[refusalStage] = [result.stages[refusalStage][0],null,null,null,null];
+  }
   return {...result,coverage,wb};
 }
 
-window.marketplaceOrderSummary = scope => summarizeOrderStages(scopedFunnel(marketScope(scope)).stages);
+window.marketplaceOrderSummary = scope => summarizeOrderStages(scopedFunnel(marketScope(scope)));
 
 function savedOzonAccrual(account,period,connections) {
   const key = accountKey(account);
@@ -197,7 +203,10 @@ window.renderMarketplaceFunnel = (scope, stats) => {
   const current = marketScope(scope);
   const official = scheme==='ALL' && stats.rev>0 && !isDemo() ?
     {rev:stats.rev,profit:stats.mpProf,cost:stats.cogs,ads:stats.ads,log:stats.log,com:stats.com} : null;
-  const {stages,costs,count,coverage,wb} = scopedFunnel(current,official,true);
+  const report = scopedFunnel(current,official,true);
+  const {stages,costs,count,coverage,wb} = report;
+  const partialRefusals = count && stages[refusalStage][1]==null;
+  const refusalsNote = partialRefusals ? ' Сумма и доли невыкупов доступны при полном итоге за выбранный период.' : '';
   const incomplete = count && stages.some(([,units,value])=>units==null || value==null);
   const status = isDemo() ? '<span class="badge badge-amber">Тестовый набор</span>' :
     coverage.missing ? '<span class="badge badge-amber">Загружены не все месяцы</span>' :
@@ -207,11 +216,12 @@ window.renderMarketplaceFunnel = (scope, stats) => {
   host.innerHTML = `<div class="card-header"><h2 class="card-title">Воронка продаж</h2>${status}</div>
     <div class="market-table-scroll"><table><thead><tr><th>Этап</th><th class="num">Штуки</th><th class="num">₽</th>
       <th class="num">Доля, шт.</th><th class="num">Доля, ₽</th></tr></thead>
-      <tbody>${stages.map(([label,units,value,unitsPct,rubPct])=>`<tr><th scope="row">${label}</th><td class="num">${display(units,integer)}</td>
+      <tbody>${stages.map(([label,units,value,unitsPct,rubPct],index)=>`<tr><th scope="row">${label}</th><td class="num">${index===refusalStage && partialRefusals ?
+        refusalText(report.confirmedRefusals) : display(units,integer)}</td>
         <td class="num">${display(value,amount)}</td><td class="num">${display(unitsPct,fraction)}</td><td class="num">${display(rubPct,fraction)}</td></tr>`).join('')}</tbody></table></div>
     ${count || coverage.missing ? `<p class="section-hint">По дате заказа. Доля возвратов — от выкупов.${coverage.missing ?
       ' По кабинетам полностью загружено '+integer(coverage.total-coverage.missing)+' из '+integer(coverage.total)+' месяцев.' : ''}${
-      incomplete ? ' Прочерк означает, что данных API для показателя пока недостаточно.' : ''}</p>` : ''}
+      incomplete ? ' Прочерк означает, что данных API для показателя пока недостаточно.' : ''}${refusalsNote}</p>` : ''}
     ${costs.length ? `<div class="market-cost-shares" aria-label="Доли от чистой выручки">${costs.map(({name,share})=>
       `<div><span>${name}</span><strong>${display(share,fraction)}</strong></div>`).join('')}</div>` : ''}
     ${wb?.rows.length ? `<h3 class="card-title">Выкупы и возвраты WB по дате операции</h3>
@@ -227,7 +237,7 @@ window.renderMarketplaceFunnel = (scope, stats) => {
   label.hidden = scheme==='ALL';
   label.textContent = 'Финансовые суммы · все схемы';
   updateStatus();
-  return summarizeOrderStages(stages);
+  return summarizeOrderStages(report);
 };
 const schemeFilter = document.getElementById('market-scheme');
 schemeFilter.value = scheme;
