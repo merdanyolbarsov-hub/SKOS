@@ -1436,20 +1436,15 @@
     const inPayoutScope = (entryOrg,entryMp,period) => (year === 'ALL' || period.slice(0,4) === year) &&
       (month === 'ALL' || period.slice(5) === month) && (org === 'ALL' || orgKey === normalizePayoutText(entryOrg)) &&
       (marketplace === 'ALL' || marketplace === entryMp);
-    const received = receipts.filter(({org,mp,period})=>inPayoutScope(org,mp,period));
     const gross = stats.sourceRevenue + stats.ret - compensation;
     const reportMoney = amount => reports.length ? formatReportAmount(amount) : '—';
-    const receivedTotal = received.length ? received.reduce((sum,entry) => sum + entry.amount,0)/100 : null;
     write('k-rev-breakdown', [
       ['До возвратов и корректировок', gross], ['Возвраты', stats.ret],
       ...(compensation ? [['Компенсации', compensation]] : []),
       ...(stats.discounts ? [['Баллы и скидки',-stats.discounts]] : []),
       ...(stats.reconciliation ? [['Сверка с начислениями',stats.reconciliation]] : [])
     ].map(([label, amount])=>[label, reportMoney(amount), null, formatShare(amount,gross)]));
-    write('k-payout-breakdown', [
-      ...payoutRows,
-      ['Всего поступило от МП по ДДС',receivedTotal == null ? '—' : payoutFormat.format(receivedTotal), null, shareOfRevenue(receivedTotal)]
-    ]);
+    write('k-payout-breakdown', payoutRows);
     renderMarketplacePayoutDetails(reports,receipts,today,inPayoutScope);
     if (payoutBalance?.partial) {
       for (const item of document.querySelectorAll('#k-payout-breakdown dd')) {
