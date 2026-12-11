@@ -8,7 +8,7 @@ const transientStatuses = new Set([408,429,500,...gatewayStatuses]);
 const retryDelays = [10000,30000,60000];
 const wbStatistics = new Set(['wb-orders','wb-sales']);
 const ozonFinanceReads = new Set(['ozon-accruals','ozon-returns','ozon-accrual-types','ozon-accrual-postings','ozon-balance']);
-const financialChecks = new Set(['wb-finance',...ozonFinanceReads,'ym-netting','ym-report-info']);
+const financialChecks = new Set(['wb-finance',...ozonFinanceReads,'ym-netting','ym-finance-orders','ym-report-info']);
 const financeIdentifierFields = new Set(['accrual_id','id','sku','last_id','rrdId','rrd_id']);
 
 function readFinanceJson(text) {
@@ -113,27 +113,28 @@ async function requestError(response,operation,signal) {
   return Object.assign(new Error(message),{status:response.status});
 }
 
-export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,random=Math.random,signal,timing={},retries=retryDelays.length}={}) {
+export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,random=Math.random,signal,timing={},rateScope,retries=retryDelays.length}={}) {
   return async function request(account,operation,params={},body) {
     const relay = marketplaceWorker(config,account.market);
     if (!relay) throw new Error('Сначала сохраните HTTPS-адрес и ключ Worker для выбранной площадки.');
+    const pauseKey = 'pause-'+account.market+(rateScope ? '-'+rateScope : '');
     const marketPauseError = (retryAt,status) => Object.assign(
       new Error(operation+(status ? ': HTTP '+status : '')+' · пауза API до '+new Date(retryAt).toLocaleString('ru-RU')+'.'),
       {status,retryAt,temporary:true});
     for (let attempt=0; attempt<=retries; attempt++) {
       signal?.throwIfAborted();
-      const paused = marketplacePauseUntil(timing,account.market);
+      const paused = scheduledAt(timing,pauseKey);
       if (paused>now()) throw marketPauseError(paused);
       const paced = wbStatistics.has(operation) ? ['wb-statistics',61000] :
         operation==='wb-finance' ? ['wb-finance',61000] :
         operation==='wb-order-feed' ? ['wb-order-feed',61000] :
-        operation==='ym-netting' ? ['ym-netting-'+account.business,121000] : null;
+        ['ym-netting','ym-finance-orders'].includes(operation) ? [operation+'-'+account.business,121000] : null;
       const pause = Math.max(2000, Number(config.pause) || 0) + 300 + Math.round(random()*500);
       const nextRequest = Math.max(timing.lastRequest!=null ? timing.lastRequest+pause : 0,
         paced ? scheduledAt(timing,paced[0]) : 0);
       if (nextRequest>now()) await wait(nextRequest-now(),signal);
       signal?.throwIfAborted();
-      const nextPause = marketplacePauseUntil(timing,account.market);
+      const nextPause = scheduledAt(timing,pauseKey);
       if (nextPause>now()) throw marketPauseError(nextPause);
       timing.lastRequest = now();
       if (paced) scheduleAt(timing,paced[0],timing.lastRequest+paced[1]);
@@ -159,7 +160,7 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
       const retryAfter = response ? serverDelay(response,now()) : 0;
       if (response?.status===429 || (transientStatuses.has(response?.status) && retryAfter>=60000)) {
         const retryAt = now()+Math.max(60000,retryAfter);
-        scheduleAt(timing,'pause-'+account.market,retryAt);
+        scheduleAt(timing,pauseKey,retryAt);
         throw marketPauseError(retryAt,response.status);
       }
       if (response && (!transientStatuses.has(response.status) || attempt===retries)) {

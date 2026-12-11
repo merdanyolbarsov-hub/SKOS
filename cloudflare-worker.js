@@ -22,6 +22,7 @@ const operations = {
   'ym-orders':['https://api.partner.market.yandex.ru','/v1/businesses/{id}/orders','POST'],
   'ym-picked-returns':['https://api.partner.market.yandex.ru','/v2/campaigns/{id}/returns','GET'],
   'ym-netting':['https://api.partner.market.yandex.ru','/v2/reports/united-netting/generate','POST'],
+  'ym-finance-orders':['https://api.partner.market.yandex.ru','/v2/reports/united-orders/generate','POST'],
   'ym-report-info':['https://api.partner.market.yandex.ru','/v2/reports/info/{report}','GET'],
   'ym-stock':['https://api.partner.market.yandex.ru','/v2/campaigns/{id}/offers/stocks','POST']
 };
@@ -72,7 +73,7 @@ export default {
           url.searchParams.set(group,'true');
         }
       }
-      if (operation==='ym-netting' && params?.format==='FILE') {
+      if (['ym-netting','ym-finance-orders'].includes(operation) && params?.format==='FILE') {
         url.searchParams.set('format','FILE');
         if (params.language==='RU') url.searchParams.set('language','RU');
       }

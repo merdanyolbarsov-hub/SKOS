@@ -1,11 +1,16 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261211-wb-status';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261211-wb-401';
+  from './marketplace-api.mjs?v=20261211-finance-sources';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceMonths,recentStart,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261211-month-refresh';
-import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails}
-  from './marketplace-ozon-finance.mjs?v=20261211-confirmed-refusals';
+import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails,readOzonFinanceTable}
+  from './marketplace-ozon-finance.mjs?v=20261211-finance';
 import {createWbStatusLoader,wbFbsArchiveBoundary} from './marketplace-wb-status.mjs?v=20261211-wb-401';
+
+import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,requestYandexFinanceMonth}
+  from './marketplace-finance-sources.mjs?v=20261211-finance';
+import {wbFinanceTable} from './marketplace-finance-tables.mjs?v=20261211-finance';
+import {financeReportCovered} from './marketplace-finance-reports.mjs?v=20261211-finance';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -499,6 +504,50 @@ function ozonMonthWork(task,cached,today) {
   };
 }
 
+const yandexFinanceJobKey = (account,month)=>'skos_ym_finance:'+JSON.stringify([accountKey(account),account.business,month]);
+
+async function loadFinanceReport(config,account,month,today,signal,onProgress) {
+  const dependencies = {timing:requestTiming,signal,onProgress,rateScope:'finance'};
+  if (account.market==='WB') {
+    const {rows} = await readWbFinanceMonth(config,account,month,today,dependencies);
+    return rows.length ? window.parseMarketplaceFinanceReport(account,month,[wbFinanceTable(rows)]) : null;
+  }
+  if (account.market==='OZON') {
+    const table = await readOzonFinanceTable(config,account,month,today,dependencies);
+    return table ? window.parseMarketplaceFinanceReport(account,month,[table]) : null;
+  }
+
+  const key = yandexFinanceJobKey(account,month);
+  let job;
+  try { job = JSON.parse(localStorage.getItem(key)); } catch {}
+  // Reuse an unfinished report covering the same dates. A current month may have gained another day.
+  const day = month===today.slice(0,7) ? today : month;
+  if (!job?.reportId || job.day!==day || Date.now()-job.requested>24*60*60*1000) {
+    const {reportId} = await requestYandexFinanceMonth(config,account,month,today,dependencies,{orders:true});
+    job = {reportId,day,requested:Date.now()};
+    localStorage.setItem(key,JSON.stringify(job));
+  }
+  for (let attempt=0; attempt<24; attempt++) {
+    let status;
+    try { status = await readYandexFinanceStatus(config,account,job.reportId,dependencies); }
+    catch (error) {
+      if (error.status===404 || error.reportFailed) localStorage.removeItem(key);
+      throw error;
+    }
+    if (status.state==='empty') {
+      localStorage.removeItem(key);
+      return null;
+    }
+    if (status.state==='ready') {
+      const bytes = await downloadYandexFinanceFile(status,{signal});
+      return window.parseMarketplaceFinanceReport(account,month,bytes);
+    }
+    onProgress('Яндекс Маркет формирует отчёт');
+    await waitForCloudRetry(5000,signal);
+  }
+  throw new Error('Яндекс Маркет ещё формирует отчёт. Следующий запуск продолжит проверку готовности.');
+}
+
 async function syncMarketplaceMonths(settings,selectedMonth) {
   const failed = new Map();
   const accounts = activeAccounts(settings).filter(account=>{
@@ -513,7 +562,7 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
   const wbStatuses = createWbStatusLoader(config,{signal,timing:requestTiming});
   const retrying = new Map(), retried = new Set(), refreshed = new Set();
   const extraIssues = new Map(), attemptedSupplements = new Set(), attemptedWbStock = new Set();
-  let done = 0, stockUpdates = 0, statusUpdates = 0, localOnly = false, delayUntil = nextMonthAt();
+  let done = 0, financeDone = 0, financeEmpty = 0, stockUpdates = 0, statusUpdates = 0, localOnly = false, delayUntil = nextMonthAt();
   syncing = true;
   queueView = {};
   setQueueView({detail:'Проверяем сохранённые месяцы…'});
@@ -574,17 +623,58 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
     demo = null;
     demoAbc = null;
     localOnly = status==='local';
-    if (marker.stockOnly) stockUpdates++;
+    if (marker.financeOnly) marker.empty ? financeEmpty++ : financeDone++;
+    else if (marker.stockOnly) stockUpdates++;
     else if (marker.statusOnly) statusUpdates++;
     else done++;
-    delayUntil = marker.empty ? 0 : Date.now()+queueDelay;
-    rememberQueueDelay(delayUntil);
+    if (!marker.financeOnly) {
+      delayUntil = marker.empty ? 0 : Date.now()+queueDelay;
+      rememberQueueDelay(delayUntil);
+    }
     setQueueView({last:result+(localOnly ? ' · сохранено в браузере' : ' · сохранено в облаке')});
   };
   try {
     const prepared = await window.readSkosMarketplaceCheckpoint();
     signal.throwIfAborted();
     if (prepared) await persist(prepared);
+    const financeToday = window.today();
+    const financeMonths = selectedMonth ? [selectedMonth] : [...new Set([recentStart(financeToday).slice(0,7),financeToday.slice(0,7)])];
+    for (const month of financeMonths) {
+      for (const account of accounts) {
+        signal.throwIfAborted();
+        if (!canManage()) throw new Error('Требуется вход владельца.');
+        if (!marketplaceMonthInPeriod(account,month) || window.db.locked?.[month]) continue;
+        const key = accountKey(account);
+        const baseline = live(), revision = baseline.revision ?? null, base = window.db;
+        const cached = baseline.financeChecks?.[key]?.[month];
+        if (!selectedMonth && cached?.checked===financeToday) continue;
+        const label = queueLabel({account,month})+' · финансовый отчёт';
+        let finance;
+        let note = '';
+        try {
+          const org = window.db.orgs.find(row=>row.id===account.org)?.name;
+          if (financeReportCovered(window.db,account,org,month)) continue;
+          setQueueView({compact:'API · '+month,detail:'Загружаем · '+label,until:0});
+          finance = await loadFinanceReport(config,account,month,financeToday,signal,
+            progress=>setQueueView({detail:label+' · '+progress}));
+          if (!finance) note = ' · площадка не передала операций';
+        } catch (error) {
+          signal.throwIfAborted();
+          extraIssues.set(key+'/'+month+'/finance',label+' · '+error.message);
+          continue;
+        }
+        if (!canManage() || window.db!==base || (live().revision ?? null)!==revision) {
+          throw new Error('База изменилась во время загрузки финансового отчёта. Повторите из текущей версии.');
+        }
+        const financeChecks = {...baseline.financeChecks,[key]:{...baseline.financeChecks?.[key],
+          [month]:{checked:financeToday,empty:!finance}}};
+        const patch = {...baseline,financeChecks,revision:crypto.randomUUID()};
+        const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,
+          {month,label:label+note,financeOnly:true,empty:!finance},finance);
+        await persist(checkpoint);
+        if (account.market==='YM') localStorage.removeItem(yandexFinanceJobKey(account,month));
+      }
+    }
     const loadMonth = createMarketplaceMonthLoader(config,{signal,timing:requestTiming});
     while (!signal.aborted && canManage()) {
       const nextTaskPlan = nextTask();
@@ -715,6 +805,8 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
       ? 'За '+selectedMonth+' нет доступных операционных данных для загрузки. Проверьте периоды активных кабинетов и глубину истории API.'
       : 'Очередь не нашла новых операционных данных в периодах активных кабинетов. Для повторной загрузки выберите месяц.';
     const complete = [
+      financeDone ? 'Финансовых отчётов загружено: '+financeDone+'.' : '',
+      financeEmpty ? 'Финансовых периодов без операций: '+financeEmpty+'.' : '',
       done ? 'Загружено месяцев по кабинетам: '+done+'.' : '',
       stockUpdates ? 'Обновлено складских отчётов WB: '+stockUpdates+'.' : '',
       statusUpdates ? 'Обновлено месяцев со статусами WB: '+statusUpdates+'.' : '',
@@ -793,7 +885,7 @@ function openSettings(startSync = false) {
       <button class="btn" type="button" data-clean-demo>Очистить тестовые данные</button>
       <button class="btn btn-danger" type="button" data-clear-old-reports>Очистить старые отчёты МП (старт с 2026 по API)</button>
     </div>
-    <p class="section-hint">Очередь загружает операционные данные API по активным кабинетам. Финансовые отчёты для реестра загружаются через «Резервный импорт вручную».</p>
+    <p class="section-hint">Очередь загружает финансовые отчёты и операции по API для активных кабинетов.</p>
     <div data-queue-progress hidden>
       <p data-queue-last></p>
       <p data-queue-detail role="status"></p>
@@ -806,7 +898,7 @@ function openSettings(startSync = false) {
     </div>
     <p class="section-hint">Месяц «По» включён в период кабинета. После пустого месяца очередь сразу переходит к следующему. После месяца с операциями пауза составляет 5 минут.</p>
     <p class="section-hint" data-wb-period hidden>Статистика WB доступна с ${wbAvailableFrom(window.today())}. Через отдельный Worker также загружаются недавняя лента заказов и архив статусов FBS.</p>
-    <p class="section-hint">Ключи хранятся в этом браузере. Для WB нужны категории «Статистика», «Аналитика» и «Маркетплейс» для статусов FBS. Расчёт выплат и ОПиУ использует финансовые отчёты.</p>
+    <p class="section-hint">Ключи хранятся в этом браузере. Для WB нужны категории «Финансы», «Статистика», «Аналитика» и «Маркетплейс» для статусов FBS. Расчёт выплат и ОПиУ использует финансовые отчёты.</p>
     <p role="status" data-api-notice></p>
     <button type="button" class="btn" data-copy-ozon-audit hidden>Скопировать сверку по дням</button>`;
   const by = selector=>dialog.querySelector(selector);

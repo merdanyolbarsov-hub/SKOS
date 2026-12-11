@@ -34,15 +34,15 @@ export async function readWbFinanceMonth(config,account,month,today,dependencies
   throw new Error('WB не подтвердил окончание финансового отчёта.');
 }
 
-export async function requestYandexFinanceMonth(config,account,month,today,dependencies) {
+export async function requestYandexFinanceMonth(config,account,month,today,dependencies,{orders = false} = {}) {
   const {from,through} = monthRange(account,month,today);
   const request = makeRequester(config,dependencies);
-  const reply = await request(account,'ym-netting',{format:'FILE',language:'RU'},{
+  const reply = await request(account,orders ? 'ym-finance-orders' : 'ym-netting',{format:'FILE',language:'RU'},{
     businessId:Number(account.business),campaignIds:[Number(account.store)],dateFrom:from,dateTo:through
   });
   const reportId = reply?.result?.reportId;
   if (reply?.status!=='OK' || typeof reportId!=='string' || !/^[A-Za-z0-9_-]{1,128}$/.test(reportId)) {
-    throw new Error('Яндекс Маркет не подтвердил формирование отчёта по платежам.');
+    throw new Error('Яндекс Маркет не подтвердил формирование финансового отчёта.');
   }
   return {reportId,from,through};
 }
@@ -61,7 +61,8 @@ export async function readYandexFinanceStatus(config,account,reportId,dependenci
     }
     return {state:'ready',url:url.href};
   }
-  throw new Error('Яндекс Маркет не сформировал отчёт'+(result.subStatus==='TOO_LARGE' ? ' · превышен размер' : '')+'.');
+  throw Object.assign(new Error('Яндекс Маркет не сформировал отчёт'+
+    (result.subStatus==='TOO_LARGE' ? ' · превышен размер' : '')+'.'),{reportFailed:true});
 }
 
 export async function downloadYandexFinanceFile(status,{fetcher=fetch,signal} = {}) {
@@ -70,8 +71,14 @@ export async function downloadYandexFinanceFile(status,{fetcher=fetch,signal} = 
     throw new Error('Яндекс Маркет не предоставил ссылку на готовый отчёт.');
   }
   const timeout = AbortSignal.timeout(120000);
-  const response = await fetcher(url,{credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',
-    signal:signal ? AbortSignal.any([signal,timeout]) : timeout});
+  let response;
+  try {
+    response = await fetcher(url,{credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',
+      signal:signal ? AbortSignal.any([signal,timeout]) : timeout});
+  } catch {
+    signal?.throwIfAborted();
+    throw new Error('Браузер не смог скачать готовый финансовый отчёт Яндекс Маркета.');
+  }
   if (!response.ok || !response.body) throw new Error('Не удалось скачать отчёт Яндекс Маркета.');
   const limit = 64*1024*1024;
   const chunks = [];

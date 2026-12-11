@@ -3768,6 +3768,7 @@
         report.partialDetails = report.partialDetails.filter(field => !(field in values) || values[field] === report[field]);
       }
       Object.assign(report, values);
+      if (report.source==='marketplace-api') report.apiEdited = true;
       window.save(true);
       window.renderRepTab();
     });
@@ -5572,9 +5573,9 @@
   const normalizeReportHeading = value => value.toLowerCase().replace(/ё/g, 'е')
     .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
-  function detectReportColumns(lines, selectedMP, selectedOnly = false) {
+  function detectReportColumns(lines, selectedMP, selectedOnly = false, automatic = false) {
     let best;
-    const saved = window.loadViewFilter('mp_report_columns', {});
+    const saved = automatic ? {} : window.loadViewFilter('mp_report_columns', {});
     const options = Object.entries(reportColumns).filter(([type]) => !selectedOnly || type.startsWith(selectedMP));
     for (const [lineIndex, line] of lines.slice(0, 80).entries()) {
       for (const sep of Array.isArray(line) ? [null] : [';', '\t', ',']) {
@@ -5611,7 +5612,7 @@
     return parseYmRealization(sheets, month);
   }
 
-  async function excelReportTables(file, buffer, market, month, org) {
+  async function excelReportTables(file, buffer, market, month, org, automatic = false) {
     const {readMarketplaceWorkbook} = await import('./marketplace-excel.mjs?v=20261205-ozon');
     const sheets = await readMarketplaceWorkbook(buffer, file.name);
     if (market === 'YM') {
@@ -5624,7 +5625,7 @@
     })));
     const candidates = sheets.flatMap(sheet => {
       if (wbSummarySheets.has(sheet)) return [];
-      const layout = detectReportColumns(sheet.rows, market, true);
+      const layout = detectReportColumns(sheet.rows, market, true, automatic);
       return layout?.found >= 2 ? [{...sheet, layout}] : [];
     });
     const tables = [];
@@ -5759,7 +5760,7 @@
     return movements;
   }
 
-  async function parseUnitReport(file, rate, skuIdx, previouslySaved, buffer, table) {
+  async function parseUnitReport(file, rate, skuIdx, previouslySaved, buffer, table, automatic = false) {
     let lines = table?.rows;
     if (!lines) {
       let text = new TextDecoder('utf-8').decode(buffer);
@@ -5768,12 +5769,13 @@
     }
     const layout = table?.layout || detectReportColumns(lines, document.getElementById('up-mp')?.value || 'WB');
     if (!layout) throw new Error('Не найдена строка с заголовками отчёта.');
-    const reviewColumns = document.getElementById('up-review-columns')?.checked;
+    const reviewColumns = !automatic && document.getElementById('up-review-columns')?.checked;
     if (!layout.found && !reviewColumns) throw new Error('Формат столбцов не распознан. Выберите площадку и включите «Проверить столбцы».');
     const {lineIndex, sep, raw, type} = layout;
     const headers = raw.map(value => value.trim().toLowerCase());
     const wb = type === 'WB', ozon = type === 'OZON';
     const ymItems = type === 'YM_ITEMS', ym = type === 'YM_SERVICES';
+    if (automatic && layout.missing.length) throw new Error('В отчёте API отсутствуют обязательные колонки.');
     const columns = (reviewColumns || layout.missing.length) ? await confirmReportColumns(file, layout) : layout.columns;
     if (!columns) throw new Error('Столбцы не подтверждены');
     const mp = wb ? 'WB' : ozon ? 'OZON' : 'YM';
@@ -6010,6 +6012,39 @@
     out.duplicates = duplicates;
     return out;
   }
+
+  window.parseMarketplaceFinanceReport = async (account, month, input) => {
+    const org = window.db.orgs.find(row=>row.id===account.org)?.name;
+    if (!org) throw new Error('Юрлицо кабинета отсутствует в справочнике.');
+    const {makeFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261211-finance');
+    const file = {name:'API '+account.market+' '+month+'.xlsx'};
+    const tables = Array.isArray(input) ? input.map(rows=>({rows,layout:detectReportColumns(rows,account.market,true,true)})) :
+      (await excelReportTables(file,input,account.market,month,org,true)).tables;
+    if (!tables?.length || tables.some(table=>!table.layout) || (account.market==='YM' &&
+        !['YM_ITEMS','YM_SERVICES'].every(type=>tables.some(table=>table.layout.type===type)))) {
+      throw new Error('В отчёте API отсутствуют обязательные листы финансовой детализации.');
+    }
+    const index = window.buildSkuIndex(month);
+    const rate = window.getAccountingRate(month);
+    const parsed = [];
+    for (const table of tables) {
+      const storeColumn = table.layout.columns.get('id магазинов');
+      if (account.market==='YM' && storeColumn!=null && table.rows.slice(table.layout.lineIndex+1).some(row=>
+        /^\d+$/.test(row[storeColumn] || '') && String(row[storeColumn])!==String(account.store))) {
+        throw new Error('Отчёт Яндекс Маркета содержит данные другого магазина.');
+      }
+      const item = await parseUnitReport(file,rate,index,new Set(),null,table,true);
+      if (item.mp!==account.market || item.periodRows?.undated) {
+        throw new Error('В отчёте API есть строки с неподтверждённым периодом.');
+      }
+      parsed.push(item);
+    }
+    if (!parsed.some(file=>file.items.length)) return null;
+    const report = makeFinanceReport(account,org,month,parsed);
+    const items = [...aggregateMarketplaceItems(parsed.flatMap(file=>file.items))].map(item=>({...item,
+      source:'marketplace-api',repId:report.id,org,mp:report.mp,yr:report.yr,mo:report.mo,per:month}));
+    return {report,items};
+  };
 
   function reportPeriodFromFilename(name) {
     const match = name.match(/(?:^|[ _])(\d{2})([.-])(\d{2})\2(\d{4})[_– -]+(\d{2})\2(\d{2})\2(\d{4})\.(?:csv|xlsx?)$/i);
