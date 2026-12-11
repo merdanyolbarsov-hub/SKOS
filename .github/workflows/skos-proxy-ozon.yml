@@ -1,4 +1,4 @@
-name: SKOS — обновить маршруты Ozon
+name: SKOS — проверить и обновить Worker
 
 on:
   workflow_dispatch:
@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   update:
-    if: github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/marketplace-finance-api' && inputs.mode != 'ozon')
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
