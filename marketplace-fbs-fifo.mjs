@@ -1,6 +1,8 @@
 const orderKey = line => JSON.stringify([line.id,line.sku,line.line || '']);
 const qty = value => Number.isSafeInteger(value) && value>0 ? value : 0;
 const day = value => String(value || '').slice(0,10);
+const timestamp = value => typeof value==='string' && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(value)
+  ? value.replace(' ','T') : '';
 const groupKey = (account,row) => {
   // WB provides the same barcode in orders, sales and stock. Market offer IDs are
   // catalog-specific, so keep them inside the same business or seller account.
@@ -129,9 +131,9 @@ export function reconcileFbsReturns(previous,next,fresh,today) {
       const prior = priorOrders.get(key);
       if (Array.isArray(row.wbOps)) {
         const oldIds = new Set((prior?.wbOps || []).map(([id])=>id));
-        for (const [id,date,time] of row.wbOps) {
+        for (const [id,date,amount,time] of row.wbOps) {
           if (id.startsWith('S') && !oldIds.has(id) && date>=before.through && date<=today) {
-            signals.push({item,qty:1,date,time,source:'sale'});
+            signals.push({item,qty:1,date,time:timestamp(time) || timestamp(amount),source:'sale'});
           }
         }
       } else {

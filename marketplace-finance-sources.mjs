@@ -1,4 +1,5 @@
-import {makeRequester} from './marketplace-api.mjs?v=20261211-history';
+import {makeRequester} from './marketplace-api.mjs?v=20261212-api-recovery';
+import {shiftDays} from './marketplace-operations.mjs?v=20261211-wb-status';
 import {isMarketplaceMonth,marketplaceMonthInPeriod} from './marketplace-months.mjs?v=20261211-month-refresh';
 
 function monthRange(account,month,today) {
@@ -37,9 +38,18 @@ export async function readWbFinanceMonth(config,account,month,today,dependencies
 export async function requestYandexFinanceMonth(config,account,month,today,dependencies,{orders = false} = {}) {
   const {from,through} = monthRange(account,month,today);
   const request = makeRequester(config,dependencies);
-  const reply = await request(account,orders ? 'ym-finance-orders' : 'ym-netting',{format:'FILE',language:'RU'},{
-    businessId:Number(account.business),campaignIds:[Number(account.store)],dateFrom:from,dateTo:through
-  });
+  let reply;
+  try {
+    reply = await request(account,orders ? 'ym-finance-orders' : 'ym-netting',{format:'FILE',language:'RU'},{
+      businessId:Number(account.business),campaignIds:[Number(account.store)],dateFrom:from,dateTo:through
+    });
+  } catch (error) {
+    if (orders && error.status===400 && from<shiftDays(today,-89) &&
+        !error.message.includes('опубликована ли версия Worker')) {
+      error.message += ' Яндекс Маркет отклонил запрос за '+month+'. На тарифе «Лайт» отчёт «По заказам» доступен за последние 90 дней.';
+    }
+    throw error;
+  }
   const reportId = reply?.result?.reportId;
   if (reply?.status!=='OK' || typeof reportId!=='string' || !/^[A-Za-z0-9_-]{1,128}$/.test(reportId)) {
     throw new Error('Яндекс Маркет не подтвердил формирование финансового отчёта.');
@@ -78,7 +88,8 @@ export async function readYandexReportOrderStores(config,account,month,today,ord
   const [year,number] = month.split('-').map(Number);
   const date = (offset,day)=>new Date(Date.UTC(year,number-1+offset,day)).toISOString().slice(0,10);
   const windows = [null,{creationDateFrom:dates.from,creationDateTo:dates.through},
-    {creationDateFrom:date(-1,1),creationDateTo:date(0,0)}];
+    {creationDateFrom:date(-1,1),creationDateTo:date(0,0)},
+    {updateDateFrom:dates.from+'T00:00:00Z',updateDateTo:dates.through+'T23:59:59Z'}];
 
   for (const window of windows) {
     const ids = missing();

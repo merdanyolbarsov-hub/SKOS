@@ -92,11 +92,21 @@ test('Yandex order scoping uses saved confirmed orders and queries unresolved ID
       return {orders:[]};
     }));
   assert.deepEqual([...known],[['201','12'],['202','999'],['203','12']]);
-  assert.deepEqual(calls.map(call=>call.orderIds),[[202,203,204],[203,204],[204]]);
+  assert.deepEqual(calls.map(call=>call.orderIds),[[202,203,204],[203,204],[204],[204]]);
   assert.equal(calls[2].dates.creationDateFrom,'2026-10-01');
+  assert.equal(calls[3].dates.updateDateFrom,'2026-11-01T00:00:00Z');
 });
 
 test('Yandex order scoping rejects unrelated or ambiguous API rows',async ()=>{
   await assert.rejects(readYandexReportOrderStores(config,client('YM'),'2026-11','2026-12-11',['5'],[],
     relay(()=>({orders:[{orderId:55,campaignId:12}]}))),/неоднозначную привязку/);
+});
+
+test('a rejected older Yandex order report identifies the potential tariff limit',async ()=>{
+  const account = {...client('YM'),syncFrom:'2026-01'};
+  const run = month=>requestYandexFinanceMonth(config,account,month,'2026-12-12',{
+    fetcher:async()=>Response.json({error:'Площадка отклонила запрос.'},{status:400}),retries:0
+  },{orders:true});
+  await assert.rejects(run('2026-09'),/тарифе «Лайт».*90 дней/);
+  await assert.rejects(run('2026-12'),error=>error.status===400 && !error.message.includes('90 дней'));
 });

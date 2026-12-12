@@ -1,14 +1,14 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261211-wb-status';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261211-history';
+  from './marketplace-api.mjs?v=20261212-api-recovery';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom}
   from './marketplace-months.mjs?v=20261211-history';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails,readOzonFinanceTable}
-  from './marketplace-ozon-finance.mjs?v=20261211-history';
-import {createWbStatusLoader,wbFbsArchiveBoundary} from './marketplace-wb-status.mjs?v=20261211-history';
+  from './marketplace-ozon-finance.mjs?v=20261212-api-recovery';
+import {createWbStatusLoader,wbFbsArchiveBoundary} from './marketplace-wb-status.mjs?v=20261212-api-recovery';
 
 import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,readYandexReportOrderStores,requestYandexFinanceMonth}
-  from './marketplace-finance-sources.mjs?v=20261211-order-scope';
+  from './marketplace-finance-sources.mjs?v=20261212-api-recovery';
 import {wbFinanceTable} from './marketplace-finance-tables.mjs?v=20261211-finance';
 import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261211-order-scope';
 

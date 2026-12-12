@@ -1,4 +1,4 @@
-import {makeRequester} from './marketplace-api.mjs?v=20261211-history';
+import {makeRequester} from './marketplace-api.mjs?v=20261212-api-recovery';
 import {shiftDays} from './marketplace-operations.mjs?v=20261210-wb-stock';
 import {isMarketplaceMonth,marketplaceMonthInPeriod,syncedMonthRanges} from './marketplace-months.mjs?v=20261209-account-periods';
 
@@ -292,10 +292,15 @@ export async function readOzonFinanceTable(settings,account,period,today,depende
   return ozonAccrualTable(rows,types);
 }
 
+const optionalAmount = money=>money==null ? 0 : amountCents(money);
+const accrualRub = cents=>(cents/100).toFixed(2)+' ₽';
+
 export function ozonAccrualTable(rows,types) {
   const labels = new Map(types.map(row=>[code(row.id),code(row.description || row.name)]));
   const table = [['группа услуг','тип начисления','сумма итого','количество','sku','идентификатор начисления','дата начисления','номер отправления']];
+  const mismatches = [];
   for (const row of rows) {
+    const expected = amountCents(row.total_amount);
     let sum = 0;
     const post = (group,kind,cents,sku = '') => {
       if (!cents) return;
@@ -307,22 +312,49 @@ export function ozonAccrualTable(rows,types) {
       const label = labels.get(code(entry?.type_id));
       if (amount && !label) throw new Error('Ozon вернул начисление с неизвестным типом.');
       post(group,label,amount,sku);
+      return amount;
     };
     switch (row.accrued_category) {
-      case 'POSTING':
-        for (const product of row.posting?.products || []) {
+      case 'POSTING': {
+        const bonuses = [], coFunding = [], deliveryTotals = [];
+        const delivery = (details,sku) => {
+          const listed = (details?.services || []).reduce((total,entry)=>total+fee(entry,sku,'Доставка'),0);
+          if (details?.total_accrued != null) {
+            const difference = amountCents(details.total_accrued)-listed;
+            if (!details.services?.length) post('Доставка','Доставка',difference,sku);
+            else if (difference) deliveryTotals.push({group:'Доставка',kind:'Корректировка логистики',cents:difference,sku});
+          }
+        };
+        const products = row.posting?.products || [];
+        for (const product of products) {
           const charge = product.commission;
           if (charge) {
-            const sale = charge.sale_amount == null ? 0 : amountCents(charge.sale_amount);
+            const sale = optionalAmount(charge.sale_amount);
             post(sale<0 ? 'Возвраты' : 'Продажи',sale<0 ? 'Возврат суммы реализации' : 'Сумма реализации',sale,product.sku);
-            if (charge.commission != null) post('Услуги','Вознаграждение Ozon',amountCents(charge.commission),product.sku);
+            post('Услуги','Вознаграждение Ozon',optionalAmount(charge.commission ?? charge.sale_commission),product.sku);
+            const bonus = optionalAmount(charge.bonus), funding = optionalAmount(charge.coinvestment);
+            if (bonus) bonuses.push({group:'Продажи',kind:'Баллы за скидки',cents:bonus,sku:product.sku});
+            if (funding) coFunding.push({group:'Продажи',kind:'Софинансирование',cents:funding,sku:product.sku});
           }
-          for (const entry of product.delivery?.services || []) fee(entry,product.sku,'Доставка');
-          if (!product.delivery?.services?.length && product.delivery?.total_accrued != null) {
-            post('Доставка','Доставка',amountCents(product.delivery.total_accrued),product.sku);
+          delivery(product.delivery,product.sku);
+        }
+        if (!products.some(product=>product.delivery?.services?.length || product.delivery?.total_accrued!=null)) {
+          delivery(row.posting?.delivery);
+        }
+        if (sum!==expected) {
+          let variants = [[]];
+          for (const component of [deliveryTotals,bonuses,coFunding]) {
+            if (component.length) variants = [...variants,...variants.map(entries=>[...entries,...component])];
+          }
+          const proposed = variants.filter(entries=>
+            entries.reduce((total,entry)=>total+entry.cents,sum)===expected);
+          // Add only documented components with a single reconciliation to Ozon's row total.
+          if (proposed.length===1) {
+            for (const {group,kind,cents,sku} of proposed[0]) post(group,kind,cents,sku);
           }
         }
         break;
+      }
       case 'ITEM':
         for (const item of row.item_fees?.fees || []) for (const entry of item.fees || []) fee(entry,item.sku);
         break;
@@ -333,11 +365,15 @@ export function ozonAccrualTable(rows,types) {
         for (const entry of row.container_fees?.fees || []) fee(entry);
         break;
       default:
-        if (amountCents(row.total_amount)) throw new Error('Ozon прислал неизвестную категорию финансовой операции.');
+        if (expected) throw new Error('Ozon прислал неизвестную категорию финансовой операции.');
     }
-    if (sum!==amountCents(row.total_amount)) {
-      throw new Error('Состав начисления Ozon не сходится с итогом API. Отчёт требует сверки.');
-    }
+    if (sum!==expected) mismatches.push({date:code(row.date),category:code(row.accrued_category),sum,expected});
+  }
+  if (mismatches.length) {
+    const first = mismatches[0];
+    throw new Error('Состав начисления Ozon не сходится с итогом API для '+mismatches.length+' записей. '+
+      first.date+' · '+first.category+' · по строкам '+accrualRub(first.sum)+', итог API '+accrualRub(first.expected)+
+      ', разница '+accrualRub(first.expected-first.sum)+'.');
   }
   return table;
 }

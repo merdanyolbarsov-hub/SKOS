@@ -143,3 +143,25 @@ test('a protected manual report is checked without replacing its documents or lo
   assert.deepEqual(data.reports,[manual]);
   assert.deepEqual(data.itemSales,[{repId:manual.id,lotCosts:[{qty:1}]}]);
 });
+
+test('Ozon uses an explicit logistics balance and adjustments only when detail equals the API total',()=>{
+  const rub = amount=>({amount,currency:'RUB'});
+  const types = [{id:7,name:'Доставка'}];
+  const item = {sku:'42',commission:{sale_amount:rub('200'),commission:rub('-30'),
+    bonus:rub('7'),coinvestment:rub('3')},delivery:{services:[{type_id:7,accrued:rub('-15')}],total_accrued:rub('-20')}};
+  const row = {accrued_category:'POSTING',date:'2026-12-12',accrual_id:'15',unit_number:'P',
+    posting:{products:[item]},total_amount:rub('160')};
+  const [,sale,commission,shipping,adjustment,bonus,coinvestment] = ozonAccrualTable([row],types);
+  assert.deepEqual([sale[2],commission[2],shipping[2],adjustment[2],bonus[2],coinvestment[2]],
+    ['200.00','-30.00','-15.00','-5.00','7.00','3.00']);
+  const [, ...included] = ozonAccrualTable([{...row,total_amount:rub('155')}],types);
+  assert.deepEqual(included.map(line=>line[2]),['200.00','-30.00','-15.00']);
+  const [, ...adjusted] = ozonAccrualTable([{...row,total_amount:rub('165'),
+    posting:{products:[{...item,delivery:{...item.delivery,total_accrued:rub('-15')}}]}}],types);
+  assert.deepEqual(adjusted.map(line=>line[2]),['200.00','-30.00','-15.00','7.00','3.00']);
+  const [, ...singleCredit] = ozonAccrualTable([{...row,total_amount:rub('158')}],types);
+  assert.equal(singleCredit.at(-1)[1],'Софинансирование');
+  assert.equal(singleCredit.at(-1)[2],'3.00');
+  assert.throws(()=>ozonAccrualTable([{...row,total_amount:rub('159')}],types),
+    /2026-12-12 · POSTING · по строкам 155.00.*итог API 159.00.*разница 4.00/);
+});

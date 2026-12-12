@@ -5641,6 +5641,10 @@
     if (tables.length) {
       if (market === 'YM') {
         if (automatic) {
+          tables = tables.map(table=>({
+            ...table,rows:[...table.rows.slice(0,table.layout.lineIndex+1),
+              ...table.rows.slice(table.layout.lineIndex+1).filter(row=>yandexFinanceRowInPeriod(table.layout,row,month))]
+          }));
           const {scopeYandexFinanceTables} = await import('./marketplace-finance-reports.mjs?v=20261211-order-scope');
           try {
             tables = scopeYandexFinanceTables(tables,store);
@@ -5769,6 +5773,34 @@
     return movements;
   }
 
+  const marketplaceReportCellAmount = raw => {
+    const value = raw.replace(/[\s₽]/g, '').replace(/(?:руб\.?|RUB)$/i, '');
+    if (!value || /^[-—–]$/.test(value)) return 0;
+    const numeric = value.replace(',', '.').replace(/^−/, '-');
+    return /^[+-]?\d+(?:\.\d+)?$/.test(numeric) && Number.isFinite(Number(numeric)) ? Number(numeric) : NaN;
+  };
+
+  const ymDeliveryFields = ['доставка покупателю','доставка (средняя миля)','экспресс-доставка','доставка из-за рубежа'];
+  function yandexFinanceRowInPeriod(layout,row,month) {
+    const value = field => (row[layout.columns.get(field)] || '').trim();
+    const amount = field => marketplaceReportCellAmount(value(field));
+    const inPeriod = date=>!date || date.startsWith(month+'-');
+    if (!value('номер заказа')) return false;
+    if (layout.type==='YM_ITEMS') {
+      if (!value('ваш sku')) return false;
+      // Invalid amounts still go through the main parser so they cannot be accepted as zero.
+      if (Number.isNaN(amount('доставлено или возвращено'))) return true;
+      return ymItemMovements(value,amount,0).some(({operationDate})=>inPeriod(operationDate));
+    }
+    if (layout.type==='YM_SERVICES' && value('статус заказа')) {
+      const serviceDate = marketOperationDate(value('дата акта')) || marketOperationDate(value('дата услуги'));
+      const fields = [...ymDeliveryFields,'буст продаж','хранение','штрафы','все услуги маркета за заказы','ожидаем к оплате',
+        'размещение товаров на витрине','вознаграждение за продажу товара'];
+      return inPeriod(serviceDate) && fields.some(field=>amount(field)!==0);
+    }
+    return false;
+  }
+
   async function parseUnitReport(file, rate, skuIdx, previouslySaved, buffer, table, automatic = false) {
     let lines = table?.rows;
     if (!lines) {
@@ -5844,13 +5876,11 @@
       const row = sep ? splitCsvLine(line, sep) : line;
       const value = field => (row[columns.get(field)] || '').trim();
       const amount = field => {
-        const raw = value(field).replace(/[\s₽]/g, '').replace(/(?:руб\.?|RUB)$/i, '');
-        if (!raw || /^[-—–]$/.test(raw)) return 0;
-        const numeric = raw.replace(',', '.').replace(/^−/, '-');
-        if (!/^[+-]?\d+(?:\.\d+)?$/.test(numeric) || !Number.isFinite(Number(numeric))) {
+        const result = marketplaceReportCellAmount(value(field));
+        if (Number.isNaN(result)) {
           throw new Error('Проверьте сумму в столбце «' + field + '», строка ' + (lineIndex + 2 + offset) + '.');
         }
-        return Number(numeric);
+        return result;
       };
       let ymMovements;
       let color = marketVariantValue(value('цвет'));
@@ -5946,7 +5976,7 @@
       } else {
         const status = value('статус заказа').toLowerCase();
         if (!status || !value('номер заказа')) continue;
-        for (const field of ['доставка покупателю', 'доставка (средняя миля)', 'экспресс-доставка', 'доставка из-за рубежа']) log += amount(field);
+        for (const field of ymDeliveryFields) log += amount(field);
         ads = amount('буст продаж');
         advertising = ads;
         storage = amount('хранение');
