@@ -109,10 +109,16 @@ export function addWbFinanceRoute(source) {
 }
 
 const wbStatusModule = 'cloudflare-wb-worker.js';
+const wbStockOperations = ['wb-stock-create','wb-stock-status','wb-stock-download'];
 export function addWbStatusRoutes(source) {
   const workerImport = "import wbStatusWorker from './"+wbStatusModule+"';";
+  const legacyBranch = "if (operation==='wb-order-feed' || typeof operation==='string' && operation.startsWith('wb-fbs-')) {";
+  const branchStart = "if (operation==='wb-order-feed' || typeof operation==='string' && (operation.startsWith('wb-fbs-') || operation.startsWith('wb-stock-'))) {";
   const registered = source.includes(workerImport) && source.includes('return wbStatusWorker.fetch(new Request(');
-  if (registered) return {source,added:[]};
+  if (registered && source.includes("operation.startsWith('wb-stock-')")) return {source,added:[]};
+  if (registered && source.includes(legacyBranch)) {
+    return {source:source.replace(legacyBranch,branchStart),added:wbStockOperations};
+  }
   if (source.includes('wbStatusWorker') || source.includes(wbStatusModule)) {
     throw new Error('Подключение статусов WB в опубликованном Worker требует проверки.');
   }
@@ -125,12 +131,12 @@ export function addWbStatusRoutes(source) {
   const [line,indent] = anchors[0];
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
   const branch = [
-    "if (operation==='wb-order-feed' || typeof operation==='string' && operation.startsWith('wb-fbs-')) {",
+    branchStart,
     "  return wbStatusWorker.fetch(new Request(request.url,{method:'POST',headers:request.headers,body:source}),env);",
     '}'
   ].map(code=>indent+code).join(newline);
   return {source:workerImport+newline+source.replace(line,line+newline+branch),
-    added:['wb-order-feed','wb-fbs-orders','wb-fbs-status','wb-fbs-archive']};
+    added:['wb-order-feed','wb-fbs-orders','wb-fbs-status','wb-fbs-archive',...wbStockOperations]};
 }
 
 async function readWorker(request) {
@@ -233,16 +239,20 @@ async function update() {
       process.stdout.write('Финансовые маршруты '+worker+' '+market+': '+
         (paths.every(path=>code.includes(path)) ? 'есть' : 'неполный набор')+'\n');
     }
+    const wbStatus = await current.files.get(wbStatusModule)?.text() || '';
     const operationRoutes = {
-      WB:['wb-orders','wb-sales','wb-stock-create','wb-stock-status','wb-stock-download'],
+      WB:['wb-orders','wb-sales',...wbStockOperations],
       OZON:['ozon-fbo','ozon-fbs','ozon-stock','ozon-accrual-postings','ozon-balance','ozon-returns'],
       YM:['ym-campaigns','ym-orders','ym-stock','ym-picked-returns']
     };
     for (const [market,ops] of Object.entries(operationRoutes)) {
-      const missing = ops.filter(name=>!new RegExp(`['"]${name}['"]\\s*:`).test(code));
+      const missing = ops.filter(name=>{
+        const route = new RegExp(`['"]${name}['"]\\s*:`);
+        return !route.test(code) && !(wbStockOperations.includes(name) &&
+          code.includes("operation.startsWith('wb-stock-')") && route.test(wbStatus));
+      });
       process.stdout.write('Операции '+market+' через общий Worker: '+(missing.length ? 'отсутствуют '+missing.join(', ') : 'есть')+'\n');
     }
-    const wbStatus = await current.files.get(wbStatusModule)?.text();
     process.stdout.write('Статусы WB через общий Worker: '+(code.includes('return wbStatusWorker.fetch(') &&
       wbStatus?.includes('/api/marketplace/v3/fbs/orders/archive') ? 'есть' : 'неполный набор')+'\n');
     return;

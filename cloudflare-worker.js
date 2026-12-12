@@ -9,9 +9,6 @@ const operations = {
   'wb-orders':['https://statistics-api.wildberries.ru','/api/v1/supplier/orders','GET'],
   'wb-sales':['https://statistics-api.wildberries.ru','/api/v1/supplier/sales','GET'],
   'wb-finance':['https://finance-api.wildberries.ru','/api/finance/v1/sales-reports/detailed','POST'],
-  'wb-stock-create':['https://seller-analytics-api.wildberries.ru','/api/v1/warehouse_remains','GET'],
-  'wb-stock-status':['https://seller-analytics-api.wildberries.ru','/api/v1/warehouse_remains/tasks/{task}/status','GET'],
-  'wb-stock-download':['https://seller-analytics-api.wildberries.ru','/api/v1/warehouse_remains/tasks/{task}/download','GET'],
   'ozon-fbo':['https://api-seller.ozon.ru','/v3/posting/fbo/list','POST'],
   'ozon-fbs':['https://api-seller.ozon.ru','/v4/posting/fbs/list','POST'],
   'ozon-stock':['https://api-seller.ozon.ru','/v2/analytics/stock_on_warehouses','POST'],
@@ -53,7 +50,8 @@ export default {
       if (source.length > 16000) return answer(413,'Слишком большой запрос.');
       const input = JSON.parse(source);
       const {operation,store,business,token,client,params,body} = input;
-      if (operation==='wb-order-feed' || typeof operation==='string' && operation.startsWith('wb-fbs-')) {
+      if (operation==='wb-order-feed' || typeof operation==='string' &&
+          (operation.startsWith('wb-fbs-') || operation.startsWith('wb-stock-'))) {
         return wbStatusWorker.fetch(new Request(request.url,{method:'POST',headers:request.headers,body:source}),env);
       }
       const pathId = operation==='ym-orders' ? business : store;
@@ -63,21 +61,11 @@ export default {
       const [base,path,method] = operations[operation];
       if (path.includes('{id}') && !/^\d{1,16}$/.test(pathId || '')) return answer(400,'Некорректный ID магазина.');
       if (operation.startsWith('ozon-') && !/^\d{1,16}$/.test(client || '')) return answer(400,'Некорректный Client ID.');
-      const task = params?.taskId;
-      if (path.includes('{task}') && (typeof task!=='string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(task))) {
-        return answer(400,'Некорректный ID отчёта WB.');
-      }
       const report = params?.reportId;
       if (path.includes('{report}') && (typeof report!=='string' || !/^[A-Za-z0-9_-]{1,128}$/.test(report))) {
         return answer(400,'Некорректный ID отчёта Яндекс Маркета.');
       }
-      const url = new URL(path.replace('{id}',pathId).replace('{task}',task).replace('{report}',report),base);
-      if (operation==='wb-stock-create') {
-        url.searchParams.set('locale','ru');
-        for (const group of ['groupBySubject','groupBySa','groupByNm','groupByBarcode','groupBySize']) {
-          url.searchParams.set(group,'true');
-        }
-      }
+      const url = new URL(path.replace('{id}',pathId).replace('{report}',report),base);
       if (['ym-netting','ym-finance-orders'].includes(operation) && params?.format==='FILE') {
         url.searchParams.set('format','FILE');
         if (params.language==='RU') url.searchParams.set('language','RU');
@@ -119,7 +107,7 @@ export default {
         if (upstream.headers.has(name)) cors[name] = upstream.headers.get(name);
       }
       if (!upstream.ok) return answer(status,'Площадка отклонила запрос.');
-      if ((operation==='wb-stock-download' || operation==='wb-finance') && status===204) return Response.json([], {headers:cors});
+      if (operation==='wb-finance' && status===204) return Response.json([], {headers:cors});
       return new Response(upstream.body,{status,headers:{...cors,'Content-Type':'application/json'}});
     } catch {
       return answer(502,'Не удалось связаться с площадкой.');
