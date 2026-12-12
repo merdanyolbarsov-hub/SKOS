@@ -1,4 +1,4 @@
-import {scopedYandexPartner} from './marketplace-finance-reports.mjs?v=20261212-response-formats';
+import {scopedYandexPartner,yandexReportDay} from './marketplace-finance-reports.mjs?v=20261212-ym-finance';
 
 const fields = {
   id:['id транзакции'], date:['дата транзакции'], amount:['сумма транзакции'], type:['тип транзакции'],
@@ -8,6 +8,7 @@ const fields = {
 const required = ['id','date','amount','type','shop'];
 const types = new Map([['начисление','accrued'],['удержание','withheld'],['возврат','refunded']]);
 const normalize = cell=>String(cell ?? '').toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+const missing = value=>!value || /^(?:[-—–]+|0+|нет|null|n\/a)$/i.test(value);
 
 function findPaymentsTable(sheets) {
   const tables = sheets.flatMap(sheet=>{
@@ -29,16 +30,9 @@ function findPaymentsTable(sheets) {
   return matching[0];
 }
 
-function paymentDate(value) {
-  const ru = /^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s|$)/.exec(value);
-  const date = ru ? ru[3]+'-'+ru[2].padStart(2,'0')+'-'+ru[1].padStart(2,'0') :
-    /^\d{4}-\d{2}-\d{2}(?=[\sT]|$)/.exec(value)?.[0];
-  const instant = new Date(date);
-  return date && Number.isFinite(+instant) && instant.toISOString().slice(0,10)===date ? date : '';
-}
-
-function paymentCents(value) {
-  const match = /^([+-]?)(\d+)(?:\.(\d{1,2})0*)?$/.exec(value.replace(/[\s₽]/g,'').replace(',','.').replace(/^−/,'-'));
+export function yandexMoneyCents(value) {
+  const match = /^([+-]?)(\d+)(?:\.(\d{1,2})0*)?$/.exec(value.replace(/[\s₽]/g,'').replace(/(?:руб\.?|RUB)$/i,'')
+    .replace(',','.').replace(/^−/,'-'));
   if (!match) throw new Error('Маркет передал сумму транзакции в неизвестном формате.');
   const cents = Number(match[2])*100+Number((match[3] || '').padEnd(2,'0'));
   if (!Number.isSafeInteger(cents)) throw new Error('Сумма транзакции Маркета превышает точность расчёта.');
@@ -51,11 +45,11 @@ export function summarizeYandexPayments(sheets,account,from,through,identity) {
   for (const row of rows) {
     const field = key=>String(row[columns[key]] ?? '').trim();
     const transaction = field('id'), type = normalize(field('type'));
-    if (!transaction && !types.has(type)) continue;
-    const date = paymentDate(field('date'));
-    if (!transaction || !date) throw new Error('В отчёте Маркета отсутствует дата или ID транзакции.');
-    if (date<from || date>through) continue;
-    staged.push({transaction,date,type,id:field('shop'),business:field('business'),name:field('name'),value:field('amount')});
+    const date = yandexReportDay(field('date'));
+    const id = field('shop'), business = field('business'), value = field('amount');
+    if (!types.has(type) && !((type && !missing(transaction)) || ((id || business || date) && value))) continue;
+    if (date && (date<from || date>through)) continue;
+    staged.push({transaction,date,type,id,business,name:field('name'),value});
   }
   if (!staged.length) return null;
   const partner = scopedYandexPartner(staged,identity) || String(account.store);
@@ -65,11 +59,15 @@ export function summarizeYandexPayments(sheets,account,from,through,identity) {
   }
   const seen = new Map();
   const totals = {accrued:0,withheld:0,refunded:0};
+  let undated = 0, withoutId = 0;
   for (const row of relevant) {
     if (row.business && row.business!==String(account.business)) throw new Error('Отчёт по платежам содержит другой кабинет.');
     const type = types.get(row.type);
     if (!type) throw new Error('Маркет вернул неизвестный тип платёжной транзакции.');
-    const cents = paymentCents(row.value);
+    if (!row.date) undated++;
+    if (missing(row.transaction)) withoutId++;
+    if (!row.date || missing(row.transaction)) continue;
+    const cents = yandexMoneyCents(row.value);
     if (type==='accrued' && cents<0) throw new Error('Маркет вернул начисление с отрицательным знаком.');
     const amount = Math.abs(cents);
     const signature = JSON.stringify([row.date,type,amount]);
@@ -82,5 +80,7 @@ export function summarizeYandexPayments(sheets,account,from,through,identity) {
   }
   const net = totals.accrued-totals.withheld-totals.refunded;
   if (![net,...Object.values(totals)].every(Number.isSafeInteger)) throw new Error('Итог отчёта Маркета превышает точность расчёта.');
-  return {from,through,net,...totals,transactions:seen.size};
+  if (!seen.size) throw new Error('В платёжных строках выбранного магазина не подтверждены дата или ID транзакции.');
+  return {from,through,net,...totals,transactions:seen.size,
+    ...((undated || withoutId) && {partial:{undated,withoutId}})};
 }

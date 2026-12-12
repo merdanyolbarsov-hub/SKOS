@@ -1,4 +1,4 @@
-import {makeRequester} from './marketplace-api.mjs?v=20261212-response-formats';
+import {makeRequester} from './marketplace-api.mjs?v=20261212-ym-finance';
 import {shiftDays} from './marketplace-operations.mjs?v=20261211-wb-status';
 import {isMarketplaceMonth,marketplaceMonthInPeriod} from './marketplace-months.mjs?v=20261211-month-refresh';
 
@@ -35,19 +35,20 @@ export async function readWbFinanceMonth(config,account,month,today,dependencies
   throw new Error('WB не подтвердил окончание финансового отчёта.');
 }
 
-export async function requestYandexFinanceMonth(config,account,month,today,dependencies,{orders = false} = {}) {
+export async function requestYandexFinanceMonth(config,account,month,today,dependencies,{orders = false,services = false} = {}) {
   const {from,through} = monthRange(account,month,today);
   const request = makeRequester(config,dependencies);
   let reply;
   try {
-    reply = await request(account,orders ? 'ym-finance-orders' : 'ym-netting',{format:'FILE',language:'RU'},{
+    const operation = orders ? 'ym-finance-orders' : services ? 'ym-services' : 'ym-netting';
+    reply = await request(account,operation,{format:'FILE',language:'RU'},{
       businessId:Number(account.business),campaignIds:[Number(account.store)],dateFrom:from,dateTo:through
     });
   } catch (error) {
     if (orders && error.status===400 && from<shiftDays(today,-89) &&
         !error.message.includes('опубликована ли версия Worker')) {
       error.olderOrderReportRejected = true;
-      error.message += ' Яндекс Маркет отклонил запрос за '+month+'. На тарифе «Лайт» отчёт «По заказам» доступен за последние 90 дней.';
+      error.message += ' Яндекс Маркет отклонил запрос за '+month+'. Без подписки и на тарифе «Лайт» отчёт «По заказам» доступен за последние 90 дней.';
     }
     throw error;
   }

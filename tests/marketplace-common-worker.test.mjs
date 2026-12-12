@@ -48,10 +48,11 @@ test('the deployment adds WB status handling without replacing previous common W
 
 test('the payments route can be added to a Worker that already serves Yandex order report generation',async ()=>{
   const current = await readFile(new URL('../cloudflare-worker.js',import.meta.url),'utf8');
-  const previous = current.replace(/^ *'ym-netting':.*\n/m,'');
+  const previous = current.replace(/^ *'ym-(?:netting|services)':.*\n/gm,'');
   const {source,added} = addYandexFinanceRoutes(previous);
-  assert.deepEqual(added,['ym-netting']);
+  assert.deepEqual(added,['ym-netting','ym-services']);
   assert.match(source,/united-netting\/generate\?format=FILE&language=RU/);
+  assert.match(source,/united-marketplace-services\/generate\?format=FILE&language=RU/);
   assert.deepEqual(addYandexFinanceRoutes(source),{source,added:[]});
 });
 

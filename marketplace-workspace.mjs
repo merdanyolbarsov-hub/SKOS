@@ -1,17 +1,18 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261212-funnel-shares';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261212-ozon-connect';
+  from './marketplace-api.mjs?v=20261212-ym-finance';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
-  from './marketplace-months.mjs?v=20261212-ozon-connect';
+  from './marketplace-months.mjs?v=20261212-ym-finance';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails,readOzonFinanceTable}
   from './marketplace-ozon-finance.mjs?v=20261212-ozon-connect';
 import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from './marketplace-wb-status.mjs?v=20261212-funnel-shares';
 
 import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,readYandexReportIdentity,readYandexReportOrderStores,requestYandexFinanceMonth}
-  from './marketplace-finance-sources.mjs?v=20261212-response-formats';
+  from './marketplace-finance-sources.mjs?v=20261212-ym-finance';
 import {wbFinanceTable} from './marketplace-finance-tables.mjs?v=20261211-finance';
-import {summarizeYandexPayments} from './marketplace-yandex-payments.mjs?v=20261212-response-formats';
-import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261212-response-formats';
+import {summarizeYandexPayments} from './marketplace-yandex-payments.mjs?v=20261212-ym-finance';
+import {yandexServicesTable} from './marketplace-yandex-services.mjs?v=20261212-ym-finance';
+import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261212-ym-finance';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -627,17 +628,18 @@ function ozonMonthWork(task,cached,today) {
   };
 }
 
-const yandexFinanceJobKey = (account,month,orders = true)=>
-  (orders ? 'skos_ym_finance:' : 'skos_ym_payments:')+JSON.stringify([accountKey(account),account.business,month]);
+const yandexFinanceJobKey = (account,month,kind)=>
+  'skos_ym_'+(kind==='orders' ? 'finance' : kind)+':'+JSON.stringify([accountKey(account),account.business,month]);
 
-async function loadYandexFinanceFile(config,account,month,today,dependencies,orders) {
+async function loadYandexFinanceFile(config,account,month,today,dependencies,kind) {
   const {signal,onProgress} = dependencies;
-  const key = yandexFinanceJobKey(account,month,orders);
+  const key = yandexFinanceJobKey(account,month,kind);
   let job;
   try { job = JSON.parse(localStorage.getItem(key)); } catch {}
   const day = month===today.slice(0,7) ? today : month;
   if (!job?.reportId || job.day!==day || Date.now()-job.requested>24*60*60*1000) {
-    const {reportId} = await requestYandexFinanceMonth(config,account,month,today,dependencies,{orders});
+    const {reportId} = await requestYandexFinanceMonth(config,account,month,today,dependencies,
+      {orders:kind==='orders',services:kind==='services'});
     job = {reportId,day,requested:Date.now()};
     localStorage.setItem(key,JSON.stringify(job));
   }
@@ -653,7 +655,8 @@ async function loadYandexFinanceFile(config,account,month,today,dependencies,ord
       return null;
     }
     if (status.state==='ready') return downloadYandexFinanceFile(status,{signal});
-    onProgress(orders ? 'Яндекс Маркет формирует отчёт по заказам' : 'Яндекс Маркет формирует отчёт по платежам');
+    const report = {orders:'по заказам',services:'по стоимости услуг',payments:'по платежам'}[kind];
+    onProgress('Яндекс Маркет формирует отчёт '+report);
     await waitForCloudRetry(5000,signal);
   }
   throw Object.assign(new Error('Яндекс Маркет ещё формирует отчёт. Очередь продолжит проверку готовности.'),{temporary:true});
@@ -669,10 +672,20 @@ async function loadFinanceReport(config,account,month,today,signal,onProgress) {
     const table = await readOzonFinanceTable(config,account,month,today,dependencies);
     return table ? window.parseMarketplaceFinanceReport(account,month,[table]) : null;
   }
-  const bytes = await loadYandexFinanceFile(config,account,month,today,dependencies,true);
+  const bytes = await loadYandexFinanceFile(config,account,month,today,dependencies,'orders');
+  let identity;
+  const getIdentity = ()=>identity ||= readYandexReportIdentity(config,account,dependencies);
   return bytes ? window.parseMarketplaceFinanceReport(account,month,bytes,{
     business:String(account.business),
-    identity:()=>readYandexReportIdentity(config,account,dependencies),
+    identity:getIdentity,
+    services:async()=>{
+      onProgress('Загружаем отдельный отчёт по стоимости услуг');
+      const serviceBytes = await loadYandexFinanceFile(config,account,month,today,dependencies,'services');
+      const {readMarketplaceWorkbook} = await import('./marketplace-excel.mjs?v=20261205-ozon');
+      const sheets = serviceBytes ? await readMarketplaceWorkbook(serviceBytes,'По стоимости услуг.xlsx') : null;
+      return yandexServicesTable(sheets,account,month+'-01', [today,window.stockMonthEnd(month)].sort()[0],
+        sheets && await getIdentity());
+    },
     orders:(orderNumbers,orderDates)=>{
       onProgress('Сверяем магазин по номерам заказов');
       return readYandexReportOrderStores(config,account,month,today,orderNumbers,
@@ -683,7 +696,7 @@ async function loadFinanceReport(config,account,month,today,signal,onProgress) {
 
 async function loadYandexPayments(config,account,month,today,signal,onProgress) {
   const dependencies = {timing:requestTiming,signal,onProgress,rateScope:'finance'};
-  const bytes = await loadYandexFinanceFile(config,account,month,today,dependencies,false);
+  const bytes = await loadYandexFinanceFile(config,account,month,today,dependencies,'payments');
   if (!bytes) return null;
   const {readMarketplaceWorkbook} = await import('./marketplace-excel.mjs?v=20261205-ozon');
   const sheets = await readMarketplaceWorkbook(bytes,'Отчёт о платежах.xlsx');
@@ -775,7 +788,10 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false} 
     lastSaved = marker;
     if (marker.account) {
       const saved = savedByAccount.get(marker.account) || {operations:0,finance:0,other:0};
-      if (marker.financeOnly) saved.finance++;
+      if (marker.financeOnly) {
+        if (marker.financeState!=='payments-only') saved.finance++;
+        if (marker.paymentsUpdated) saved.payments = (saved.payments || 0)+1;
+      }
       else if (marker.stockOnly || marker.statusOnly || marker.supplementOnly) saved.other++;
       else saved.operations++;
       savedByAccount.set(marker.account,saved);
@@ -858,11 +874,21 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false} 
       let payments = previousCheck.payments;
       const expected = finance?.report?.expectedPayout;
       const hasCompletePayout = expected!=null && !finance.report.partialDetails?.includes('expectedPayout');
-      if (account.market==='YM' && !hasCompletePayout && (!payments || payments.checked!==financeToday)) {
+      if (account.market==='YM' && !hasCompletePayout && (!payments || payments.checked!==financeToday ||
+          previousCheck.sourceVersion!==yandexFinanceSourceVersion)) {
         try {
           progress('Загружаем отдельный отчёт о платежах');
           const result = await loadYandexPayments(config,account,month,financeToday,signal,progress);
-          if (result) payments = {...result,checked:financeToday};
+          if (result && (!result.partial || !payments || payments.partial || payments.through<result.through)) {
+            payments = {...result,checked:financeToday};
+          }
+          if (result?.partial) {
+            const note = 'Отчёт о платежах частичный. Строк без даты: '+result.partial.undated+
+              ', без ID транзакции: '+result.partial.withoutId+'.';
+            sourceIssue = [sourceIssue,note].filter(Boolean).join(' · ');
+            rememberFinanceIssue(key,month,sourceIssue);
+            extraIssues.set(attempt+'/finance',label+' · '+sourceIssue);
+          }
         } catch (error) {
           signal.throwIfAborted();
           if (isTemporaryMarketplaceError(error)) defer(error.retryAt);
@@ -883,7 +909,8 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false} 
       const retryOn = oldReportRejected && state==='payments-only' && payments.through===window.stockMonthEnd(month)
         ? shiftDays(financeToday,7) : '';
       if (paymentsUpdated && sourceIssue) {
-        const note = sourceIssue+' Отдельный отчёт о платежах получен.';
+        const note = sourceIssue+(payments.partial ? ' Сохранена подтверждённая часть отчёта о платежах.' :
+          ' Отдельный отчёт о платежах получен.');
         rememberFinanceIssue(key,month,note);
         extraIssues.set(attempt+'/finance',label+' · '+note);
       }
@@ -917,8 +944,11 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false} 
       await persist(checkpoint);
       if (!sourceIssue) rememberFinanceIssue(key,month,'');
       if (account.market==='YM') {
-        if (!sourceIssue || finance) localStorage.removeItem(yandexFinanceJobKey(account,month));
-        if (payments?.checked===financeToday) localStorage.removeItem(yandexFinanceJobKey(account,month,false));
+        if (!sourceIssue || finance) {
+          localStorage.removeItem(yandexFinanceJobKey(account,month,'orders'));
+          localStorage.removeItem(yandexFinanceJobKey(account,month,'services'));
+        }
+        if (payments?.checked===financeToday) localStorage.removeItem(yandexFinanceJobKey(account,month,'payments'));
       }
     }
     let preferFinance = true;
@@ -1160,12 +1190,16 @@ function openSettings(startSync = false) {
       <button type="button" class="btn" data-worker-key-toggle="${esc(label)}" aria-controls="${id}" aria-label="Показать ${esc(label)}">Показать</button>
     </div>
   </div>`;
-  dialog.innerHTML = `<div class="card-header"><h2>API настройки</h2><button type="button" class="btn" data-close>Закрыть</button></div>
-    <div class="row-actions">
-      <button class="btn btn-primary" type="button" data-sync>Синхронизировать все кабинеты</button>
-      <button type="button" class="btn" data-new-connection>+ Добавить кабинет</button>
-    </div>
-    <p data-ready-count class="section-hint"></p>
+  dialog.innerHTML = `<header class="market-api-toolbar">
+      <div class="card-header"><h2>Настройки API</h2><button type="button" class="btn" data-close>Закрыть</button></div>
+      <div class="market-api-toolbar-actions">
+        <p data-ready-count class="section-hint"></p>
+        <div class="row-actions">
+          <button type="button" class="btn" data-new-connection>Добавить кабинет</button>
+          <button class="btn btn-primary" type="button" data-sync>Синхронизировать все кабинеты</button>
+        </div>
+      </div>
+    </header>
     <details data-worker-settings>
       <summary class="btn">Настройки Worker</summary>
       <form data-relay class="form-grid" autocomplete="off">
@@ -1184,11 +1218,16 @@ function openSettings(startSync = false) {
       <p class="section-hint">Площадки без отдельного адреса используют общий Worker.</p>
       </details>
     </details>
-    <div class="row-actions">
-      <button type="button" class="btn" data-connection-tab="current" aria-pressed="true">Кабинеты</button>
-      <button type="button" class="btn" data-connection-tab="archive" aria-pressed="false">Архивные</button>
+    <div class="market-api-tabs">
+      <div class="row-actions">
+        <button type="button" class="btn" data-connection-tab="current" aria-pressed="true">Кабинеты</button>
+        <button type="button" class="btn" data-connection-tab="archive" aria-pressed="false">Архив</button>
+      </div>
+      <select class="select" data-market-filter aria-label="Маркетплейс">
+        <option value="ALL">Все площадки</option>
+        ${Object.entries(marketNames).map(([id,label])=>select(id,'ALL',label)).join('')}
+      </select>
     </div>
-    <div data-accounts></div>
     <form data-market-account class="form-grid" hidden>
       <label>Юрлицо<select class="select" name="org" id="api-org" required></select></label>
       <button type="button" class="btn" data-quick-org aria-label="Добавить юрлицо в справочник">+ Юрлицо</button>
@@ -1213,6 +1252,7 @@ function openSettings(startSync = false) {
         <button class="btn" type="button" data-test-connection>Проверить соединение</button>
       </details>
     </form>
+    <div data-accounts></div>
     <div data-queue-progress hidden>
       <p data-queue-last></p>
       <p data-queue-detail role="status"></p>
@@ -1286,6 +1326,8 @@ function openSettings(startSync = false) {
     catch { tell('Браузер не сохранил настройки.'); return false; }
   }
   let editing = null, view = 'current', pendingCheck = false, startingQueue = false, setupInProgress = false, auditController = null;
+  const marketFilter = by('[data-market-filter]');
+  marketFilter.onchange = ()=>renderAccounts();
   marketplaceSettingsBusy = ()=>pendingCheck || startingQueue || setupInProgress ||
     (dialog.contains(document.activeElement) && Boolean(document.activeElement?.closest('form')));
   let financePeriod = recentStart(window.today()).slice(0,7);
@@ -1302,8 +1344,12 @@ function openSettings(startSync = false) {
     by('[data-store]').hidden = market!=='YM';
     by('[data-business]').hidden = market!=='YM';
     const note = by('[data-token-note]');
-    note.hidden = market!=='WB';
-    note.textContent = market==='WB' ? 'Для WB нужны категории «Финансы», «Статистика», «Аналитика» и «Маркетплейс».' : '';
+    note.textContent = {
+      WB:'Для WB нужны категории «Финансы», «Статистика», «Аналитика» и «Маркетплейс».',
+      OZON:'Используйте Client ID и ключ этого кабинета с ролью Admin read only.',
+      YM:'В Яндекс Маркете выберите доступ «Просмотр всех данных».'
+    }[market] || '';
+    note.hidden = !note.textContent;
     for (const identity of ['org','market','client','business','store']) cabinet.elements[identity].disabled = Boolean(editing);
     by('[data-quick-org]').disabled = Boolean(editing);
   };
@@ -1323,6 +1369,7 @@ function openSettings(startSync = false) {
     by('[data-account-period]').open = false;
     updateFields();
     cabinet.hidden = false;
+    cabinet.scrollIntoView({block:'nearest'});
     cabinet.elements.shopName.focus();
   }
   function saveConnections(rows) {
@@ -1335,7 +1382,7 @@ function openSettings(startSync = false) {
   }
   cabinet.elements.market.onchange = updateFields;
   by('[data-new-connection]').onclick = ()=>editConnection();
-  by('[data-cancel-connection]').onclick = ()=>{cabinet.hidden = true; editing = null;};
+  by('[data-cancel-connection]').onclick = ()=>{cabinet.hidden = true; editing = null; setupInProgress = false;};
   by('[data-quick-org]').onclick = ()=>window.addDirectoryOrganization?.(orgId=>updateOrg(orgId),window.today());
   by('[data-close]').onclick = ()=>dialog.close();
   dialog.onclose = ()=>{
@@ -1348,17 +1395,34 @@ function openSettings(startSync = false) {
     for (const tab of dialog.querySelectorAll('[data-connection-tab]')) tab.setAttribute('aria-pressed',String(tab.dataset.connectionTab===view));
     const host = by('[data-accounts]');
     const entries = managedConnections(settings);
-    const rows = entries.filter(account=>Boolean(account.archived)===(view==='archive'));
+    const opened = new Map([...host.querySelectorAll('.market-connection')].map(row=>[row.dataset.connection,
+      [...row.querySelectorAll('details[open]')].map(details=>details.className)]));
+    const rows = entries.filter(account=>Boolean(account.archived)===(view==='archive') &&
+      (marketFilter.value==='ALL' || account.market===marketFilter.value))
+      .sort((a,b)=>orgName(a.org).localeCompare(orgName(b.org),'ru') || marketNames[a.market].localeCompare(marketNames[b.market],'ru'));
     const results = readSyncResults();
     host.replaceChildren(...rows.map(account=>{
       const row = document.createElement('div');
       row.className = 'market-connection';
+      row.dataset.market = account.market;
+      row.dataset.connection = accountKey(account);
+      const main = document.createElement('div');
+      main.className = 'market-connection-main';
+      const info = document.createElement('div');
+      info.className = 'market-connection-info';
       const label = document.createElement('strong');
-      label.textContent = (account.name || marketNames[account.market])+' · '+orgName(account.org)+' · '+marketNames[account.market];
+      label.textContent = account.name || orgName(account.org);
+      const metadata = document.createElement('small');
+      metadata.textContent = orgName(account.org);
+      const market = document.createElement('span');
+      market.className = 'market-connection-market';
+      market.textContent = marketNames[account.market];
       const status = document.createElement('span');
+      const result = results[accountKey(account)];
       const blocked = connectionReadiness(settings,account);
-      status.className = 'badge '+(blocked ? 'badge-amber' : 'badge-green');
-      status.textContent = blocked || 'Готов к синхронизации';
+      const warning = !blocked && result?.issues?.length;
+      status.className = 'badge '+(blocked || warning ? 'badge-amber' : 'badge-green');
+      status.textContent = blocked || (warning ? 'Есть замечания' : 'Готов');
       const period = document.createElement('small');
       const {start,end} = marketplaceSyncPeriod(account);
       if (start!==defaultMarketplaceMonth || end) period.textContent = 'С '+start+(end ? ' по '+end : '');
@@ -1378,6 +1442,8 @@ function openSettings(startSync = false) {
         addAction('Редактировать',()=>editConnection(account));
         if (!account.paused && tokenOf(settings,account)) {
           const diagnostics = document.createElement('details');
+          diagnostics.className = 'market-connection-diagnostics';
+          diagnostics.open = opened.get(row.dataset.connection)?.includes(diagnostics.className) || false;
           const summary = document.createElement('summary');
           summary.textContent = 'Диагностика API';
           const periodLabel = document.createElement('label');
@@ -1393,11 +1459,9 @@ function openSettings(startSync = false) {
           const buttons = document.createElement('div');
           buttons.className = 'row-actions';
           diagnostics.append(summary,periodLabel,buttons);
-          actions.append(diagnostics);
-          if (['WB','OZON'].includes(account.market)) {
-            addAction('Проверить доступ '+(account.market==='WB' ? 'WB' : 'Ozon'),
-              ()=>verifyConnection({...account,token:tokenOf(settings,account)}),buttons);
-          }
+          row.append(diagnostics);
+          addAction('Проверить доступ '+(account.market==='WB' ? 'WB' : marketNames[account.market]),
+            ()=>verifyConnection({...account,token:tokenOf(settings,account)}),buttons);
           addAction('Проверить финансовый API',()=>verifyAccountFinance(account),buttons);
           if (account.market==='OZON') {
             addAction('Сверить месяц Ozon',()=>auditOzonAccount(account),buttons);
@@ -1416,13 +1480,15 @@ function openSettings(startSync = false) {
           tell('Магазин в архиве.');
         });
       } else addAction('Восстановить',()=>change({archived:false,paused:!tokenOf(settings,account)}));
-      row.append(label,status);
-      if (period.textContent) row.append(period);
-      row.append(actions);
-      const result = results[accountKey(account)];
+      info.append(label,market);
+      if (metadata.textContent!==label.textContent) info.append(metadata);
+      if (period.textContent) info.append(period);
+      main.append(info,status,actions);
+      row.prepend(main);
       if (result && !account.archived) {
         const details = document.createElement('details');
         details.className = 'market-connection-result';
+        details.open = opened.get(row.dataset.connection)?.includes(details.className) || false;
         const title = document.createElement('summary');
         const {day,month,saved,issues = [],skipped,stopped} = result;
         const state = skipped ? 'пропущен' : stopped ? 'остановлено' : issues.length ? 'есть замечания' :
@@ -1432,14 +1498,17 @@ function openSettings(startSync = false) {
         if (saved) {
           const totals = document.createElement('p');
           totals.textContent = 'Месяцев с обновлёнными операциями: '+saved.operations+
-            '. Финансовых периодов проверено: '+saved.finance+'. Дополнительных обновлений: '+saved.other+'.';
+            '. Финансовых периодов проверено: '+saved.finance+'.'+
+            (saved.payments ? ' Отчётов о платежах сохранено: '+saved.payments+'.' : '')+
+            ' Дополнительных обновлений: '+saved.other+'.';
           details.append(totals);
         }
         if (skipped || issues.length) {
           const list = document.createElement('ul');
+          const prefix = queueLabel({account,month:''});
           for (const message of skipped ? [skipped,...issues] : issues) {
             const item = document.createElement('li');
-            item.textContent = message;
+            item.textContent = message.replace(prefix,'');
             list.append(item);
           }
           details.append(list);
@@ -1454,11 +1523,11 @@ function openSettings(startSync = false) {
       }
       return row;
     }));
-    if (!rows.length) host.textContent = view==='archive' ? 'Архивных кабинетов нет.' : 'Кабинеты пока не добавлены.';
+    if (!rows.length) host.textContent = marketFilter.value!=='ALL' ? 'У этой площадки здесь нет кабинетов.' :
+      view==='archive' ? 'Архивных кабинетов нет.' : 'Кабинеты пока не добавлены.';
     const current = entries.filter(account=>!account.archived);
     const ready = current.filter(account=>!connectionReadiness(settings,account)).length;
-    by('[data-ready-count]').textContent = (current.length ? 'Готово кабинетов: '+ready+' из '+current.length+'. ' : '')+
-      'Загрузка с января 2026, затем обновление последних месяцев.';
+    by('[data-ready-count]').textContent = current.length ? 'Готово кабинетов: '+ready+' из '+current.length : 'Кабинетов пока нет';
     by('[data-sync]').disabled = syncing || startingQueue || pendingCheck;
     by('[data-refresh-month]').disabled = by('[data-sync]').disabled;
     by('[data-clean-demo]').disabled = !isDemo();
@@ -1643,6 +1712,7 @@ function openSettings(startSync = false) {
     view = tab.dataset.connectionTab;
     cabinet.hidden = true;
     editing = null;
+    setupInProgress = false;
     renderAccounts();
   };
   renderAccounts();
@@ -1713,6 +1783,7 @@ function openSettings(startSync = false) {
       cabinet.elements.token.value='';
       cabinet.hidden = true;
       editing = null;
+      setupInProgress = false;
       view = 'current';
       renderAccounts();
       tell(next.paused ? 'Кабинет сохранён на паузе.' : 'Кабинет сохранён. Можно добавить следующий или запустить синхронизацию.');

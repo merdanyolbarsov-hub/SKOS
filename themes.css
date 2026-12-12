@@ -127,13 +127,21 @@ tbody tr:hover > td { background-color: var(--hover); }
 .market-cost-shares strong { color: var(--blue-ink); }
 .market-size-grid { display: flex; flex-wrap: wrap; gap: 5px; min-width: 130px; }
 .market-size-grid span { white-space: nowrap; }
-.market-api-dialog { width: min(790px,95vw); max-height: 92vh; margin: auto; padding: 16px; }
+.market-api-dialog { width: min(940px,96vw); max-height: 92dvh; margin: auto; padding: 0 20px 18px; scroll-padding-block-start: 108px; }
 .market-api-dialog h2 { font-size: 18px; }
+.market-api-toolbar { position: sticky; top: 0; z-index: 2; background: var(--surface); padding-block: 14px 10px; }
+.market-api-toolbar .card-header { margin-bottom: 8px; padding-bottom: 8px; }
+.market-api-toolbar-actions, .market-api-tabs {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px;
+}
+.market-api-toolbar-actions .section-hint { margin: 0; }
+.market-api-tabs .select { width: auto; min-width: 150px; }
 .market-api-dialog > :is(form,div,label,p) { margin-bottom: 12px; }
 .market-api-dialog > details { margin-bottom: 12px; }
 .market-api-dialog details > :is(form,div) { margin-top: 8px; }
 .market-api-dialog [data-token-note] { grid-column: 1 / -1; margin: 0; }
-.market-api-dialog [data-accounts] > div { padding-block: 5px; }
+.market-api-dialog [data-accounts] { display: grid; gap: 8px; }
+.market-api-dialog [data-market-account]:not([hidden]) { padding: 14px; background: var(--inside); border-radius: 10px; }
 .market-api-dialog :is([data-relay],[data-market-account]) label[hidden] { display: none; }
 .market-api-dialog label:not([hidden]) { display: block; }
 .worker-key-control { display: flex; align-items: center; gap: 6px; }
@@ -156,17 +164,30 @@ tbody tr:hover > td { background-color: var(--hover); }
 
 #skos-api-dialog [hidden], [data-market-shop-field][hidden] { display: none; }
 .market-connection {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  padding: 8px 0;
-  border-block-end: 1px solid var(--line);
+  display: grid; gap: 8px; padding: 11px 12px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--inside);
 }
+.market-connection-main { display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: 8px 12px; }
+.market-connection-info { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 9px; }
+.market-connection-info strong { overflow-wrap: anywhere; }
+.market-connection-info small { flex-basis: 100%; }
 .market-connection small { color: var(--muted); }
-.market-connection .row-actions { margin-left: auto; }
-.market-connection-result { flex-basis: 100%; font-size: .85rem; overflow-wrap: anywhere; }
+.market-connection-market { color: var(--blue-ink); font-size: .8rem; font-weight: 650; }
+.market-connection[data-market="WB"] .market-connection-market { color: var(--purple-ink, var(--blue-ink)); }
+.market-connection[data-market="YM"] .market-connection-market { color: var(--amber-ink); }
+.market-connection-diagnostics, .market-connection-result { font-size: .83rem; overflow-wrap: anywhere; }
+.market-connection :is(summary, small.market-connection-result) { color: var(--muted); }
+.market-connection > details[open] { border-top: 1px solid var(--line); padding-top: 8px; }
+.market-connection-diagnostics label:not([hidden]) { display: inline-flex; align-items: center; gap: 8px; margin-top: 8px; }
+.market-connection-result :is(p,ul) { margin-block: 6px 0; }
+.market-connection-result li + li { margin-top: 4px; }
+.market-api-dialog [data-api-notice]:empty { display: none; }
 #skos-api-dialog [data-connection-tab][aria-pressed="true"] { background: var(--blue-fill); color: var(--blue-ink); }
+@media (max-width: 650px) {
+  .market-api-dialog { padding-inline: 12px; scroll-padding-block-start: 150px; }
+  .market-connection-main { grid-template-columns: minmax(0,1fr) auto; }
+  .market-connection-main .row-actions { grid-column: 1 / -1; }
+}
 
 
 :is(#tab-rep,#tab-dds,#tab-exp,#tab-sup,#tab-trade,#tab-dict,#tab-stk) .journal-folder button,

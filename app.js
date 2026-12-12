@@ -1511,7 +1511,10 @@
         return '<li>'+window.esc(label)+' · '+window.esc(note)+(payments ?
           '<br>По отчёту Маркета о платежах с '+window.esc(payments.from)+' по '+window.esc(payments.through)+
           ': начисления '+money(payments.accrued)+', удержания '+money(payments.withheld)+
-          ', возвраты '+money(payments.refunded)+', итог транзакций <strong>'+money(payments.net)+'</strong>.' : '')+'</li>';
+          ', возвраты '+money(payments.refunded)+', '+(payments.partial ? 'итог подтверждённых транзакций' : 'итог транзакций')+
+          ' <strong>'+money(payments.net)+'</strong>.'+(payments.partial ?
+            ' Вне итога платёжные строки без даты ('+window.esc(payments.partial.undated)+') или без ID ('+
+            window.esc(payments.partial.withoutId)+').' : '') : '')+'</li>';
       }).join('')+'</ul>');
       payoutStatus.innerHTML = messages.join('');
       payoutStatus.hidden = !messages.length;
@@ -5695,7 +5698,7 @@
         const headers = raw.map(normalizeReportHeading);
         for (const [type, schema] of options) {
           const labelsInTable = type.startsWith('YM') ? headers.map(header=>
-            header.replace(/^(?:информация о бизнесе|информация о заказах|информация о товарах) /, '')) : headers;
+            header.replace(/^(?:информация о бизнесе|информация о заказах|информация о товарах|информация по денежным средствам|информация по услугам) /, '')) : headers;
           const columns = new Map(), used = new Set();
           const fields = {...schema.required, ...schema.optional};
           for (const [field, aliases] of Object.entries(fields)) {
@@ -5758,7 +5761,10 @@
             ...table,rows:[...table.rows.slice(0,table.layout.lineIndex+1),
               ...table.rows.slice(table.layout.lineIndex+1).filter(row=>yandexFinanceRowInPeriod(table.layout,row,month))]
           }));
-          const {scopeYandexFinanceTables} = await import('./marketplace-finance-reports.mjs?v=20261212-response-formats');
+          const needsServices = resolveStore?.services && tables.some(({layout,rows})=>layout.type==='YM_SERVICES' &&
+            rows.slice(layout.lineIndex+1).some(row=>!yandexServiceDate(field=>(row[layout.columns.get(field)] || '').trim())));
+          if (needsServices) tables = tables.filter(({layout})=>layout.type!=='YM_SERVICES');
+          const {scopeYandexFinanceTables} = await import('./marketplace-finance-reports.mjs?v=20261212-ym-finance');
           try {
             tables = scopeYandexFinanceTables(tables,store,undefined,{business:resolveStore?.business});
           } catch (error) {
@@ -5771,6 +5777,10 @@
               const orders = await resolveStore.orders(unresolved.orderNumbers,unresolved.orderDates);
               tables = scopeYandexFinanceTables(tables,store,orders,{business:resolveStore.business});
             }
+          }
+          if (needsServices) {
+            const rows = await resolveStore.services();
+            tables.push({rows,layout:detectReportColumns(rows,'YM',true,true),standaloneServices:true});
           }
         }
         const accounts = new Set(tables.flatMap(({layout, rows}) => {
@@ -5857,7 +5867,7 @@
   }
 
   function marketOperationDate(value) {
-    const day = window.ddsDateKey(value.split(/\s/)[0]);
+    const day = window.ddsDateKey(value.trim().split(/[\s,T]/)[0]);
     const date = new Date(day);
     return Number.isFinite(+date) && date.toISOString().slice(0,10) === day ? day : '';
   }
@@ -5901,6 +5911,7 @@
   };
 
   const ymDeliveryFields = ['доставка покупателю','доставка (средняя миля)','экспресс-доставка','доставка из-за рубежа'];
+  const yandexServiceDate = value=>marketOperationDate(value('дата акта')) || marketOperationDate(value('дата услуги'));
   function yandexFinanceRowInPeriod(layout,row,month) {
     const value = field => (row[layout.columns.get(field)] || '').trim();
     const amount = field => marketplaceReportCellAmount(value(field));
@@ -5913,7 +5924,7 @@
       return ymItemMovements(value,amount,0).some(({operationDate})=>inPeriod(operationDate));
     }
     if (layout.type==='YM_SERVICES' && value('статус заказа')) {
-      const serviceDate = marketOperationDate(value('дата акта')) || marketOperationDate(value('дата услуги'));
+      const serviceDate = yandexServiceDate(value);
       const fields = [...ymDeliveryFields,'буст продаж','хранение','штрафы','все услуги маркета за заказы','ожидаем к оплате',
         'размещение товаров на витрине','вознаграждение за продажу товара'];
       return inPeriod(serviceDate) && fields.some(field=>amount(field)!==0);
@@ -6095,7 +6106,7 @@
         ymMovements = ymItemMovements(value,amount,payment);
       } else {
         const status = value('статус заказа').toLowerCase();
-        if (!status || !value('номер заказа')) continue;
+        if (!status || (!value('номер заказа') && !table?.standaloneServices)) continue;
         for (const field of ymDeliveryFields) log += amount(field);
         ads = amount('буст продаж');
         advertising = ads;
@@ -6106,7 +6117,7 @@
         otherExpenses = com - commission - storage - penalties;
         payout = amount('ожидаем к оплате');
       }
-      const orderKey = (ym || ymItems) ? value('id магазинов') + '/' + value('номер заказа') : '';
+      const orderKey = (ym || ymItems) && value('номер заказа') ? value('id магазинов') + '/' + value('номер заказа') : '';
       if (ymItems) {
         out.orderVariants.push({orderKey, art, name, color, size});
         if (!ymMovements.length) continue;
@@ -6114,7 +6125,7 @@
       const operationId = wb ? value('srid') : ozon ? value('id начисления') : orderKey;
       const dated = wb ? (returned ? value('дата возврата') || value('дата продажи') : value('дата продажи')) :
         ozon ? value('дата начисления') : '';
-      const operationDate = ym ? marketOperationDate(value('дата акта')) || marketOperationDate(value('дата услуги')) : marketOperationDate(dated);
+      const operationDate = ym ? yandexServiceDate(value) : marketOperationDate(dated);
       if (ozon) {
         if (operationDate) ozonMonths.add(operationDate.slice(0,7));
         else ozonUndated = true;
@@ -6178,7 +6189,7 @@
   window.parseMarketplaceFinanceReport = async (account, month, input, resolveStore) => {
     const org = window.db.orgs.find(row=>row.id===account.org)?.name;
     if (!org) throw new Error('Юрлицо кабинета отсутствует в справочнике.');
-    const {makeFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261212-response-formats');
+    const {makeFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261212-ym-finance');
     const file = {name:'API '+account.market+' '+month+'.xlsx'};
     const tables = Array.isArray(input) ? input.map(rows=>({rows,layout:detectReportColumns(rows,account.market,true,true)})) :
       (await excelReportTables(file,input,account.market,month,org,true,account.store,resolveStore)).tables;
@@ -6192,7 +6203,7 @@
     for (const table of tables) {
       const item = await parseUnitReport(file,rate,index,new Set(),null,table,true);
       if (item.mp!==account.market || item.periodRows?.undated) {
-        throw new Error('В отчёте API есть строки с неподтверждённым периодом.');
+        throw new Error('В отчёте API есть строки с неподтверждённым периодом'+(table.name ? ' на листе «'+table.name+'».' : '.'));
       }
       parsed.push(item);
     }

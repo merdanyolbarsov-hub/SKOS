@@ -123,10 +123,17 @@ export function scopedYandexPartner(rows,identity) {
     (row.name && norm(row.name)!==name))) ? '' : id;
 }
 
-function yandexReportOrderDay(value) {
+export function yandexReportDay(value) {
   const text = String(value ?? '').trim();
-  const ru = /^(\d{2})\.(\d{2})\.(\d{4})(?:\s|$)/.exec(text);
-  return ru ? ru[3]+'-'+ru[2]+'-'+ru[1] : /^\d{4}-\d{2}-\d{2}(?=[T\s]|$)/.exec(text)?.[0] || '';
+  const ru = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})(?=[T,\s]|$)/i.exec(text);
+  let date = ru ? ru[3]+'-'+ru[2].padStart(2,'0')+'-'+ru[1].padStart(2,'0') :
+    /^\d{4}-\d{2}-\d{2}(?=[T,\s]|$)/i.exec(text)?.[0];
+  if (!date && /^\d{5}(?:[.,]\d+)?$/.test(text)) {
+    const serial = Math.floor(Number(text.replace(',','.')));
+    if (serial>=40000 && serial<80000) date = new Date(Date.UTC(1899,11,30+serial)).toISOString().slice(0,10);
+  }
+  const timestamp = Date.parse(date+'T00:00:00Z');
+  return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0,10)===date ? date : '';
 }
 
 export function scopeYandexFinanceTables(tables,store,verifiedStores,identity) {
@@ -147,7 +154,7 @@ export function scopeYandexFinanceTables(tables,store,verifiedStores,identity) {
       const number = status==null || row[status] ? yandexFinanceOrderNumber(row[order]) : '';
       const id = String(row[shop] ?? '').trim();
       if (number) orderNumbers.add(number);
-      const date = yandexReportOrderDay(row[created]);
+      const date = yandexReportDay(row[created]);
       if (number && date) {
         if (!orderDates.has(number)) orderDates.set(number,new Set());
         orderDates.get(number).add(date);

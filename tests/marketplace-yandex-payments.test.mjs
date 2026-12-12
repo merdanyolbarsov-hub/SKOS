@@ -31,3 +31,20 @@ test('the transaction sheet takes priority over similar export tabs',()=>{
   ],account,'2026-11-01','2026-11-30',identity);
   assert.equal(result.net,3000);
 });
+
+test('localized dates and Excel serials are accepted while incomplete rows stay outside a partial payment total',()=>{
+  const excel = (Date.UTC(2026,10,27)-Date.UTC(1899,11,30))/86400000;
+  const result = read([
+    row('a','25.11.2026, 10:30','100','Начисление'),
+    row('b',excel,'-15','Удержание'),
+    row('—','26.11.2026','400','Начисление'),
+    row('c','31.11.2026','800','Начисление'),
+    row('','2026-12-01','500','Начисление'),
+    ['Итого','','1385'],
+    row('t','—','800','Начисление','992','Соседний магазин')
+  ]);
+  assert.equal(result.net,8500);
+  assert.equal(result.transactions,2);
+  assert.deepEqual(result.partial,{undated:1,withoutId:1});
+  assert.throws(()=>read([row('—','25.11.2026','400','Начисление')]),/не подтверждены дата или ID/);
+});

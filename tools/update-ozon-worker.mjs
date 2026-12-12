@@ -58,7 +58,8 @@ export function addYandexFinanceRoutes(source) {
   const paths = {
     'ym-finance-orders': ['/v2/reports/united-orders/generate','POST'],
     'ym-report-info': ['/v2/reports/info/{report}','GET'],
-    'ym-netting': ['/v2/reports/united-netting/generate','POST']
+    'ym-netting': ['/v2/reports/united-netting/generate','POST'],
+    'ym-services': ['/v2/reports/united-marketplace-services/generate','POST']
   };
   const added = Object.keys(paths).filter(name=>{
     const match = new RegExp(`['"]${name}['"]\\s*:`).test(source);
@@ -245,7 +246,8 @@ async function update() {
     const requirements = {
       WB:['/api/finance/v1/sales-reports/detailed'],
       OZON:['/v1/finance/accrual/by-day','/v1/finance/accrual/types'],
-      YM:['/v2/reports/united-orders/generate','/v2/reports/info/{report}','/v2/reports/united-netting/generate']
+      YM:['/v2/reports/united-orders/generate','/v2/reports/info/{report}','/v2/reports/united-netting/generate',
+        '/v2/reports/united-marketplace-services/generate']
     };
     for (const [market,paths] of Object.entries(requirements)) {
       process.stdout.write('Финансовые маршруты '+worker+' '+market+': '+

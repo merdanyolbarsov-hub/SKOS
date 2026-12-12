@@ -8,7 +8,7 @@ const later = (a,b) => a>b ? a : b;
 const earlier = (a,b) => a<b ? a : b;
 
 export const defaultMarketplaceMonth = startDate.slice(0,7);
-export const yandexFinanceSourceVersion = 3;
+export const yandexFinanceSourceVersion = 4;
 export const yandexOrderSourceVersion = 2;
 export const isMarketplaceMonth = value => typeof value==='string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value) &&
   value>=defaultMarketplaceMonth;

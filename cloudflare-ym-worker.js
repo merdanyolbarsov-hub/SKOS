@@ -6,6 +6,7 @@ const routes = {
   'ym-orders': ['/v1/businesses/{id}/orders','POST'],
   'ym-picked-returns': ['/v2/campaigns/{id}/returns','GET'],
   'ym-netting': ['/v2/reports/united-netting/generate','POST'],
+  'ym-services': ['/v2/reports/united-marketplace-services/generate','POST'],
   'ym-finance-orders': ['/v2/reports/united-orders/generate','POST'],
   'ym-report-info': ['/v2/reports/info/{report}','GET'],
   'ym-stock': ['/v2/campaigns/{id}/offers/stocks','POST']
@@ -48,7 +49,7 @@ export default {
       return answer(400,'Некорректный ID отчёта Яндекс Маркета.');
     }
     const url = new URL(path.replace('{id}',id).replace('{report}',report),market);
-    if (['ym-netting','ym-finance-orders'].includes(operation) && params?.format==='FILE') {
+    if (['ym-netting','ym-services','ym-finance-orders'].includes(operation) && params?.format==='FILE') {
       url.searchParams.set('format','FILE');
       if (params.language==='RU') url.searchParams.set('language','RU');
     }

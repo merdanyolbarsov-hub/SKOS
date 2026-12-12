@@ -11,7 +11,8 @@ const wbStatistics = new Set(['wb-orders','wb-sales']);
 const ozonPostingOperations = [['FBO','ozon-fbo'],['FBS','ozon-fbs']];
 const ozonPostingChecks = new Set(['ozon-roles','ozon-fbo','ozon-fbs','ozon-stock']);
 const ozonFinanceReads = new Set(['ozon-accruals','ozon-returns','ozon-accrual-types','ozon-accrual-postings','ozon-balance']);
-const financialChecks = new Set(['wb-finance',...ozonFinanceReads,'ym-netting','ym-finance-orders','ym-report-info']);
+const yandexReports = new Set(['ym-netting','ym-services','ym-finance-orders']);
+const financialChecks = new Set(['wb-finance',...ozonFinanceReads,...yandexReports,'ym-report-info']);
 const financeIdentifierFields = new Set(['accrual_id','id','sku','last_id','rrdId','rrd_id']);
 
 function readFinanceJson(text) {
@@ -180,7 +181,7 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
       const paced = wbStatistics.has(operation) ? ['wb-statistics',61000] :
         operation==='wb-finance' ? ['wb-finance',61000] :
         operation==='wb-order-feed' ? ['wb-order-feed',61000] :
-        ['ym-netting','ym-finance-orders'].includes(operation) ? [operation+'-'+account.business,121000] : null;
+        yandexReports.has(operation) ? [operation+'-'+account.business,121000] : null;
       const pause = Math.max(2000, Number(config.pause) || 0) + 300 + Math.round(random()*500);
       const nextRequest = Math.max(timing.lastRequest!=null ? timing.lastRequest+pause : 0,
         paced ? scheduledAt(timing,paced[0]) : 0);
