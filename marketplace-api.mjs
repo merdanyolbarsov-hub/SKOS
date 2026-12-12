@@ -102,7 +102,7 @@ async function requestError(response,operation,signal) {
         operation==='wb-finance' ? 'Финансы' : 'Статистика';
       message += ' Wildberries отклонил API-токен кабинета. Проверьте срок токена и категорию «'+category+'».';
     } else if (ozonPostingChecks.has(operation) && reply?.error==='Площадка отклонила запрос.') {
-      message += operation==='ozon-roles' || response.status===401
+      message += response.status===401
         ? ' Ozon отклонил ключ кабинета. Проверьте, что Client ID и API-ключ из одного кабинета.'
         : ' Ozon не разрешил этот метод. Проверьте права API-ключа кабинета.';
     } else if (reply?.error==='Площадка отклонила запрос.') {
@@ -701,14 +701,16 @@ export async function testMarketplaceConnection(config, account, today, dependen
     return results.join('\n');
   } else if (account.market==='OZON') {
     const results = [];
+    let keyAccepted = false, roleIssue = '';
     dependencies?.onProgress?.('Client ID и API-ключ');
     try {
       const apiKey = await request(account,'ozon-roles');
-      check(apiKey?.roles,'роли API-ключа Ozon');
-      results.push('Ozon принял Client ID и API-ключ.');
+      keyAccepted = Array.isArray(apiKey?.roles);
+      if (!keyAccepted) roleIssue = 'Ozon вернул неизвестный формат списка ролей.';
     } catch (error) {
-      if (!error.workerOperationUnavailable) throw error;
-      results.push('Worker ещё не поддерживает отдельную проверку ключа Ozon. Проверены методы отправлений.');
+      dependencies?.signal?.throwIfAborted();
+      if (!error.workerOperationUnavailable && !ozonSourceDenied(error) && !isTemporaryMarketplaceError(error)) throw error;
+      roleIssue = error.message;
     }
     const date = shiftDays(today,-1);
     const body = ozonPostingRequest(date+'T00:00:00Z',date+'T23:59:59Z',1);
@@ -716,13 +718,15 @@ export async function testMarketplaceConnection(config, account, today, dependen
       dependencies?.onProgress?.(scheme);
       try {
         ozonPostingPage(await request(account,operation,{},body),operation);
+        keyAccepted = true;
         results.push(scheme+' — доступ подтверждён.');
       } catch (error) {
         dependencies?.signal?.throwIfAborted();
         results.push(scheme+' — '+error.message);
       }
     }
-    return results.join('\n');
+    const status = keyAccepted ? 'Ozon принял Client ID и API-ключ.' : 'Доступ к Ozon не удалось подтвердить.';
+    return [status,...results,...(!keyAccepted && roleIssue ? ['Роли API-ключа — '+roleIssue] : [])].join('\n');
   } else if (account.market==='YM') {
     const campaigns = await tokenPages(
       token=>request(account,'ym-campaigns',{limit:100,pageToken:token || undefined}),

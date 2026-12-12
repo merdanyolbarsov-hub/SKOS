@@ -106,6 +106,43 @@ test('Ozon verifies the key independently and checks both posting schemes withou
   assert.match(result,/FBS — доступ подтверждён/);
 });
 
+test('Ozon confirms working posting operations even if the roles method rejects the request',async ()=>{
+  for (const accessible of ['ozon-fbo','ozon-fbs','']) {
+    const calls = [];
+    let time = 0;
+    const result = await testMarketplaceConnection(common,ozonAccount,'2026-12-12',{
+      now:()=>time,wait:async ms=>{time+=ms;},
+      fetcher:async (_,options)=>{
+        const {operation} = JSON.parse(options.body);
+        calls.push(operation);
+        return operation===accessible ? Response.json({postings:[],has_next:false}) : denied(400);
+      }
+    });
+    assert.deepEqual(calls,['ozon-roles','ozon-fbo','ozon-fbs']);
+    if (accessible) {
+      assert.match(result,/Ozon принял Client ID и API-ключ/);
+      assert.match(result,new RegExp(accessible.slice(-3).toUpperCase()+' — доступ подтверждён'));
+      assert.doesNotMatch(result,/ozon-roles/);
+    } else {
+      assert.match(result,/Доступ к Ozon не удалось подтвердить/);
+      assert.match(result,/FBO — ozon-fbo: HTTP 400/);
+      assert.match(result,/FBS — ozon-fbs: HTTP 400/);
+      assert.match(result,/Роли API-ключа — ozon-roles: HTTP 400/);
+    }
+  }
+});
+
+test('an invalid Worker key stays an explicit authorization error in Ozon diagnostics',async ()=>{
+  const calls = [];
+  await assert.rejects(testMarketplaceConnection(common,ozonAccount,'2026-12-12',{
+    fetcher:async (_,options)=>{
+      calls.push(JSON.parse(options.body).operation);
+      return Response.json({error:'Проверьте ключ Worker.'},{status:401});
+    }
+  }),/Worker отклонил свой ключ/);
+  assert.deepEqual(calls,['ozon-roles']);
+});
+
 test('Ozon saves available FBS orders once, marks partial coverage and retries after the missing scheme returns',async ()=>{
   let time = Date.parse('2026-12-12T10:14:27.123Z'), fboDenied = true;
   const requests = [];
