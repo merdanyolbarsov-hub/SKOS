@@ -1,4 +1,4 @@
-import {scopedYandexPartner} from './marketplace-finance-reports.mjs?v=20261212-source-health';
+import {scopedYandexPartner} from './marketplace-finance-reports.mjs?v=20261212-response-formats';
 
 const fields = {
   id:['id транзакции'], date:['дата транзакции'], amount:['сумма транзакции'], type:['тип транзакции'],

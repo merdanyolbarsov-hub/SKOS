@@ -1,7 +1,8 @@
 import {accountKey, mergeAccount, number, shiftDays, startDate, sum} from './marketplace-operations.mjs?v=20261211-wb-sales';
 import {reconcileFbsReturns} from './marketplace-fbs-fifo.mjs?v=20261212-api-recovery';
 import './marketplace-colors.js?v=20261209-guide-colors';
-import {coverageBounds,marketplaceMonthInPeriod,recentStart,syncedMonthRanges} from './marketplace-months.mjs?v=20261209-account-periods';
+import {coverageBounds,marketplaceMonthInPeriod,recentStart,syncedMonthRanges,yandexOrderSourceVersion}
+  from './marketplace-months.mjs?v=20261212-response-formats';
 
 const gatewayStatuses = new Set([502,503,504]);
 const transientStatuses = new Set([408,429,500,...gatewayStatuses]);
@@ -84,6 +85,7 @@ function serverDelay(response,now) {
 
 async function requestError(response,operation,signal) {
   let message = `${operation}: HTTP ${response.status}.`;
+  let workerOperationUnavailable = false;
   if ([401,403].includes(response.status)) {
     const reply = await response.json().catch(()=>null);
     signal?.throwIfAborted();
@@ -117,6 +119,7 @@ async function requestError(response,operation,signal) {
       const reply = await response.json().catch(()=>null);
       signal?.throwIfAborted();
       if (reply?.error?.startsWith?.('Неизвестная операция')) {
+        workerOperationUnavailable = true;
         message += ' Настроенный Worker ещё не поддерживает этот запрос статусов WB.';
       }
     }
@@ -130,7 +133,7 @@ async function requestError(response,operation,signal) {
       message += ' Worker сообщил о сбое связи с Ozon.';
     }
   }
-  return Object.assign(new Error(message),{status:response.status});
+  return Object.assign(new Error(message),{status:response.status,workerOperationUnavailable});
 }
 
 export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,random=Math.random,signal,timing={},rateScope,retries=retryDelays.length}={}) {
@@ -523,7 +526,7 @@ async function fetchYandex({account,request,from,through,liveStock,recent,active
   let empty = true;
   const read = dateWindowReader((since,to,limit)=>tokenPages(
       token=>request(account,'ym-orders',{limit,pageToken:token || undefined},
-        {campaignIds:[Number(account.store)],dates:{creationDateFrom:since,creationDateTo:to},fake:false}),
+        {campaignIds:[Number(account.store)],dates:{creationDateFrom:since,creationDateTo:shiftDays(to,1)},fake:false}),
       payload=>[check(payload.orders,'заказы Яндекс Маркета'),payload.paging?.nextPageToken]
     ),onProgress);
   for (const [since,to] of ranges(from,through,7)) {
@@ -622,7 +625,7 @@ export async function testMarketplaceConnection(config, account, today, dependen
     }
   } else if (account.market==='YM') {
     const campaigns = await tokenPages(
-      token=>request(account,'ym-campaigns',{page_token:token || undefined}),
+      token=>request(account,'ym-campaigns',{limit:100,pageToken:token || undefined}),
       payload=>[check(payload.campaigns,'магазины Яндекс Маркета'),payload.paging?.nextPageToken]
     );
     if (!campaigns.some(row=>code(row.id)===account.store && code(row.business?.id)===account.business)) {
@@ -668,6 +671,7 @@ export function createMarketplaceMonthLoader(config,dependencies) {
       from:prior && prior.from<from ? prior.from : from,
       through:prior && prior.through>through ? prior.through : through,
       checked:today,
+      ...(account.market==='YM' && {sourceVersion:yandexOrderSourceVersion}),
       empty:false
     };
     const {org,market,store} = account;

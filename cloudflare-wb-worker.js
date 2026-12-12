@@ -19,32 +19,38 @@ const routes = {
 
 const isInteger = (value,min,max = Number.MAX_SAFE_INTEGER)=>
   Number.isSafeInteger(value) && value>=min && value<=max;
+const isCursor = value=>isInteger(value,0) || (typeof value==='string' && /^\d{1,19}$/.test(value) &&
+  BigInt(value)<=9223372036854775807n);
 
 function orderFeedBody(body) {
   const {start,end} = body?.selectedPeriod || {};
   const {offset,limit,snapshotTime} = body?.pagination || {};
   const dateTime = value=>typeof value==='string' && value.length<=40 && Number.isFinite(Date.parse(value));
+  const snapshot = dateTime(snapshotTime) || isInteger(snapshotTime,0) ||
+    (typeof snapshotTime==='string' && /^\d{1,20}$/.test(snapshotTime));
   if (!dateTime(start) || (end!=null && (!dateTime(end) || Date.parse(end)<Date.parse(start))) ||
-      !isInteger(offset,0) || !isInteger(limit,1,1000) || (offset>0 && !dateTime(snapshotTime))) return null;
+      !isInteger(offset,0) || !isInteger(limit,1,1000) || (offset>0 && !snapshot)) return null;
   return {selectedPeriod:{start,...(end ? {end} : {})},pagination:{offset,limit,...(offset ? {snapshotTime} : {})}};
 }
 
 function statusPayload(operation,payload) {
   const mapOrders = (rows,select)=>Array.isArray(rows) ? rows.map(row=>select(row || {})) : null;
   if (operation==='wb-order-feed') {
-    const data = payload?.data || {};
-    return {data:{snapshotTime:data.snapshotTime,orders:mapOrders(data.orders,
+    const data = payload?.data ?? payload ?? {};
+    const snapshotTime = data.snapshotTime ?? data.pagination?.snapshotTime ?? payload?.snapshotTime;
+    return {data:{snapshotTime,orders:mapOrders(data.orders,
       ({srid,createdAt,updatedAt,status,cancelType,isMp})=>({srid,createdAt,updatedAt,status,cancelType,isMp}))}};
   }
+  const data = payload?.data ?? payload;
   if (operation==='wb-fbs-archive') {
-    return {next:payload?.next,orders:mapOrders(payload?.orders,
-      ({id,rid,createdAt,status})=>({id,rid,createdAt,wbStatus:status?.wbStatus}))};
+    return {next:data?.next,orders:mapOrders(data?.orders,
+      ({id,rid,createdAt,status,wbStatus})=>({id,rid,createdAt,wbStatus:status?.wbStatus ?? wbStatus}))};
   }
   if (operation==='wb-fbs-orders') {
-    return {next:payload?.next,orders:mapOrders(payload?.orders,
+    return {next:data?.next,orders:mapOrders(data?.orders,
       ({id,rid,createdAt,deliveryType})=>({id,rid,createdAt,deliveryType}))};
   }
-  return {orders:mapOrders(payload?.orders,({id,wbStatus})=>({id,wbStatus}))};
+  return {orders:mapOrders(data?.orders,({id,wbStatus})=>({id,wbStatus}))};
 }
 
 export default {
@@ -107,7 +113,7 @@ export default {
     }
     if (operation==='wb-fbs-orders' || operation==='wb-fbs-archive') {
       const {limit,next,dateFrom,dateTo,year,month} = params || {};
-      if (!isInteger(limit,100,1000) || !isInteger(next,0)) return answer(400,'Некорректная страница заданий WB.');
+      if (!isInteger(limit,100,1000) || !isCursor(next)) return answer(400,'Некорректная страница заданий WB.');
       const query = operation==='wb-fbs-orders' ? {dateFrom,dateTo} : {year,month};
       const valid = operation==='wb-fbs-orders' ?
         isInteger(dateFrom,1) && isInteger(dateTo,dateFrom,dateFrom+30*86400) :
@@ -131,7 +137,10 @@ export default {
       }
       if (!upstream.ok) return answer(status,'Площадка отклонила запрос.');
       if (operation==='wb-order-feed' || operation.startsWith('wb-fbs-')) {
-        return Response.json(statusPayload(operation,await upstream.json()),{headers});
+        const payload = JSON.parse(await upstream.text(),(key,value,context)=>
+          key==='next' && typeof value==='number' && !Number.isSafeInteger(value) &&
+          isCursor(context?.source) ? context.source : value);
+        return Response.json(statusPayload(operation,payload),{headers});
       }
       if ((operation==='wb-stock-download' || finance) && status===204) return Response.json([],{headers});
       return new Response(upstream.body,{status,headers:{...headers,'Content-Type':'application/json'}});

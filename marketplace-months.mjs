@@ -8,7 +8,8 @@ const later = (a,b) => a>b ? a : b;
 const earlier = (a,b) => a<b ? a : b;
 
 export const defaultMarketplaceMonth = startDate.slice(0,7);
-export const yandexFinanceSourceVersion = 2;
+export const yandexFinanceSourceVersion = 3;
+export const yandexOrderSourceVersion = 2;
 export const isMarketplaceMonth = value => typeof value==='string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value) &&
   value>=defaultMarketplaceMonth;
 
@@ -51,7 +52,7 @@ export function coverageBounds(syncedMonths) {
 export const recentStart = today => shiftDays(today.slice(0,7)+'-01',-1).slice(0,7)+'-01';
 export const wbAvailableFrom = today => later(startDate,shiftDays(today,-89));
 
-export function planMarketplaceFinanceMonths(accounts,checks,today,selectedMonth) {
+export function planMarketplaceFinanceMonths(accounts,checks,today,selectedMonth,{automatic = false} = {}) {
   const recent = recentStart(today).slice(0,7);
   const tasks = accounts.flatMap(account=>{
     const checked = checks[accountKey(account)] || {};
@@ -63,6 +64,7 @@ export function planMarketplaceFinanceMonths(accounts,checks,today,selectedMonth
       const check = checked[month];
       const day = check?.checked;
       const oldYandexSource = account.market==='YM' && check?.sourceVersion!==yandexFinanceSourceVersion;
+      if (automatic && !selectedMonth && !oldYandexSource && check?.retryOn>today) return false;
       return selectedMonth || oldYandexSource || (month>=recent ? day!==today : !day || day<=endOfRange);
     }).map(period=>({...period,account}));
   });
@@ -85,7 +87,8 @@ export function marketplaceOrderCoverage(connections, cached, scope, today) {
           (scope.month!=='ALL' && month.slice(5)!==scope.month)) continue;
       total++;
       const range = saved[month];
-      if (!range?.from || !range.through || range.from>from || range.through<through) missing++;
+      if (!range?.from || !range.through || range.from>from || range.through<through ||
+          (account.market==='YM' && range.sourceVersion!==yandexOrderSourceVersion)) missing++;
     }
   }
   return {total,missing};
@@ -109,8 +112,9 @@ export function planMarketplaceMonths(accounts,previous,today,needsSupplement = 
       const task = {account,month,from,through};
       const available = later(from,availableFrom);
       const force = selectedMonth===month && !refreshed.has(accountKey(account));
+      const oldYandexSource = account.market==='YM' && saved?.sourceVersion!==yandexOrderSourceVersion;
       if (available<=through && (force || !saved || saved.from>available || saved.through<through ||
-          (through>=refreshFrom && saved.checked!==today))) return [{...task,from:available}];
+          oldYandexSource || (through>=refreshFrom && saved.checked!==today))) return [{...task,from:available}];
       return needsSupplement(task,previous[accountKey(account)]) ? [{...task,onlySupplement:true}] : [];
     });
     return account.market==='WB' ? tasks.sort((a,b)=>{

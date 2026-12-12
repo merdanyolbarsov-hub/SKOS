@@ -127,7 +127,9 @@ test('the orders API can resolve an ID mismatch between a Yandex XLSX and the ca
   const verified = new Map([['123','42'],['124','43'],['125','42']]);
   const [scoped] = scopeYandexFinanceTables([table],42,verified);
   assert.deepEqual(scoped.rows,[table.rows[0],table.rows[1],table.rows[3]]);
-  assert.throws(()=>scopeYandexFinanceTables([table],42,new Map([['123','42']])),/не подтвердил магазин для 2/);
+  assert.throws(()=>scopeYandexFinanceTables([table],42,new Map([['123','42']])),/не подтвердил магазин для 1/);
+  const [partlyVerified] = scopeYandexFinanceTables([table],42,new Map([['123','42'],['125','43']]));
+  assert.deepEqual(partlyVerified.rows,table.rows.slice(0,3));
   assert.throws(()=>scopeYandexFinanceTables([table],50,verified),/отчёт относится к другим магазинам/);
 });
 

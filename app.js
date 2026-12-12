@@ -5575,6 +5575,7 @@
         'название товара': ['наименование товара'],
         'id магазинов': ['id магазина'], 'id бизнес-аккаунта': ['id кабинета'], 'названия магазинов': ['название магазина'],
         'сумма баллов': ['баллы за скидки', 'баллы маркета и плюса', 'сумма баллов за скидки'],
+        'дата оформления заказа': ['дата оформления', 'дата создания заказа'],
         'дата доставки заказа': ['дата доставки'], 'статус изменен': ['дата изменения статуса'],
         'дата возврата': ['дата возврата товара', 'дата приёмки возврата']
       }
@@ -5588,6 +5589,7 @@
       optional: {
         'цена продажи (за шт.)': [],
         'id магазинов': ['id магазина'], 'id бизнес-аккаунта': ['id кабинета'], 'названия магазинов': ['название магазина'],
+        'дата оформления заказа': ['дата оформления', 'дата создания заказа'],
         'дата акта': ['дата акта об оказанных услугах'],
         'дата услуги': ['дата оказания услуги', 'дата начисления', 'дата операции', 'дата транзакции'], 'доставка покупателю': [],
         'доставка (средняя миля)': [], 'экспресс-доставка': [],
@@ -5676,7 +5678,7 @@
             ...table,rows:[...table.rows.slice(0,table.layout.lineIndex+1),
               ...table.rows.slice(table.layout.lineIndex+1).filter(row=>yandexFinanceRowInPeriod(table.layout,row,month))]
           }));
-          const {scopeYandexFinanceTables} = await import('./marketplace-finance-reports.mjs?v=20261212-source-health');
+          const {scopeYandexFinanceTables} = await import('./marketplace-finance-reports.mjs?v=20261212-response-formats');
           try {
             tables = scopeYandexFinanceTables(tables,store,undefined,{business:resolveStore?.business});
           } catch (error) {
@@ -5686,7 +5688,8 @@
               tables = scopeYandexFinanceTables(tables,store,undefined,identity);
             } catch (unresolved) {
               if (!unresolved.orderNumbers?.length) throw unresolved;
-              tables = scopeYandexFinanceTables(tables,store,await resolveStore.orders(unresolved.orderNumbers));
+              const orders = await resolveStore.orders(unresolved.orderNumbers,unresolved.orderDates);
+              tables = scopeYandexFinanceTables(tables,store,orders,{business:resolveStore.business});
             }
           }
         }
@@ -6095,7 +6098,7 @@
   window.parseMarketplaceFinanceReport = async (account, month, input, resolveStore) => {
     const org = window.db.orgs.find(row=>row.id===account.org)?.name;
     if (!org) throw new Error('Юрлицо кабинета отсутствует в справочнике.');
-    const {makeFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261212-source-health');
+    const {makeFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261212-response-formats');
     const file = {name:'API '+account.market+' '+month+'.xlsx'};
     const tables = Array.isArray(input) ? input.map(rows=>({rows,layout:detectReportColumns(rows,account.market,true,true)})) :
       (await excelReportTables(file,input,account.market,month,org,true,account.store,resolveStore)).tables;

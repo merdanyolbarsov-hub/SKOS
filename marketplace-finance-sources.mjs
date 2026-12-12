@@ -1,4 +1,4 @@
-import {makeRequester} from './marketplace-api.mjs?v=20261212-one-sync';
+import {makeRequester} from './marketplace-api.mjs?v=20261212-response-formats';
 import {shiftDays} from './marketplace-operations.mjs?v=20261211-wb-status';
 import {isMarketplaceMonth,marketplaceMonthInPeriod} from './marketplace-months.mjs?v=20261211-month-refresh';
 
@@ -46,6 +46,7 @@ export async function requestYandexFinanceMonth(config,account,month,today,depen
   } catch (error) {
     if (orders && error.status===400 && from<shiftDays(today,-89) &&
         !error.message.includes('опубликована ли версия Worker')) {
+      error.olderOrderReportRejected = true;
       error.message += ' Яндекс Маркет отклонил запрос за '+month+'. На тарифе «Лайт» отчёт «По заказам» доступен за последние 90 дней.';
     }
     throw error;
@@ -97,7 +98,7 @@ export async function readYandexReportIdentity(config,account,dependencies) {
   return {business:String(account.business),name:selected.domain};
 }
 
-export async function readYandexReportOrderStores(config,account,month,today,orderNumbers,cachedOrders,dependencies) {
+export async function readYandexReportOrderStores(config,account,month,today,orderNumbers,cachedOrders,dependencies,orderDates) {
   const request = makeRequester(config,dependencies);
   const wanted = new Set(orderNumbers);
   const known = new Map();
@@ -109,17 +110,44 @@ export async function readYandexReportOrderStores(config,account,month,today,ord
   const dates = monthRange(account,month,today);
   const [year,number] = month.split('-').map(Number);
   const date = (offset,day)=>new Date(Date.UTC(year,number-1+offset,day)).toISOString().slice(0,10);
-  const windows = [null,{creationDateFrom:dates.from,creationDateTo:dates.through},
-    {creationDateFrom:date(-1,1),creationDateTo:date(0,0)},
-    {updateDateFrom:dates.from+'T00:00:00Z',updateDateTo:dates.through+'T23:59:59Z'}];
+  const groups = new Map();
+  for (const [id,days] of orderDates || []) {
+    if (!wanted.has(id)) continue;
+    for (const day of days) {
+      const stamp = Date.parse(day+'T00:00:00Z');
+      if (!Number.isFinite(stamp) || day>today || new Date(stamp).toISOString().slice(0,10)!==day) continue;
+      if (!groups.has(day)) groups.set(day,new Set());
+      groups.get(day).add(id);
+    }
+  }
+  const windows = [{}];
+  for (const [day,ids] of groups) windows.push({ids,range:{creationDateFrom:day,creationDateTo:shiftDays(day,1)}});
+  function addWindows(from,through,updated = false) {
+    for (let start=from;start<=through;start=shiftDays(start,30)) {
+      const end = [shiftDays(start,30),shiftDays(through,1)].sort()[0];
+      windows.push({range:updated ? {updateDateFrom:start+'T00:00:00Z',updateDateTo:end+'T00:00:00Z'} :
+        {creationDateFrom:start,creationDateTo:end}});
+    }
+  }
+  addWindows(dates.from,dates.through);
+  addWindows(date(-1,1),date(0,0));
+  addWindows(dates.from,dates.through,true);
 
-  for (const window of windows) {
-    const ids = missing();
+  let rejected;
+  for (const {ids:eligible,range} of windows) {
+    const ids = missing().filter(id=>!eligible || eligible.has(id));
     for (let offset=0; offset<ids.length; offset+=50) {
       const batch = ids.slice(offset,offset+50);
-      const result = await request(account,'ym-orders',{limit:50},{
-        orderIds:batch.map(Number),fake:false,...(window ? {dates:window} : {})
-      });
+      let result;
+      try {
+        result = await request(account,'ym-orders',{limit:50},{
+          orderIds:batch.map(Number),fake:false,...(range && {dates:range})
+        });
+      } catch (error) {
+        if (error.status!==400) throw error;
+        rejected = error;
+        continue;
+      }
       if (!Array.isArray(result?.orders) || result.paging?.nextPageToken) {
         throw new Error('Яндекс Маркет не подтвердил полноту сверки заказов.');
       }
@@ -132,6 +160,7 @@ export async function readYandexReportOrderStores(config,account,month,today,ord
       }
     }
   }
+  if (!known.size && rejected) throw rejected;
   return known;
 }
 

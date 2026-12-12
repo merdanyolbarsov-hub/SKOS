@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,readYandexReportIdentity,readYandexReportOrderStores,requestYandexFinanceMonth}
   from '../marketplace-finance-sources.mjs';
 import {readOzonAccrualMonth} from '../marketplace-ozon-finance.mjs';
+import {createMarketplaceMonthLoader} from '../marketplace-api.mjs';
 
 const config = {proxy:'https://relay.example',relayKey:'test'};
 const month = '2026-11';
@@ -92,9 +93,40 @@ test('Yandex order scoping uses saved confirmed orders and queries unresolved ID
       return {orders:[]};
     }));
   assert.deepEqual([...known],[['201','12'],['202','999'],['203','12']]);
-  assert.deepEqual(calls.map(call=>call.orderIds),[[202,203,204],[203,204],[204],[204]]);
+  assert.deepEqual(calls.map(call=>call.orderIds),[[202,203,204],[203,204],[204],[204],[204]]);
   assert.equal(calls[2].dates.creationDateFrom,'2026-10-01');
-  assert.equal(calls[3].dates.updateDateFrom,'2026-11-01T00:00:00Z');
+  assert.equal(calls[2].dates.creationDateTo,'2026-10-31');
+  assert.equal(calls[3].dates.creationDateFrom,'2026-10-31');
+  assert.equal(calls[3].dates.creationDateTo,'2026-11-01');
+  assert.equal(calls[4].dates.updateDateFrom,'2026-11-01T00:00:00Z');
+});
+
+test('Yandex order lookup continues after a rejected default search and uses the actual order date',async ()=>{
+  let clock = 0;
+  const known = await readYandexReportOrderStores(config,client('YM'),month,'2026-12-11',['777'],[],{
+    now:()=>clock,wait:async ms=>{clock+=ms;},retries:0,
+    fetcher:async (_,options)=>{
+      const {body} = JSON.parse(options.body);
+      if (!body.dates) return Response.json({}, {status:400});
+      assert.deepEqual(body.dates,{creationDateFrom:'2026-10-31',creationDateTo:'2026-11-01'});
+      return Response.json({orders:[{orderId:777,campaignId:12}]});
+    }
+  },new Map([['777',new Set(['2026-10-31'])]]));
+  assert.deepEqual([...known],[['777','12']]);
+});
+
+test('Yandex order sync includes the last day of each API window and of the month',async ()=>{
+  const account = client('YM');
+  const load = createMarketplaceMonthLoader({...config,accounts:[account]},relay(({operation,body})=>{
+    if (operation==='ym-campaigns') return {campaigns:[{id:12,business:{id:21},placementType:'FBS'}]};
+    const {creationDateFrom,creationDateTo} = body.dates;
+    const dates = ['2026-11-07','2026-11-14','2026-11-30'];
+    return {orders:dates.filter(date=>date>=creationDateFrom && date<creationDateTo).map(date=>({
+      orderId:Number(date.slice(-2)),campaignId:12,creationDate:date,items:[{offerId:'sku',count:1}]
+    }))};
+  }));
+  const result = await load({}, {account,month,from:month+'-01',through:month+'-30'}, '2026-12-11');
+  assert.deepEqual(Object.values(result)[0].orders.map(row=>row.date),['2026-11-07','2026-11-14','2026-11-30']);
 });
 
 test('Yandex order scoping rejects unrelated or ambiguous API rows',async ()=>{

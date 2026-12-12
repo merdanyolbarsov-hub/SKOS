@@ -1,17 +1,17 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261211-wb-status';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261212-one-sync';
+  from './marketplace-api.mjs?v=20261212-response-formats';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
-  from './marketplace-months.mjs?v=20261212-source-health';
+  from './marketplace-months.mjs?v=20261212-response-formats';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails,readOzonFinanceTable}
   from './marketplace-ozon-finance.mjs?v=20261212-one-sync';
-import {createWbStatusLoader,wbFbsArchiveBoundary} from './marketplace-wb-status.mjs?v=20261212-one-sync';
+import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from './marketplace-wb-status.mjs?v=20261212-response-formats';
 
 import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,readYandexReportIdentity,readYandexReportOrderStores,requestYandexFinanceMonth}
-  from './marketplace-finance-sources.mjs?v=20261212-one-sync';
+  from './marketplace-finance-sources.mjs?v=20261212-response-formats';
 import {wbFinanceTable} from './marketplace-finance-tables.mjs?v=20261211-finance';
-import {summarizeYandexPayments} from './marketplace-yandex-payments.mjs?v=20261212-source-health';
-import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261212-source-health';
+import {summarizeYandexPayments} from './marketplace-yandex-payments.mjs?v=20261212-response-formats';
+import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261212-response-formats';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -638,10 +638,10 @@ async function loadFinanceReport(config,account,month,today,signal,onProgress) {
   return bytes ? window.parseMarketplaceFinanceReport(account,month,bytes,{
     business:String(account.business),
     identity:()=>readYandexReportIdentity(config,account,dependencies),
-    orders:orderNumbers=>{
+    orders:(orderNumbers,orderDates)=>{
       onProgress('Сверяем магазин по номерам заказов');
       return readYandexReportOrderStores(config,account,month,today,orderNumbers,
-        live().accounts?.[accountKey(account)]?.orders,dependencies);
+        live().accounts?.[accountKey(account)]?.orders,dependencies,orderDates);
     }
   }) : null;
 }
@@ -657,7 +657,7 @@ async function loadYandexPayments(config,account,month,today,signal,onProgress) 
   return summarizeYandexPayments(sheets,account,month+'-01',today<end ? today : end,identity);
 }
 
-async function syncMarketplaceMonths(settings,selectedMonth) {
+async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false} = {}) {
   const connections = managedConnections(settings).filter(account=>!account.archived);
   const accounts = activeAccounts(settings).filter(account=>!connectionReadiness(settings,account));
   if (!accounts.length || syncing) return;
@@ -674,7 +674,8 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
   const defer = (until = 0)=>{
     retryAt = Math.min(retryAt || Infinity,Math.max(Date.now()+autoSyncRetryDelay,until));
   };
-  let done = 0, financeDone = 0, financeEmpty = 0, financeMatched = 0, financeReplaced = 0, financeReview = 0, stockUpdates = 0, statusUpdates = 0, localOnly = false;
+  let done = 0, financeDone = 0, financeEmpty = 0, financeMatched = 0, financeReplaced = 0, financeReview = 0;
+  let stockUpdates = 0, statusUpdates = 0, paymentUpdates = 0, localOnly = false;
   syncing = true;
   queueView = {};
   setQueueView({detail:'Проверяем сохранённые месяцы…'});
@@ -682,7 +683,7 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
     if (attemptedSupplements.has(key) || window.db.locked?.[task.month] ||
         !wbStatuses.canLoad(task.account,task.through,today)) return false;
     const saved = cached?.wbStatusMonths?.[task.month];
-    return !saved || !saved.sources?.includes('fbs') ||
+    return !saved || saved.sourceVersion!==wbStatusSourceVersion || !saved.sources?.includes('fbs') ||
       (task.through>=wbFbsArchiveBoundary(today) && saved.checked!==today);
   };
   const isWbStockNeeded = (task,cached,today,key)=>task.month===today.slice(0,7) && cached?.stockDay!==today &&
@@ -743,6 +744,7 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
       savedByAccount.set(marker.account,saved);
     }
     if (marker.financeOnly) {
+      if (marker.paymentsUpdated) paymentUpdates++;
       if (marker.financeState==='matched') financeMatched++;
       else if (marker.financeState==='replaced') financeReplaced++;
       else if (marker.financeState==='review') financeReview++;
@@ -758,7 +760,7 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
     signal.throwIfAborted();
     if (prepared) await persist(prepared);
     const financeToday = syncDay;
-    const financeTasks = planMarketplaceFinanceMonths(accounts,live().financeChecks || {},financeToday,selectedMonth);
+    const financeTasks = planMarketplaceFinanceMonths(accounts,live().financeChecks || {},financeToday,selectedMonth,{automatic});
     const financeAttempts = new Set(), financeBlocked = new Set(), financeRetries = new Map();
     function nextFinancePlan() {
       let next;
@@ -793,7 +795,7 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
       }
       const previous = window.skosClone(scope.previous);
       setQueueView({compact:'API · '+month,detail:'Загружаем · '+label,until:0});
-      let finance, sourceIssue = '';
+      let finance, sourceIssue = '', oldReportRejected = false;
       const progress = message=>setQueueView({detail:label+' · '+message});
       try {
         finance = await loadFinanceReport(config,account,month,financeToday,signal,progress);
@@ -809,6 +811,7 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
         const disconnected = [401,403].includes(error.status) || error.message.includes('опубликована ли версия Worker');
         if (disconnected) financeBlocked.add(key);
         sourceIssue = error.message;
+        oldReportRejected = Boolean(error.olderOrderReportRejected);
         rememberFinanceIssue(key,month,sourceIssue);
         extraIssues.set(attempt+'/finance',label+' · '+sourceIssue);
         if (account.market!=='YM' || disconnected || isTemporaryMarketplaceError(error)) return;
@@ -838,6 +841,14 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
         reconcileFinanceReport(finance,previous,{auditOnly:scope.auditOnly});
       const {state} = reconciled;
       const empty = state==='empty';
+      const paymentsUpdated = Boolean(payments && payments!==previousCheck.payments);
+      const retryOn = oldReportRejected && state==='payments-only' && payments.through===window.stockMonthEnd(month)
+        ? shiftDays(financeToday,7) : '';
+      if (paymentsUpdated && sourceIssue) {
+        const note = sourceIssue+' Отдельный отчёт о платежах получен.';
+        rememberFinanceIssue(key,month,note);
+        extraIssues.set(attempt+'/finance',label+' · '+note);
+      }
       const descriptions = {
         matched:' · сумма к выплате совпала',
         replaced:' · прежний отчёт заменён после сверки суммы к выплате',
@@ -852,12 +863,13 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
       const financeChecks = {...baseline.financeChecks,[key]:{...baseline.financeChecks?.[key],
         [month]:{checked:sourceIssue && (!finance || !payments) ? '' : financeToday,empty,state,
           ...(account.market==='YM' && {sourceVersion:yandexFinanceSourceVersion}),
+          ...(retryOn && {retryOn}),
           ...(payments && {payments}),...(reconciled.payout && {payout:reconciled.payout})}}};
       const patch = {...baseline,financeChecks,revision:crypto.randomUUID()};
       let checkpoint;
       try {
         checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,
-          {month,account:key,label:label+(descriptions[state] || ''),financeOnly:true,financeState:state,empty},reconciled.finance);
+          {month,account:key,label:label+(descriptions[state] || ''),financeOnly:true,financeState:state,empty,paymentsUpdated},reconciled.finance);
       } catch (error) {
         if (!error.financeConflict) throw error;
         rememberFinanceIssue(key,month,error.message);
@@ -1016,6 +1028,7 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
       financeMatched ? 'Отчётов с совпадающей суммой: '+financeMatched+'.' : '',
       financeReplaced ? 'Отчётов заменено после сверки: '+financeReplaced+'.' : '',
       financeReview ? 'Отчётов с расхождением для сверки: '+financeReview+'.' : '',
+      paymentUpdates ? 'Отчётов о платежах Маркета: '+paymentUpdates+'.' : '',
       done ? 'Загружено месяцев по кабинетам: '+done+'.' : '',
       stockUpdates ? 'Обновлено складских отчётов WB: '+stockUpdates+'.' : '',
       statusUpdates ? 'Обновлено месяцев со статусами WB: '+statusUpdates+'.' : '',
@@ -1057,7 +1070,7 @@ async function checkAutomaticSync() {
   autoStarting = true;
   try {
     await withMarketplaceQueue(()=>{
-      if (ready()) return syncMarketplaceMonths(settings);
+      if (ready()) return syncMarketplaceMonths(settings,undefined,{automatic:true});
     });
   } catch {
     rememberAutomaticSync(Date.now()+autoSyncRetryDelay);
