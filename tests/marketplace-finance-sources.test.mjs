@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,readYandexReportOrderStores,requestYandexFinanceMonth}
+import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,readYandexReportIdentity,readYandexReportOrderStores,requestYandexFinanceMonth}
   from '../marketplace-finance-sources.mjs';
 import {readOzonAccrualMonth} from '../marketplace-ozon-finance.mjs';
 
@@ -109,4 +109,19 @@ test('a rejected older Yandex order report identifies the potential tariff limit
   },{orders:true});
   await assert.rejects(run('2026-09'),/тарифе «Лайт».*90 дней/);
   await assert.rejects(run('2026-12'),error=>error.status===400 && !error.message.includes('90 дней'));
+});
+
+test('Yandex campaign identity is confirmed within its own business and across pages',async ()=>{
+  const account = client('YM');
+  const identity = await readYandexReportIdentity(config,account,relay(({operation,params})=>{
+    assert.equal(operation,'ym-campaigns');
+    if (!params.pageToken) return {campaigns:[{id:99,business:{id:9},domain:'Test'}],paging:{nextPageToken:'next'}};
+    return {campaigns:[{id:account.store,business:{id:account.business},domain:'Test'}]};
+  }));
+  assert.deepEqual(identity,{business:account.business,name:'Test'});
+  const ambiguous = await readYandexReportIdentity(config,account,relay(()=>({campaigns:[
+    {id:account.store,business:{id:account.business},domain:'Test'},
+    {id:99,business:{id:account.business},domain:'Test'}
+  ]})));
+  assert.equal(ambiguous,null);
 });

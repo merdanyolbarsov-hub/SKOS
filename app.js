@@ -1416,8 +1416,10 @@
       document.getElementById(id).innerHTML = rows.map(([label, value, market, share]) =>
         `<div><dt>${market ? marketplaceLabel(market, label) : window.esc(label)}</dt><dd>${window.esc(value)}${share && share !== '—' ? ` <small class="kpi-share">${window.esc(share)}</small>` : ''}</dd></div>`).join('');
     };
+    const statuses = window.marketplaceFinanceCoverage?.({year,month,org,market:marketplace},reports) || [];
     const payout = summarizeReportAmount(reports, report => hasReportPayout(report) ? report.expectedPayout : null, payoutFormat.format);
-    payout.partial ||= payout.total!=null && reports.some(report=>report.partialDetails?.includes('expectedPayout'));
+    payout.partial ||= payout.total!=null && (statuses.some(row=>row.missing) ||
+      reports.some(report=>report.partialDetails?.includes('expectedPayout')));
     const payoutRows = [];
     const shareOfRevenue = value => formatShare(value,stats.rev);
     let payoutBalance = null;
@@ -1450,6 +1452,28 @@
     document.getElementById('k-payout-breakdown').lastElementChild.title =
       'Остаток по финансовым отчётам выбранного периода после зачёта поступлений в ДДС по '+today+'.';
     renderMarketplacePayoutDetails(reports,receipts,today,inPayoutScope);
+    const payoutStatus = document.getElementById('summary-payout-status');
+    if (payoutStatus) {
+      const bank = receipts.filter(row=>inPayoutScope(row.org,row.mp,row.period));
+      const messages = [];
+      if (!payoutBalance && bank.length) {
+        const received = bank.reduce((sum,row)=>sum+row.amount,0);
+        messages.push('<p class="section-hint">Поступило в банк по ДДС за период: <strong>'+
+          window.esc(payoutFormat.format(received/100))+'</strong>.</p>');
+      }
+      if (!payoutBalance) {
+        messages.push('<p class="section-hint">Остаток к оплате появится после подтверждения суммы начислений в реестре.</p>');
+      }
+      if (statuses.length) messages.push('<ul class="section-hint">'+statuses.map(({label,note,payments})=>{
+        const money = value=>window.esc(payoutFormat.format(value/100));
+        return '<li>'+window.esc(label)+' · '+window.esc(note)+(payments ?
+          '<br>По отчёту Маркета о платежах с '+window.esc(payments.from)+' по '+window.esc(payments.through)+
+          ': начисления '+money(payments.accrued)+', удержания '+money(payments.withheld)+
+          ', возвраты '+money(payments.refunded)+', итог транзакций <strong>'+money(payments.net)+'</strong>.' : '')+'</li>';
+      }).join('')+'</ul>');
+      payoutStatus.innerHTML = messages.join('');
+      payoutStatus.hidden = !messages.length;
+    }
     if (payoutBalance?.partial) {
       for (const item of document.querySelectorAll('#k-payout-breakdown dd')) {
         if (item.textContent.includes(' *')) item.title = 'Расчёт по доступным данным';
@@ -1523,11 +1547,12 @@
     ].filter(Boolean).join(' ');
     feeNote.hidden = !reports.length || !feeNote.textContent;
 
-    const stockTotal = stock.totalUsd * stock.rate + stock.fboRub;
+    const stockTotal = stock.fboRub==null ? null : stock.totalUsd * stock.rate + stock.fboRub;
     write('k-stock-breakdown', [
       ...[['Сырьё', stock.rawUsd], ['В производстве', stock.wipUsd], ['Готовая продукция', stock.fgUsd]]
         .map(([label, usd]) => [label, fmtR(usd * stock.rate), null, formatShare(usd * stock.rate, stockTotal)]),
-      ...(stock.fboRub ? [['Остатки на МП (FBO)',fmtR(stock.fboRub),null,formatShare(stock.fboRub,stockTotal)]] : []),
+      ...(stock.fboRub==null ? [['Остатки на МП (FBO)','—']] :
+        stock.fboRub ? [['Остатки на МП (FBO)',fmtR(stock.fboRub),null,formatShare(stock.fboRub,stockTotal)]] : []),
       ['Всего в валюте', fmtU(stock.totalUsd)]
     ]);
     return payoutBalance;
@@ -1541,11 +1566,12 @@
     const date = historical ? monthEnd : today;
     const stock = historical ? {...window.stockMonthState(requested)} :
       {...window.calcStockStats(today),rate:window.getRate(today.slice(0,7))};
-    const fbo = window.marketplaceStockAsset?.(date) || 0;
+    const fbo = window.marketplaceStockAsset ? window.marketplaceStockAsset(date) : 0;
     stock.fboRub = fbo;
-    document.getElementById('k-frz').textContent = window.fmtR(stock.totalUsd * stock.rate + fbo);
+    document.getElementById('k-frz').textContent = fbo==null ? '—' : window.fmtR(stock.totalUsd * stock.rate + fbo);
     document.getElementById('k-stock-date').textContent = 'На ' + date.split('-').reverse().join('.') +
-      (stock.source==='stock-sheet' ? ' · по складской сверке' : stock.closedAt ? ' · зафиксировано' : ' · по данным учёта');
+      (fbo==null ? ' · оценка FBO недоступна' : stock.source==='stock-sheet' ? ' · по складской сверке' :
+        stock.closedAt ? ' · зафиксировано' : ' · по данным учёта');
     return stock;
   }
 
@@ -5547,7 +5573,8 @@
       optional: {
         ...productVariantColumns,
         'название товара': ['наименование товара'],
-        'id магазинов': ['id магазина'], 'сумма баллов': ['баллы за скидки', 'баллы маркета и плюса', 'сумма баллов за скидки'],
+        'id магазинов': ['id магазина'], 'id бизнес-аккаунта': ['id кабинета'], 'названия магазинов': ['название магазина'],
+        'сумма баллов': ['баллы за скидки', 'баллы маркета и плюса', 'сумма баллов за скидки'],
         'дата доставки заказа': ['дата доставки'], 'статус изменен': ['дата изменения статуса'],
         'дата возврата': ['дата возврата товара', 'дата приёмки возврата']
       }
@@ -5560,7 +5587,7 @@
       },
       optional: {
         'цена продажи (за шт.)': [],
-        'id магазинов': ['id магазина'],
+        'id магазинов': ['id магазина'], 'id бизнес-аккаунта': ['id кабинета'], 'названия магазинов': ['название магазина'],
         'дата акта': ['дата акта об оказанных услугах'],
         'дата услуги': ['дата оказания услуги', 'дата начисления', 'дата операции', 'дата транзакции'], 'доставка покупателю': [],
         'доставка (средняя миля)': [], 'экспресс-доставка': [],
@@ -5616,7 +5643,7 @@
     return parseYmRealization(sheets, month);
   }
 
-  async function excelReportTables(file, buffer, market, month, org, automatic = false, store, lookupOrderStores) {
+  async function excelReportTables(file, buffer, market, month, org, automatic = false, store, resolveStore) {
     const {readMarketplaceWorkbook} = await import('./marketplace-excel.mjs?v=20261205-ozon');
     const sheets = await readMarketplaceWorkbook(buffer, file.name);
     if (market === 'YM') {
@@ -5649,12 +5676,18 @@
             ...table,rows:[...table.rows.slice(0,table.layout.lineIndex+1),
               ...table.rows.slice(table.layout.lineIndex+1).filter(row=>yandexFinanceRowInPeriod(table.layout,row,month))]
           }));
-          const {scopeYandexFinanceTables} = await import('./marketplace-finance-reports.mjs?v=20261211-order-scope');
+          const {scopeYandexFinanceTables} = await import('./marketplace-finance-reports.mjs?v=20261212-source-health');
           try {
-            tables = scopeYandexFinanceTables(tables,store);
+            tables = scopeYandexFinanceTables(tables,store,undefined,{business:resolveStore?.business});
           } catch (error) {
-            if (!lookupOrderStores || !error.orderNumbers?.length) throw error;
-            tables = scopeYandexFinanceTables(tables,store,await lookupOrderStores(error.orderNumbers));
+            if (!resolveStore || !error.orderNumbers?.length) throw error;
+            const identity = await resolveStore.identity();
+            try {
+              tables = scopeYandexFinanceTables(tables,store,undefined,identity);
+            } catch (unresolved) {
+              if (!unresolved.orderNumbers?.length) throw unresolved;
+              tables = scopeYandexFinanceTables(tables,store,await resolveStore.orders(unresolved.orderNumbers));
+            }
           }
         }
         const accounts = new Set(tables.flatMap(({layout, rows}) => {
@@ -6059,13 +6092,13 @@
     return out;
   }
 
-  window.parseMarketplaceFinanceReport = async (account, month, input, lookupOrderStores) => {
+  window.parseMarketplaceFinanceReport = async (account, month, input, resolveStore) => {
     const org = window.db.orgs.find(row=>row.id===account.org)?.name;
     if (!org) throw new Error('Юрлицо кабинета отсутствует в справочнике.');
-    const {makeFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261211-order-scope');
+    const {makeFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261212-source-health');
     const file = {name:'API '+account.market+' '+month+'.xlsx'};
     const tables = Array.isArray(input) ? input.map(rows=>({rows,layout:detectReportColumns(rows,account.market,true,true)})) :
-      (await excelReportTables(file,input,account.market,month,org,true,account.store,lookupOrderStores)).tables;
+      (await excelReportTables(file,input,account.market,month,org,true,account.store,resolveStore)).tables;
     if (!tables?.length || tables.some(table=>!table.layout) || (account.market==='YM' &&
         !['YM_ITEMS','YM_SERVICES'].every(type=>tables.some(table=>table.layout.type===type)))) {
       throw new Error('В отчёте API отсутствуют обязательные листы финансовой детализации.');

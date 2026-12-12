@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {planMarketplaceFinanceMonths,planMarketplaceMonths} from '../marketplace-months.mjs';
+import {planMarketplaceFinanceMonths,planMarketplaceMonths,yandexFinanceSourceVersion} from '../marketplace-months.mjs';
 import {accountKey} from '../marketplace-operations.mjs';
 
 const today = '2026-12-11';
@@ -62,4 +62,13 @@ test('the financial planner limits an explicit retry to the selected month and c
   const tasks = planMarketplaceFinanceMonths(accounts,{},today,'2026-11');
   assert.equal(tasks.length,3);
   assert.ok(tasks.every(task=>task.month==='2026-11' && task.through==='2026-11-30'));
+});
+
+test('older Yandex months are checked once with the updated report sources',()=>{
+  const ym = {...accounts[2],syncFrom:'2026-01',syncTo:'2026-02'};
+  const checks = {[accountKey(ym)]:{
+    '2026-01':{checked:'2026-03-01'},
+    '2026-02':{checked:'2026-03-01',sourceVersion:yandexFinanceSourceVersion}
+  }};
+  assert.deepEqual(planMarketplaceFinanceMonths([ym],checks,today).map(task=>task.month),['2026-01']);
 });

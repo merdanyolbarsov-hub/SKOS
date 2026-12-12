@@ -510,6 +510,7 @@ function wholeYmLineAmount(quantity,total,amount) {
 
 async function fetchYandex({account,request,from,through,liveStock,recent,activeNow,cached,yandexCampaign,onProgress}) {
   const campaign = await yandexCampaign(account);
+  const fboApplicable = campaign.placementType ? campaign.placementType==='FBY' : undefined;
   const orders = [];
   let empty = true;
   const read = dateWindowReader((since,to,limit)=>tokenPages(
@@ -544,7 +545,7 @@ async function fetchYandex({account,request,from,through,liveStock,recent,active
     }
   }
   let stock;
-  if (liveStock && campaign.placementType==='FBY') {
+  if (liveStock && fboApplicable) {
     const raw = await tokenPages(
       token=>request(account,'ym-stock',{limit:200,pageToken:token || undefined},{}),
       payload=>[check(payload.result?.warehouses,'остатки Яндекс Маркета'),payload.result.paging?.nextPageToken]
@@ -556,7 +557,7 @@ async function fetchYandex({account,request,from,through,liveStock,recent,active
   }
   if (recent && campaign.placementType==='FBS' && (orders.some(row=>row.fbsReturnQty>0) || cached?.fbsReturnBuffer?.length)) {
     // The relay's returns query has an open-ended range and is only used for active cabinets.
-    if (!activeNow) return {orders,stock,empty:false};
+    if (!activeNow) return {orders,stock,fboApplicable,empty:false};
     const picked = await tokenPages(
       token=>request(account,'ym-picked-returns',{limit:50,pageToken:token || undefined,fromDate:from}),
       payload=>[check(payload.result?.returns,'выданные невыкупы Яндекс Маркета'),payload.result.paging?.nextPageToken]
@@ -590,7 +591,7 @@ async function fetchYandex({account,request,from,through,liveStock,recent,active
       }
     }
   }
-  return {orders,stock,empty};
+  return {orders,stock,fboApplicable,empty};
 }
 
 const connectors = {WB:fetchWb,OZON:fetchOzon,YM:fetchYandex};
@@ -666,6 +667,7 @@ export function createMarketplaceMonthLoader(config,dependencies) {
     const updated = mergeAccount(cached,{...cached,org,market,store:store || '',...(catalog ? {catalog} : {}),
       orders,syncedMonths,...coverageBounds(syncedMonths),
       stock:result.stock ?? cached?.stock ?? null,stockDay:result.stock ? today : cached?.stockDay || ''});
+    if (result.fboApplicable!=null) updated.fboApplicable = result.fboApplicable;
     updated.returnCoverage = false;
     if (market==='WB') {
       const recentFrom = shiftDays(today,-29);

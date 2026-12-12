@@ -110,7 +110,19 @@ function yandexFinanceOrderNumber(value) {
   return /^\d+$/.test(number) && Number.isSafeInteger(Number(number)) ? String(Number(number)) : number;
 }
 
-export function scopeYandexFinanceTables(tables,store,verifiedStores) {
+export function scopedYandexPartner(rows,identity) {
+  if (!identity?.name || !identity.business) return '';
+  const norm = value=>String(value ?? '').trim().toLocaleLowerCase('ru').replace(/\s+/g,' ');
+  const name = norm(identity.name);
+  const target = new Set(rows.filter(row=>row.business===identity.business && norm(row.name)===name && /^\d+$/.test(row.id))
+    .map(row=>row.id));
+  if (target.size!==1) return '';
+  const id = target.values().next().value;
+  return rows.some(row=>row.id===id && ((row.business && row.business!==identity.business) ||
+    (row.name && norm(row.name)!==name))) ? '' : id;
+}
+
+export function scopeYandexFinanceTables(tables,store,verifiedStores,identity) {
   const campaign = String(store);
   const stores = new Set();
   const orders = new Map();
@@ -119,6 +131,8 @@ export function scopeYandexFinanceTables(tables,store,verifiedStores) {
     const {columns,lineIndex,type} = table.layout;
     const order = columns.get('номер заказа');
     const shop = columns.get('id магазинов');
+    const business = columns.get('id бизнес-аккаунта');
+    const shopName = columns.get('названия магазинов');
     const status = columns.get(type==='YM_ITEMS' ? 'статус товара' : 'статус заказа');
     const rows = table.rows.slice(lineIndex+1).map(row=>{
       const number = status==null || row[status] ? yandexFinanceOrderNumber(row[order]) : '';
@@ -129,11 +143,14 @@ export function scopeYandexFinanceTables(tables,store,verifiedStores) {
         if (!orders.has(number)) orders.set(number,new Set());
         orders.get(number).add(id);
       }
-      return {row,number,id};
+      return {row,number,id,business:String(row[business] ?? '').trim(),name:String(row[shopName] ?? '').trim()};
     });
     return {table,lineIndex,rows};
   });
 
+  const reportRows = candidates.flatMap(({rows})=>rows.filter(row=>row.number));
+  const partner = scopedYandexPartner(reportRows,identity);
+  const acceptedId = partner || campaign;
   let belongs;
   if (verifiedStores) {
     const unknown = [...orderNumbers].filter(number=>!verifiedStores.has(number));
@@ -145,15 +162,18 @@ export function scopeYandexFinanceTables(tables,store,verifiedStores) {
     }
     belongs = ({number})=>verifiedStores.get(number)===campaign;
   } else {
-    if (!stores.size || (stores.size===1 && stores.has(campaign))) return tables;
+    const wrongBusiness = reportRows.some(({id,business})=>id===acceptedId && business &&
+      identity?.business && business!==identity.business);
+    if (!wrongBusiness && (!stores.size || (stores.size===1 && stores.has(acceptedId) &&
+        reportRows.every(row=>row.id===acceptedId)))) return tables;
     const ambiguous = [...orders.values()].some(ids=>ids.size>1) || candidates.some(({rows})=>rows.some(({number,id})=>
       number && !/^\d+$/.test(id) && orders.get(number)?.size!==1));
-    if (!stores.has(campaign) || ambiguous) {
-      const message = !stores.has(campaign) ? 'В XLSX Яндекс Маркета нет ID магазина '+campaign+'.' :
+    if (!stores.has(acceptedId) || ambiguous || wrongBusiness) {
+      const message = !stores.has(acceptedId) ? 'В XLSX Яндекс Маркета нет ID магазина '+campaign+'.' :
         'Яндекс Маркет вернул строки без однозначной привязки к магазину. Суммы отчёта требуют сверки.';
       throw Object.assign(new Error(message),{orderNumbers:[...orderNumbers]});
     }
-    belongs = ({number,id})=>/^\d+$/.test(id) ? id===campaign : orders.get(number).has(campaign);
+    belongs = ({number,id})=>/^\d+$/.test(id) ? id===acceptedId : orders.get(number).has(acceptedId);
   }
 
   return candidates.map(({table,lineIndex,rows})=>({...table,rows:[...table.rows.slice(0,lineIndex+1),

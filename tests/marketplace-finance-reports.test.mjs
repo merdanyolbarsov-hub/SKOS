@@ -165,3 +165,13 @@ test('Ozon uses an explicit logistics balance and adjustments only when detail e
   assert.throws(()=>ozonAccrualTable([{...row,total_amount:rub('159')}],types),
     /2026-12-12 · POSTING · по строкам 155.00.*итог API 159.00.*разница 4.00/);
 });
+
+test('Yandex workbook partner IDs are matched using the verified business and shop name',()=>{
+  const tables = [{
+    layout:{columns:new Map([['номер заказа',0],['id магазинов',1],['id бизнес-аккаунта',2],['названия магазинов',3]]),lineIndex:0},
+    rows:[['Заказ','магазин','кабинет','название'],['27','991','12','Магазин'],['28','992','12','Другой магазин']]
+  }];
+  const [table] = scopeYandexFinanceTables(tables,42,undefined,{business:'12',name:'магазин'});
+  assert.deepEqual(table.rows,tables[0].rows.slice(0,2));
+  assert.throws(()=>scopeYandexFinanceTables(tables,42,undefined,{business:'13',name:'магазин'}),{orderNumbers:['27','28']});
+});

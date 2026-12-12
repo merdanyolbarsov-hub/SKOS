@@ -8,6 +8,7 @@ const later = (a,b) => a>b ? a : b;
 const earlier = (a,b) => a<b ? a : b;
 
 export const defaultMarketplaceMonth = startDate.slice(0,7);
+export const yandexFinanceSourceVersion = 2;
 export const isMarketplaceMonth = value => typeof value==='string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value) &&
   value>=defaultMarketplaceMonth;
 
@@ -59,8 +60,10 @@ export function planMarketplaceFinanceMonths(accounts,checks,today,selectedMonth
     const from = selectedMonth ? later(start,selectedMonth) : start;
     const through = selectedMonth ? earlier(to,shiftDays(nextMonth(selectedMonth),-1)) : to;
     return [...periods(from+'-01',through)].filter(({month,through:endOfRange})=>{
-      const day = checked[month]?.checked;
-      return selectedMonth || (month>=recent ? day!==today : !day || day<=endOfRange);
+      const check = checked[month];
+      const day = check?.checked;
+      const oldYandexSource = account.market==='YM' && check?.sourceVersion!==yandexFinanceSourceVersion;
+      return selectedMonth || oldYandexSource || (month>=recent ? day!==today : !day || day<=endOfRange);
     }).map(period=>({...period,account}));
   });
   return tasks.sort((a,b)=>Number(b.month>=recent)-Number(a.month>=recent) || a.month.localeCompare(b.month));

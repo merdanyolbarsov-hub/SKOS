@@ -1,16 +1,17 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261211-wb-status';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261212-api-recovery';
-import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom}
-  from './marketplace-months.mjs?v=20261211-history';
+  from './marketplace-api.mjs?v=20261212-source-health';
+import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
+  from './marketplace-months.mjs?v=20261212-source-health';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails,readOzonFinanceTable}
   from './marketplace-ozon-finance.mjs?v=20261212-api-recovery';
 import {createWbStatusLoader,wbFbsArchiveBoundary} from './marketplace-wb-status.mjs?v=20261212-api-recovery';
 
-import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,readYandexReportOrderStores,requestYandexFinanceMonth}
-  from './marketplace-finance-sources.mjs?v=20261212-api-recovery';
+import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,readYandexReportIdentity,readYandexReportOrderStores,requestYandexFinanceMonth}
+  from './marketplace-finance-sources.mjs?v=20261212-source-health';
 import {wbFinanceTable} from './marketplace-finance-tables.mjs?v=20261211-finance';
-import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261211-order-scope';
+import {summarizeYandexPayments} from './marketplace-yandex-payments.mjs?v=20261212-source-health';
+import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261212-source-health';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -22,6 +23,7 @@ const integer = n=>qty.format(n);
 const fraction = n=>percent.format(n);
 const amount = n=>rub(n);
 const settingsKey = 'skos_private_marketplace_settings_v1';
+const financeIssuesKey = 'skos_marketplace_finance_issues';
 let demo = null, demoAbc = null, syncing = false;
 let queue = null, queueView = {}, refreshQueueDialog = () => {};
 const temporaryRetryDelay = 300000;
@@ -132,24 +134,41 @@ function displayStockCost(stock,account,date,index) {
 }
 
 function fboStockValue(accounts,date) {
-  const fresh = accounts.filter(row=>row.stockDay===date);
-  if (!fresh.length) return 0;
+  if (!accounts.length) return 0;
+  if (accounts.some(row=>row?.stockDay!==date || !Array.isArray(row.stock))) return null;
   const index = window.buildSkuIndex(date.slice(0,7));
-  return sum(fresh,account=>
-    sum(account.stock || [],row=>row.qty * displayStockCost(row,account,date,index).cost));
+  let total = 0;
+  for (const account of accounts) {
+    for (const row of account.stock) {
+      if (!row.qty) continue;
+      const cost = displayStockCost(row,account,date,index).cost;
+      if (!(cost>0) || !Number.isFinite(cost)) return null;
+      total += row.qty*cost;
+    }
+  }
+  return total;
+}
+
+function fboAccountsFor(date) {
+  const cached = live().accounts || {};
+  const accounts = new Map(Object.entries(cached));
+  for (const account of managedConnections(getSettings())) accounts.set(accountKey(account),account);
+  return [...accounts].filter(([key,account])=>!account.archived &&
+    marketplaceMonthInPeriod(account,date.slice(0,7)) && cached[key]?.fboApplicable!==false)
+    .map(([key])=>cached[key]);
 }
 
 window.marketplaceStockAsset = date => {
-  if (!window.db.erp?.marketplaceStockInAssets || date!==window.today()) return 0;
-  return fboStockValue(Object.values(live().accounts || {}),date);
+  if (!window.db.erp?.marketplaceStockInAssets) return 0;
+  if (date!==window.today()) return window.marketplaceStockAssetHistory(date);
+  return fboStockValue(fboAccountsFor(date),date);
 };
 
 window.marketplaceStockAssetHistory = date => {
   if (!window.db.erp?.marketplaceStockInAssets) return 0;
   const saved = live().stockValueMonths?.[date];
   if (Number.isFinite(saved)) return saved;
-  const accounts = Object.values(live().accounts || {}).filter(row=>row.stockDay);
-  return accounts.length && accounts.every(row=>row.stockDay===date) ? fboStockValue(accounts,date) : null;
+  return fboStockValue(fboAccountsFor(date),date);
 };
 
 async function exportExcel(rows,name) {
@@ -163,12 +182,54 @@ async function exportExcel(rows,name) {
 }
 
 const marketScope = scope=>({...scope,scheme,org:[...names()].find(([,name])=>name===scope.org)?.[0] || scope.org});
+
+function readFinanceIssues() {
+  try { return JSON.parse(localStorage.getItem(financeIssuesKey)) || {}; }
+  catch { return {}; }
+}
+function rememberFinanceIssue(key,month,note) {
+  try {
+    const issues = readFinanceIssues();
+    const id = key+'/'+month;
+    if (note) issues[id] = note;
+    else delete issues[id];
+    localStorage.setItem(financeIssuesKey,JSON.stringify(issues));
+  } catch {}
+}
+
+window.marketplaceFinanceCoverage = ({year,month,org,market},reports)=>{
+  const period = year+'-'+month;
+  if (!isMarketplaceMonth(period) || period>window.today().slice(0,7)) return [];
+  const orgId = marketScope({org}).org;
+  const issues = canManage() ? readFinanceIssues() : {};
+  const connections = managedConnections(getSettings()).filter(account=>marketplaceMonthInPeriod(account,period));
+  const accounts = connections.filter(account=>
+    !account.archived &&
+    (orgId==='ALL' || account.org===orgId) && (market==='ALL' || account.market===market));
+  return accounts.flatMap(account=>{
+    const key = accountKey(account), org = window.db.orgs.find(org=>org.id===account.org)?.name;
+    const unique = connections.filter(row=>row.org===account.org && row.market===account.market).length===1;
+    const same = reports.filter(report=>report.org===org && report.mp===account.market &&
+      (report.marketplaceShop===key || (unique && !report.marketplaceShop)));
+    const payoutKnown = same.length>0 && same.every(report=>report.expectedPayout!=null &&
+      String(report.expectedPayout).trim() && !report.partialDetails?.includes('expectedPayout'));
+    const saved = live().financeChecks?.[key]?.[period];
+    if (payoutKnown && !issues[key+'/'+period]) return [];
+    const note = issues[key+'/'+period] || (saved?.empty ? 'Площадка сообщила об отсутствии операций в финансовом отчёте.' :
+      account.paused ? 'Кабинет на паузе.' : same.length ? 'Сумма к выплате в реестре требует подтверждения.' :
+      'Финансовая детализация ещё не сохранена в реестре.');
+    return [{label:queueLabel({account,month:period}),note,payments:saved?.payments,missing:!payoutKnown && !saved?.empty}];
+  });
+};
+
 const refusalStage = 2;
 const refusalText = confirmed => confirmed>0 ? integer(confirmed)+' подтверждено' : 'Нет данных API';
-const summarizeOrderStages = ({stages,confirmedRefusals,count}) => stages.slice(0,4).map(([,value,rub,share,rubShare],index)=>({
-  value:index===refusalStage && value==null && (count || confirmedRefusals) ? refusalText(confirmedRefusals) : display(value,integer),
-  share:share == null ? null : fraction(share),
-  rub:display(rub,amount),rubShare:rubShare == null ? null : fraction(rubShare)
+const coverageDisplay = (value,format,partial) => value==null ? '—' : format(value)+(partial ? ' *' : '');
+const summarizeOrderStages = ({stages,confirmedRefusals,count,coverage}) => stages.slice(0,4).map(([,value,rub,share,rubShare],index)=>({
+  value:index===refusalStage && value==null && (count || confirmedRefusals) ? refusalText(confirmedRefusals) :
+    coverageDisplay(value,integer,coverage.missing),
+  share:share == null || coverage.missing ? null : fraction(share),
+  rub:coverageDisplay(rub,amount,coverage.missing),rubShare:rubShare == null || coverage.missing ? null : fraction(rubShare)
 }));
 function scopedFunnel(scope,official,showWbTransactions = false) {
   const result = funnel(data(),scope,official);
@@ -245,10 +306,12 @@ window.renderMarketplaceFunnel = (scope, stats) => {
     <div class="market-table-scroll"><table><thead><tr><th>Этап</th><th class="num">Штуки</th><th class="num">₽</th>
       <th class="num">Доля, шт.</th><th class="num">Доля, ₽</th></tr></thead>
       <tbody>${stages.map(([label,units,value,unitsPct,rubPct],index)=>`<tr><th scope="row">${label}</th><td class="num">${index===refusalStage && partialRefusals ?
-        refusalText(report.confirmedRefusals) : display(units,integer)}</td>
-        <td class="num">${display(value,amount)}</td><td class="num">${display(unitsPct,fraction)}</td><td class="num">${display(rubPct,fraction)}</td></tr>`).join('')}</tbody></table></div>
+        refusalText(report.confirmedRefusals) : coverageDisplay(units,integer,coverage.missing)}</td>
+        <td class="num">${coverageDisplay(value,amount,coverage.missing)}</td>
+        <td class="num">${display(coverage.missing ? null : unitsPct,fraction)}</td>
+        <td class="num">${display(coverage.missing ? null : rubPct,fraction)}</td></tr>`).join('')}</tbody></table></div>
     ${count || coverage.missing || partialRefusals ? `<p class="section-hint">По дате заказа. Доля возвратов — от выкупов.${coverage.missing ?
-      ' По кабинетам полностью загружено '+integer(coverage.total-coverage.missing)+' из '+integer(coverage.total)+' месяцев.' : ''}${
+      ' По кабинетам полностью загружено '+integer(coverage.total-coverage.missing)+' из '+integer(coverage.total)+' месяцев. * По доступным данным.' : ''}${
       incomplete ? ' Прочерк означает, что данных API для показателя пока недостаточно.' : ''}${refusalsNote}</p>` : ''}
     ${costs.length ? `<div class="market-cost-shares" aria-label="Доли от чистой выручки">${costs.map(({name,share})=>
       `<div><span>${name}</span><strong>${display(share,fraction)}</strong></div>`).join('')}</div>` : ''}
@@ -299,15 +362,23 @@ window.renderMarketplaceStock = () => {
   const criteria = {market:'ALL',org:'ALL',warehouse:'ALL',query:'',...scopeStock};
   const scoped = accounts.filter(a=>(criteria.market==='ALL' || a.market===criteria.market) &&
     (criteria.org==='ALL' || a.org===criteria.org));
-  const snapshots = scoped.filter(a=>a.stockDay && a.stockDay<=date && Array.isArray(a.stock));
-  const last = snapshots.map(a=>a.stockDay).sort().at(-1);
-  const listName = isDemo() ? 'Тестовые остатки' : last ? 'Снимок · '+last : 'Остатки FBO ещё не загружены';
+  const snapshots = scoped.filter(a=>a.fboApplicable!==false && a.stockDay && a.stockDay<=date && Array.isArray(a.stock));
+  const days = [...new Set(snapshots.map(a=>a.stockDay))].sort();
+  const last = days.at(-1);
+  const fresh = new Set(snapshots.filter(account=>account.stockDay===date).map(accountKey));
+  const missing = isDemo() ? [] : managedConnections(getSettings()).filter(a=>
+    (!a.archived || criteria.archived) && marketplaceMonthInPeriod(a,date.slice(0,7)) && !fresh.has(accountKey(a)) &&
+    live().accounts?.[accountKey(a)]?.fboApplicable!==false &&
+    (criteria.market==='ALL' || a.market===criteria.market) && (criteria.org==='ALL' || a.org===criteria.org));
+  const partial = !isDemo() && (missing.length>0 || days.some(day=>day!==date));
+  const listName = isDemo() ? 'Тестовые остатки' : days.length>1 ? 'Снимки · '+days[0]+' — '+last :
+    last ? 'Снимок · '+last : 'Остатки FBO ещё не загружены';
   const warehouses = new Set(snapshots.flatMap(a=>a.stock.map(row=>row.warehouse)).filter(Boolean));
   if (!warehouses.has(criteria.warehouse)) criteria.warehouse='ALL';
   const warehouseLabel = warehouses.size ? 'Все' : last ? 'Нет складов в снимке' : 'Снимок ещё не загружен';
   const orgOptions=[...names()];
   stockRoot.innerHTML = `<section class="card">
-    <div class="card-header"><h1 class="card-title">Остатки на МП (FBO)</h1><span class="badge ${isDemo()?'badge-amber':'badge-blue'}">${esc(listName)}</span></div>
+    <div class="card-header"><h1 class="card-title">Остатки на МП (FBO)</h1><span class="badge ${isDemo() || partial ? 'badge-amber' : 'badge-blue'}">${esc(listName)}</span></div>
     <div class="form-grid" data-fbo-filters>
       <label>Площадка<select class="select" name="market">${select('ALL',criteria.market,'Все')}${Object.entries(marketNames).map(([key,label])=>select(key,criteria.market,label)).join('')}</select></label>
       <label>Юрлицо<select class="select" name="org">${select('ALL',criteria.org,'Все')}${orgOptions.map(([key,label])=>select(key,criteria.org,label)).join('')}</select></label>
@@ -315,7 +386,8 @@ window.renderMarketplaceStock = () => {
       <label>Найти товар<input class="input" type="search" name="query" value="${esc(criteria.query)}" placeholder="Артикул, название или ШК"></label>
       <button type="button" class="btn" data-fbo-export>Экспорт в Excel</button>
       <label><input type="checkbox" name="archived" ${criteria.archived ? 'checked' : ''}> Показывать архивные</label>
-    </div></section>
+    </div>${partial ? '<p class="section-hint">* Данные по последним доступным снимкам.'+
+      (missing.length ? ' Нет свежего снимка: '+missing.map(account=>esc(marketNames[account.market]+' / '+orgName(account.org))).join(', ')+'.' : '')+'</p>' : ''}</section>
     <div class="kpi-grid" data-fbo-kpi></div>
     <section class="card"><div class="card-header"><h2 class="card-title">Остатки по артикулам и размерам</h2></div>
       <div class="market-table-scroll"><table><thead><tr><th>Артикул и цвет</th><th>Размеры · шт.</th><th class="num">FBO · шт.</th>
@@ -345,7 +417,7 @@ window.renderMarketplaceStock = () => {
       ['Дефицитные размеры',hasDemand ? integer(sum(rows,row=>row.deficient)) : '—','']
     ];
     stockRoot.querySelector('[data-fbo-kpi]').innerHTML = kpi.map(([name,value,hint])=>`<div class="kpi-card"><div class="kpi-heading">${name}</div>
-      <div class="kpi-val">${value}</div>${hint?`<div class="kpi-sub">${hint}</div>`:''}</div>`).join('');
+      <div class="kpi-val">${value}${value!=='—' && partial ? ' *' : ''}</div>${hint?`<div class="kpi-sub">${hint}</div>`:''}</div>`).join('');
     const table = stockRoot.querySelector('[data-fbo-rows]');
     window.paginateRows(stockRoot.querySelector('[data-fbo-pages]'),rows,page => {
       const empty = last ? 'Остатки по выбранным фильтрам отсутствуют.' : 'Текущие остатки появятся после синхронизации текущего месяца.';
@@ -487,12 +559,12 @@ function monthlyApiPatch(baseline, accounts, settings, connections, task, today)
   const wbStockReady = settings.accounts.filter(account=>account.market==='WB' && inPeriod(account)).every(account=>
     accounts[accountKey(account)]?.stockDay===today);
   if (allCurrent && wbStockReady && window.db.erp?.marketplaceStockInAssets && today===window.stockMonthEnd(task.month)) {
-    const excluded = new Set(connections.filter(account=>account.archived || !inPeriod(account)).map(accountKey));
-    const stockAccounts = Object.entries(accounts)
-      .filter(([key,row])=>row.stockDay && (!excluded.has(key) || row.stockDay===today)).map(([,row])=>row);
-    if (stockAccounts.length && stockAccounts.every(row=>row.stockDay===today)) {
-      stockValueMonths[today] = fboStockValue(stockAccounts,today);
-    }
+    const registered = new Map(Object.entries(accounts));
+    for (const account of connections) registered.set(accountKey(account),account);
+    const stockAccounts = [...registered].filter(([key,account])=>!account.archived &&
+      inPeriod(account) && accounts[key]?.fboApplicable!==false).map(([key])=>accounts[key]);
+    const value = fboStockValue(stockAccounts,today);
+    if (Number.isFinite(value)) stockValueMonths[today] = value;
   }
   return {...baseline,accounts,stockValueMonths,revision:crypto.randomUUID()};
 }
@@ -508,26 +580,17 @@ function ozonMonthWork(task,cached,today) {
   };
 }
 
-const yandexFinanceJobKey = (account,month)=>'skos_ym_finance:'+JSON.stringify([accountKey(account),account.business,month]);
+const yandexFinanceJobKey = (account,month,orders = true)=>
+  (orders ? 'skos_ym_finance:' : 'skos_ym_payments:')+JSON.stringify([accountKey(account),account.business,month]);
 
-async function loadFinanceReport(config,account,month,today,signal,onProgress) {
-  const dependencies = {timing:requestTiming,signal,onProgress,rateScope:'finance'};
-  if (account.market==='WB') {
-    const {rows} = await readWbFinanceMonth(config,account,month,today,dependencies);
-    return rows.length ? window.parseMarketplaceFinanceReport(account,month,[wbFinanceTable(rows)]) : null;
-  }
-  if (account.market==='OZON') {
-    const table = await readOzonFinanceTable(config,account,month,today,dependencies);
-    return table ? window.parseMarketplaceFinanceReport(account,month,[table]) : null;
-  }
-
-  const key = yandexFinanceJobKey(account,month);
+async function loadYandexFinanceFile(config,account,month,today,dependencies,orders) {
+  const {signal,onProgress} = dependencies;
+  const key = yandexFinanceJobKey(account,month,orders);
   let job;
   try { job = JSON.parse(localStorage.getItem(key)); } catch {}
-  // Reuse an unfinished report covering the same dates. A current month may have gained another day.
   const day = month===today.slice(0,7) ? today : month;
   if (!job?.reportId || job.day!==day || Date.now()-job.requested>24*60*60*1000) {
-    const {reportId} = await requestYandexFinanceMonth(config,account,month,today,dependencies,{orders:true});
+    const {reportId} = await requestYandexFinanceMonth(config,account,month,today,dependencies,{orders});
     job = {reportId,day,requested:Date.now()};
     localStorage.setItem(key,JSON.stringify(job));
   }
@@ -542,18 +605,44 @@ async function loadFinanceReport(config,account,month,today,signal,onProgress) {
       localStorage.removeItem(key);
       return null;
     }
-    if (status.state==='ready') {
-      const bytes = await downloadYandexFinanceFile(status,{signal});
-      return window.parseMarketplaceFinanceReport(account,month,bytes,orderNumbers=>{
-        onProgress('Сверяем магазин по номерам заказов');
-        return readYandexReportOrderStores(config,account,month,today,orderNumbers,
-          live().accounts?.[accountKey(account)]?.orders,dependencies);
-      });
-    }
-    onProgress('Яндекс Маркет формирует отчёт');
+    if (status.state==='ready') return downloadYandexFinanceFile(status,{signal});
+    onProgress(orders ? 'Яндекс Маркет формирует отчёт по заказам' : 'Яндекс Маркет формирует отчёт по платежам');
     await waitForCloudRetry(5000,signal);
   }
-  throw Object.assign(new Error('Яндекс Маркет ещё формирует отчёт. Следующий запуск продолжит проверку готовности.'),{temporary:true});
+  throw Object.assign(new Error('Яндекс Маркет ещё формирует отчёт. Очередь продолжит проверку готовности.'),{temporary:true});
+}
+
+async function loadFinanceReport(config,account,month,today,signal,onProgress) {
+  const dependencies = {timing:requestTiming,signal,onProgress,rateScope:'finance'};
+  if (account.market==='WB') {
+    const {rows} = await readWbFinanceMonth(config,account,month,today,dependencies);
+    return rows.length ? window.parseMarketplaceFinanceReport(account,month,[wbFinanceTable(rows)]) : null;
+  }
+  if (account.market==='OZON') {
+    const table = await readOzonFinanceTable(config,account,month,today,dependencies);
+    return table ? window.parseMarketplaceFinanceReport(account,month,[table]) : null;
+  }
+  const bytes = await loadYandexFinanceFile(config,account,month,today,dependencies,true);
+  return bytes ? window.parseMarketplaceFinanceReport(account,month,bytes,{
+    business:String(account.business),
+    identity:()=>readYandexReportIdentity(config,account,dependencies),
+    orders:orderNumbers=>{
+      onProgress('Сверяем магазин по номерам заказов');
+      return readYandexReportOrderStores(config,account,month,today,orderNumbers,
+        live().accounts?.[accountKey(account)]?.orders,dependencies);
+    }
+  }) : null;
+}
+
+async function loadYandexPayments(config,account,month,today,signal,onProgress) {
+  const dependencies = {timing:requestTiming,signal,onProgress,rateScope:'finance'};
+  const bytes = await loadYandexFinanceFile(config,account,month,today,dependencies,false);
+  if (!bytes) return null;
+  const {readMarketplaceWorkbook} = await import('./marketplace-excel.mjs?v=20261205-ozon');
+  const sheets = await readMarketplaceWorkbook(bytes,'Отчёт о платежах.xlsx');
+  const identity = await readYandexReportIdentity(config,account,dependencies);
+  const end = window.stockMonthEnd(month);
+  return summarizeYandexPayments(sheets,account,month+'-01',today<end ? today : end,identity);
 }
 
 async function syncMarketplaceMonths(settings,selectedMonth) {
@@ -641,7 +730,7 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
       else if (marker.financeState==='replaced') financeReplaced++;
       else if (marker.financeState==='review') financeReview++;
       else if (marker.empty) financeEmpty++;
-      else if (marker.financeState!=='unverified') financeDone++;
+      else if (!['unverified','payments-only'].includes(marker.financeState)) financeDone++;
     } else if (marker.stockOnly) stockUpdates++;
     else if (marker.statusOnly) statusUpdates++;
     else done++;
@@ -681,15 +770,16 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
         auditProtected:true
       });
       if (scope.blocked) {
+        rememberFinanceIssue(key,month,scope.reason);
         extraIssues.set(key+'/'+month+'/finance',label+' · '+scope.reason);
         return;
       }
       const previous = window.skosClone(scope.previous);
       setQueueView({compact:'API · '+month,detail:'Загружаем · '+label,until:0});
-      let finance;
+      let finance, sourceIssue = '';
+      const progress = message=>setQueueView({detail:label+' · '+message});
       try {
-        finance = await loadFinanceReport(config,account,month,financeToday,signal,
-          progress=>setQueueView({detail:label+' · '+progress}));
+        finance = await loadFinanceReport(config,account,month,financeToday,signal,progress);
       } catch (error) {
         signal.throwIfAborted();
         if (isTemporaryMarketplaceError(error) && !financeRetries.has(attempt)) {
@@ -699,20 +789,43 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
           return;
         }
         if (isTemporaryMarketplaceError(error)) defer(error.retryAt);
-        if ([401,403].includes(error.status) || error.message.includes('опубликована ли версия Worker')) financeBlocked.add(key);
-        extraIssues.set(attempt+'/finance',label+' · '+error.message);
-        return;
+        const disconnected = [401,403].includes(error.status) || error.message.includes('опубликована ли версия Worker');
+        if (disconnected) financeBlocked.add(key);
+        sourceIssue = error.message;
+        rememberFinanceIssue(key,month,sourceIssue);
+        extraIssues.set(attempt+'/finance',label+' · '+sourceIssue);
+        if (account.market!=='YM' || disconnected || isTemporaryMarketplaceError(error)) return;
       }
+      const previousCheck = baseline.financeChecks?.[key]?.[month] || {};
+      let payments = previousCheck.payments;
+      const expected = finance?.report?.expectedPayout;
+      const hasCompletePayout = expected!=null && !finance.report.partialDetails?.includes('expectedPayout');
+      if (account.market==='YM' && !hasCompletePayout && (!payments || payments.checked!==financeToday)) {
+        try {
+          progress('Загружаем отдельный отчёт о платежах');
+          const result = await loadYandexPayments(config,account,month,financeToday,signal,progress);
+          if (result) payments = {...result,checked:financeToday};
+        } catch (error) {
+          signal.throwIfAborted();
+          if (isTemporaryMarketplaceError(error)) defer(error.retryAt);
+          sourceIssue = [sourceIssue,'Отчёт о платежах: '+error.message].filter(Boolean).join(' · ');
+          rememberFinanceIssue(key,month,sourceIssue);
+          extraIssues.set(attempt+'/finance',label+' · '+sourceIssue);
+        }
+      }
+      if (!finance && sourceIssue && payments===previousCheck.payments) return;
       if (!canManage() || window.db!==base || (live().revision ?? null)!==revision) {
         throw new Error('База изменилась во время загрузки финансового отчёта. Повторите из текущей версии.');
       }
-      const reconciled = reconcileFinanceReport(finance,previous,{auditOnly:scope.auditOnly});
+      const reconciled = !finance && payments ? {finance:null,state:'payments-only'} :
+        reconcileFinanceReport(finance,previous,{auditOnly:scope.auditOnly});
       const {state} = reconciled;
       const empty = state==='empty';
       const descriptions = {
         matched:' · сумма к выплате совпала',
         replaced:' · прежний отчёт заменён после сверки суммы к выплате',
-        unverified:' · недостаточно данных о сумме к выплате для замены'
+        unverified:' · недостаточно данных о сумме к выплате для замены',
+        'payments-only':' · сохранён отдельно отчёт о платежах'
       };
       if (state==='review') {
         descriptions.review = ' · сумма к выплате в учёте '+amount(reconciled.payout.saved/100)+
@@ -720,7 +833,9 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
       }
       if (state==='unverified' || state==='review') extraIssues.set(attempt+'/finance',label+descriptions[state]);
       const financeChecks = {...baseline.financeChecks,[key]:{...baseline.financeChecks?.[key],
-        [month]:{checked:financeToday,empty,state,...(reconciled.payout && {payout:reconciled.payout})}}};
+        [month]:{checked:sourceIssue && (!finance || !payments) ? '' : financeToday,empty,state,
+          ...(account.market==='YM' && {sourceVersion:yandexFinanceSourceVersion}),
+          ...(payments && {payments}),...(reconciled.payout && {payout:reconciled.payout})}}};
       const patch = {...baseline,financeChecks,revision:crypto.randomUUID()};
       let checkpoint;
       try {
@@ -728,11 +843,16 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
           {month,label:label+(descriptions[state] || ''),financeOnly:true,financeState:state,empty},reconciled.finance);
       } catch (error) {
         if (!error.financeConflict) throw error;
+        rememberFinanceIssue(key,month,error.message);
         extraIssues.set(key+'/'+month+'/finance',label+' · '+error.message);
         return;
       }
       await persist(checkpoint);
-      if (account.market==='YM') localStorage.removeItem(yandexFinanceJobKey(account,month));
+      if (!sourceIssue) rememberFinanceIssue(key,month,'');
+      if (account.market==='YM') {
+        if (!sourceIssue || finance) localStorage.removeItem(yandexFinanceJobKey(account,month));
+        if (payments?.checked===financeToday) localStorage.removeItem(yandexFinanceJobKey(account,month,false));
+      }
     }
     let preferFinance = true;
     const loadMonth = createMarketplaceMonthLoader(config,{signal,timing:requestTiming});
@@ -895,6 +1015,7 @@ async function syncMarketplaceMonths(settings,selectedMonth) {
     syncing = false;
     queue = null;
     setQueueView({compact:'',until:0,nextMonth:''});
+    if (canManage() && window.db.tab==='dash') window.renderDashTab?.();
   }
 }
 

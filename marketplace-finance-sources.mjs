@@ -75,6 +75,28 @@ export async function readYandexFinanceStatus(config,account,reportId,dependenci
     (result.subStatus==='TOO_LARGE' ? ' · превышен размер' : '')+'.'),{reportFailed:true});
 }
 
+export async function readYandexReportIdentity(config,account,dependencies) {
+  const request = makeRequester(config,dependencies);
+  const campaigns = new Map();
+  const pages = new Set();
+  let pageToken;
+  do {
+    if (pages.has(pageToken)) throw new Error('Яндекс Маркет повторил страницу списка магазинов.');
+    pages.add(pageToken);
+    const response = await request(account,'ym-campaigns',{limit:100,pageToken});
+    if (!Array.isArray(response?.campaigns)) throw new Error('Яндекс Маркет не вернул список магазинов.');
+    for (const item of response.campaigns) {
+      if (String(item.business?.id)===String(account.business)) campaigns.set(String(item.id),item);
+    }
+    pageToken = response.paging?.nextPageToken;
+  } while (pageToken);
+  const selected = campaigns.get(String(account.store));
+  const normalize = value=>String(value ?? '').trim().toLocaleLowerCase('ru').replace(/\s+/g,' ');
+  const name = normalize(selected?.domain);
+  if (!name || [...campaigns.values()].filter(item=>normalize(item.domain)===name).length!==1) return null;
+  return {business:String(account.business),name:selected.domain};
+}
+
 export async function readYandexReportOrderStores(config,account,month,today,orderNumbers,cachedOrders,dependencies) {
   const request = makeRequester(config,dependencies);
   const wanted = new Set(orderNumbers);

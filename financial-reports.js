@@ -218,8 +218,7 @@
     const savedStock = !current && (store.stockMonthFacts?.[month] || store.stockClosures?.[month]);
     const inventory = savedStock || window.calcStockStats(current ? undefined : day);
     const stockRate = savedStock?.rate ?? rate;
-    const fbo = current ? (window.marketplaceStockAsset?.(day) || 0) : window.marketplaceStockAssetHistory?.(day) ??
-      (store.marketplaceStockInAssets && Object.values(store.marketplaceApi?.accounts || {}).some(row=>row.stockDay) ? null : 0);
+    const fbo = window.marketplaceStockAsset ? window.marketplaceStockAsset(day) : 0;
     const fixed = current ? store.osList.reduce((sum,item)=>sum+(item.arch ? 0 : window.fixedAssetAmounts(item).remaining),0) :
       historicalFixedAssets(store.osList,month);
     const tax = taxOpening + window.taxAccrualThrough(taxBalanceStart,month) +
