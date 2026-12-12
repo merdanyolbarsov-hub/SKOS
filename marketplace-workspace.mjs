@@ -234,6 +234,28 @@ window.marketplaceFinanceCoverage = ({year,month,org,market},reports)=>{
   });
 };
 
+window.marketplaceFinanceConnections = () => {
+  const api = live();
+  const orgs = new Map((window.db.orgs || []).map(org=>[org.id,org.name]));
+  const lastReports = new Map();
+  for (const report of window.db.reports || []) {
+    const key = report.marketplaceShop;
+    const month = window.reportPeriod(report);
+    if (key && isMarketplaceMonth(month) && month>(lastReports.get(key) || '')) lastReports.set(key,month);
+  }
+  return managedConnections(getSettings()).flatMap(account=>{
+    const org = orgs.get(account.org);
+    if (!org) return [];
+    const key = accountKey(account);
+    const {start,end} = marketplaceSyncPeriod(account);
+    const checks = api.financeChecks?.[key] || {};
+    const lastKnown = [lastReports.get(key),api.accounts?.[key]?.through?.slice(0,7),...Object.keys(checks)]
+      .filter(isMarketplaceMonth).sort().at(-1);
+    return [{key,org,market:account.market,start,end:end || (account.archived ? lastKnown : ''),
+      archived:Boolean(account.archived),checks}];
+  });
+};
+
 const refusalStage = 2;
 const refusalText = confirmed => confirmed>0 ? integer(confirmed)+' подтверждено' : 'Нет данных API';
 const coverageDisplay = (value,format,partial) => value==null ? '—' : format(value)+(partial ? ' *' : '');

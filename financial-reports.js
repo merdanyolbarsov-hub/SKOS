@@ -80,9 +80,12 @@
     const fields = [['f-yr','Год'], ['f-mo','Месяц'], ['f-org','Юрлицо / Аккаунт'], ['f-mp','Площадка МП']];
     const selections = fields.map(([id])=>document.getElementById(id));
     const [year,month,org,market] = selections.map(select=>select.value || 'ALL');
+    const availability = window.marketplaceReportAvailability();
     const read = (yr,mo) => {
       const stats = window.calcPeriodStats(yr,mo,org,market,opiuScheme);
-      return opiuScheme === 'ALL' || stats.reportCount ? stats : null;
+      const coverage = opiuScheme==='ALL' ? availability(yr,mo,org,market) : null;
+      return {stats,available:Boolean(stats.reportCount || coverage?.empty),partial:Boolean(coverage?.missing),
+        empty:Boolean(coverage?.empty)};
     };
     const selected = read(year,month);
     const full = window.db.mode === 'FULL' && market === 'ALL' && opiuScheme === 'ALL';
@@ -93,22 +96,31 @@
       .filter(value=>/^\d{4}$/.test(value)).sort().map(value=>[value,month,value]) :
       monthNumbers.map(value=>[year,value,labelForMonth(year+'-'+value)]);
     const data = periods.map(([yr,mo,label])=>{
-      const stats = read(yr,mo);
+      const {stats,available,partial,empty} = read(yr,mo);
       const inPastOrCurrent = (mo === 'ALL' ? yr+'-01' : yr+'-'+mo) <= currentPeriod;
-      return {label,stats:stats?.reportCount ? stats : null,missing:!stats?.reportCount && inPastOrCurrent,
+      return {label,stats:available ? stats : null,missing:!available && inPastOrCurrent,partial,empty,
         chosen:year !== 'ALL' && mo === month};
     });
     const annual = year === 'ALL' || month === 'ALL' ? selected : read(year,'ALL');
-    const overview = annual?.reportCount ? annual : null;
+    const overview = annual.available ? annual.stats : null;
     const totalLabel = year === 'ALL' ? (month === 'ALL' ? 'Итого за все годы' : 'Итого за выбранный месяц по годам') : 'Итого за '+year+' год';
     const noSchemeData = opiuScheme !== 'ALL' && !overview;
-    const partial = overview && data.some(row=>row.missing);
+    const partial = Boolean(overview && (annual.partial || data.some(row=>row.missing)));
     const missingReport = 'Нет финансового отчёта';
-    const bookedCosts = full && selected &&
-      (selected.hasOperatingExpenses || selected.hasTaxAccruals || selected.depMonth || selected.defectRub);
-    const rowValues = stats => `<td class="num">${asRub(stats?.rev)}</td>
-      <td class="num ${stats?.net < 0 ? 'is-negative' : ''}">${asRub(stats?.net)}</td>
-      <td class="num">${asPercent(share(stats?.net, stats?.rev))}</td>`;
+    const selectedStats = selected.stats;
+    const bookedCosts = full ? [
+      ['Налоги',selectedStats.taxMonth,selectedStats.hasTaxAccruals],
+      ['Операционные расходы',selectedStats.expRub,selectedStats.hasOperatingExpenses],
+      ['Амортизация',selectedStats.depMonth,selectedStats.depMonth!==0],
+      ['Списанный брак',selectedStats.defectRub,selectedStats.defectRub!==0]
+    ].filter(([, ,known])=>known) : [];
+    const rowValues = (stats,incomplete) => {
+      const marker = stats && incomplete ? ' *' : '';
+      const margin = share(stats?.net,stats?.rev);
+      return `<td class="num">${asRub(stats?.rev)}${marker}</td>
+        <td class="num ${stats?.net < 0 ? 'is-negative' : ''}">${asRub(stats?.net)}${marker}</td>
+        <td class="num">${asPercent(margin)}${margin==null ? '' : marker}</td>`;
+    };
     target.innerHTML = `<section class="card finance-panel">
       <div class="card-header"><h2 class="card-title">Отчёт о прибылях и убытках</h2>
       <button type="button" class="btn" onclick="tab('exp')">Расходы и налоги</button></div>
@@ -126,15 +138,16 @@
           </figure>
           <div class="finance-scroll"><table class="finance-table" aria-label="Итоги ОПиУ по периодам">
             <thead><tr><th>${year === 'ALL' ? 'Год' : 'Месяц'}</th><th class="num">Выручка (₽)</th><th class="num">Прибыль (₽)</th><th class="num">Рентаб. %</th></tr></thead>
-            <tbody>${data.map(({label,stats,chosen,missing})=>`<tr${chosen ? ' class="finance-selected"' : ''}><th scope="row">${esc(label)}</th>
-              ${missing ? `<td colspan="3" class="num muted">${missingReport}</td>` : rowValues(stats)}</tr>`).join('')}</tbody>
-            <tfoot><tr><th scope="row">${esc(totalLabel)}${partial ? ' · по доступным отчётам' : ''}</th>${rowValues(overview)}</tr></tfoot></table></div>
+            <tbody>${data.map(({label,stats,chosen,missing,partial,empty})=>`<tr${chosen ? ' class="finance-selected"' : ''}><th scope="row">${esc(label)}${empty ? ' · без операций по API' : ''}</th>
+              ${missing ? `<td colspan="3" class="num muted">${missingReport}</td>` : rowValues(stats,partial)}</tr>`).join('')}</tbody>
+            <tfoot><tr><th scope="row">${esc(totalLabel)}${partial ? ' · по доступным отчётам' : ''}</th>${rowValues(overview,partial)}</tr></tfoot></table></div>
         </div>`}</section>
       <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Структура прибыли за выбранный период</h2></div>
         ${opiuScheme==='ALL' ? window.ozonBalanceNotice?.(year,month,org,market) || '' : ''}
-        ${selected?.reportCount ? window.getOpiuRows(selected,full) :
+        ${selected.available ? `${selected.partial ? '<p class="section-hint">* По доступным финансовым отчётам.</p>' : ''}
+          ${window.getOpiuRows(selectedStats,full)}` :
           `<p class="section-hint">За выбранный период нет финансовых отчётов МП.</p>
-          ${bookedCosts ? window.getOpiuRows(selected,full) : ''}`}</section>`;
+          ${bookedCosts.map(([label,value])=>`<div class="wf-row"><span>${label}</span><span>${asRub(value)}</span></div>`).join('')}`}</section>`;
     const filters = target.querySelector('[data-opiu-filters]');
     const addFilter = (title, options, value, onChange) => {
       const label = document.createElement('label');
