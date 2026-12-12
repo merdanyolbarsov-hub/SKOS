@@ -85,6 +85,9 @@ const managedConnections = settings => {
   return Array.isArray(configured) ? configured : fallback;
 };
 const tokenOf = (settings, connection) => settings.accounts.find(row=>accountKey(row)===accountKey(connection))?.token || '';
+const marketplaceCabinetId = account=>account.market==='OZON' ? account.client || account.store : account.store;
+const marketplaceCabinetIdLabel = {OZON:'Client ID',YM:'Campaign ID'};
+const comparableCabinetId = account=>String(marketplaceCabinetId(account) || '').trim().replace(/^0+(?=\d)/,'');
 function connectionReadiness(settings,account) {
   if (account.archived) return 'Архивный';
   if (!tokenOf(settings,account)) return 'Добавьте ключ API на этом устройстве';
@@ -1243,6 +1246,10 @@ function openSettings(startSync = false) {
         <label>С<input type="month" class="input" name="syncFrom" min="${defaultMarketplaceMonth}" value="${defaultMarketplaceMonth}"></label>
         <label>По<input type="month" class="input" name="syncTo" min="${defaultMarketplaceMonth}"></label>
       </details>
+      <div data-cabinet-feedback hidden>
+        <p role="alert" data-cabinet-error></p>
+        <button class="btn" type="button" data-cabinet-match hidden>Открыть кабинет</button>
+      </div>
       <div class="row-actions">
         <button class="btn btn-primary" type="submit">Сохранить кабинет</button>
         <button class="btn" type="button" data-cancel-connection>Отмена</button>
@@ -1286,6 +1293,10 @@ function openSettings(startSync = false) {
   const workerSettings = by('[data-worker-settings]');
   workerSettings.open = !marketplaceWorker(settings,'OZON');
   const cabinet = by('[data-market-account]');
+  const cabinetFeedback = by('[data-cabinet-feedback]');
+  const cabinetError = by('[data-cabinet-error]');
+  const cabinetMatchButton = by('[data-cabinet-match]');
+  const saveCabinetButton = cabinet.querySelector('button[type="submit"]');
   dialog.querySelectorAll('[data-worker-key-toggle]').forEach(button=>{
     const input = by('#'+button.getAttribute('aria-controls'));
     button.onclick = () => {
@@ -1355,10 +1366,30 @@ function openSettings(startSync = false) {
     for (const identity of ['org','market','client','business','store']) cabinet.elements[identity].disabled = Boolean(editing);
     by('[data-quick-org]').disabled = Boolean(editing);
   };
+  function showCabinetFeedback(message = '',match) {
+    cabinetError.textContent = message;
+    cabinetFeedback.hidden = !message;
+    cabinetMatchButton.hidden = !match;
+    cabinetMatchButton.onclick = null;
+    if (!match) return;
+    cabinetMatchButton.textContent = match.archived ? 'Показать в архиве' : 'Показать кабинет';
+    cabinetMatchButton.onclick = ()=>{
+      view = match.archived ? 'archive' : 'current';
+      if (marketFilter.value!=='ALL') marketFilter.value = match.market;
+      renderAccounts(match.market);
+      const key = accountKey(match);
+      const card = [...dialog.querySelectorAll('.market-connection')].find(row=>row.dataset.connection===key);
+      if (!card) return;
+      card.tabIndex = -1;
+      card.focus({preventScroll:true});
+      card.scrollIntoView({block:'center'});
+    };
+  }
   function editConnection(account) {
     setupInProgress = true;
     editing = account || null;
     cabinet.reset();
+    showCabinetFeedback();
     updateOrg(account?.org);
     for (const field of ['market','client','business','store']) {
       if (account?.[field]) cabinet.elements[field].value = account[field];
@@ -1383,6 +1414,7 @@ function openSettings(startSync = false) {
     renderAccounts();
   }
   cabinet.elements.market.onchange = updateFields;
+  cabinet.addEventListener('input',()=>showCabinetFeedback());
   by('[data-new-connection]').onclick = ()=>editConnection();
   by('[data-cancel-connection]').onclick = ()=>{cabinet.hidden = true; editing = null; setupInProgress = false;};
   by('[data-quick-org]').onclick = ()=>window.addDirectoryOrganization?.(orgId=>updateOrg(orgId),window.today());
@@ -1422,7 +1454,9 @@ function openSettings(startSync = false) {
       const label = document.createElement('strong');
       label.textContent = account.name || orgName(account.org);
       const metadata = document.createElement('small');
-      metadata.textContent = orgName(account.org);
+      const org = orgName(account.org);
+      const id = marketplaceCabinetId(account), idLabel = marketplaceCabinetIdLabel[account.market];
+      metadata.textContent = [org!==label.textContent ? org : '',id && idLabel ? idLabel+' '+id : ''].filter(Boolean).join(' · ');
       const status = document.createElement('span');
       const result = results[accountKey(account)];
       const blocked = connectionReadiness(settings,account);
@@ -1488,7 +1522,7 @@ function openSettings(startSync = false) {
         });
       } else addAction('Восстановить',()=>change({archived:false,paused:!tokenOf(settings,account)}));
       info.append(label);
-      if (metadata.textContent!==label.textContent) info.append(metadata);
+      if (metadata.textContent) info.append(metadata);
       if (period.textContent) info.append(period);
       main.append(info,status,actions);
       row.prepend(main);
@@ -1566,6 +1600,7 @@ function openSettings(startSync = false) {
     const ready = current.filter(account=>!connectionReadiness(settings,account)).length;
     by('[data-ready-count]').textContent = current.length ? 'Готово кабинетов: '+ready+' из '+current.length : 'Кабинетов пока нет';
     by('[data-sync]').disabled = syncing || startingQueue || pendingCheck;
+    saveCabinetButton.disabled = by('[data-sync]').disabled;
     by('[data-refresh-month]').disabled = by('[data-sync]').disabled;
     by('[data-clean-demo]').disabled = !isDemo();
     by('[data-clear-old-reports]').disabled = syncing || pendingCheck;
@@ -1802,14 +1837,23 @@ function openSettings(startSync = false) {
   }
   cabinet.onsubmit = event => {
     event.preventDefault();
-    if (!canManage() || syncing || pendingCheck) return;
+    if (!canManage() || syncing || startingQueue || pendingCheck) return;
+    showCabinetFeedback();
     try {
       const entries = managedConnections(settings);
       const {account,token} = formAccount();
       const key = accountKey(account);
-      if (!editing && entries.some(row=>accountKey(row)===key ||
-          (account.store && row.market===account.market && row.store===account.store))) {
-        throw new Error('Кабинет с таким ID уже добавлен. Откройте его для редактирования или восстановления.');
+      if (!editing) {
+        const id = comparableCabinetId(account);
+        const match = entries.find(row=>accountKey(row)===key ||
+          (id && row.market===account.market && id===comparableCabinetId(row)));
+        if (match) {
+          const org = orgName(match.org);
+          const owner = match.name && match.name!==org ? '«'+match.name+'» ('+org+')' : '«'+org+'»';
+          const subject = id ? marketplaceCabinetIdLabel[account.market]+' '+(marketplaceCabinetId(match) || id) : marketNames[account.market];
+          showCabinetFeedback(subject+' уже привязан к кабинету '+owner+(match.archived ? ' в архиве.' : '.'),match);
+          return;
+        }
       }
       if (!window.directoryRows('orgs',window.today()).some(row=>row.id===account.org && !row.arch) && !editing) throw new Error('Юрлицо недоступно в справочнике.');
       if (!token) throw new Error('Введите ключ API для этого кабинета.');
@@ -1825,7 +1869,7 @@ function openSettings(startSync = false) {
       if (marketFilter.value!=='ALL') marketFilter.value = account.market;
       renderAccounts(account.market);
       tell(next.paused ? 'Кабинет сохранён на паузе.' : 'Кабинет сохранён. Можно добавить следующий или запустить синхронизацию.');
-    } catch (error) { tell(error.message); }
+    } catch (error) { showCabinetFeedback(error.message); }
   };
   async function verifyConnection(account) {
     if (!canManage() || syncing || pendingCheck) return;
