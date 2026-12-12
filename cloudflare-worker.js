@@ -1,6 +1,8 @@
 // Cloudflare Workers, ES module. Deploy this file with wrangler deploy cloudflare-worker.js --name skos-market-relay.
 // Set a unique secret via wrangler secret put SKOS_RELAY_KEY. Enter the same secret in SKOS API settings.
 // Optional SKOS_ORIGIN overrides https://merdanyolbarsov-hub.github.io for a separate installation.
+import wbStatusWorker from './cloudflare-wb-worker.js';
+
 const defaultOrigin = 'https://merdanyolbarsov-hub.github.io';
 const operations = {
   'wb-ping':['https://statistics-api.wildberries.ru','/ping','GET'],
@@ -51,6 +53,9 @@ export default {
       if (source.length > 16000) return answer(413,'Слишком большой запрос.');
       const input = JSON.parse(source);
       const {operation,store,business,token,client,params,body} = input;
+      if (operation==='wb-order-feed' || typeof operation==='string' && operation.startsWith('wb-fbs-')) {
+        return wbStatusWorker.fetch(new Request(request.url,{method:'POST',headers:request.headers,body:source}),env);
+      }
       const pathId = operation==='ym-orders' ? business : store;
       if (!Object.hasOwn(operations,operation) || typeof token!=='string' || !token.trim() || token.length>3072) {
         return answer(400,'Неизвестная операция или пустой ключ.');

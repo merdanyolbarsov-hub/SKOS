@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {appendFile} from 'node:fs/promises';
+import {appendFile,readFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 
 const ozon = 'https://api-seller.ozon.ru';
@@ -102,6 +102,31 @@ export function addWbFinanceRoute(source) {
   return {source,added:['wb-finance']};
 }
 
+const wbStatusModule = 'cloudflare-wb-worker.js';
+export function addWbStatusRoutes(source) {
+  const workerImport = "import wbStatusWorker from './"+wbStatusModule+"';";
+  const registered = source.includes(workerImport) && source.includes('return wbStatusWorker.fetch(new Request(');
+  if (registered) return {source,added:[]};
+  if (source.includes('wbStatusWorker') || source.includes(wbStatusModule)) {
+    throw new Error('Подключение статусов WB в опубликованном Worker требует проверки.');
+  }
+  const input = /^([ \t]*)const \{operation,[^\r\n]*\} = input;[ \t]*(?=\r?$)/gm;
+  const anchors = [...source.matchAll(input)];
+  if (anchors.length!==1 || !source.includes('const input = JSON.parse(source);') ||
+      !source.includes("'Недоступный источник.'") || !source.includes("'Проверьте ключ Worker.'")) {
+    throw new Error('Обработчик общего Worker не распознан.');
+  }
+  const [line,indent] = anchors[0];
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const branch = [
+    "if (operation==='wb-order-feed' || typeof operation==='string' && operation.startsWith('wb-fbs-')) {",
+    "  return wbStatusWorker.fetch(new Request(request.url,{method:'POST',headers:request.headers,body:source}),env);",
+    '}'
+  ].map(code=>indent+code).join(newline);
+  return {source:workerImport+newline+source.replace(line,line+newline+branch),
+    added:['wb-order-feed','wb-fbs-orders','wb-fbs-status','wb-fbs-archive']};
+}
+
 async function readWorker(request) {
   const response = await request('/content/v2');
   if (!response.headers.get('content-type')?.startsWith('multipart/form-data')) {
@@ -146,7 +171,7 @@ async function update() {
   const token = cloudflareToken(process.env.CLOUDFLARE_API_TOKEN);
   const mode = process.env.MARKETPLACE_WORKER_MODE || 'ozon';
   const worker = process.env.SKOS_WORKER || 'skos-proxy';
-  if (!['ozon','yandex','wb','inspect'].includes(mode) || !/^skos-[a-z0-9-]{1,55}$/.test(worker)) {
+  if (!['ozon','yandex','wb','wb-status','inspect'].includes(mode) || !/^skos-[a-z0-9-]{1,55}$/.test(worker)) {
     throw new Error('Укажите режим и имя Worker проекта SKOS.');
   }
   const cf = async (path,options) => {
@@ -196,21 +221,31 @@ async function update() {
     const requirements = {
       WB:['/api/finance/v1/sales-reports/detailed'],
       OZON:['/v1/finance/accrual/by-day','/v1/finance/accrual/types'],
-      YM:['/v2/reports/united-orders/generate','/v2/reports/info/{report}']
+      YM:['/v2/reports/united-orders/generate','/v2/reports/info/{report}','/v2/reports/united-netting/generate']
     };
     for (const [market,paths] of Object.entries(requirements)) {
       process.stdout.write('Финансовые маршруты '+worker+' '+market+': '+
         (paths.every(path=>code.includes(path)) ? 'есть' : 'неполный набор')+'\n');
     }
+    const wbStatus = await current.files.get(wbStatusModule)?.text();
+    process.stdout.write('Статусы WB через общий Worker: '+(code.includes('return wbStatusWorker.fetch(') &&
+      wbStatus?.includes('/api/marketplace/v3/fbs/orders/archive') ? 'есть' : 'неполный набор')+'\n');
     return;
   }
   const current = await readWorker(request);
   const digest = await fingerprint(current);
   const main = current.files.get(current.entrypoint);
-  const transform = {ozon:addOzonRoutes,yandex:addYandexFinanceRoutes,wb:addWbFinanceRoute}[mode];
+  const transform = {ozon:addOzonRoutes,yandex:addYandexFinanceRoutes,wb:addWbFinanceRoute,'wb-status':addWbStatusRoutes}[mode];
   const {source,added} = transform(await main.text());
-  const check = spawnSync(process.execPath,['--input-type=module','--check'],{input:source,stdio:['pipe','ignore','ignore']});
-  if (check.status!==0) throw new Error('Синтаксис подготовленного JavaScript не прошёл проверку.');
+  const statusModule = mode==='wb-status' ? await readFile(new URL('../'+wbStatusModule,import.meta.url),'utf8') : null;
+  for (const code of [source,statusModule].filter(Boolean)) {
+    const check = spawnSync(process.execPath,['--input-type=module','--check'],{input:code,stdio:['pipe','ignore','ignore']});
+    if (check.status!==0) throw new Error('Синтаксис подготовленного JavaScript не прошёл проверку.');
+  }
+  if (statusModule && await current.files.get(wbStatusModule)?.text()!==statusModule) {
+    if (!added.length) added.push('модуль статусов WB');
+    current.files.set(wbStatusModule,new Blob([statusModule],{type:'application/javascript+module'}));
+  }
   const summary = async (lines) => {
     const body = lines.join('\n')+'\n';
     process.stdout.write(body);
