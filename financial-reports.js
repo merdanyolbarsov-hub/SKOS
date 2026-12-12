@@ -145,7 +145,8 @@
       <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Структура прибыли за выбранный период</h2></div>
         ${opiuScheme==='ALL' ? window.ozonBalanceNotice?.(year,month,org,market) || '' : ''}
         ${selected.available ? `${selected.partial ? '<p class="section-hint">* По доступным финансовым отчётам.</p>' : ''}
-          ${window.getOpiuRows(selectedStats,full)}` :
+          ${selectedStats.rev>0 ? '<p class="section-hint">Доли от чистой выручки.</p>' : ''}
+          ${window.getOpiuRows(selectedStats,full,selected.partial)}` :
           `<p class="section-hint">За выбранный период нет финансовых отчётов МП.</p>
           ${bookedCosts.map(([label,value])=>`<div class="wf-row"><span>${label}</span><span>${asRub(value)}</span></div>`).join('')}`}</section>`;
     const filters = target.querySelector('[data-opiu-filters]');

@@ -214,28 +214,39 @@ function rememberFinanceIssue(key,month,note) {
 }
 
 window.marketplaceFinanceCoverage = ({year,month,org,market},reports)=>{
-  const period = year+'-'+month;
-  if (!isMarketplaceMonth(period) || period>window.today().slice(0,7)) return [];
+  const today = window.today().slice(0,7);
+  const monthly = year!=='ALL' && month!=='ALL';
+  const selected = year+'-'+month;
+  if (monthly && (!isMarketplaceMonth(selected) || selected>today)) return [];
+  const inScope = period=>isMarketplaceMonth(period) && period<=today &&
+    (year==='ALL' || period.slice(0,4)===year) && (month==='ALL' || period.slice(5)===month);
   const orgId = marketScope({org}).org;
   const issues = canManage() ? readFinanceIssues() : {};
-  const connections = managedConnections(getSettings()).filter(account=>marketplaceMonthInPeriod(account,period));
+  const checks = live().financeChecks || {};
+  const connections = managedConnections(getSettings());
   const accounts = connections.filter(account=>
-    !account.archived &&
     (orgId==='ALL' || account.org===orgId) && (market==='ALL' || account.market===market));
   return accounts.flatMap(account=>{
     const key = accountKey(account), org = window.db.orgs.find(org=>org.id===account.org)?.name;
-    const unique = connections.filter(row=>row.org===account.org && row.market===account.market).length===1;
-    const same = reports.filter(report=>report.org===org && report.mp===account.market &&
-      (report.marketplaceShop===key || (unique && !report.marketplaceShop)));
-    const payoutKnown = same.length>0 && same.every(report=>report.expectedPayout!=null &&
-      String(report.expectedPayout).trim() && !report.partialDetails?.includes('expectedPayout'));
-    const saved = live().financeChecks?.[key]?.[period];
-    if (payoutKnown && !issues[key+'/'+period]) return [];
-    const note = issues[key+'/'+period] || (saved?.empty ? 'Площадка сообщила об отсутствии операций в финансовом отчёте.' :
-      account.paused ? 'Кабинет на паузе.' : same.length ? 'Сумма к выплате в реестре требует подтверждения.' :
-      'Финансовая детализация ещё не сохранена в реестре.');
-    return [{label:queueLabel({account,month:period}),note,payments:saved?.payments,missing:!payoutKnown && !saved?.empty}];
-  });
+    const saved = checks[key] || {};
+    const periods = monthly ? [selected] : Object.keys(saved).filter(period=>inScope(period) && saved[period]?.payments);
+    return periods.flatMap(period=>{
+      const payments = saved[period]?.payments;
+      const expected = marketplaceMonthInPeriod(account,period);
+      if ((!expected || account.archived) && !payments) return [];
+      const unique = connections.filter(row=>row.org===account.org && row.market===account.market &&
+        marketplaceMonthInPeriod(row,period)).length===1;
+      const same = reports.filter(report=>report.org===org && report.mp===account.market && window.reportPeriod(report)===period &&
+        (report.marketplaceShop===key || (unique && expected && !report.marketplaceShop)));
+      const payoutKnown = same.length>0 && same.every(report=>report.expectedPayout!=null &&
+        String(report.expectedPayout).trim() && !report.partialDetails?.includes('expectedPayout'));
+      if (payoutKnown && !issues[key+'/'+period] && !payments) return [];
+      const note = issues[key+'/'+period] || (payoutKnown ? 'Сумма к выплате подтверждена.' :
+        saved[period]?.empty ? 'Площадка сообщила об отсутствии операций в финансовом отчёте.' : account.paused ? 'Кабинет на паузе.' :
+        same.length ? 'Сумма к выплате в реестре требует подтверждения.' : 'Финансовая детализация ещё не сохранена в реестре.');
+      return [{period,label:queueLabel({account,month:period}),note,payments,missing:expected && !payoutKnown && !saved[period]?.empty}];
+    });
+  }).sort((a,b)=>b.period.localeCompare(a.period));
 };
 
 window.marketplaceFinanceConnections = () => {

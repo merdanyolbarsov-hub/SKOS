@@ -1459,26 +1459,29 @@
     const statuses = window.marketplaceFinanceCoverage?.({year,month,org,market:marketplace},reports) || [];
     const payout = summarizeReportAmount(reports, report => hasReportPayout(report) ? report.expectedPayout : null, payoutFormat.format);
     payout.partial ||= payout.total!=null && (coverage.payoutPartial || statuses.some(row=>row.missing));
+    const orgKey = normalizePayoutText(org);
+    const inPayoutScope = (entryOrg,entryMp,period) => (year === 'ALL' || period.slice(0,4) === year) &&
+      (month === 'ALL' || period.slice(5) === month) && (org === 'ALL' || orgKey === normalizePayoutText(entryOrg)) &&
+      (marketplace === 'ALL' || marketplace === entryMp);
     const payoutRows = [];
-    const shareOfRevenue = value => formatShare(value,stats.rev);
+    const shareOfRevenue = (value,partial) => formatShare(value,stats.rev,partial || Boolean(coverage.missing));
     let payoutBalance = null;
     if (payout.text !== '—') {
       const balance = marketplacePayoutBalance(window.db.reports || [],reports,receipts,today);
       const partial = payout.partial || balance.partial;
       payoutBalance = {...balance,partial};
       payoutRows.push(
-        ['Начислено к выплате', withPartialMarker(payout), null, shareOfRevenue(payout.total)],
-        ['Оплачено по отчётам (ДДС)', withPartialMarker({text:payoutFormat.format(balance.paid / 100), partial}), null, shareOfRevenue(balance.paid/100)],
-        ['Ожидаем к оплате', withPartialMarker({text:payoutFormat.format(balance.remaining / 100), partial}), null, shareOfRevenue(balance.remaining/100)]
+        ['Начислено к выплате', withPartialMarker(payout), null, shareOfRevenue(payout.total,payout.partial)],
+        ['Оплачено по отчётам (ДДС)', withPartialMarker({text:payoutFormat.format(balance.paid / 100), partial}), null, shareOfRevenue(balance.paid/100,partial)],
+        ['Ожидаем к оплате', withPartialMarker({text:payoutFormat.format(balance.remaining / 100), partial}), null, shareOfRevenue(balance.remaining/100,partial)]
       );
     } else {
-      payoutRows.push(['Начислено к выплате', '—'], ['Оплачено по отчётам (ДДС)', '—'], ['Ожидаем к оплате', '—']);
+      const bank = receipts.filter(row=>inPayoutScope(row.org,row.mp,row.period));
+      const received = bank.length ? bank.reduce((sum,row)=>sum+row.amount,0)/100 : null;
+      payoutRows.push(['Начислено к выплате','—'],received==null ? ['Оплачено по отчётам (ДДС)','—'] :
+        ['Поступило в банк (ДДС)',payoutFormat.format(received),null,shareOfRevenue(received)],['Ожидаем к оплате','—']);
     }
     const compensation = reports.reduce((total,report) => total + num(reportDocumentAmounts(report).compensation),0);
-    const orgKey = normalizePayoutText(org);
-    const inPayoutScope = (entryOrg,entryMp,period) => (year === 'ALL' || period.slice(0,4) === year) &&
-      (month === 'ALL' || period.slice(5) === month) && (org === 'ALL' || orgKey === normalizePayoutText(entryOrg)) &&
-      (marketplace === 'ALL' || marketplace === entryMp);
     const gross = stats.sourceRevenue + stats.ret - compensation;
     const reportMoney = amount => coverage.available ? formatReportAmount(amount)+(coverage.missing ? ' *' : '') : '—';
     write('k-rev-breakdown', [
@@ -1493,29 +1496,27 @@
     renderMarketplacePayoutDetails(reports,receipts,today,inPayoutScope);
     const payoutStatus = document.getElementById('summary-payout-status');
     if (payoutStatus) {
-      const bank = receipts.filter(row=>inPayoutScope(row.org,row.mp,row.period));
       const messages = [];
-      if (!payoutBalance && bank.length) {
-        const received = bank.reduce((sum,row)=>sum+row.amount,0);
-        messages.push('<p class="section-hint">Поступило в банк по ДДС за период: <strong>'+
-          window.esc(payoutFormat.format(received/100))+'</strong>.</p>');
-      }
       if (!payoutBalance) {
         messages.push('<p class="section-hint">Остаток к оплате появится после подтверждения суммы начислений в реестре.</p>');
       }
       if (payoutBalance?.partial) {
         messages.push('<p class="section-hint">* Выплаты рассчитаны по доступным финансовым отчётам.</p>');
       }
-      if (statuses.length) messages.push('<ul class="section-hint">'+statuses.map(({label,note,payments})=>{
-        const money = value=>window.esc(payoutFormat.format(value/100));
-        return '<li>'+window.esc(label)+' · '+window.esc(note)+(payments ?
-          '<br>По отчёту Маркета о платежах с '+window.esc(payments.from)+' по '+window.esc(payments.through)+
-          ': начисления '+money(payments.accrued)+', удержания '+money(payments.withheld)+
-          ', возвраты '+money(payments.refunded)+', '+(payments.partial ? 'итог подтверждённых транзакций' : 'итог транзакций')+
-          ' <strong>'+money(payments.net)+'</strong>.'+(payments.partial ?
-            ' Вне итога платёжные строки без даты ('+window.esc(payments.partial.undated)+') или без ID ('+
-            window.esc(payments.partial.withoutId)+').' : '') : '')+'</li>';
-      }).join('')+'</ul>');
+      if (statuses.length) {
+        const list = '<ul class="section-hint">'+statuses.map(({label,note,payments})=>{
+          const money = value=>window.esc(payoutFormat.format(value/100));
+          return '<li>'+window.esc(label)+' · '+window.esc(note)+(payments ?
+            '<br>По отчёту Маркета о платежах с '+window.esc(payments.from)+' по '+window.esc(payments.through)+
+            ': начисления '+money(payments.accrued)+', удержания '+money(payments.withheld)+
+            ', возвраты '+money(payments.refunded)+', '+(payments.partial ? 'итог подтверждённых транзакций' : 'итог транзакций')+
+            ' <strong>'+money(payments.net)+'</strong>.'+(payments.partial ?
+              ' Вне итога платёжные строки без даты ('+window.esc(payments.partial.undated)+') или без ID ('+
+              window.esc(payments.partial.withoutId)+').' : '') : '')+'</li>';
+        }).join('')+'</ul>';
+        messages.push(year==='ALL' || month==='ALL' ? '<details class="payout-details"><summary>Отчёты о платежах Маркета ('+statuses.length+
+          ')</summary>'+list+'</details>' : list);
+      }
       payoutStatus.innerHTML = messages.join('');
       payoutStatus.hidden = !messages.length;
     }
@@ -1809,28 +1810,28 @@
 
   };
 
-  window.getOpiuRows = function (st, full = window.db.mode === 'FULL') {
+  window.getOpiuRows = function (st, full = window.db.mode === 'FULL', partial = false) {
     const roundingLine = (total, parts) => {
       const delta = verificationCents(total) - parts.reduce((sum,amount) => sum + verificationCents(amount),0);
       return delta ? `<div class="wf-row"><span>Округление до копеек</span><span>${formatReportAmount(delta / 100)}</span></div>` : '';
     };
-    const percent = value=>formatShare(value,st.rev);
+    const share = value=>st.rev>0 ? ' · '+formatShare(value,st.rev,partial) : '';
     let wf = `<div class="wf-row"><span>1. Чистая выручка маркетплейсов</span><span class="bold">${formatReportAmount(st.rev)}</span></div>
       ${st.discounts ? `<div class="wf-row"><span>Баллы и скидки в расчёте выручки</span><span>${formatReportAmount(-st.discounts)}</span></div>` : ''}
       ${st.reconciliation ? `<div class="wf-row"><span>Сверка выручки с начислениями</span><span>${formatReportAmount(st.reconciliation)}</span></div>` : ''}
-      <div class="wf-row"><span>− Комиссия, логистика и услуги</span><span class="text-red">${formatReportAmount(-(st.com + st.log))} · ${percent(st.com+st.log)}</span></div>
-      <div class="wf-row"><span>− Реклама и выкупы</span><span class="text-red">${formatReportAmount(-st.ads)} · ${percent(st.ads)}</span></div>
-      <div class="wf-row"><span>После расходов площадок</span><span>${formatReportAmount(st.afterMp)} · ${percent(st.afterMp)}</span></div>
-      <div class="wf-row"><span>− Себестоимость проданных товаров</span><span class="text-red">${formatReportAmount(-st.cogs)}</span></div>
+      <div class="wf-row"><span>− Комиссия, логистика и услуги</span><span class="text-red">${formatReportAmount(-(st.com + st.log))}${share(st.com+st.log)}</span></div>
+      <div class="wf-row"><span>− Реклама и выкупы</span><span class="text-red">${formatReportAmount(-st.ads)}${share(st.ads)}</span></div>
+      <div class="wf-row"><span>После расходов площадок</span><span>${formatReportAmount(st.afterMp)}${share(st.afterMp)}</span></div>
+      <div class="wf-row"><span>− Себестоимость проданных товаров</span><span class="text-red">${formatReportAmount(-st.cogs)}${share(st.cogs)}</span></div>
       ${roundingLine(st.mpProf,[st.rev,-(st.com + st.log),-st.ads,-st.cogs])}
-      <div class="wf-row wf-sub"><span>= Маржинальная прибыль площадок</span><span>${formatReportAmount(st.mpProf)} · ${percent(st.mpProf)}</span></div>`;
+      <div class="wf-row wf-sub"><span>= Маржинальная прибыль площадок</span><span>${formatReportAmount(st.mpProf)}${share(st.mpProf)}</span></div>`;
     if (full) {
-      wf += `<div class="wf-row"><span>− Налоги (1/3 кв. / мес.)</span><span class="text-red">${formatReportAmount(-st.taxMonth)}</span></div>
-        <div class="wf-row"><span>− Операционные расходы</span><span class="text-red">${formatReportAmount(-st.expRub)}</span></div>
-        <div class="wf-row"><span>− Амортизация</span><span class="text-red">${formatReportAmount(-st.depMonth)}</span></div>
-        <div class="wf-row"><span>− Списанный брак</span><span class="text-red">${formatReportAmount(-st.defectRub)}</span></div>
+      wf += `<div class="wf-row"><span>− Налоги (1/3 кв. / мес.)</span><span class="text-red">${formatReportAmount(-st.taxMonth)}${st.hasTaxAccruals ? share(st.taxMonth) : ''}</span></div>
+        <div class="wf-row"><span>− Операционные расходы</span><span class="text-red">${formatReportAmount(-st.expRub)}${st.hasOperatingExpenses ? share(st.expRub) : ''}</span></div>
+        <div class="wf-row"><span>− Амортизация</span><span class="text-red">${formatReportAmount(-st.depMonth)}${share(st.depMonth)}</span></div>
+        <div class="wf-row"><span>− Списанный брак</span><span class="text-red">${formatReportAmount(-st.defectRub)}${share(st.defectRub)}</span></div>
         ${roundingLine(st.net,[st.mpProf,-st.taxMonth,-st.expRub,-st.depMonth,-st.defectRub])}
-        <div class="wf-row wf-tot ${st.net < 0 ? 'neg' : ''}"><span>= ЧИСТАЯ ПРИБЫЛЬ ПО УЧЁТУ</span><span>${formatReportAmount(st.net)}</span></div>`;
+        <div class="wf-row wf-tot ${st.net < 0 ? 'neg' : ''}"><span>= ЧИСТАЯ ПРИБЫЛЬ ПО УЧЁТУ</span><span>${formatReportAmount(st.net)}${share(st.net)}</span></div>`;
     }
     return wf;
   };
