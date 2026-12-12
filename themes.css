@@ -163,18 +163,31 @@ tbody tr:hover > td { background-color: var(--hover); }
 }
 
 #skos-api-dialog [hidden], [data-market-shop-field][hidden] { display: none; }
+.market-account-group { border: 1px solid var(--line); border-radius: 10px; background: var(--inside); }
+.market-account-group > summary {
+  display: grid; grid-template-columns: 12px minmax(0,1fr) auto; align-items: center; gap: 8px;
+  padding: 12px; border-radius: inherit; cursor: pointer; list-style: none;
+}
+.market-account-group > summary::-webkit-details-marker { display: none; }
+.market-account-group > summary:hover { background: var(--hover); }
+.market-account-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.market-account-group > summary::before {
+  content: ''; width: 6px; height: 6px; margin-inline-start: 2px;
+  border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(-45deg);
+}
+.market-account-group[open] > summary::before { transform: rotate(45deg); }
+.market-account-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 10px; color: var(--ink); }
+.market-account-heading small { color: var(--muted); }
+.market-api-dialog .market-account-cards { display: grid; gap: 6px; margin-top: 0; padding: 0 8px 8px; }
 .market-connection {
   display: grid; gap: 8px; padding: 11px 12px; border: 1px solid var(--line);
-  border-radius: 10px; background: var(--inside);
+  border-radius: 8px; background: var(--surface);
 }
 .market-connection-main { display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: 8px 12px; }
 .market-connection-info { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 9px; }
 .market-connection-info strong { overflow-wrap: anywhere; }
 .market-connection-info small { flex-basis: 100%; }
 .market-connection small { color: var(--muted); }
-.market-connection-market { color: var(--blue-ink); font-size: .8rem; font-weight: 650; }
-.market-connection[data-market="WB"] .market-connection-market { color: var(--purple-ink, var(--blue-ink)); }
-.market-connection[data-market="YM"] .market-connection-market { color: var(--amber-ink); }
 .market-connection-diagnostics, .market-connection-result { font-size: .83rem; overflow-wrap: anywhere; }
 .market-connection :is(summary, small.market-connection-result) { color: var(--muted); }
 .market-connection > details[open] { border-top: 1px solid var(--line); padding-top: 8px; }

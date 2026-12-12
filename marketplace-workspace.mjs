@@ -1327,7 +1327,9 @@ function openSettings(startSync = false) {
   }
   let editing = null, view = 'current', pendingCheck = false, startingQueue = false, setupInProgress = false, auditController = null;
   const marketFilter = by('[data-market-filter]');
-  marketFilter.onchange = ()=>renderAccounts();
+  const expandedMarkets = {current:new Set(),archive:new Set()};
+  const cabinetPlural = new Intl.PluralRules('ru');
+  marketFilter.onchange = ()=>renderAccounts(marketFilter.value);
   marketplaceSettingsBusy = ()=>pendingCheck || startingQueue || setupInProgress ||
     (dialog.contains(document.activeElement) && Boolean(document.activeElement?.closest('form')));
   let financePeriod = recentStart(window.today()).slice(0,7);
@@ -1391,17 +1393,24 @@ function openSettings(startSync = false) {
     if (refreshQueueDialog===paintQueue) refreshQueueDialog = ()=>{};
     dialog.remove();
   };
-  const renderAccounts = () => {
+  const renderAccounts = openMarket => {
     for (const tab of dialog.querySelectorAll('[data-connection-tab]')) tab.setAttribute('aria-pressed',String(tab.dataset.connectionTab===view));
     const host = by('[data-accounts]');
+    for (const group of host.children) {
+      const expanded = expandedMarkets[host.dataset.view];
+      if (group.open) expanded.add(group.dataset.marketGroup);
+      else expanded.delete(group.dataset.marketGroup);
+    }
+    host.dataset.view = view;
+    if (Object.hasOwn(marketNames,openMarket)) expandedMarkets[view].add(openMarket);
     const entries = managedConnections(settings);
     const opened = new Map([...host.querySelectorAll('.market-connection')].map(row=>[row.dataset.connection,
       [...row.querySelectorAll('details[open]')].map(details=>details.className)]));
     const rows = entries.filter(account=>Boolean(account.archived)===(view==='archive') &&
       (marketFilter.value==='ALL' || account.market===marketFilter.value))
-      .sort((a,b)=>orgName(a.org).localeCompare(orgName(b.org),'ru') || marketNames[a.market].localeCompare(marketNames[b.market],'ru'));
+      .sort((a,b)=>orgName(a.org).localeCompare(orgName(b.org),'ru') || a.name?.localeCompare(b.name || '','ru') || 0);
     const results = readSyncResults();
-    host.replaceChildren(...rows.map(account=>{
+    const cards = rows.map(account=>{
       const row = document.createElement('div');
       row.className = 'market-connection';
       row.dataset.market = account.market;
@@ -1414,13 +1423,11 @@ function openSettings(startSync = false) {
       label.textContent = account.name || orgName(account.org);
       const metadata = document.createElement('small');
       metadata.textContent = orgName(account.org);
-      const market = document.createElement('span');
-      market.className = 'market-connection-market';
-      market.textContent = marketNames[account.market];
       const status = document.createElement('span');
       const result = results[accountKey(account)];
       const blocked = connectionReadiness(settings,account);
       const warning = !blocked && result?.issues?.length;
+      row.toggleAttribute('data-needs-attention',!account.archived && Boolean(result?.issues?.length || (blocked && !account.paused)));
       status.className = 'badge '+(blocked || warning ? 'badge-amber' : 'badge-green');
       status.textContent = blocked || (warning ? 'Есть замечания' : 'Готов');
       const period = document.createElement('small');
@@ -1480,7 +1487,7 @@ function openSettings(startSync = false) {
           tell('Магазин в архиве.');
         });
       } else addAction('Восстановить',()=>change({archived:false,paused:!tokenOf(settings,account)}));
-      info.append(label,market);
+      info.append(label);
       if (metadata.textContent!==label.textContent) info.append(metadata);
       if (period.textContent) info.append(period);
       main.append(info,status,actions);
@@ -1522,6 +1529,36 @@ function openSettings(startSync = false) {
         }
       }
       return row;
+    });
+    host.replaceChildren(...Object.entries(marketNames).flatMap(([market,name])=>{
+      const accounts = cards.filter(card=>card.dataset.market===market);
+      if (!accounts.length) return [];
+      const group = document.createElement('details');
+      group.className = 'market-account-group';
+      group.dataset.marketGroup = market;
+      group.open = expandedMarkets[view].has(market);
+      const header = document.createElement('summary');
+      const heading = document.createElement('span');
+      heading.className = 'market-account-heading';
+      const title = document.createElement('strong');
+      title.textContent = name;
+      const count = document.createElement('small');
+      const noun = {one:'кабинет',few:'кабинета',many:'кабинетов'}[cabinetPlural.select(accounts.length)] || 'кабинета';
+      count.textContent = accounts.length+' '+noun;
+      heading.append(title,count);
+      header.append(heading);
+      const attention = accounts.filter(card=>card.hasAttribute('data-needs-attention')).length;
+      if (attention) {
+        const notice = document.createElement('span');
+        notice.className = 'badge badge-amber';
+        notice.textContent = 'С замечаниями '+attention;
+        header.append(notice);
+      }
+      const list = document.createElement('div');
+      list.className = 'market-account-cards';
+      list.append(...accounts);
+      group.append(header,list);
+      return [group];
     }));
     if (!rows.length) host.textContent = marketFilter.value!=='ALL' ? 'У этой площадки здесь нет кабинетов.' :
       view==='archive' ? 'Архивных кабинетов нет.' : 'Кабинеты пока не добавлены.';
@@ -1785,7 +1822,8 @@ function openSettings(startSync = false) {
       editing = null;
       setupInProgress = false;
       view = 'current';
-      renderAccounts();
+      if (marketFilter.value!=='ALL') marketFilter.value = account.market;
+      renderAccounts(account.market);
       tell(next.paused ? 'Кабинет сохранён на паузе.' : 'Кабинет сохранён. Можно добавить следующий или запустить синхронизацию.');
     } catch (error) { tell(error.message); }
   };
