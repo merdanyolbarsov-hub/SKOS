@@ -675,7 +675,8 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false} 
     retryAt = Math.min(retryAt || Infinity,Math.max(Date.now()+autoSyncRetryDelay,until));
   };
   let done = 0, financeDone = 0, financeEmpty = 0, financeMatched = 0, financeReplaced = 0, financeReview = 0;
-  let stockUpdates = 0, statusUpdates = 0, paymentUpdates = 0, localOnly = false;
+  let stockUpdates = 0, statusUpdates = 0, ozonUpdates = 0, paymentUpdates = 0, localOnly = false;
+  let lastSaved;
   syncing = true;
   queueView = {};
   setQueueView({detail:'Проверяем сохранённые месяцы…'});
@@ -736,10 +737,11 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false} 
     demo = null;
     demoAbc = null;
     localOnly = status==='local';
+    lastSaved = marker;
     if (marker.account) {
       const saved = savedByAccount.get(marker.account) || {operations:0,finance:0,other:0};
       if (marker.financeOnly) saved.finance++;
-      else if (marker.stockOnly || marker.statusOnly) saved.other++;
+      else if (marker.stockOnly || marker.statusOnly || marker.supplementOnly) saved.other++;
       else saved.operations++;
       savedByAccount.set(marker.account,saved);
     }
@@ -752,6 +754,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false} 
       else if (!['unverified','payments-only'].includes(marker.financeState)) financeDone++;
     } else if (marker.stockOnly) stockUpdates++;
     else if (marker.statusOnly) statusUpdates++;
+    else if (marker.supplementOnly) ozonUpdates++;
     else done++;
     setQueueView({last:result+(localOnly ? ' · сохранено в браузере' : ' · сохранено в облаке')});
   };
@@ -1007,21 +1010,38 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false} 
       }
       if (task.onlySupplement && !updatedSupplement) continue;
       const patch = monthlyApiPatch(baseline,next,config,managedConnections(settings),task,today);
-      const requestFailed = [...extraIssues.keys()].some(issue=>issue.startsWith(attempt+'/'));
+      const failedSources = [
+        ['returns','возвраты Ozon'],
+        ['balance','начисления Ozon'],
+        ['statuses','статусы WB'],
+        ['stock','остатки WB']
+      ].filter(([source])=>extraIssues.has(attempt+'/'+source)).map(([,name])=>name);
+      const hasFinanceIssue = extraIssues.has(attempt+'/finance');
       const returns = next[key].ozonReturnMonths?.[task.month];
-      const note = requestFailed ? ' · часть данных API недоступна' :
-        returns?.unclassified || returns?.unmatched ? ' · для части операций API не подтвердил тип возврата' : '';
-      const empty = !wbStockTask && !wbStatusTask && next[key].syncedMonths?.[task.month]?.empty && !note &&
+      const unknownReturnType = returns?.unclassified || returns?.unmatched;
+      const note = [
+        failedSources.length ? 'требуется проверка: '+failedSources.join(', ') : '',
+        unknownReturnType ? 'для части операций API не подтвердил тип возврата' : '',
+        hasFinanceIssue ? 'финансовый отчёт требует проверки' : ''
+      ].filter(Boolean).map(message=>' · '+message).join('');
+      const empty = !task.onlySupplement && next[key].syncedMonths?.[task.month]?.empty &&
+        !failedSources.length && !unknownReturnType &&
         (task.account.market!=='OZON' || next[key].ozonBalanceMonths?.[task.month]?.accrued===0);
+      const supplementOnly = Boolean(task.onlySupplement && task.account.market==='OZON');
+      const sourceLabel = wbStockTask ? ' · остатки WB' : wbStatusTask ? ' · статусы WB' : supplementOnly ?
+        ' · возвраты и начисления Ozon' : ' · операции';
       const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month:task.month,account:key,
-        label:label+(wbStockTask ? ' · остатки WB' : wbStatusTask ? ' · статусы WB' : '')+note,
-        empty:Boolean(empty),stockOnly:Boolean(wbStockTask),statusOnly:Boolean(wbStatusTask)});
+        label:label+sourceLabel+note,empty:Boolean(empty),stockOnly:Boolean(wbStockTask),
+        statusOnly:Boolean(wbStatusTask),supplementOnly});
       await persist(checkpoint);
       if (!task.onlySupplement) refreshed.add(key);
     }
     const noWork = selectedMonth
       ? 'За '+selectedMonth+' нет доступных данных для загрузки. Проверьте периоды активных кабинетов и глубину истории API.'
       : 'Доступные данные в периодах активных кабинетов уже проверены. Для повторной загрузки выберите месяц.';
+    const issues = [...failed.values(),...extraIssues.values()];
+    const lastPeriod = lastSaved?.account && lastSaved.account+'/'+lastSaved.month+'/';
+    const highlightedIssue = (lastPeriod && [...extraIssues].find(([id])=>id.startsWith(lastPeriod))?.[1]) || issues[0] || '';
     const complete = [
       financeDone ? 'Финансовых отчётов загружено: '+financeDone+'.' : '',
       financeEmpty ? 'Финансовых периодов без операций: '+financeEmpty+'.' : '',
@@ -1029,13 +1049,15 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false} 
       financeReplaced ? 'Отчётов заменено после сверки: '+financeReplaced+'.' : '',
       financeReview ? 'Отчётов с расхождением для сверки: '+financeReview+'.' : '',
       paymentUpdates ? 'Отчётов о платежах Маркета: '+paymentUpdates+'.' : '',
-      done ? 'Загружено месяцев по кабинетам: '+done+'.' : '',
+      done ? 'Месяцев с обновлёнными операциями по кабинетам: '+done+'.' : '',
       stockUpdates ? 'Обновлено складских отчётов WB: '+stockUpdates+'.' : '',
       statusUpdates ? 'Обновлено месяцев со статусами WB: '+statusUpdates+'.' : '',
-      failed.size || extraIssues.size ? 'Подробности доступны в строках кабинетов.' : ''
+      ozonUpdates ? 'Месяцев с обновлением возвратов или начислений Ozon: '+ozonUpdates+'.' : '',
+      issues.length>1 ? 'Все замечания доступны в строках кабинетов.' : ''
     ].filter(Boolean).join(' ');
     const detail = signal.aborted ? 'Очередь остановлена.' : complete || (extraIssues.size ? '' : noWork);
-    setQueueView({detail:detail+(localOnly ? ' Первая публикация доступна по кнопке «Облако».' : '')});
+    setQueueView({detail:detail+(localOnly ? ' Первая публикация доступна по кнопке «Облако».' : ''),
+      issue:signal.aborted ? '' : highlightedIssue});
   } catch (error) {
     if (!signal.aborted) defer();
     runError = signal.aborted ? '' : error.message;
@@ -1148,6 +1170,7 @@ function openSettings(startSync = false) {
     <div data-queue-progress hidden>
       <p data-queue-last></p>
       <p data-queue-detail role="status"></p>
+      <p data-queue-issue hidden></p>
       <p data-queue-error class="text-red" hidden></p>
       <p data-queue-countdown hidden></p>
       <div class="row-actions" data-queue-controls hidden>
@@ -1358,8 +1381,8 @@ function openSettings(startSync = false) {
         details.append(title);
         if (saved) {
           const totals = document.createElement('p');
-          totals.textContent = 'Месяцев с операциями обработано: '+saved.operations+
-            '. Финансовых периодов проверено: '+saved.finance+'. Обновлений остатков и статусов: '+saved.other+'.';
+          totals.textContent = 'Месяцев с обновлёнными операциями: '+saved.operations+
+            '. Финансовых периодов проверено: '+saved.finance+'. Дополнительных обновлений: '+saved.other+'.';
           details.append(totals);
         }
         if (skipped || issues.length) {
@@ -1543,10 +1566,12 @@ function openSettings(startSync = false) {
       wasSyncing = syncing;
       renderAccounts();
     }
-    const {last = '',detail = '',error = '',until,nextMonth} = queueView;
-    by('[data-queue-progress]').hidden = !syncing && !detail && !last;
+    const {last = '',detail = '',error = '',issue = '',until,nextMonth} = queueView;
+    by('[data-queue-progress]').hidden = !syncing && !detail && !last && !issue;
     putText('[data-queue-last]',last);
     putText('[data-queue-detail]',detail);
+    putText('[data-queue-issue]',issue);
+    by('[data-queue-issue]').hidden = !issue;
     putText('[data-queue-error]',error);
     by('[data-queue-error]').hidden = !error || !syncing;
     const waiting = Boolean(queue?.waiting);
