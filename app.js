@@ -5616,14 +5616,16 @@
         if (raw.length < 3) continue;
         const headers = raw.map(normalizeReportHeading);
         for (const [type, schema] of options) {
+          const labelsInTable = type.startsWith('YM') ? headers.map(header=>
+            header.replace(/^(?:информация о бизнесе|информация о заказах|информация о товарах) /, '')) : headers;
           const columns = new Map(), used = new Set();
           const fields = {...schema.required, ...schema.optional};
           for (const [field, aliases] of Object.entries(fields)) {
             const labels = [field, ...aliases].map(normalizeReportHeading);
             const remembered = saved[type]?.[field];
             const byMemory = remembered ? headers.flatMap((header,i) => header === remembered ? [i] : []) : [];
-            const exact = headers.flatMap((header, i) => labels.includes(header) ? [i] : []);
-            const matches = byMemory.length === 1 ? byMemory : exact.length ? exact : headers.flatMap((header, i) =>
+            const exact = labelsInTable.flatMap((header, i) => labels.includes(header) ? [i] : []);
+            const matches = byMemory.length === 1 ? byMemory : exact.length ? exact : labelsInTable.flatMap((header, i) =>
               labels.some(label => label.length >= 8 && header.startsWith(label + ' ')) ? [i] : []);
             if (matches.length === 1 && !used.has(matches[0])) {
               columns.set(field, matches[0]);
