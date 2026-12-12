@@ -1,10 +1,10 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261212-funnel-shares';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261212-funnel-shares';
+  from './marketplace-api.mjs?v=20261212-ozon-connect';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
-  from './marketplace-months.mjs?v=20261212-response-formats';
+  from './marketplace-months.mjs?v=20261212-ozon-connect';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails,readOzonFinanceTable}
-  from './marketplace-ozon-finance.mjs?v=20261212-one-sync';
+  from './marketplace-ozon-finance.mjs?v=20261212-ozon-connect';
 import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from './marketplace-wb-status.mjs?v=20261212-funnel-shares';
 
 import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,readYandexReportIdentity,readYandexReportOrderStores,requestYandexFinanceMonth}
@@ -619,9 +619,10 @@ function ozonMonthWork(task,cached,today) {
   if (task.account.market!=='OZON') return {};
   const {month,through} = task;
   const returns = cached?.ozonReturnMonths?.[month], balance = cached?.ozonBalanceMonths?.[month];
+  const postingsRecovered = returns?.postingPartial && !cached?.syncedMonths?.[month]?.postingPartial;
   const recent = month>=recentStart(today).slice(0,7);
   return {
-    returns:!window.db.locked?.[month] && (!returns || (recent && returns.checked!==today)),
+    returns:!window.db.locked?.[month] && (!returns || postingsRecovered || (recent && returns.checked!==today)),
     balance:!balance || balance.through<through || (recent && balance.checked!==today)
   };
 }
@@ -981,7 +982,16 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false} 
         const pending = [...retrying.values()].at(-1);
         setQueueView({error:pending ? 'Отложено до повтора · '+pending.note : ''});
       }
-      const work = ozonMonthWork(task,baseline.accounts?.[key],today);
+      const work = ozonMonthWork(task,next[key],today);
+      const synced = next[key].syncedMonths?.[task.month];
+      if (!task.onlySupplement && task.account.market==='OZON') {
+        if (synced?.postingIssues?.length) {
+          extraIssues.set(attempt+'/postings','Отправления · '+label+' · '+synced.postingIssues.join(' / '));
+        } else extraIssues.delete(attempt+'/postings');
+        if (synced?.stockIssue) {
+          extraIssues.set(attempt+'/ozon-stock','Остатки Ozon · '+label+' · '+synced.stockIssue);
+        } else extraIssues.delete(attempt+'/ozon-stock');
+      }
       let updatedSupplement = Boolean(wbStockTask);
       if (wbStockTask) extraIssues.delete(attemptKey);
       if (wbStatusTask) {
@@ -1045,6 +1055,8 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false} 
       if (task.onlySupplement && !updatedSupplement) continue;
       const patch = monthlyApiPatch(baseline,next,config,managedConnections(settings),task,today);
       const failedSources = [
+        ['postings','отправления Ozon'],
+        ['ozon-stock','остатки Ozon'],
         ['returns','возвраты Ozon'],
         ['balance','начисления Ozon'],
         ['statuses','статусы WB'],
@@ -1382,8 +1394,9 @@ function openSettings(startSync = false) {
           buttons.className = 'row-actions';
           diagnostics.append(summary,periodLabel,buttons);
           actions.append(diagnostics);
-          if (account.market==='WB') {
-            addAction('Проверить доступ WB',()=>verifyConnection({...account,token:tokenOf(settings,account)}),buttons);
+          if (['WB','OZON'].includes(account.market)) {
+            addAction('Проверить доступ '+(account.market==='WB' ? 'WB' : 'Ozon'),
+              ()=>verifyConnection({...account,token:tokenOf(settings,account)}),buttons);
           }
           addAction('Проверить финансовый API',()=>verifyAccountFinance(account),buttons);
           if (account.market==='OZON') {
@@ -1719,7 +1732,7 @@ function openSettings(startSync = false) {
       tell('Проверяем доступ к кабинету…');
       status.scrollIntoView({block:'nearest'});
       const checkConnection = ()=>testMarketplaceConnection(settings,account,window.today(),{timing:requestTiming,
-        onProgress:label=>tell('Проверяем доступ WB · '+label+'…')});
+        onProgress:label=>tell('Проверяем доступ '+marketNames[account.market]+' · '+label+'…')});
       let notice;
       if (navigator.locks) {
         notice = await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>{

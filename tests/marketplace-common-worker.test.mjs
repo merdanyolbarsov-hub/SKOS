@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import worker from '../cloudflare-worker.js';
-import {addWbStatusRoutes,addYandexFinanceRoutes} from '../tools/update-ozon-worker.mjs';
+import {addOzonRoutes,addWbStatusRoutes,addYandexFinanceRoutes} from '../tools/update-ozon-worker.mjs';
 
 test('the common Worker requires its key and forwards validated WB status requests',async t=>{
   const requests = [];
@@ -53,4 +53,26 @@ test('the payments route can be added to a Worker that already serves Yandex ord
   assert.deepEqual(added,['ym-netting']);
   assert.match(source,/united-netting\/generate\?format=FILE&language=RU/);
   assert.deepEqual(addYandexFinanceRoutes(source),{source,added:[]});
+});
+
+test('the Worker adds the Ozon key check and replaces retired posting routes in place',async t=>{
+  const current = await readFile(new URL('../cloudflare-worker.js',import.meta.url),'utf8');
+  const previous = current.replace(/^ *'ozon-roles':.*\n/m,'')
+    .replace('/v3/posting/fbo/list','/v2/posting/fbo/list').replace('/v4/posting/fbs/list','/v3/posting/fbs/list');
+  const {source,added} = addOzonRoutes(previous);
+  assert.deepEqual(added,['ozon-fbo','ozon-fbs','ozon-roles']);
+  assert.equal(source.replace(/^ *'ozon-roles':.*\n/m,''),current.replace(/^ *'ozon-roles':.*\n/m,''));
+  assert.deepEqual(addOzonRoutes(source),{source,added:[]});
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    assert.equal(String(url),'https://api-seller.ozon.ru/v1/roles');
+    assert.equal(options.method,'POST');
+    assert.equal(options.headers.get('Client-Id'),'1234');
+    assert.equal(options.headers.get('Api-Key'),'seller-key');
+    return Response.json({roles:[{name:'read',methods:[]}]});
+  });
+  const response = await worker.fetch(new Request('https://relay.example',{
+    method:'POST',headers:{Origin:'https://merdanyolbarsov-hub.github.io','X-SKOS-Relay-Key':'relay'},
+    body:JSON.stringify({operation:'ozon-roles',client:'1234',token:'seller-key'})
+  }),{SKOS_RELAY_KEY:'relay'});
+  assert.deepEqual(await response.json(),{roles:[{name:'read',methods:[]}]});
 });

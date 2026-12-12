@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {makeRequester,testMarketplaceConnection} from '../marketplace-api.mjs';
+import {createMarketplaceMonthLoader,makeRequester,testMarketplaceConnection} from '../marketplace-api.mjs';
+import {marketplaceOrderCoverage,planMarketplaceMonths} from '../marketplace-months.mjs';
+import {accountKey} from '../marketplace-operations.mjs';
 
 const common = {proxy:'https://common.example/',relayKey:'common-key'};
 const yandex = {proxy:'https://yandex.example/',relayKey:'yandex-key'};
@@ -75,4 +77,68 @@ test('WB access diagnostics test all four data categories and keep individual er
   assert.match(result,/Финансы — wb-finance: HTTP 403/);
   assert.match(result,/Аналитика — доступ подтверждён/);
   assert.match(result,/Маркетплейс — доступ подтверждён/);
+});
+
+const ozonAccount = {org:'seller',market:'OZON',token:'ozon-key',client:'124',store:'124',syncFrom:'2026-07'};
+const denied = status=>Response.json({error:'Площадка отклонила запрос.'},{status});
+
+test('Ozon verifies the key independently and checks both posting schemes without a future timestamp',async ()=>{
+  const requests = [];
+  let time = 0;
+  const result = await testMarketplaceConnection(common,ozonAccount,'2026-12-12',{
+    now:()=>time,wait:async ms=>{time+=ms;},
+    fetcher:async (_,options)=>{
+      const request = JSON.parse(options.body);
+      requests.push(request);
+      if (request.operation==='ozon-roles') return Response.json({roles:[]});
+      if (request.operation==='ozon-fbo') return denied(400);
+      return Response.json({result:{postings:[],has_next:false}});
+    }
+  });
+  assert.deepEqual(requests.map(row=>row.operation),['ozon-roles','ozon-fbo','ozon-fbs']);
+  assert.ok(requests.every(row=>row.client==='124'));
+  for (const {body} of requests.slice(1)) {
+    assert.equal(Object.hasOwn(body,'cursor'),false);
+    assert.deepEqual(body.filter,{since:'2026-12-11T00:00:00Z',to:'2026-12-11T23:59:59Z'});
+  }
+  assert.match(result,/Ozon принял Client ID и API-ключ/);
+  assert.match(result,/FBO — ozon-fbo: HTTP 400/);
+  assert.match(result,/FBS — доступ подтверждён/);
+});
+
+test('Ozon saves available FBS orders once, marks partial coverage and retries after the missing scheme returns',async ()=>{
+  let time = Date.parse('2026-12-12T10:14:27.123Z'), fboDenied = true;
+  const requests = [];
+  const fetchMonth = createMarketplaceMonthLoader(common,{
+    now:()=>time,wait:async ms=>{time+=ms;},
+    fetcher:async (_,options)=>{
+      const {operation,body} = JSON.parse(options.body);
+      requests.push({operation,body});
+      if (operation==='ozon-fbo' && fboDenied) return denied(400);
+      if (operation==='ozon-stock') return denied(403);
+      const postings = operation==='ozon-fbs' && !body.cursor ? [{posting_number:'posting',status:'delivered',
+        created_at:'2026-07-01T04:00:00Z',products:[{sku:10,quantity:1,price:'150'}]}] : [];
+      return Response.json({postings,has_next:postings.length>0,...(postings.length && {cursor:'page-2'})});
+    }
+  });
+  const key = accountKey(ozonAccount), month = '2026-07', today = '2026-12-12';
+  const task = {account:ozonAccount,month,from:month+'-01',through:month+'-31'};
+  const loaded = await fetchMonth({},task,today);
+  assert.equal(loaded[key].orders.length,1);
+  assert.equal(loaded[key].syncedMonths[month].postingPartial,true);
+  assert.equal(loaded[key].syncedMonths[month].empty,false);
+  assert.ok(requests.some(row=>row.body.cursor==='page-2'));
+  const scope = {org:'ALL',market:'OZON',year:'2026',month:'07'};
+  assert.deepEqual(marketplaceOrderCoverage([ozonAccount],loaded,scope,today),{total:1,missing:1});
+  assert.ok(!planMarketplaceMonths([ozonAccount],loaded,today).some(task=>task.month===month));
+  assert.ok(planMarketplaceMonths([ozonAccount],loaded,'2026-12-13').some(task=>task.month===month));
+  fboDenied = false;
+  const recovered = await fetchMonth(loaded,task,'2026-12-13');
+  assert.equal(recovered[key].orders.length,1);
+  assert.deepEqual(marketplaceOrderCoverage([ozonAccount],recovered,scope,today),{total:1,missing:0});
+  const cutoff = new Date(time).toISOString().replace(/\.\d+Z$/,'Z');
+  const recent = await fetchMonth(recovered,{...task,month:'2026-12',from:today,through:today},today);
+  const currentCalls = requests.filter(row=>row.body.filter?.since.startsWith(today));
+  assert.ok(currentCalls.length>=2 && currentCalls.every(row=>row.body.filter.to===cutoff));
+  assert.match(recent[key].syncedMonths['2026-12'].stockIssue,/ozon-stock: HTTP 403/);
 });

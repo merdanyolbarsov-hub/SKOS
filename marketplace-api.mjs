@@ -2,12 +2,14 @@ import {accountKey, mergeAccount, number, shiftDays, startDate, sum} from './mar
 import {reconcileFbsReturns} from './marketplace-fbs-fifo.mjs?v=20261212-api-recovery';
 import './marketplace-colors.js?v=20261209-guide-colors';
 import {coverageBounds,marketplaceMonthInPeriod,recentStart,syncedMonthRanges,yandexOrderSourceVersion}
-  from './marketplace-months.mjs?v=20261212-response-formats';
+  from './marketplace-months.mjs?v=20261212-ozon-connect';
 
 const gatewayStatuses = new Set([502,503,504]);
 const transientStatuses = new Set([408,429,500,...gatewayStatuses]);
 const retryDelays = [10000,30000,60000];
 const wbStatistics = new Set(['wb-orders','wb-sales']);
+const ozonPostingOperations = [['FBO','ozon-fbo'],['FBS','ozon-fbs']];
+const ozonPostingChecks = new Set(['ozon-roles','ozon-fbo','ozon-fbs','ozon-stock']);
 const ozonFinanceReads = new Set(['ozon-accruals','ozon-returns','ozon-accrual-types','ozon-accrual-postings','ozon-balance']);
 const financialChecks = new Set(['wb-finance',...ozonFinanceReads,'ym-netting','ym-finance-orders','ym-report-info']);
 const financeIdentifierFields = new Set(['accrual_id','id','sku','last_id','rrdId','rrd_id']);
@@ -98,6 +100,10 @@ async function requestError(response,operation,signal) {
         operation==='wb-order-feed' || operation.startsWith('wb-stock-') ? 'Аналитика' :
         operation==='wb-finance' ? 'Финансы' : 'Статистика';
       message += ' Wildberries отклонил API-токен кабинета. Проверьте срок токена и категорию «'+category+'».';
+    } else if (ozonPostingChecks.has(operation) && reply?.error==='Площадка отклонила запрос.') {
+      message += operation==='ozon-roles' || response.status===401
+        ? ' Ozon отклонил ключ кабинета. Проверьте, что Client ID и API-ключ из одного кабинета.'
+        : ' Ozon не разрешил этот метод. Проверьте права API-ключа кабинета.';
     } else if (reply?.error==='Площадка отклонила запрос.') {
       const service = operation.startsWith('ozon-') ? 'Ozon' : 'Яндекс Маркет';
       message += ' '+service+' отклонил ключ кабинета. Проверьте срок ключа и права на '+
@@ -105,7 +111,7 @@ async function requestError(response,operation,signal) {
     } else {
       message += ' Проверьте ключ API кабинета и настройки Worker.';
     }
-    return Object.assign(new Error(message),{status:response.status});
+    return Object.assign(new Error(message),{status:response.status,upstreamRejected:reply?.error==='Площадка отклонила запрос.'});
   }
   if (financialChecks.has(operation) && [400,404].includes(response.status)) {
     const reply = await response.json().catch(()=>null);
@@ -133,7 +139,17 @@ async function requestError(response,operation,signal) {
       message += ' Worker сообщил о сбое связи с Ozon.';
     }
   }
-  return Object.assign(new Error(message),{status:response.status,workerOperationUnavailable});
+  let upstreamRejected = false;
+  if (ozonPostingChecks.has(operation) && [400,404].includes(response.status)) {
+    const reply = await response.json().catch(()=>null);
+    signal?.throwIfAborted();
+    workerOperationUnavailable = reply?.error==='Неизвестная операция или пустой ключ.';
+    upstreamRejected = reply?.error==='Площадка отклонила запрос.';
+    if (workerOperationUnavailable) message += ' В настроенном Worker нет этого метода Ozon.';
+    if (reply?.error==='Некорректный Client ID.') message += ' Проверьте Client ID кабинета Ozon.';
+    if (upstreamRejected) message += ' Запрос отклонил Ozon.';
+  }
+  return Object.assign(new Error(message),{status:response.status,workerOperationUnavailable,upstreamRejected});
 }
 
 export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,random=Math.random,signal,timing={},rateScope,retries=retryDelays.length}={}) {
@@ -447,37 +463,42 @@ async function fetchWb({account,request,from,through,onProgress}) {
 
 function ozonPostingRequest(since,to,limit,cursor = '') {
   return {
-    sort_dir:'ASC',limit,cursor,filter:{since,to},
+    sort_dir:'ASC',limit,...(cursor && {cursor}),filter:{since,to},
     with:{analytics_data:false,financial_data:false}
   };
 }
 
 function ozonPostingPage(payload,operation) {
-  const items = check(payload?.postings,operation);
-  const {has_next:more,cursor} = payload;
+  const page = payload?.result ?? payload;
+  const items = check(page?.postings,operation);
+  const {has_next:more,cursor} = page;
   if ((more!=null && typeof more!=='boolean') || (more && (typeof cursor!=='string' || !cursor.trim()))) {
     throw new Error(operation+': не удалось подтвердить полноту списка страниц.');
   }
   return [items,more ? cursor : ''];
 }
 
-async function fetchOzon({account,request,from,through,liveStock,onProgress,wait = sleep,signal}) {
+const ozonSourceDenied = error=>error.upstreamRejected && [400,403,404].includes(error.status);
+
+async function fetchOzon({account,request,from,through,liveStock,onProgress,wait = sleep,signal,now = Date.now}) {
   const orders = [];
+  const postingIssues = new Map();
+  const latest = new Date(Math.floor(now()/1000)*1000).toISOString().replace('.000Z','Z');
   let empty = true;
-  const readers = [['FBO','ozon-fbo'],['FBS','ozon-fbs']].map(([scheme,operation])=>{
-    const postings = (since,to,limit) => tokenPages(async cursor=>{
+  const readers = ozonPostingOperations.map(([scheme,operation])=>{
+    const postings = (since,to,limit) => since>latest ? [] : tokenPages(async cursor=>{
       if (cursor) await wait(300,signal);
-      return request(account,operation,{},ozonPostingRequest(since,to,limit,cursor));
+      return request(account,operation,{},ozonPostingRequest(since,to<latest ? to : latest,limit,cursor));
     },payload=>ozonPostingPage(payload,operation));
     const read = dateWindowReader(
-      (since,to,limit)=>postings(since+'T00:00:00Z',to+'T23:59:59.999Z',limit), onProgress,
+      (since,to,limit)=>postings(since+'T00:00:00Z',to+'T23:59:59Z',limit), onProgress,
       async (date,limit)=>{
         const rows = [];
-        for (const [start,end] of [['00:00','06:00'],['06:00','12:00'],['12:00','18:00'],['18:00','24:00']]) {
+        for (const [start,end] of [['00:00','05:59'],['06:00','11:59'],['12:00','17:59'],['18:00','23:59']]) {
           const window = date+' · '+start+'–'+end+' UTC';
           onProgress(window);
           try {
-            const batch = await postings(date+'T'+start+':00Z',date+(end==='24:00' ? 'T23:59:59.999Z' : 'T'+end+':00Z'),limit);
+            const batch = await postings(date+'T'+start+':00Z',date+'T'+end+':59Z',limit);
             rows.push(...batch);
           } catch (error) {
             if (!gatewayError(error)) throw error;
@@ -491,7 +512,15 @@ async function fetchOzon({account,request,from,through,liveStock,onProgress,wait
   });
   for (const [since,to] of ranges(from,through,5)) {
     for (const {scheme,read} of readers) {
-      const rows = await read(since,to,100);
+      if (postingIssues.has(scheme)) continue;
+      let rows;
+      try {
+        rows = await read(since,to,100);
+      } catch (error) {
+        if (!ozonSourceDenied(error)) throw error;
+        postingIssues.set(scheme,scheme+' — '+error.message);
+        continue;
+      }
       if (rows.length) empty = false;
       for (const order of rows) {
         const placed = day(order.in_process_at || order.created_at);
@@ -513,17 +542,26 @@ async function fetchOzon({account,request,from,through,liveStock,onProgress,wait
       }
     }
   }
+  if (postingIssues.size===readers.length && !orders.length) {
+    throw new Error([...postingIssues.values()].join(' / '));
+  }
   const limit = 100;
-  const raw = liveStock ? await offsetPages(offset=>request(account,'ozon-stock',{},{
-    limit,offset,warehouse_type:'ALL'
-  }),payload=>{
-    const items = check(payload.result?.rows,'остатки Ozon');
-    return {items,more:items.length===limit};
-  },limit) : null;
+  let raw, stockIssue;
+  if (liveStock) {
+    try {
+      raw = await offsetPages(offset=>request(account,'ozon-stock',{},{limit,offset,warehouse_type:'ALL'}),payload=>{
+        const items = check(payload.result?.rows,'остатки Ozon');
+        return {items,more:items.length===limit};
+      },limit);
+    } catch (error) {
+      if (!ozonSourceDenied(error)) throw error;
+      stockIssue = error.message;
+    }
+  }
   const stock = raw?.flatMap(row=>row.sku && row.warehouse_name ? [{sku:code(row.sku),art:code(row.item_code),
     title:code(row.item_name),...colorFields(row),warehouse:code(row.warehouse_name),qty:positive(row.free_to_sell_amount),
     inWayToClient:null,inWayFromClient:null}] : []);
-  return {orders,stock,empty};
+  return {orders,stock,empty:empty && !postingIssues.size,postingIssues:[...postingIssues.values()],stockIssue};
 }
 
 function ymPrice(prices) {
@@ -661,18 +699,29 @@ export async function testMarketplaceConnection(config, account, today, dependen
     }
     return results.join('\n');
   } else if (account.market==='OZON') {
-    const body = ozonPostingRequest(today+'T00:00:00Z',today+'T23:59:59Z',1);
+    const results = [];
+    dependencies?.onProgress?.('Client ID и API-ключ');
     try {
-      ozonPostingPage(await request(account,'ozon-fbo',{},body),'ozon-fbo');
-    } catch (fboError) {
-      if (!gatewayError(fboError)) throw fboError;
-      try {
-        ozonPostingPage(await request(account,'ozon-fbs',{},body),'ozon-fbs');
-      } catch (fbsError) {
-        throw new Error(fboError.message+' Проверка через FBS: '+fbsError.message,{cause:fbsError});
-      }
-      return 'Ключ и Client ID приняты методом FBS. Заказы FBO пока недоступны. '+fboError.message;
+      const apiKey = await request(account,'ozon-roles');
+      check(apiKey?.roles,'роли API-ключа Ozon');
+      results.push('Ozon принял Client ID и API-ключ.');
+    } catch (error) {
+      if (!error.workerOperationUnavailable) throw error;
+      results.push('Worker ещё не поддерживает отдельную проверку ключа Ozon. Проверены методы отправлений.');
     }
+    const date = shiftDays(today,-1);
+    const body = ozonPostingRequest(date+'T00:00:00Z',date+'T23:59:59Z',1);
+    for (const [scheme,operation] of ozonPostingOperations) {
+      dependencies?.onProgress?.(scheme);
+      try {
+        ozonPostingPage(await request(account,operation,{},body),operation);
+        results.push(scheme+' — доступ подтверждён.');
+      } catch (error) {
+        dependencies?.signal?.throwIfAborted();
+        results.push(scheme+' — '+error.message);
+      }
+    }
+    return results.join('\n');
   } else if (account.market==='YM') {
     const campaigns = await tokenPages(
       token=>request(account,'ym-campaigns',{limit:100,pageToken:token || undefined}),
@@ -717,11 +766,14 @@ export function createMarketplaceMonthLoader(config,dependencies) {
     const orders = result.orders.filter(row=>row.date>=startDate);
     const syncedMonths = {...syncedMonthRanges(cached)};
     const prior = syncedMonths[month];
+    const previousFullMonth = prior && !prior.postingPartial && prior.from<=from && prior.through>=through && month!==currentMonth;
     syncedMonths[month] = {
       from:prior && prior.from<from ? prior.from : from,
       through:prior && prior.through>through ? prior.through : through,
       checked:today,
       ...(account.market==='YM' && {sourceVersion:yandexOrderSourceVersion}),
+      ...(result.postingIssues?.length && {postingIssues:result.postingIssues,postingPartial:!previousFullMonth}),
+      ...(result.stockIssue && {stockIssue:result.stockIssue}),
       empty:false
     };
     const {org,market,store} = account;

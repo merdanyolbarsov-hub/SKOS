@@ -5,6 +5,7 @@ import {pathToFileURL} from 'node:url';
 
 const ozon = 'https://api-seller.ozon.ru';
 const routes = [
+  ['ozon-roles','/v1/roles'],
   ['ozon-accruals','/v1/finance/accrual/by-day'],
   ['ozon-accrual-types','/v1/finance/accrual/types'],
   ['ozon-accrual-postings','/v1/finance/accrual/postings'],
@@ -16,6 +17,17 @@ const quoted = name => `['"]${name.replaceAll('.','\\.')}['"]`;
 const posting = /^([ \t]*)['"]ozon-fbs['"]\s*:\s*\[\s*['"]https:\/\/api-seller\.ozon\.ru['"]\s*,\s*['"]\/v[34]\/posting\/fbs\/list['"]\s*,\s*['"]POST['"]\s*\][ \t]*,?[ \t]*(?=\r?$)/gm;
 
 export function addOzonRoutes(source) {
+  const upgraded = [];
+  for (const [name,from,to] of [['ozon-fbo','/v2/posting/fbo/list','/v3/posting/fbo/list'],
+    ['ozon-fbs','/v3/posting/fbs/list','/v4/posting/fbs/list']]) {
+    const prefix = `(${quoted(name)}\\s*:\\s*\\[\\s*${quoted(ozon)}\\s*,\\s*)`;
+    const entry = new RegExp(prefix+`(['"])(?:${from}|${to})\\2(?=\\s*,\\s*${quoted('POST')}\\s*\\])`,'g');
+    const matches = [...source.matchAll(entry)];
+    if (matches.length!==1) throw new Error(`Маршрут ${name} в Worker не распознан.`);
+    if (!matches[0][0].includes(from)) continue;
+    source = source.replace(entry,(_match,start,quote)=>start+quote+to+quote);
+    upgraded.push(name);
+  }
   const additions = routes.filter(([name,path]) => {
     const existing = [...source.matchAll(new RegExp(`${quoted(name)}\\s*:`,'g'))];
     if (!existing.length) return true;
@@ -25,7 +37,7 @@ export function addOzonRoutes(source) {
     }
     return false;
   });
-  if (!additions.length) return {source,added:[]};
+  if (!additions.length) return {source,added:upgraded};
   const anchors = [...source.matchAll(posting)];
   if (anchors.length!==1) throw new Error('Таблица маршрутов Ozon в опубликованном Worker не распознана.');
   const [line,indent] = anchors[0];
@@ -34,7 +46,7 @@ export function addOzonRoutes(source) {
   const start = anchors[0].index;
   return {
     source:source.slice(0,start)+insert+newline+line+source.slice(start+line.length),
-    added:additions.map(([name])=>name)
+    added:[...upgraded,...additions.map(([name])=>name)]
   };
 }
 
@@ -198,7 +210,7 @@ async function update() {
     return result;
   };
   let account = process.env.CLOUDFLARE_ACCOUNT_ID;
-  if (!account && mode!=='ozon') {
+  if (!account) {
     const response = await cf('/accounts?per_page=2');
     const accounts = response.ok ? (await response.json()).result : null;
     if (accounts?.length===1) account = accounts[0].id;
@@ -242,7 +254,7 @@ async function update() {
     const wbStatus = await current.files.get(wbStatusModule)?.text() || '';
     const operationRoutes = {
       WB:['wb-orders','wb-sales',...wbStockOperations],
-      OZON:['ozon-fbo','ozon-fbs','ozon-stock','ozon-accrual-postings','ozon-balance','ozon-returns'],
+      OZON:['ozon-roles','ozon-fbo','ozon-fbs','ozon-stock','ozon-accrual-postings','ozon-balance','ozon-returns'],
       YM:['ym-campaigns','ym-orders','ym-stock','ym-picked-returns']
     };
     for (const [market,ops] of Object.entries(operationRoutes)) {

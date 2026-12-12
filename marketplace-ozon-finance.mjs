@@ -249,11 +249,13 @@ export async function loadOzonOrderReturns(settings,account,period,today,cached,
   const {from,through} = ozonPeriod(account,period,today);
   const coverage = syncedMonthRanges(cached)[period];
   if (!coverage?.from || !coverage.through || coverage.from>from || coverage.through<through) {
-    throw new Error('Сначала синхронизируйте заказы Ozon за выбранный месяц целиком.');
+    throw new Error('Сначала синхронизируйте заказы Ozon за выбранный месяц.');
   }
   const request = makeRequester(settings,dependencies);
   const returns = await fetchOzonReturns(request,account,from,today);
-  return summarizeReturns(returns,cached.orders,period);
+  const result = summarizeReturns(returns,cached.orders,period);
+  if (coverage.postingPartial) result.summary.postingPartial = true;
+  return result;
 }
 
 export async function readOzonAccrualMonth(settings,account,period,today,{onProgress=()=>{},...dependencies} = {}) {

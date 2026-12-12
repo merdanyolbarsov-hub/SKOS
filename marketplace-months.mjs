@@ -88,6 +88,7 @@ export function marketplaceOrderCoverage(connections, cached, scope, today) {
       total++;
       const range = saved[month];
       if (!range?.from || !range.through || range.from>from || range.through<through ||
+          range.postingPartial ||
           (account.market==='YM' && range.sourceVersion!==yandexOrderSourceVersion)) missing++;
     }
   }
@@ -114,7 +115,7 @@ export function planMarketplaceMonths(accounts,previous,today,needsSupplement = 
       const force = selectedMonth===month && !refreshed.has(accountKey(account));
       const oldYandexSource = account.market==='YM' && saved?.sourceVersion!==yandexOrderSourceVersion;
       if (available<=through && (force || !saved || saved.from>available || saved.through<through ||
-          oldYandexSource || (through>=refreshFrom && saved.checked!==today))) return [{...task,from:available}];
+          oldYandexSource || ((through>=refreshFrom || saved.postingPartial) && saved.checked!==today))) return [{...task,from:available}];
       return needsSupplement(task,previous[accountKey(account)]) ? [{...task,onlySupplement:true}] : [];
     });
     return account.market==='WB' ? tasks.sort((a,b)=>{

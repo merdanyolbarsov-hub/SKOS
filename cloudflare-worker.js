@@ -9,6 +9,7 @@ const operations = {
   'wb-orders':['https://statistics-api.wildberries.ru','/api/v1/supplier/orders','GET'],
   'wb-sales':['https://statistics-api.wildberries.ru','/api/v1/supplier/sales','GET'],
   'wb-finance':['https://finance-api.wildberries.ru','/api/finance/v1/sales-reports/detailed','POST'],
+  'ozon-roles':['https://api-seller.ozon.ru','/v1/roles','POST'],
   'ozon-fbo':['https://api-seller.ozon.ru','/v3/posting/fbo/list','POST'],
   'ozon-fbs':['https://api-seller.ozon.ru','/v4/posting/fbs/list','POST'],
   'ozon-stock':['https://api-seller.ozon.ru','/v2/analytics/stock_on_warehouses','POST'],
