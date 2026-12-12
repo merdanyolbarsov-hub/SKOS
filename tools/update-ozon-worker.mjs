@@ -45,24 +45,30 @@ export function addYandexFinanceRoutes(source) {
   const [line,indent,,base=''] = anchors[0];
   const paths = {
     'ym-finance-orders': ['/v2/reports/united-orders/generate','POST'],
-    'ym-report-info': ['/v2/reports/info/{report}','GET']
+    'ym-report-info': ['/v2/reports/info/{report}','GET'],
+    'ym-netting': ['/v2/reports/united-netting/generate','POST']
   };
-  const added = Object.keys(paths).filter(name=>!new RegExp(`['"]${name}['"]\\s*:`).test(source));
-  if (!added.length) {
-    if (!source.includes(paths['ym-finance-orders'][0]) || !source.includes(paths['ym-report-info'][0]) ||
-        !source.includes("replace('{report}',report)")) {
-      throw new Error('Существующие маршруты финансов Яндекс Маркета требуют проверки.');
+  const added = Object.keys(paths).filter(name=>{
+    const match = new RegExp(`['"]${name}['"]\\s*:`).test(source);
+    if (match && !source.includes(paths[name][0])) {
+      throw new Error('Существующий маршрут '+name+' требует проверки.');
     }
-    return {source,added};
+    return !match;
+  });
+  const missingGeneration = added.includes('ym-finance-orders');
+  const missingStatus = added.includes('ym-report-info');
+  if (missingGeneration!==missingStatus || (!missingStatus && !source.includes("replace('{report}',report)"))) {
+    throw new Error('Настройка маршрута статуса отчётов Яндекс Маркета требует проверки.');
   }
-  if (added.length!==2) throw new Error('В Worker уже есть часть маршрутов финансов Яндекс Маркета.');
+  if (!added.length) return {source,added};
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
   const route = name => {
     const [path,method] = paths[name];
-    const query = name==='ym-finance-orders' ? '?format=FILE&language=RU' : '';
+    const query = method==='POST' ? '?format=FILE&language=RU' : '';
     return indent+`'${name}':[${base}'${path}${query}','${method}'],`;
   };
   source = source.replace(line,added.map(route).join(newline)+newline+line);
+  if (!missingStatus) return {source,added};
   const urlLine = /^([ \t]*)const url = new URL\((path\.replace\('\{id\}',(?:pathId|id)\)(?:\.replace\('\{task\}',task\))?),(base|market)\);[ \t]*$/gm;
   const urls = [...source.matchAll(urlLine)];
   if (urls.length!==1) throw new Error('Сборка URL в существующем Worker не распознана.');
@@ -226,6 +232,15 @@ async function update() {
     for (const [market,paths] of Object.entries(requirements)) {
       process.stdout.write('Финансовые маршруты '+worker+' '+market+': '+
         (paths.every(path=>code.includes(path)) ? 'есть' : 'неполный набор')+'\n');
+    }
+    const operationRoutes = {
+      WB:['wb-orders','wb-sales','wb-stock-create','wb-stock-status','wb-stock-download'],
+      OZON:['ozon-fbo','ozon-fbs','ozon-stock','ozon-accrual-postings','ozon-balance','ozon-returns'],
+      YM:['ym-campaigns','ym-orders','ym-stock','ym-picked-returns']
+    };
+    for (const [market,ops] of Object.entries(operationRoutes)) {
+      const missing = ops.filter(name=>!new RegExp(`['"]${name}['"]\\s*:`).test(code));
+      process.stdout.write('Операции '+market+' через общий Worker: '+(missing.length ? 'отсутствуют '+missing.join(', ') : 'есть')+'\n');
     }
     const wbStatus = await current.files.get(wbStatusModule)?.text();
     process.stdout.write('Статусы WB через общий Worker: '+(code.includes('return wbStatusWorker.fetch(') &&

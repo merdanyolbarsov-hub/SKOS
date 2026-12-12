@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import worker from '../cloudflare-worker.js';
-import {addWbStatusRoutes} from '../tools/update-ozon-worker.mjs';
+import {addWbStatusRoutes,addYandexFinanceRoutes} from '../tools/update-ozon-worker.mjs';
 
 test('the common Worker requires its key and forwards validated WB status requests',async t=>{
   const requests = [];
@@ -31,4 +31,13 @@ test('the deployment adds WB status handling without replacing previous common W
   assert.ok(source.includes("'ozon-fbs'") && source.includes("'ym-netting'"));
   assert.ok(source.includes('return wbStatusWorker.fetch('));
   assert.deepEqual(addWbStatusRoutes(source),{source,added:[]});
+});
+
+test('the payments route can be added to a Worker that already serves Yandex order report generation',async ()=>{
+  const current = await readFile(new URL('../cloudflare-worker.js',import.meta.url),'utf8');
+  const previous = current.replace(/^ *'ym-netting':.*\n/m,'');
+  const {source,added} = addYandexFinanceRoutes(previous);
+  assert.deepEqual(added,['ym-netting']);
+  assert.match(source,/united-netting\/generate\?format=FILE&language=RU/);
+  assert.deepEqual(addYandexFinanceRoutes(source),{source,added:[]});
 });
