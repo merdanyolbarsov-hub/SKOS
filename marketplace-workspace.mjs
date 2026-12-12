@@ -1,11 +1,11 @@
-import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261211-wb-status';
+import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261212-funnel-shares';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261212-response-formats';
+  from './marketplace-api.mjs?v=20261212-funnel-shares';
 import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
   from './marketplace-months.mjs?v=20261212-response-formats';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails,readOzonFinanceTable}
   from './marketplace-ozon-finance.mjs?v=20261212-one-sync';
-import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from './marketplace-wb-status.mjs?v=20261212-response-formats';
+import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from './marketplace-wb-status.mjs?v=20261212-funnel-shares';
 
 import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,readYandexReportIdentity,readYandexReportOrderStores,requestYandexFinanceMonth}
   from './marketplace-finance-sources.mjs?v=20261212-response-formats';
@@ -259,11 +259,16 @@ window.marketplaceFinanceConnections = () => {
 const refusalStage = 2;
 const refusalText = confirmed => confirmed>0 ? integer(confirmed)+' подтверждено' : 'Нет данных API';
 const coverageDisplay = (value,format,partial) => value==null ? '—' : format(value)+(partial ? ' *' : '');
-const summarizeOrderStages = ({stages,confirmedRefusals,count,coverage}) => stages.slice(0,4).map(([,value,rub,share,rubShare],index)=>({
+const shownShare = (share,incomplete)=>{
+  if (!share) return null;
+  const value = share.minimum ? Math.floor(share.value*1000+Number.EPSILON)/1000 : share.value;
+  return (share.minimum ? '≥ ' : '')+fraction(value)+(incomplete || share.partial ? ' *' : '');
+};
+const summarizeOrderStages = ({stages,confirmedRefusals,count,incompletePeriod}) => stages.slice(0,4).map(([,value,rub,share,rubShare],index)=>({
   value:index===refusalStage && value==null && (count || confirmedRefusals) ? refusalText(confirmedRefusals) :
-    coverageDisplay(value,integer,coverage.missing),
-  share:share == null || coverage.missing ? null : fraction(share),
-  rub:coverageDisplay(rub,amount,coverage.missing),rubShare:rubShare == null || coverage.missing ? null : fraction(rubShare)
+    coverageDisplay(value,integer,incompletePeriod),
+  share:shownShare(share,incompletePeriod),
+  rub:coverageDisplay(rub,amount,incompletePeriod),rubShare:shownShare(rubShare,incompletePeriod)
 }));
 function scopedFunnel(scope,official,showWbTransactions = false) {
   const result = funnel(data(),scope,official);
@@ -271,13 +276,11 @@ function scopedFunnel(scope,official,showWbTransactions = false) {
     marketplaceOrderCoverage(managedConnections(getSettings()),live().accounts || {},scope,window.today());
   const wb = !isDemo() && scope.market==='WB' && (showWbTransactions || !result.count) ?
     wbTransactionSummary(data(),scope) : null;
-  if (!result.count && !result.confirmedRefusals && coverage.total && !coverage.missing && !wb?.unlinked && !wb?.unspecified) {
+  const incompletePeriod = Boolean(coverage.missing || result.schemeIncomplete);
+  if (!result.count && !result.confirmedRefusals && coverage.total && !incompletePeriod && !wb?.unlinked && !wb?.unspecified) {
     result.stages = result.stages.map(([label])=>[label,0,0,null,null]);
   }
-  if (coverage.missing) {
-    result.stages[refusalStage] = [result.stages[refusalStage][0],null,null,null,null];
-  }
-  return {...result,coverage,wb};
+  return {...result,coverage,wb,incompletePeriod};
 }
 
 window.marketplaceOrderSummary = scope => summarizeOrderStages(scopedFunnel(marketScope(scope)));
@@ -318,37 +321,46 @@ window.ozonBalanceNotice = (year,month,org,market) => {
   }).join('')+'</ul>';
 };
 
-window.renderMarketplaceFunnel = (scope, stats) => {
+window.renderMarketplaceFunnel = (scope, stats, financePartial = false) => {
   const host = document.getElementById('skos-market-funnel');
   if (!host) return;
   const current = marketScope(scope);
   const official = scheme==='ALL' && stats.rev>0 && !isDemo() ?
     {rev:stats.rev,profit:stats.mpProf,cost:stats.cogs,ads:stats.ads,log:stats.log,com:stats.com} : null;
   const report = scopedFunnel(current,official,true);
-  const {stages,costs,count,coverage,wb} = report;
+  const {stages,costs,count,coverage,wb,incompletePeriod,schemeIncomplete} = report;
   const partialRefusals = (count || report.confirmedRefusals) && stages[refusalStage][1]==null;
-  const refusalsNote = partialRefusals ? ' Сумма и доли невыкупов доступны при полном итоге за выбранный период.' : '';
+  const hasMinimum = stages[refusalStage][3]?.minimum;
   const incomplete = count && stages.some(([,units,value])=>units==null || value==null);
+  const markedShares = stages.some(([, , ,units,rub])=>units?.partial || rub?.partial);
+  const shareCell = value=>{
+    const label = shownShare(value,incompletePeriod) || '—';
+    const note = value?.minimum ? 'Подтверждённые невыкупы по загруженным заказам' :
+      value?.partial ? 'Строк с обеими величинами: '+integer(value.comparable)+' из '+integer(count) : '';
+    return note ? '<span title="'+esc(note)+'">'+esc(label)+'</span>' : esc(label);
+  };
   const status = isDemo() ? '<span class="badge badge-amber">Тестовый набор</span>' :
     coverage.missing ? '<span class="badge badge-amber">Загружены не все месяцы</span>' :
-    !count && !report.confirmedRefusals && coverage.total && !wb?.unlinked && !wb?.unspecified ?
+    !count && !report.confirmedRefusals && coverage.total && !incompletePeriod && !wb?.unlinked && !wb?.unspecified ?
       '<span class="badge badge-blue">Заказов за период нет</span>' :
     !count && report.confirmedRefusals ? '<span class="badge badge-amber">Есть подтверждённые невыкупы</span>' :
     !count ? '<span class="badge badge-amber">Нет данных API за период</span>' :
-    incomplete ? '<span class="badge badge-amber">Данные API неполные</span>' : '<span class="badge badge-blue">Данные API</span>';
+    incomplete || schemeIncomplete ? '<span class="badge badge-amber">Данные API неполные</span>' : '<span class="badge badge-blue">Данные API</span>';
   host.innerHTML = `<div class="card-header"><h2 class="card-title">Воронка продаж</h2>${status}</div>
     <div class="market-table-scroll"><table><thead><tr><th>Этап</th><th class="num">Штуки</th><th class="num">₽</th>
       <th class="num">Доля, шт.</th><th class="num">Доля, ₽</th></tr></thead>
       <tbody>${stages.map(([label,units,value,unitsPct,rubPct],index)=>`<tr><th scope="row">${label}</th><td class="num">${index===refusalStage && partialRefusals ?
-        refusalText(report.confirmedRefusals) : coverageDisplay(units,integer,coverage.missing)}</td>
-        <td class="num">${coverageDisplay(value,amount,coverage.missing)}</td>
-        <td class="num">${display(coverage.missing ? null : unitsPct,fraction)}</td>
-        <td class="num">${display(coverage.missing ? null : rubPct,fraction)}</td></tr>`).join('')}</tbody></table></div>
-    ${count || coverage.missing || partialRefusals ? `<p class="section-hint">По дате заказа. Доля возвратов — от выкупов.${coverage.missing ?
-      ' По кабинетам полностью загружено '+integer(coverage.total-coverage.missing)+' из '+integer(coverage.total)+' месяцев. * По доступным данным.' : ''}${
-      incomplete ? ' Прочерк означает, что данных API для показателя пока недостаточно.' : ''}${refusalsNote}</p>` : ''}
+        refusalText(report.confirmedRefusals) : coverageDisplay(units,integer,incompletePeriod)}</td>
+        <td class="num">${coverageDisplay(value,amount,incompletePeriod)}</td>
+        <td class="num">${shareCell(unitsPct)}</td>
+        <td class="num">${shareCell(rubPct)}</td></tr>`).join('')}</tbody></table></div>
+    ${count || incompletePeriod || partialRefusals ? `<p class="section-hint">По дате заказа. Доля возвратов — от выкупов.${coverage.missing ?
+      ' По кабинетам полностью загружено '+integer(coverage.total-coverage.missing)+' из '+integer(coverage.total)+' месяцев.' : ''}${
+      schemeIncomplete ? ' У части заказов схема неизвестна.' : ''}${
+      incompletePeriod || markedShares ? ' * Доли по загруженным строкам с обеими величинами.' : ''}${
+      hasMinimum ? ' Знак ≥ показывает подтверждённый минимум среди загруженных заказов.' : ''}</p>` : ''}
     ${costs.length ? `<div class="market-cost-shares" aria-label="Доли от чистой выручки">${costs.map(({name,share})=>
-      `<div><span>${name}</span><strong>${display(share,fraction)}</strong></div>`).join('')}</div>` : ''}
+      `<div><span>${name}</span><strong>${coverageDisplay(share,fraction,financePartial)}</strong></div>`).join('')}</div>` : ''}
     ${wb?.rows.length ? `<h3 class="card-title">Выкупы и возвраты WB по дате операции</h3>
       <div class="market-table-scroll"><table aria-label="Выкупы и возвраты WB по дате операции">
         <thead><tr><th>Схема</th><th class="num">Выкуплено, шт.</th><th class="num">Выкуплено, ₽</th>
@@ -1199,7 +1211,7 @@ function openSettings(startSync = false) {
         <button class="btn btn-danger" type="button" data-queue-stop>Остановить очередь</button>
       </div>
     </div>
-    <p role="status" data-api-notice></p>
+    <p role="status" data-api-notice style="white-space:pre-line"></p>
     <label><input type="checkbox" data-auto-sync> Обновлять данные ежедневно, пока SKOS открыт</label>
     <details data-advanced-sync>
       <summary class="btn">Дополнительно</summary>
@@ -1370,6 +1382,9 @@ function openSettings(startSync = false) {
           buttons.className = 'row-actions';
           diagnostics.append(summary,periodLabel,buttons);
           actions.append(diagnostics);
+          if (account.market==='WB') {
+            addAction('Проверить доступ WB',()=>verifyConnection({...account,token:tokenOf(settings,account)}),buttons);
+          }
           addAction('Проверить финансовый API',()=>verifyAccountFinance(account),buttons);
           if (account.market==='OZON') {
             addAction('Сверить месяц Ozon',()=>auditOzonAccount(account),buttons);
@@ -1690,18 +1705,21 @@ function openSettings(startSync = false) {
       tell(next.paused ? 'Кабинет сохранён на паузе.' : 'Кабинет сохранён. Можно добавить следующий или запустить синхронизацию.');
     } catch (error) { tell(error.message); }
   };
-  by('[data-test-connection]').onclick = async () => {
+  async function verifyConnection(account) {
     if (!canManage() || syncing || pendingCheck) return;
     const button = by('[data-test-connection]');
     try {
-      const {account,token} = formAccount();
-      if (!marketplaceWorker(settings,account.market) || !token) throw new Error('Сохраните адрес и ключ Worker для площадки и введите ключ кабинета.');
-      if (editing?.archived) throw new Error('Восстановите кабинет для проверки.');
+      if (!marketplaceWorker(settings,account.market) || !account.token) {
+        throw new Error('Сохраните адрес и ключ Worker для площадки и введите ключ кабинета.');
+      }
+      if (account.archived) throw new Error('Восстановите кабинет для проверки.');
       pendingCheck = true;
       button.disabled = true;
       renderAccounts();
       tell('Проверяем доступ к кабинету…');
-      const checkConnection = ()=>testMarketplaceConnection(settings,{...account,token},window.today(),{timing:requestTiming});
+      status.scrollIntoView({block:'nearest'});
+      const checkConnection = ()=>testMarketplaceConnection(settings,account,window.today(),{timing:requestTiming,
+        onProgress:label=>tell('Проверяем доступ WB · '+label+'…')});
       let notice;
       if (navigator.locks) {
         notice = await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>{
@@ -1716,6 +1734,13 @@ function openSettings(startSync = false) {
       button.disabled = false;
       renderAccounts();
     }
+  }
+  by('[data-test-connection]').onclick = () => {
+    if (!canManage() || syncing || pendingCheck) return;
+    try {
+      const {account,token} = formAccount();
+      return verifyConnection({...account,token,archived:editing?.archived});
+    } catch (error) { tell(error.message); }
   };
   stockFlag.onchange = () => {
     if (!canManage() || syncing) { stockFlag.checked = Boolean(window.db.erp?.marketplaceStockInAssets); return; }

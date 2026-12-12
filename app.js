@@ -804,7 +804,8 @@
   const shareFormat = new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1});
   const formatShare = (amount, base, partial = false) => amount == null || !(base > 0)
     ? '—' : shareFormat.format(amount / base) + (partial ? ' *' : '');
-  const financialShare = (amount,base) => `<small class="market-report-amount">${formatShare(amount,base)}</small>`;
+  const financialShare = (amount,base,partial = false) =>
+    `<small class="market-report-amount">${formatShare(amount,base,partial)}</small>`;
   const reportAmountFormat = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
   const formatReportAmount = amount => {
     const rounded = verificationCents(amount) / 100;
@@ -1589,7 +1590,7 @@
     ].filter(Boolean).join(' ');
     feeNote.hidden = !reports.length || !feeNote.textContent;
 
-    const stockTotal = stock.fboRub==null ? null : stock.totalUsd * stock.rate + stock.fboRub;
+    const stockTotal = stock.totalUsd * stock.rate + (stock.fboRub ?? 0);
     write('k-stock-breakdown', [
       ...[['Сырьё', stock.rawUsd], ['В производстве', stock.wipUsd], ['Готовая продукция', stock.fgUsd]]
         .map(([label, usd]) => [label, fmtR(usd * stock.rate), null, formatShare(usd * stock.rate, stockTotal)]),
@@ -1613,6 +1614,8 @@
     const stockHeading = document.getElementById('k-stock-heading');
     stockHeading.textContent = fbo==null ? 'Запасы склада и производства' : 'Запасы компании';
     document.getElementById('k-frz').textContent = window.fmtR(stock.totalUsd * stock.rate + (fbo ?? 0));
+    document.getElementById('k-stock-breakdown').setAttribute('aria-label',fbo==null ?
+      'Доли в стоимости запасов склада и производства' : 'Доли в общей стоимости запасов');
     document.getElementById('k-stock-date').textContent = 'На ' + date.split('-').reverse().join('.') +
       (fbo==null ? ' · оценка FBO недоступна' : stock.source==='stock-sheet' ? ' · по складской сверке' :
         stock.closedAt ? ' · зафиксировано' : ' · по данным учёта');
@@ -1654,7 +1657,6 @@
     document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(marketplace);
     const st = window.calcPeriodStats(yr, mo, orgF, marketplace);
     const orderScope = {year:yr,month:mo,org:orgF,market:marketplace};
-    const funnelOrders = window.renderMarketplaceFunnel?.(orderScope,st) || [];
     let pYr = yr, pMo = mo;
     if ((cmp === 'YOY' || mo === 'ALL') && yr !== 'ALL') pYr = String(Number(yr) - 1);
     else if (cmp === 'MOM' && mo !== 'ALL') { const mN = Number(mo); if (mN === 1) { pMo = '12'; if (yr !== 'ALL') pYr = String(Number(yr) - 1); } else pMo = String(mN - 1).padStart(2, '0'); }
@@ -1663,6 +1665,7 @@
     const visibleReports = filterMarketplaceReports(allReports, yr, mo, orgF, marketplace);
     const availability = window.marketplaceReportAvailability();
     const coverage = availability(yr,mo,orgF,marketplace,visibleReports);
+    const funnelOrders = window.renderMarketplaceFunnel?.(orderScope,st,Boolean(coverage.missing)) || [];
     const checkRows = directorReportChecks(visibleReports,yr,mo,orgF,marketplace,coverage);
     const comparisonReports = prev ? filterMarketplaceReports(allReports,pYr,pMo,orgF,marketplace) : [];
     const prior = prev ? availability(pYr,pMo,orgF,marketplace,comparisonReports) : null;
@@ -1758,7 +1761,7 @@
       const bo = sold?.share ?? '—';
       const orderCell = stage=>`${stage?.value ?? '—'}${stage?.share ? `<small class="market-report-amount">${stage.share}</small>` : ''}`;
       const moneyShare = (value,base=r,incomplete=scope.missing) =>
-        money(value,scope)+(scope.available && !incomplete ? financialShare(value,base) : '');
+        money(value,scope)+(scope.available ? financialShare(value,base,Boolean(incomplete)) : '');
       return `<tr><th class="bold" scope="row">${marketplaceLabel(m)}</th>
         ${[ordered,sold,refused].map(value=>`<td class="num">${orderCell(value)}</td>`).join('')}
         <td class="num">${orderCell(returned)}${returned?.rub && returned.rub !== '—' ? `<small class="market-report-amount text-red">${returned.rub}${returned.rubShare ? ' · '+returned.rubShare : ''}</small>` : ''}</td>

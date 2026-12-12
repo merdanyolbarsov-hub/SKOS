@@ -71,12 +71,26 @@ function wbFunnelEvidence(order,fact) {
     returnedRub:returned===0 ? 0 : returned!==order.returned ? null : order.returnedRub};
 }
 
+function funnelShare(lines,numerator,denominator) {
+  let total = 0, matched = 0, comparable = 0;
+  for (const line of lines) {
+    const value = numerator(line), base = denominator(line);
+    if (!Number.isFinite(value) || !Number.isFinite(base) || value<0 || base<value) continue;
+    total += base;
+    matched += value;
+    comparable++;
+  }
+  return total>0 ? {value:matched/total,comparable,partial:comparable<lines.length} : null;
+}
+
 export function funnel(accounts, scope, official) {
   const scoped = accounts.filter(row=>(scope.org==='ALL' || scope.org===row.org) &&
     (scope.market==='ALL' || scope.market===row.market));
-  const inPeriod = order=>(scope.scheme==='ALL' || order.scheme===order.scheme) &&
-    (scope.year==='ALL' || order.date.startsWith(scope.year+'-')) &&
+  const inDate = order=>(scope.year==='ALL' || order.date.startsWith(scope.year+'-')) &&
     (scope.month==='ALL' || order.date.slice(5,7)===scope.month);
+  const inPeriod = order=>inDate(order) && (scope.scheme==='ALL' || order.scheme===scope.scheme);
+  const schemeIncomplete = scope.scheme!=='ALL' && scoped.some(account=>account.orders.some(order=>
+    !order.scheme && order.ordered!=null && inDate(order)));
   let unmatchedRefusals = 0;
   const lines = scoped.flatMap(account=>{
     const orders = account.orders.filter(order=>!Array.isArray(order.wbOps) || order.ordered!=null);
@@ -105,16 +119,24 @@ export function funnel(accounts, scope, official) {
   const sold = allPurchased ? optionalSum(purchased.map(row=>row.sold)) : null;
   const soldRub = allPurchased ? optionalSum(purchased.map(row=>row.soldRub)) : null;
   const refused = !unmatchedRefusals && refusals.length===lines.length ? optionalSum(refusals.map(row=>row.refused)) : null;
-  const confirmedRefusals = unmatchedRefusals + sum(lines,row=>{
+  const knownRefusals = row=>{
     const quantity = row.refused ?? row.confirmedRefused;
     return Number.isSafeInteger(quantity) && quantity>0 ? quantity : 0;
-  });
-  const refusedRub = refused == null ? null : optionalSum(refusals.map(row=>row.refusedRub ??
-    (row.refused===0 ? 0 : row.refused===row.ordered ? row.orderedRub : null)));
+  };
+  const confirmedRefusals = unmatchedRefusals + sum(lines,knownRefusals);
+  const refusalRub = row=>row.refusedRub ?? (row.refused===0 ? 0 :
+    row.refused!=null && row.refused===row.ordered ? row.orderedRub : null);
+  const refusedRub = refused == null ? null : optionalSum(refusals.map(refusalRub));
   const returned = completeReturns ? optionalSum(refunds.map(row=>row.returned)) : null;
   const returnedRub = completeReturns ? optionalSum(refunds.map(row=>row.returnedRub)) : null;
   const net = sold!=null && returned!=null ? sum(amounts,row=>row.net) : null;
   const netRub = soldRub!=null && returnedRub!=null ? soldRub-returnedRub : null;
+  const share = (numerator,denominator)=>funnelShare(lines,
+    typeof numerator==='function' ? numerator : row=>row[numerator],row=>row[denominator]);
+  const linkedRefusals = sum(placed,row=>knownRefusals(row)<=row.ordered ? knownRefusals(row) : 0);
+  const refusalShare = refused==null && orders>0 && linkedRefusals>0
+    ? {value:linkedRefusals/orders,partial:true,minimum:true}
+    : share('refused','ordered');
   let costs = [];
   if (official) {
     const metrics = [['Маржа',official.profit],['Себестоимость',official.cost],['Реклама / ДРР',official.ads],
@@ -122,13 +144,14 @@ export function funnel(accounts, scope, official) {
     costs = metrics.map(([name,value])=>({name,value,share:ratio(value,official.rev)}));
   }
   return {
-    count:lines.length, costs, confirmedRefusals,
+    count:lines.length, costs, confirmedRefusals, schemeIncomplete,
     stages:[
-      ['Заказано',orders,orderedRub,ratio(orders,orders),ratio(orderedRub,orderedRub)],
-      ['Выкуплено до возвратов',sold,soldRub,ratio(sold,orders),ratio(soldRub,orderedRub)],
-      [scope.market==='OZON' ? 'Невыкуп при вручении' : 'Невыкуп',refused,refusedRub,ratio(refused,orders),ratio(refusedRub,orderedRub)],
-      ['Возвраты после выкупа',returned,returnedRub,ratio(returned,sold),ratio(returnedRub,soldRub)],
-      ['Чистые продажи',net,netRub,ratio(net,orders),ratio(netRub,orderedRub)]
+      ['Заказано',orders,orderedRub,share('ordered','ordered'),share('orderedRub','orderedRub')],
+      ['Выкуплено до возвратов',sold,soldRub,share('sold','ordered'),share('soldRub','orderedRub')],
+      [scope.market==='OZON' ? 'Невыкуп при вручении' : 'Невыкуп',refused,refusedRub,refusalShare,share(refusalRub,'orderedRub')],
+      ['Возвраты после выкупа',returned,returnedRub,share('returned','sold'),share('returnedRub','soldRub')],
+      ['Чистые продажи',net,netRub,share(row=>row.sold==null || row.returned==null ? null : row.sold-row.returned,'ordered'),
+        share(row=>row.soldRub==null || row.returnedRub==null ? null : row.soldRub-row.returnedRub,'orderedRub')]
     ]
   };
 }

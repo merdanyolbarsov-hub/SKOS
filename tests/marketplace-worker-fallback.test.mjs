@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {makeRequester} from '../marketplace-api.mjs';
+import {makeRequester,testMarketplaceConnection} from '../marketplace-api.mjs';
 
 const common = {proxy:'https://common.example/',relayKey:'common-key'};
 const yandex = {proxy:'https://yandex.example/',relayKey:'yandex-key'};
@@ -54,4 +54,25 @@ test('an unconfigured or identical shared destination is never contacted as a fa
     await assert.rejects(request(account,'ym-finance-orders'),{status:400});
     assert.equal(calls.length,1);
   }
+});
+
+test('WB access diagnostics test all four data categories and keep individual errors visible',async ()=>{
+  const requests = [];
+  let time = 0;
+  const result = await testMarketplaceConnection(common,{market:'WB',token:'test'},'2026-12-12',{
+    now:()=>time,wait:async ms=>{time+=ms;},
+    fetcher:async (_,options)=>{
+      const {operation} = JSON.parse(options.body);
+      requests.push(operation);
+      if (operation==='wb-orders') return Response.json([]);
+      if (operation==='wb-finance') return Response.json({error:'Площадка отклонила запрос.'},{status:403});
+      if (operation==='wb-order-feed') return Response.json({data:{orders:[]}});
+      return Response.json({orders:[],next:0});
+    }
+  });
+  assert.deepEqual(requests,['wb-orders','wb-finance','wb-order-feed','wb-fbs-orders']);
+  assert.match(result,/Статистика — доступ подтверждён/);
+  assert.match(result,/Финансы — wb-finance: HTTP 403/);
+  assert.match(result,/Аналитика — доступ подтверждён/);
+  assert.match(result,/Маркетплейс — доступ подтверждён/);
 });

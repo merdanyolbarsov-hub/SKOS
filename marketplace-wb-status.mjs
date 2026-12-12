@@ -1,4 +1,4 @@
-import {makeRequester,marketplaceWorker} from './marketplace-api.mjs?v=20261212-response-formats';
+import {makeWbStatusRequester} from './marketplace-api.mjs?v=20261212-funnel-shares';
 import {accountKey,shiftDays} from './marketplace-operations.mjs?v=20261211-wb-status';
 
 export const wbStatusSourceVersion = 2;
@@ -172,18 +172,7 @@ function combine(left,right) {
 }
 
 export function createWbStatusLoader(config,dependencies) {
-  const configured = makeRequester(config,dependencies);
-  const commonConfig = {...config,workers:{}};
-  const common = marketplaceWorker(commonConfig,'WB');
-  const separate = marketplaceWorker(config,'WB');
-  const shared = common && separate && common.proxy!==separate.proxy ? makeRequester(commonConfig,dependencies) : null;
-  const request = shared ? async (...args)=>{
-    try { return await shared(...args); }
-    catch (error) {
-      if (!error.workerOperationUnavailable) throw error;
-      return configured(...args);
-    }
-  } : configured;
+  const request = makeWbStatusRequester(config,dependencies);
   const blocked = new Map(), feeds = new Map();
   const disabled = (key,source)=>blocked.get(key)?.has(source);
   const canLoad = (account,through,today)=>{

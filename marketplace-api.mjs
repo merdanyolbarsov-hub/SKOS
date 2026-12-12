@@ -212,6 +212,25 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
   };
 }
 
+export function makeWbStatusRequester(config,dependencies) {
+  const configured = makeRequester(config,dependencies);
+  const commonConfig = {...config,workers:{}};
+  const common = marketplaceWorker(commonConfig,'WB');
+  const separate = marketplaceWorker(config,'WB');
+  if (!common || !separate || new URL(common.proxy).href===new URL(separate.proxy).href) return configured;
+  const shared = makeRequester(commonConfig,dependencies);
+  const unsupported = new Set();
+  return async (account,operation,...args)=>{
+    if (unsupported.has(operation)) return configured(account,operation,...args);
+    try { return await shared(account,operation,...args); }
+    catch (error) {
+      if (!error.workerOperationUnavailable) throw error;
+      unsupported.add(operation);
+      return configured(account,operation,...args);
+    }
+  };
+}
+
 export async function testMarketplaceFinance(config,account,period,today,dependencies) {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period) ||
       period>today.slice(0,7) || !marketplaceMonthInPeriod(account,period)) {
@@ -609,7 +628,38 @@ const connectors = {WB:fetchWb,OZON:fetchOzon,YM:fetchYandex};
 export async function testMarketplaceConnection(config, account, today, dependencies) {
   const request = makeRequester(config,account.market==='OZON' ? {...dependencies,retries:0} : dependencies);
   if (account.market==='WB') {
-    await request(account,'wb-ping');
+    const options = {...dependencies,retries:0};
+    const statistics = makeRequester(config,{...options,rateScope:'wb-check-statistics'});
+    const finances = makeRequester(config,{...options,rateScope:'wb-check-finances'});
+    const analytics = makeWbStatusRequester(config,{...options,rateScope:'wb-check-analytics'});
+    const marketplace = makeWbStatusRequester(config,{...options,rateScope:'wb-check-marketplace'});
+    const midnight = Date.parse(shiftDays(today,-1)+'T00:00:00+03:00')/1000;
+    const probes = [
+      ['Статистика',async()=>check(await statistics(account,'wb-orders',{dateFrom:today,flag:1}),'заказы WB')],
+      ['Финансы',async()=>check(await finances(account,'wb-finance',{},{dateFrom:today,dateTo:today,
+        limit:1,rrdId:0,period:'daily'}),'финансовый отчёт WB')],
+      ['Аналитика',async()=>{
+        const feed = await analytics(account,'wb-order-feed',{},{selectedPeriod:{start:today+'T00:00:00+03:00'},
+          pagination:{offset:0,limit:1}});
+        return check(feed?.data?.orders ?? feed?.orders,'лента заказов WB');
+      }],
+      ['Маркетплейс',async()=>{
+        const page = await marketplace(account,'wb-fbs-orders',{dateFrom:midnight,dateTo:midnight+86399,next:0,limit:100});
+        return check(page?.orders,'задания FBS WB');
+      }]
+    ];
+    const results = [];
+    for (const [label,probe] of probes) {
+      dependencies?.onProgress?.(label);
+      try {
+        await probe();
+        results.push(label+' — доступ подтверждён.');
+      } catch (error) {
+        dependencies?.signal?.throwIfAborted();
+        results.push(label+' — '+error.message);
+      }
+    }
+    return results.join('\n');
   } else if (account.market==='OZON') {
     const body = ozonPostingRequest(today+'T00:00:00Z',today+'T23:59:59Z',1);
     try {
