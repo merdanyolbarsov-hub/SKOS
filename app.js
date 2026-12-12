@@ -892,7 +892,7 @@
     };
     for (const report of reports) {
       const period = window.reportPeriod(report);
-      const known = report.expectedPayout != null && String(report.expectedPayout).trim() !== '';
+      const known = hasReportPayout(report);
       if (!period || !report.org || !report.mp) {
         if (known && selected.has(report)) {
           result.remaining += Math.max(0,verificationCents(window.num(report.expectedPayout)));
@@ -904,7 +904,7 @@
       month.expected += known ? verificationCents(window.num(report.expectedPayout)) : 0;
       month.reports++;
       month.hasPayout ||= known;
-      month.missing ||= !known;
+      month.missing ||= !known || Boolean(report.partialDetails?.includes('expectedPayout'));
       month.selected ||= selected.has(report);
     }
     for (const {org,mp,period,amount} of receipts) {
@@ -983,17 +983,18 @@
         <div class="director-table" role="region" aria-label="Сверка выплат по месяцам" tabindex="0">
           <table class="payout-detail-table">
             <thead><tr><th>Месяц</th><th>Юрлицо</th><th>Площадка</th><th class="num">Начислено</th>
-              <th class="num">Погашено по отчётам</th><th class="num">Поступило в банк</th>
-              <th class="num">Из поступлений без зачёта</th></tr></thead>
+              <th class="num">Погашено по отчётам</th><th class="num">Остаток по отчётам</th>
+              <th class="num">Поступило в банк</th><th class="num">Из поступлений без зачёта</th></tr></thead>
             <tbody>${periods.sort(periodOrder).map(row=>{
               const expected = row.hasPayout ? money(row.expected)+(row.missing ? ' *' : '') :
                 row.reports ? 'Нет суммы выплаты' : 'Нет отчёта';
               return `<tr><th scope="row">${row.period}</th><td>${window.esc(row.org)}</td>
                 <td>${marketplaceLabel(row.mp)}</td><td class="num">${expected}</td>
                 <td class="num">${row.hasPayout ? money(row.paid) : '—'}</td>
+                <td class="num">${row.hasPayout ? money(row.remaining)+(row.missing ? ' *' : '') : '—'}</td>
                 <td class="num">${money(row.incoming)}</td><td class="num">${money(row.unapplied)}</td></tr>`;
             }).join('')}</tbody>
-            <tfoot><tr><th colspan="6" scope="row">Всего поступлений без зачёта за период</th>
+            <tfoot><tr><th colspan="7" scope="row">Всего поступлений без зачёта за период</th>
               <td class="num">${money(unapplied)}</td></tr></tfoot>
           </table>
         </div>`;
@@ -1415,7 +1416,8 @@
       document.getElementById(id).innerHTML = rows.map(([label, value, market, share]) =>
         `<div><dt>${market ? marketplaceLabel(market, label) : window.esc(label)}</dt><dd>${window.esc(value)}${share && share !== '—' ? ` <small class="kpi-share">${window.esc(share)}</small>` : ''}</dd></div>`).join('');
     };
-    const payout = summarizeReportAmount(reports, report => report.expectedPayout, payoutFormat.format);
+    const payout = summarizeReportAmount(reports, report => hasReportPayout(report) ? report.expectedPayout : null, payoutFormat.format);
+    payout.partial ||= payout.total!=null && reports.some(report=>report.partialDetails?.includes('expectedPayout'));
     const payoutRows = [];
     const shareOfRevenue = value => formatShare(value,stats.rev);
     let payoutBalance = null;
@@ -1445,6 +1447,8 @@
       ...(stats.reconciliation ? [['Сверка с начислениями',stats.reconciliation]] : [])
     ].map(([label, amount])=>[label, reportMoney(amount), null, formatShare(amount,gross)]));
     write('k-payout-breakdown', payoutRows);
+    document.getElementById('k-payout-breakdown').lastElementChild.title =
+      'Остаток по финансовым отчётам выбранного периода после зачёта поступлений в ДДС по '+today+'.';
     renderMarketplacePayoutDetails(reports,receipts,today,inPayoutScope);
     if (payoutBalance?.partial) {
       for (const item of document.querySelectorAll('#k-payout-breakdown dd')) {
@@ -1629,7 +1633,7 @@
     const receipts = marketplaceBankReceipts(window.db.dds || [],window.db.orgs || [],today);
     const currentPayout = renderSummaryBreakdowns(st,visibleReports,stock,{year:yr,month:mo,org:orgF,marketplace,receipts,today});
     const comparisonReports = prev ? filterMarketplaceReports(allReports,pYr,pMo,orgF,marketplace) : [];
-    const previousPayout = comparisonReports.some(report => report.expectedPayout != null)
+    const previousPayout = comparisonReports.some(hasReportPayout)
       ? marketplacePayoutBalance(allReports,comparisonReports,receipts,today) : null;
     const comparison = document.getElementById('director-comparison');
     if (comparison) renderDirectorComparison(comparison,hasReports ? st : {...st,net:null},comparisonReports.length ? prev : null,currentPayout,previousPayout,
