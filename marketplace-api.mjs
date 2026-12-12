@@ -84,34 +84,42 @@ function serverDelay(response,now) {
 
 async function requestError(response,operation,signal) {
   let message = `${operation}: HTTP ${response.status}.`;
-  if (operation.startsWith('wb-') && [401,403].includes(response.status)) {
+  if ([401,403].includes(response.status)) {
     const reply = await response.json().catch(()=>null);
     signal?.throwIfAborted();
     if (reply?.error==='Проверьте ключ Worker.') {
-      message += ' Worker WB отклонил ключ. В поле «Ключ Worker Wildberries» сохраните значение секрета SKOS_RELAY_KEY из Cloudflare.';
-    } else if (reply?.error==='Площадка отклонила запрос.') {
+      message += ' Worker отклонил свой ключ. Проверьте ключ в «Настройки Worker».';
+    } else if (reply?.error==='Недоступный источник.') {
+      message += ' Worker запрещает запросы с этого адреса SKOS.';
+    } else if (operation.startsWith('wb-') && reply?.error==='Площадка отклонила запрос.') {
       const category = operation.startsWith('wb-fbs-') ? 'Маркетплейс' :
         operation==='wb-order-feed' || operation.startsWith('wb-stock-') ? 'Аналитика' :
         operation==='wb-finance' ? 'Финансы' : 'Статистика';
       message += ' Wildberries отклонил API-токен кабинета. Проверьте срок токена и категорию «'+category+'».';
+    } else if (reply?.error==='Площадка отклонила запрос.') {
+      const service = operation.startsWith('ozon-') ? 'Ozon' : 'Яндекс Маркет';
+      message += ' '+service+' отклонил ключ кабинета. Проверьте срок ключа и права на '+
+        (financialChecks.has(operation) ? 'чтение финансов и возвратов.' : 'чтение заказов, магазинов и остатков.');
     } else {
-      message += ' Проверьте секрет Worker WB и отдельно API-токен кабинета WB.';
+      message += ' Проверьте ключ API кабинета и настройки Worker.';
     }
     return Object.assign(new Error(message),{status:response.status});
   }
-  if (financialChecks.has(operation) && [400,401,403,404].includes(response.status)) {
+  if (financialChecks.has(operation) && [400,404].includes(response.status)) {
     const reply = await response.json().catch(()=>null);
     signal?.throwIfAborted();
     if (reply?.error?.startsWith?.('Неизвестная операция') || response.status===404) {
       message += ' Проверьте, опубликована ли версия Worker с методом финансового API.';
-    } else if (reply?.error==='Площадка отклонила запрос.' && [401,403].includes(response.status)) {
-      message += ' Проверьте права токена на чтение финансов и возвратов.';
-    } else if (reply?.error==='Проверьте ключ Worker.') {
-      message += ' Проверьте ключ Worker.';
     }
   }
   if (operation==='wb-order-feed' || operation.startsWith('wb-fbs-')) {
-    if ([400,404].includes(response.status)) message += ' Проверьте версию отдельного Worker WB.';
+    if ([400,404].includes(response.status)) {
+      const reply = await response.json().catch(()=>null);
+      signal?.throwIfAborted();
+      if (reply?.error?.startsWith?.('Неизвестная операция')) {
+        message += ' Настроенный Worker ещё не поддерживает этот запрос статусов WB.';
+      }
+    }
   }
   if (operation.startsWith('ozon-') && gatewayStatuses.has(response.status)) {
     const reply = await response.json().catch(()=>null);

@@ -1,4 +1,4 @@
-import {makeRequester} from './marketplace-api.mjs?v=20261212-api-recovery';
+import {makeRequester} from './marketplace-api.mjs?v=20261212-one-sync';
 import {shiftDays} from './marketplace-operations.mjs?v=20261211-wb-status';
 import {isMarketplaceMonth,marketplaceMonthInPeriod} from './marketplace-months.mjs?v=20261211-month-refresh';
 

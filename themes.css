@@ -130,6 +130,9 @@ tbody tr:hover > td { background-color: var(--hover); }
 .market-api-dialog { width: min(790px,95vw); max-height: 92vh; margin: auto; padding: 16px; }
 .market-api-dialog h2 { font-size: 18px; }
 .market-api-dialog > :is(form,div,label,p) { margin-bottom: 12px; }
+.market-api-dialog > details { margin-bottom: 12px; }
+.market-api-dialog details > :is(form,div) { margin-top: 8px; }
+.market-api-dialog [data-token-note] { grid-column: 1 / -1; margin: 0; }
 .market-api-dialog [data-accounts] > div { padding-block: 5px; }
 .market-api-dialog :is([data-relay],[data-market-account]) label[hidden] { display: none; }
 .market-api-dialog label:not([hidden]) { display: block; }
@@ -162,6 +165,7 @@ tbody tr:hover > td { background-color: var(--hover); }
 }
 .market-connection small { color: var(--muted); }
 .market-connection .row-actions { margin-left: auto; }
+.market-connection-result { flex-basis: 100%; font-size: .85rem; overflow-wrap: anywhere; }
 #skos-api-dialog [data-connection-tab][aria-pressed="true"] { background: var(--blue-fill); color: var(--blue-ink); }
 
 

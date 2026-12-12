@@ -1,4 +1,4 @@
-import {makeRequester} from './marketplace-api.mjs?v=20261212-api-recovery';
+import {makeRequester} from './marketplace-api.mjs?v=20261212-one-sync';
 import {accountKey,shiftDays} from './marketplace-operations.mjs?v=20261211-wb-status';
 
 const pageSize = 1000;
