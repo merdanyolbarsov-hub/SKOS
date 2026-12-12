@@ -157,3 +157,13 @@ test('Yandex campaign identity is confirmed within its own business and across p
   ]})));
   assert.equal(ambiguous,null);
 });
+
+test('Yandex seller diagnostics request payments for the whole business outside the current shop period',async ()=>{
+  const account = {...client('YM'),syncFrom:'2026-07'};
+  const job = await requestYandexFinanceMonth(config,account,'2026-05','2026-12-12',relay(({operation,body})=>{
+    assert.equal(operation,'ym-netting');
+    assert.deepEqual(body,{businessId:Number(account.business),dateFrom:'2026-05-01',dateTo:'2026-05-31'});
+    return {status:'OK',result:{reportId:'may-sellers'}};
+  }),{allStores:true});
+  assert.equal(job.reportId,'may-sellers');
+});

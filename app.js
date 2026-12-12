@@ -5784,11 +5784,13 @@
           }
         }
         const accounts = new Set(tables.flatMap(({layout, rows}) => {
-          const index = layout.raw.map(normalizeReportHeading).indexOf('инн');
+          const index = layout.raw.map(normalizeReportHeading).findIndex(label=>label==='инн' || label==='информация о бизнесе инн');
           if (index < 0) return [];
           return rows.slice(layout.lineIndex + 1).map(row => row[index]).filter(value => /^(\d{10}|\d{12})$/.test(value));
         }));
-        if (accounts.size > 1) throw new Error('В отчёте Яндекс Маркета несколько ИНН. Скачайте отчёт отдельно по нужному юрлицу или загрузите детализацию по каждому договору отдельно.');
+        if (accounts.size > 1) throw new Error(automatic ?
+          'В отчёте по заказам одного магазина есть несколько ИНН. Проверьте «Сверить магазины и ИНН».' :
+          'В отчёте Яндекс Маркета несколько ИНН. Скачайте отчёт отдельно по нужному юрлицу или загрузите детализацию по каждому договору отдельно.');
         const periodLabel = sheets.flatMap(sheet => sheet.rows.slice(0, 8).flat())
           .find(cell => /за период\s*:\s*\d{2}\.\d{2}\.\d{4}\s*[-–—]\s*\d{2}\.\d{2}\.\d{4}/i.test(cell || ''));
         const months = periodLabel?.match(/\d{2}\.\d{2}\.\d{4}/g)?.map(day => marketOperationDate(day).slice(0, 7));

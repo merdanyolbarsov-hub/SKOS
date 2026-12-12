@@ -3,7 +3,7 @@ import {yandexMoneyCents} from './marketplace-yandex-payments.mjs?v=20261212-ym-
 
 const normalize = value=>String(value ?? '').toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const columns = {
-  id:['id магазинов','id магазина'], business:['id бизнес аккаунта'], name:['названия магазинов','название магазина'],
+  id:['id магазинов','id магазина'], business:['id бизнес аккаунта'], name:['названия магазинов','название магазина'], inn:['инн'],
   order:['номер заказа или отгрузки','номер заказа'], date:['дата и время оказания услуги','дата оказания услуги'],
   amount:['стоимость услуги','стоимость платного хранения']
 };
@@ -45,11 +45,13 @@ export function yandexServicesTable(sheets,account,from,through,identity) {
       if (!date && !field('business') && !field('order') && !/^\d+$/.test(field('id')) &&
           row.some(cell=>/^(?:итого|всего)(?:\s|:|$)/i.test(cell))) continue;
       if (date && (date<from || date>through)) continue;
-      staged.push({id:field('id'),business:field('business'),name:field('name'),order:field('order'),date,value,charge});
+      staged.push({id:field('id'),business:field('business'),name:field('name'),inn:field('inn'),order:field('order'),date,value,charge});
     }
   }
   if (!recognized) throw new Error('В отчёте Маркета по стоимости услуг отсутствуют колонки стоимости.');
   const partner = scopedYandexPartner(staged,identity) || String(account.store);
+  const inns = staged.filter(row=>row.id===partner).map(row=>row.inn).filter(inn=>/^(?:\d{10}|\d{12})$/.test(inn));
+  if (new Set(inns).size>1) throw new Error('В расходах одного магазина есть несколько ИНН. Проверьте «Сверить магазины и ИНН».');
   for (const row of staged) {
     if (!/^\d+$/.test(row.id)) throw new Error('Не подтверждён магазин для части услуг Маркета.');
     if (row.id!==partner) continue;

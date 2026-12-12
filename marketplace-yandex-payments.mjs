@@ -3,7 +3,7 @@ import {scopedYandexPartner,yandexReportDay} from './marketplace-finance-reports
 const fields = {
   id:['id транзакции'], date:['дата транзакции'], amount:['сумма транзакции'], type:['тип транзакции'],
   shop:['id магазинов','id магазина'], business:['id бизнес аккаунта','id кабинета'],
-  name:['названия магазинов','название магазина']
+  name:['названия магазинов','название магазина'], inn:['инн'], contract:['номера договоров на размещение','номер договора на размещение']
 };
 const required = ['id','date','amount','type','shop'];
 const types = new Map([['начисление','accrued'],['удержание','withheld'],['возврат','refunded']]);
@@ -39,6 +39,33 @@ export function yandexMoneyCents(value) {
   return match[1]==='-' ? -cents : cents;
 }
 
+export function yandexPaymentSellers(sheets,account,from,through) {
+  const {columns,rows} = findPaymentsTable(sheets);
+  if (columns.inn==null) throw new Error('Маркет не передал колонку ИНН в отчёте по платежам.');
+  const sellers = new Map();
+  let unconfirmed = 0;
+  for (const row of rows) {
+    const field = key=>String(row[columns[key]] ?? '').trim();
+    if (!types.has(normalize(field('type')))) continue;
+    const date = yandexReportDay(field('date'));
+    if (date && (date<from || date>through)) continue;
+    const business = field('business'), id = field('shop'), inn = field('inn');
+    if (business && business!==String(account.business)) throw new Error('Отчёт по платежам содержит другой бизнес-аккаунт.');
+    if (!date || !/^\d+$/.test(id) || !/^(?:\d{10}|\d{12})$/.test(inn)) {
+      unconfirmed++;
+      continue;
+    }
+    const name = field('name'), contract = field('contract');
+    const key = JSON.stringify([id,inn,contract]);
+    const seller = sellers.get(key) || {id,name,inn,contract,first:date,last:date};
+    if (date<seller.first) seller.first = date;
+    if (date>seller.last) seller.last = date;
+    if (!seller.name) seller.name = name;
+    sellers.set(key,seller);
+  }
+  return {sellers:[...sellers.values()],unconfirmed};
+}
+
 export function summarizeYandexPayments(sheets,account,from,through,identity) {
   const {columns,rows} = findPaymentsTable(sheets);
   const staged = [];
@@ -49,13 +76,16 @@ export function summarizeYandexPayments(sheets,account,from,through,identity) {
     const id = field('shop'), business = field('business'), value = field('amount');
     if (!types.has(type) && !((type && !missing(transaction)) || ((id || business || date) && value))) continue;
     if (date && (date<from || date>through)) continue;
-    staged.push({transaction,date,type,id,business,name:field('name'),value});
+    staged.push({transaction,date,type,id,business,name:field('name'),inn:field('inn'),value});
   }
   if (!staged.length) return null;
   const partner = scopedYandexPartner(staged,identity) || String(account.store);
   const relevant = staged.filter(row=>row.id===partner);
   if (!relevant.length || staged.some(row=>!/^\d+$/.test(row.id))) {
     throw new Error('Маркет не подтвердил магазин для строк отчёта по платежам.');
+  }
+  if (new Set(relevant.map(row=>row.inn).filter(inn=>/^(?:\d{10}|\d{12})$/.test(inn))).size>1) {
+    throw new Error('В платежах одного магазина есть несколько ИНН. Проверьте «Сверить магазины и ИНН».');
   }
   const seen = new Map();
   const totals = {accrued:0,withheld:0,refunded:0};

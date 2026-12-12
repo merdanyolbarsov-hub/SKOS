@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {summarizeYandexPayments} from '../marketplace-yandex-payments.mjs';
+import {summarizeYandexPayments,yandexPaymentSellers} from '../marketplace-yandex-payments.mjs';
 
 const header = ['ID транзакции','Дата транзакции','Сумма транзакции','Тип транзакции','ID магазинов','ID бизнес-аккаунта','Названия магазинов'];
 const account = {business:'12',store:'42'};
@@ -47,4 +47,21 @@ test('localized dates and Excel serials are accepted while incomplete rows stay 
   assert.equal(result.transactions,2);
   assert.deepEqual(result.partial,{undated:1,withoutId:1});
   assert.throws(()=>read([row('—','25.11.2026','400','Начисление')]),/не подтверждены дата или ID/);
+});
+
+test('seller diagnostics distinguish two tax IDs sharing the same report store and protect its financial total',()=>{
+  const first = [...row('t1','2026-05-05','120','Начисление'), '123456789012','001/26'];
+  const second = [...row('t2','2026-05-19','240','Начисление'), '2234567890','002/26'];
+  const final = [...row('t3','2026-05-27','10','Возврат'), '123456789012','001/26'];
+  const undated = [...row('t4','','10','Возврат'), '2234567890','002/26'];
+  const sheets = [{name:'Отчёт о платежах',rows:[
+    [...header,'Информация о бизнесе/ИНН','Информация о бизнесе/Номера договоров на размещение'],first,second,final,undated
+  ]}];
+  assert.deepEqual(yandexPaymentSellers(sheets,account,'2026-05-01','2026-05-31'),{
+    sellers:[
+      {id:'991',name:'Кабинет',inn:'123456789012',contract:'001/26',first:'2026-05-05',last:'2026-05-27'},
+      {id:'991',name:'Кабинет',inn:'2234567890',contract:'002/26',first:'2026-05-19',last:'2026-05-19'}
+    ],unconfirmed:1
+  });
+  assert.throws(()=>summarizeYandexPayments(sheets,account,'2026-05-01','2026-05-31',identity),/несколько ИНН/);
 });

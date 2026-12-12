@@ -7,11 +7,11 @@ import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails,readOz
   from './marketplace-ozon-finance.mjs?v=20261212-ozon-connect';
 import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from './marketplace-wb-status.mjs?v=20261212-funnel-shares';
 
-import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexFinanceStatus,readYandexReportIdentity,readYandexReportOrderStores,requestYandexFinanceMonth}
-  from './marketplace-finance-sources.mjs?v=20261212-ym-finance';
+import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexBusinessCampaigns,readYandexFinanceStatus,readYandexReportIdentity,readYandexReportOrderStores,requestYandexFinanceMonth}
+  from './marketplace-finance-sources.mjs?v=20261212-ym-sellers';
 import {wbFinanceTable} from './marketplace-finance-tables.mjs?v=20261211-finance';
-import {summarizeYandexPayments} from './marketplace-yandex-payments.mjs?v=20261212-ym-finance';
-import {yandexServicesTable} from './marketplace-yandex-services.mjs?v=20261212-ym-finance';
+import {summarizeYandexPayments,yandexPaymentSellers} from './marketplace-yandex-payments.mjs?v=20261212-ym-sellers';
+import {yandexServicesTable} from './marketplace-yandex-services.mjs?v=20261212-ym-sellers';
 import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261212-ym-finance';
 
 const {esc,fmtReportRub:rub} = window;
@@ -642,7 +642,7 @@ async function loadYandexFinanceFile(config,account,month,today,dependencies,kin
   const day = month===today.slice(0,7) ? today : month;
   if (!job?.reportId || job.day!==day || Date.now()-job.requested>24*60*60*1000) {
     const {reportId} = await requestYandexFinanceMonth(config,account,month,today,dependencies,
-      {orders:kind==='orders',services:kind==='services'});
+      {orders:kind==='orders',services:kind==='services',allStores:kind==='sellers'});
     job = {reportId,day,requested:Date.now()};
     localStorage.setItem(key,JSON.stringify(job));
   }
@@ -658,7 +658,7 @@ async function loadYandexFinanceFile(config,account,month,today,dependencies,kin
       return null;
     }
     if (status.state==='ready') return downloadYandexFinanceFile(status,{signal});
-    const report = {orders:'по заказам',services:'по стоимости услуг',payments:'по платежам'}[kind];
+    const report = {orders:'по заказам',services:'по стоимости услуг',payments:'по платежам',sellers:'по платежам всех магазинов'}[kind];
     onProgress('Яндекс Маркет формирует отчёт '+report);
     await waitForCloudRetry(5000,signal);
   }
@@ -1504,6 +1504,7 @@ function openSettings(startSync = false) {
           addAction('Проверить доступ '+(account.market==='WB' ? 'WB' : marketNames[account.market]),
             ()=>verifyConnection({...account,token:tokenOf(settings,account)}),buttons);
           addAction('Проверить финансовый API',()=>verifyAccountFinance(account),buttons);
+          if (account.market==='YM') addAction('Сверить магазины и ИНН',()=>verifyYandexSellers(account),buttons);
           if (account.market==='OZON') {
             addAction('Сверить месяц Ozon',()=>auditOzonAccount(account),buttons);
             addAction('Проверить итог по балансу Ozon',()=>verifyAccountFinance(account,true),buttons);
@@ -1634,6 +1635,64 @@ function openSettings(startSync = false) {
       }
     } catch (error) { tell(error.message); }
     finally {
+      pendingCheck = false;
+      if (dialog.open) renderAccounts();
+    }
+  }
+  async function verifyYandexSellers(account) {
+    if (startingQueue || !marketplaceWorker(settings,account.market)) {
+      tell('Сохраните адрес и ключ Worker для Яндекс Маркета.');
+      return;
+    }
+    const selected = {...account,token:tokenOf(settings,account)}, period = financePeriod, today = window.today();
+    const controller = auditController = new AbortController();
+    const {signal} = controller;
+    const dependencies = {timing:requestTiming,signal,rateScope:'finance'};
+    pendingCheck = true;
+    renderAccounts();
+    tell('Запрашиваем список магазинов Яндекс Маркета…');
+    status.scrollIntoView({block:'nearest'});
+    const lookup = async ()=>{
+      const lines = ['Бизнес-аккаунт '+account.business+' · магазины из API'];
+      try {
+        const campaigns = await readYandexBusinessCampaigns(settings,selected,dependencies);
+        for (const [id,shop] of campaigns) lines.push((shop.domain || 'Магазин')+' · Campaign ID '+id);
+        if (!campaigns.size) lines.push('API не вернул список магазинов для этого бизнеса.');
+      } catch (error) {
+        signal.throwIfAborted();
+        lines.push(error.message);
+      }
+      const onProgress = message=>tell([...lines,'',message].join('\n'));
+      onProgress('Запрашиваем отчёт по платежам всех магазинов за '+period+'…');
+      try {
+        const bytes = await loadYandexFinanceFile(settings,selected,period,today,{...dependencies,onProgress},'sellers');
+        lines.push('', 'Магазины, ИНН и договоры в платежах за '+period);
+        if (bytes) {
+          const {readMarketplaceWorkbook} = await import('./marketplace-excel.mjs?v=20261205-ozon');
+          const sheets = await readMarketplaceWorkbook(bytes,'Отчёт о платежах.xlsx');
+          const {sellers,unconfirmed} = yandexPaymentSellers(sheets,selected,period+'-01',[today,window.stockMonthEnd(period)].sort()[0]);
+          for (const seller of sellers) lines.push((seller.name || 'Магазин')+' · ID в отчёте '+seller.id+' · ИНН '+seller.inn+
+            (seller.contract ? ' · договор '+seller.contract : '')+' · даты платежей '+seller.first+' — '+seller.last);
+          if (!sellers.length) lines.push('В отчёте нет строк с подтверждёнными магазином и ИНН.');
+          if (unconfirmed) lines.push('Строк без даты, магазина или ИНН — '+unconfirmed+'.');
+        } else lines.push('Маркет сообщил об отсутствии платежей за этот месяц.');
+      } catch (error) {
+        signal.throwIfAborted();
+        lines.push('Сверка ИНН за '+period+' · '+error.message);
+      }
+      return lines.join('\n');
+    };
+    try {
+      const result = navigator.locks ? await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>{
+        if (!lock) throw new Error('Дождитесь завершения загрузки в другой вкладке.');
+        return lookup();
+      }) : await lookup();
+      signal.throwIfAborted();
+      tell(result);
+    } catch (error) {
+      if (!signal.aborted) tell(error.message);
+    } finally {
+      if (auditController===controller) auditController = null;
       pendingCheck = false;
       if (dialog.open) renderAccounts();
     }

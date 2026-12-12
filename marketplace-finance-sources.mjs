@@ -35,14 +35,14 @@ export async function readWbFinanceMonth(config,account,month,today,dependencies
   throw new Error('WB не подтвердил окончание финансового отчёта.');
 }
 
-export async function requestYandexFinanceMonth(config,account,month,today,dependencies,{orders = false,services = false} = {}) {
-  const {from,through} = monthRange(account,month,today);
+export async function requestYandexFinanceMonth(config,account,month,today,dependencies,{orders = false,services = false,allStores = false} = {}) {
+  const {from,through} = monthRange(allStores ? {} : account,month,today);
   const request = makeRequester(config,dependencies);
   let reply;
   try {
     const operation = orders ? 'ym-finance-orders' : services ? 'ym-services' : 'ym-netting';
     reply = await request(account,operation,{format:'FILE',language:'RU'},{
-      businessId:Number(account.business),campaignIds:[Number(account.store)],dateFrom:from,dateTo:through
+      businessId:Number(account.business),...(!allStores && {campaignIds:[Number(account.store)]}),dateFrom:from,dateTo:through
     });
   } catch (error) {
     if (orders && error.status===400 && from<shiftDays(today,-89) &&
@@ -77,7 +77,7 @@ export async function readYandexFinanceStatus(config,account,reportId,dependenci
     (result.subStatus==='TOO_LARGE' ? ' · превышен размер' : '')+'.'),{reportFailed:true});
 }
 
-export async function readYandexReportIdentity(config,account,dependencies) {
+export async function readYandexBusinessCampaigns(config,account,dependencies) {
   const request = makeRequester(config,dependencies);
   const campaigns = new Map();
   const pages = new Set();
@@ -92,6 +92,11 @@ export async function readYandexReportIdentity(config,account,dependencies) {
     }
     pageToken = response.paging?.nextPageToken;
   } while (pageToken);
+  return campaigns;
+}
+
+export async function readYandexReportIdentity(config,account,dependencies) {
+  const campaigns = await readYandexBusinessCampaigns(config,account,dependencies);
   const selected = campaigns.get(String(account.store));
   const normalize = value=>String(value ?? '').trim().toLocaleLowerCase('ru').replace(/\s+/g,' ');
   const name = normalize(selected?.domain);
