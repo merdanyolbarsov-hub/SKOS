@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {planMarketplaceFinanceMonths,planMarketplaceMonths,yandexFinanceSourceVersion,yandexOrderSourceVersion} from '../marketplace-months.mjs';
+import {inactiveMarketplaceMonth,planMarketplaceFinanceMonths,planMarketplaceMonths,yandexFinanceSourceVersion,yandexOrderSourceVersion} from '../marketplace-months.mjs';
 import {accountKey} from '../marketplace-operations.mjs';
 
 const today = '2026-12-11';
@@ -11,6 +11,28 @@ const accounts = ['WB','OZON','YM'].map(market=>({
 const cached = checked => Object.fromEntries(accounts.map(account=>[accountKey(account),{
   syncedMonths:{[month]:{from:month+'-01',through:month+'-30',checked,sourceVersion:yandexOrderSourceVersion}}
 }]));
+
+test('only three consecutive closed periods with confirmed empty finance pause new months',()=>{
+  const account = {...accounts[2],syncFrom:'2026-01',syncTo:''};
+  const empty = {checked:today,state:'empty',empty:true,sourceVersion:yandexFinanceSourceVersion};
+  const checks = {'2026-09':empty,'2026-10':empty,'2026-11':empty};
+  assert.equal(inactiveMarketplaceMonth(account,checks,null,today),'2026-11');
+  assert.equal(inactiveMarketplaceMonth(account,checks,null,'2027-01-02'),'2026-11');
+  assert.equal(inactiveMarketplaceMonth(account,{...checks,'2026-10':{...empty,checked:'2026-10-25'}},null,today),'');
+  assert.equal(inactiveMarketplaceMonth(account,{...checks,'2026-11':{state:'payments-only',checked:today}},null,today),'');
+  assert.equal(inactiveMarketplaceMonth(account,checks,null,today,'2026-12'),'');
+  assert.equal(inactiveMarketplaceMonth(account,checks,{syncedMonths:{'2026-12':{empty:false}}},today),'');
+  assert.equal(inactiveMarketplaceMonth(account,{'2026-10':empty,'2026-11':empty,'2026-12':empty},null,today),'');
+});
+
+test('an inferred pause skips empty-period refreshes while backfilling unfinished history',()=>{
+  const account = {...accounts[1],syncFrom:'2026-10',syncTo:'2026-11',inferredInactive:true};
+  const previous = {[accountKey(account)]:{syncedMonths:{
+    '2026-11':{from:'2026-11-01',through:'2026-11-30',checked:'2026-12-10',empty:true}
+  }}};
+  const pending = planMarketplaceMonths([account],previous,today,()=>true);
+  assert.deepEqual(pending.map(task=>task.month),['2026-10']);
+});
 
 test('the regular queue refreshes the previous month once a day even when it is the end of the cabinet period',()=>{
   const pending = planMarketplaceMonths(accounts,cached('2026-12-10'),today);

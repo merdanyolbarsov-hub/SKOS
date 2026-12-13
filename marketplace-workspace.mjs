@@ -1,8 +1,8 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261212-funnel-shares';
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
   from './marketplace-api.mjs?v=20261212-ozon-probes';
-import {defaultMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
-  from './marketplace-months.mjs?v=20261212-ym-finance';
+import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
+  from './marketplace-months.mjs?v=20261213-payout-queue';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails,readOzonFinanceTable}
   from './marketplace-ozon-finance.mjs?v=20261212-ozon-connect';
 import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from './marketplace-wb-status.mjs?v=20261212-funnel-shares';
@@ -98,6 +98,29 @@ function connectionReadiness(settings,account) {
 const activeAccounts = settings => managedConnections(settings)
   .filter(row=>!row.archived && !row.paused && tokenOf(settings,row))
   .map(row=>({...row,token:tokenOf(settings,row)}));
+function inactiveCabinetMonth(account, today) {
+  const key = accountKey(account);
+  const api = live();
+  const checks = api.financeChecks?.[key];
+  if (!checks) return '';
+  const period = inactiveMarketplaceMonth(account,checks,api.accounts?.[key],today);
+  if (!period) return '';
+  const org = window.db.orgs.find(row=>row.id===account.org)?.name;
+  const lastReport = (window.db.reports || []).reduce((last,report)=>{
+    if (report.org!==org || report.mp!==account.market || (report.marketplaceShop && report.marketplaceShop!==key)) return last;
+    const month = window.reportPeriod(report);
+    return month>last ? month : last;
+  },'');
+  return lastReport ? inactiveMarketplaceMonth(account,checks,api.accounts?.[key],today,lastReport) : period;
+}
+
+function marketplaceQueueAccounts(accounts, today, selectedMonth) {
+  if (selectedMonth) return accounts;
+  return accounts.map(account=>{
+    const end = inactiveCabinetMonth(account,today);
+    return end ? {...account,syncTo:end,inferredInactive:true} : account;
+  });
+}
 window.marketplaceShopsFor = (org,market,includeArchived = false) => {
   const ids = new Set(window.directoryRows('orgs').filter(row=>row.name===org || row.id===org).map(row=>row.id));
   return managedConnections({accounts:[]}).filter(row=>ids.has(row.org) && row.market===market &&
@@ -229,22 +252,28 @@ window.marketplaceFinanceCoverage = ({year,month,org,market},reports)=>{
   return accounts.flatMap(account=>{
     const key = accountKey(account), org = window.db.orgs.find(org=>org.id===account.org)?.name;
     const saved = checks[key] || {};
-    const periods = monthly ? [selected] : Object.keys(saved).filter(period=>inScope(period) && saved[period]?.payments);
+    const inactiveThrough = inactiveCabinetMonth(account,window.today());
+    const periods = monthly ? [selected] : Object.keys(saved).filter(period=>inScope(period) &&
+      (saved[period]?.payments || saved[period]?.state==='review'));
     return periods.flatMap(period=>{
       const payments = saved[period]?.payments;
-      const expected = marketplaceMonthInPeriod(account,period);
-      if ((!expected || account.archived) && !payments) return [];
+      const review = saved[period]?.state==='review' ? saved[period].payout : null;
+      const expected = marketplaceMonthInPeriod(account,period) && (!inactiveThrough || period<=inactiveThrough);
+      if ((!expected || account.archived) && !payments && !review) return [];
       const unique = connections.filter(row=>row.org===account.org && row.market===account.market &&
         marketplaceMonthInPeriod(row,period)).length===1;
       const same = reports.filter(report=>report.org===org && report.mp===account.market && window.reportPeriod(report)===period &&
         (report.marketplaceShop===key || (unique && expected && !report.marketplaceShop)));
       const payoutKnown = same.length>0 && same.every(report=>report.expectedPayout!=null &&
         String(report.expectedPayout).trim() && !report.partialDetails?.includes('expectedPayout'));
-      if (payoutKnown && !issues[key+'/'+period] && !payments) return [];
-      const note = issues[key+'/'+period] || (payoutKnown ? 'Сумма к выплате подтверждена.' :
+      if (payoutKnown && !issues[key+'/'+period] && !payments && !review) return [];
+      const note = issues[key+'/'+period] || (review ?
+        'В учёте '+amount(review.saved/100)+', по API '+amount(review.api/100)+' · требуется сверка.' :
+        payoutKnown ? 'Сумма к выплате подтверждена.' :
         saved[period]?.empty ? 'Площадка сообщила об отсутствии операций в финансовом отчёте.' : account.paused ? 'Кабинет на паузе.' :
         same.length ? 'Сумма к выплате в реестре требует подтверждения.' : 'Финансовая детализация ещё не сохранена в реестре.');
-      return [{period,label:queueLabel({account,month:period}),note,payments,missing:expected && !payoutKnown && !saved[period]?.empty}];
+      return [{period,label:queueLabel({account,month:period}),note,payments,review:Boolean(review),
+        missing:expected && !payoutKnown && !saved[period]?.empty}];
     });
   }).sort((a,b)=>b.period.localeCompare(a.period));
 };
@@ -266,7 +295,7 @@ window.marketplaceFinanceConnections = () => {
     const checks = api.financeChecks?.[key] || {};
     const lastKnown = [lastReports.get(key),api.accounts?.[key]?.through?.slice(0,7),...Object.keys(checks)]
       .filter(isMarketplaceMonth).sort().at(-1);
-    return [{key,org,market:account.market,start,end:end || (account.archived ? lastKnown : ''),
+    return [{key,org,market:account.market,start,end:end || (account.archived ? lastKnown : inactiveCabinetMonth(account,window.today())),
       archived:Boolean(account.archived),checks}];
   });
 };
@@ -288,7 +317,8 @@ const summarizeOrderStages = ({stages,confirmedRefusals,count,incompletePeriod})
 function scopedFunnel(scope,official,showWbTransactions = false) {
   const result = funnel(data(),scope,official);
   const coverage = isDemo() ? {total:0,missing:0} :
-    marketplaceOrderCoverage(managedConnections(getSettings()),live().accounts || {},scope,window.today());
+    marketplaceOrderCoverage(marketplaceQueueAccounts(managedConnections(getSettings()),window.today()),
+      live().accounts || {},scope,window.today());
   const wb = !isDemo() && scope.market==='WB' && (showWbTransactions || !result.count) ?
     wbTransactionSummary(data(),scope) : null;
   const incompletePeriod = Boolean(coverage.missing || result.schemeIncomplete);
@@ -719,14 +749,16 @@ async function loadYandexPayments(config,account,month,today,signal,onProgress) 
   return summarizeYandexPayments(sheets,account,month+'-01',today<end ? today : end,identity);
 }
 
-async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false} = {}) {
-  const connections = managedConnections(settings).filter(account=>!account.archived);
-  const accounts = activeAccounts(settings).filter(account=>!connectionReadiness(settings,account));
+async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,onlyAccount} = {}) {
+  const selected = account=>!onlyAccount || accountKey(account)===onlyAccount;
+  const connections = managedConnections(settings).filter(account=>!account.archived && selected(account));
+  const readyAccounts = activeAccounts(settings).filter(account=>!connectionReadiness(settings,account));
+  const accounts = readyAccounts.filter(selected);
   if (!accounts.length || syncing) return;
   const syncDay = window.today();
   const run = queue = {controller:new AbortController()};
   const {signal} = run.controller;
-  const config = {...settings,accounts};
+  const config = {...settings,accounts:readyAccounts};
   const wbStatuses = createWbStatusLoader(config,{signal,timing:requestTiming});
   const retrying = new Map(), retried = new Set(), refreshed = new Set();
   const failed = new Map(), extraIssues = new Map(), attemptedSupplements = new Set(), attemptedWbStock = new Set();
@@ -753,7 +785,8 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false} 
     !attemptedWbStock.has(key);
   function nextTask() {
     const today = window.today();
-    const tasks = planMarketplaceMonths(accounts.filter(account=>!failed.has(accountKey(account))),
+    const candidates = marketplaceQueueAccounts(accounts.filter(account=>!failed.has(accountKey(account))),today,selectedMonth);
+    const tasks = planMarketplaceMonths(candidates,
       live().accounts || {},today,(task,cached)=>{
         const key = accountKey(task.account)+'/'+task.month;
         if (task.account.market==='WB') return isWbStatusNeeded(task,cached,today,key) || isWbStockNeeded(task,cached,today,key);
@@ -835,6 +868,10 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false} 
       for (const task of financeTasks) {
         const {account,month} = task, key = accountKey(account), attempt = key+'/'+month;
         if (financeAttempts.has(attempt) || financeBlocked.has(key) || window.db.locked?.[month]) continue;
+        const inactiveThrough = selectedMonth ? '' : inactiveCabinetMonth(account,financeToday);
+        const check = live().financeChecks?.[key]?.[month];
+        if (inactiveThrough && (month>inactiveThrough || (check?.empty && check.checked>window.stockMonthEnd(month) &&
+            (account.market!=='YM' || check.sourceVersion===yandexFinanceSourceVersion)))) continue;
         const until = Math.max(marketplacePauseUntil(requestTiming,account.market,'finance'),financeRetries.get(attempt) || 0);
         if (until<=Date.now()) return {task,until:0};
         if (!next || until<next.until) next = {task,until};
@@ -1471,13 +1508,16 @@ function openSettings(startSync = false) {
       const status = document.createElement('span');
       const result = results[accountKey(account)];
       const blocked = connectionReadiness(settings,account);
+      const inactiveThrough = !blocked && inactiveCabinetMonth(account,window.today());
       const warning = !blocked && result?.issues?.length;
-      row.toggleAttribute('data-needs-attention',!account.archived && Boolean(result?.issues?.length || (blocked && !account.paused)));
-      status.className = 'badge '+(blocked || warning ? 'badge-amber' : 'badge-green');
-      status.textContent = blocked || (warning ? 'Есть замечания' : 'Готов');
+      row.toggleAttribute('data-needs-attention',!account.archived && Boolean(inactiveThrough || result?.issues?.length || (blocked && !account.paused)));
+      status.className = 'badge '+(blocked || warning || inactiveThrough ? 'badge-amber' : 'badge-green');
+      status.textContent = blocked || (inactiveThrough ? '3 месяца без операций' : warning ? 'Есть замечания' : 'Готов');
       const period = document.createElement('small');
       const {start,end} = marketplaceSyncPeriod(account);
       if (start!==defaultMarketplaceMonth || end) period.textContent = 'С '+start+(end ? ' по '+end : '');
+      if (inactiveThrough) period.textContent = 'API подтвердил 3 пустых месяца по '+inactiveThrough+
+        '. Новые месяцы приостановлены.';
       const actions = document.createElement('div');
       actions.className = 'row-actions';
       const addAction = (title,action,host = actions)=>{
@@ -1492,6 +1532,8 @@ function openSettings(startSync = false) {
       const change = patch=>saveConnections(entries.map(entry=>entry===account ? {...entry,...patch}:entry));
       if (!account.archived) {
         addAction('Редактировать',()=>editConnection(account));
+        if (inactiveThrough) addAction('Проверить текущий месяц',()=>
+          startQueue(window.today().slice(0,7),accountKey(account)));
         if (!account.paused && tokenOf(settings,account)) {
           const diagnostics = document.createElement('details');
           diagnostics.className = 'market-connection-diagnostics';
@@ -2016,7 +2058,7 @@ function openSettings(startSync = false) {
     window.render();
     tell('Тестовый набор очищен.');
   };
-  async function startQueue(selectedMonth) {
+  async function startQueue(selectedMonth,onlyAccount) {
     if (!canManage() || syncing || startingQueue || pendingCheck) return;
     if (!cabinet.hidden) return tell('Сначала сохраните кабинет или закройте его форму.');
     const connections = managedConnections(settings).filter(account=>!account.archived);
@@ -2035,21 +2077,8 @@ function openSettings(startSync = false) {
     renderAccounts();
     tell('');
     try {
-      await withMarketplaceQueue(()=>{
-        if (!selectedMonth) {
-          const connections = managedConnections(settings);
-          const fullHistory = new Set(connections.filter(account=>!connectionReadiness(settings,account)).map(accountKey));
-          const needsHistory = connections.filter(account=>{
-            const {start,end} = marketplaceSyncPeriod(account);
-            return fullHistory.has(accountKey(account)) && (start!==defaultMarketplaceMonth || end);
-          });
-          if (needsHistory.length) {
-            saveConnections(connections.map(account=>needsHistory.includes(account)
-              ? {...account,syncFrom:defaultMarketplaceMonth,syncTo:''} : account));
-          }
-        }
-        return syncMarketplaceMonths(settings,selectedMonth);
-      },()=>tell('Очередь уже запущена в другой вкладке браузера.'));
+      await withMarketplaceQueue(()=>syncMarketplaceMonths(settings,selectedMonth,{onlyAccount}),
+        ()=>tell('Очередь уже запущена в другой вкладке браузера.'));
     } catch {
       tell('Не удалось запустить очередь. Повторите попытку.');
     } finally {

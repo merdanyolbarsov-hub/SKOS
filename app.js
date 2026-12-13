@@ -916,8 +916,9 @@
       const hasSelected = [...group.values()].some(month => month.selected);
       if (!hasSelected && !detailsFor) continue;
       const months = [...group.entries()].sort(([a],[b]) => a.localeCompare(b));
-      const open = [];
-      let cursor = 0, credit = 0;
+      const open = [], unappliedReceipts = [];
+      const firstReportPeriod = months.find(([,month])=>month.reports)?.[0];
+      let cursor = 0, receiptCursor = 0, credit = 0;
       const settle = (amount, field, inBankPeriod) => {
         while (amount > 0 && cursor < open.length) {
           const month = open[cursor];
@@ -946,7 +947,16 @@
           month.remaining = month.expected - month.adjustment;
           if (month.remaining) open.push(month);
         }
-        month.unapplied = settle(month.incoming,'paid',detailsFor?.(org,mp,period));
+        while (receiptCursor < unappliedReceipts.length && cursor < open.length) {
+          const receipt = unappliedReceipts[receiptCursor];
+          receipt.month.unapplied = settle(receipt.month.unapplied,'paid',receipt.inScope);
+          if (!receipt.month.unapplied) receiptCursor++;
+        }
+        const inScope = detailsFor?.(org,mp,period);
+        month.unapplied = settle(month.incoming,'paid',inScope);
+        if (month.unapplied && firstReportPeriod && period>=firstReportPeriod) {
+          unappliedReceipts.push({month,inScope});
+        }
       }
       result.partial ||= hasSelected && months.some(([period,month]) => month.missing && period <= currentPeriod);
       for (const [period, month] of months) {
@@ -979,7 +989,7 @@
       ].filter(([,value])=>value);
       const periodOrder = (a,b) => a.period.localeCompare(b.period) ||
         a.mp.localeCompare(b.mp) || a.org.localeCompare(b.org,'ru');
-      body.innerHTML = `<p class="section-hint">Поступления показаны по дате банка. Зачёт в отчёты идёт от ранних начислений к поздним.</p>
+      body.innerHTML = `<p class="section-hint">Поступления показаны по дате банка. Зачёт в отчёты идёт от ранних начислений к поздним. Остаток поступления переносится внутри того же юрлица и площадки с начала учтённых отчётов.</p>
         ${outside.map(([label,value])=>`<p class="section-hint">${label} — <strong>${money(value)}</strong></p>`).join('')}
         <div class="director-table" role="region" aria-label="Сверка выплат по месяцам" tabindex="0">
           <table class="payout-detail-table">
@@ -1458,7 +1468,7 @@
     };
     const statuses = window.marketplaceFinanceCoverage?.({year,month,org,market:marketplace},reports) || [];
     const payout = summarizeReportAmount(reports, report => hasReportPayout(report) ? report.expectedPayout : null, payoutFormat.format);
-    payout.partial ||= payout.total!=null && (coverage.payoutPartial || statuses.some(row=>row.missing));
+    payout.partial ||= payout.total!=null && (coverage.payoutPartial || statuses.some(row=>row.missing || row.review));
     const orgKey = normalizePayoutText(org);
     const inPayoutScope = (entryOrg,entryMp,period) => (year === 'ALL' || period.slice(0,4) === year) &&
       (month === 'ALL' || period.slice(5) === month) && (org === 'ALL' || orgKey === normalizePayoutText(entryOrg)) &&
@@ -1514,7 +1524,7 @@
               ' Вне итога платёжные строки без даты ('+window.esc(payments.partial.undated)+') или без ID ('+
               window.esc(payments.partial.withoutId)+').' : '') : '')+'</li>';
         }).join('')+'</ul>';
-        messages.push(year==='ALL' || month==='ALL' ? '<details class="payout-details"><summary>Отчёты о платежах Маркета ('+statuses.length+
+        messages.push(year==='ALL' || month==='ALL' ? '<details class="payout-details"><summary>Проверка выплат ('+statuses.length+
           ')</summary>'+list+'</details>' : list);
       }
       payoutStatus.innerHTML = messages.join('');

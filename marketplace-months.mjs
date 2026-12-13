@@ -52,6 +52,31 @@ export function coverageBounds(syncedMonths) {
 export const recentStart = today => shiftDays(today.slice(0,7)+'-01',-1).slice(0,7)+'-01';
 export const wbAvailableFrom = today => later(startDate,shiftDays(today,-89));
 
+export function inactiveMarketplaceMonth(account, checks, cached, today, lastReport = '') {
+  const {start,end} = marketplaceSyncPeriod(account);
+  if (account.archived || account.paused || end) return '';
+  const current = today.slice(0,7);
+  const through = Object.keys(checks).filter(month=>isMarketplaceMonth(month) && month<current).sort().at(-1);
+  if (!through) return '';
+  const previous = month=>shiftDays(month+'-01',-1).slice(0,7);
+  const first = previous(previous(through));
+  if (first<start || lastReport>=first) return '';
+
+  const confirmedEmpty = month => {
+    const check = checks[month];
+    return check?.state==='empty' && check.empty===true && check.checked>=nextMonth(month) &&
+      (!check.payments || (!check.payments.partial && !check.payments.accrued && !check.payments.withheld &&
+        !check.payments.refunded && !check.payments.net)) &&
+      (account.market!=='YM' || check.sourceVersion===yandexFinanceSourceVersion);
+  };
+  if (![first,previous(through),through].every(confirmedEmpty)) return '';
+  if (Object.entries(checks).some(([month,check])=>month>through && check?.state!=='empty') ||
+      Object.entries(syncedMonthRanges(cached)).some(([month,check])=>month>=first && check.empty===false)) {
+    return '';
+  }
+  return through;
+}
+
 export function planMarketplaceFinanceMonths(accounts,checks,today,selectedMonth,{automatic = false} = {}) {
   const recent = recentStart(today).slice(0,7);
   const tasks = accounts.flatMap(account=>{
@@ -115,7 +140,9 @@ export function planMarketplaceMonths(accounts,previous,today,needsSupplement = 
       const force = selectedMonth===month && !refreshed.has(accountKey(account));
       const oldYandexSource = account.market==='YM' && saved?.sourceVersion!==yandexOrderSourceVersion;
       if (available<=through && (force || !saved || saved.from>available || saved.through<through ||
-          oldYandexSource || ((through>=refreshFrom || saved.postingPartial) && saved.checked!==today))) return [{...task,from:available}];
+          oldYandexSource || (((!account.inferredInactive && through>=refreshFrom) || saved.postingPartial) &&
+            saved.checked!==today))) return [{...task,from:available}];
+      if (account.inferredInactive && saved?.empty) return [];
       return needsSupplement(task,previous[accountKey(account)]) ? [{...task,onlySupplement:true}] : [];
     });
     return account.market==='WB' ? tasks.sort((a,b)=>{
