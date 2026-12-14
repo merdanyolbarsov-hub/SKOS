@@ -66,6 +66,22 @@ test('a full financial sync schedules January through the current month for all 
   assert.ok(!tasks.some(task=>task.month==='2027-01'));
 });
 
+test('closed accounting periods never schedule operations, supplements, or finance in the sync queue',()=>{
+  const settings = accounts.map(account=>({...account,syncFrom:'2026-10',syncTo:''}));
+  const isClosed = month=>month<'2026-12';
+  const needsSupplement = task=>{
+    assert.equal(task.month,'2026-12');
+    return true;
+  };
+  const operations = planMarketplaceMonths(settings,{},today,needsSupplement,{isClosed});
+  const finance = planMarketplaceFinanceMonths(settings,{},today,undefined,{automatic:true,isClosed});
+  assert.deepEqual(operations.map(task=>task.month),['2026-12','2026-12','2026-12']);
+  assert.deepEqual(finance.map(task=>task.month),['2026-12','2026-12','2026-12']);
+  assert.deepEqual(planMarketplaceMonths(settings,{},today,needsSupplement,{month:'2026-11',isClosed}),[]);
+  assert.deepEqual(planMarketplaceFinanceMonths(settings,{},today,'2026-11',{isClosed}),[]);
+  assert.equal(planMarketplaceMonths(settings,{},today,undefined,{month:'2026-11'}).length,3);
+});
+
 test('history resumes unfinished coverage and moves forward into a new year without reloading complete past months',()=>{
   const [wb,ozon,ym] = accounts.map(account=>({...account,syncFrom:'2026-01',syncTo:''}));
   const checks = {

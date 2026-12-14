@@ -434,6 +434,7 @@
       <section id="tab-exp" class="hidden">
         <div class="card">
           <div class="card-header"><div class="card-title">🏛️ Налоги от бухгалтера (Квартал → автоматически делится на 3 месяца для ОПиУ)</div></div>
+          <p>Квартальный налог можно добавить или уточнить после закрытия месяцев. Сумма относится к выбранному кварталу.</p>
           <form onsubmit="addTax(event)" class="form-grid">
             <div><label>Организация <button type="button" class="btn" aria-label="Добавить в справочник: Юрлицо" onclick="quickAdd('orgs','Юрлицо','tx-org')">+</button></label><select id="tx-org" class="select"></select></div>
             <div><label>Вид налога</label><select id="tx-type" class="select"><option value="УСН">УСН</option><option value="НДС">НДС</option><option value="Страховые взносы / 1%">Страховые взносы / 1%</option><option value="Патент / НДФЛ">Патент / НДФЛ</option></select></div>
@@ -613,8 +614,8 @@
   <script src="browser-compat.js?v=20261130-4"></script>
   <script src="abc-xyz.js?v=20261209-tables"></script>
   <script src="marketplace-colors.js?v=20261209-guide-colors"></script>
-  <script src="app.js?v=20261214-current-period"></script>
-  <script type="module" src="marketplace-workspace.mjs?v=20261213-payout-queue"></script>
+  <script src="app.js?v=20261214-closed-months"></script>
+  <script type="module" src="marketplace-workspace.mjs?v=20261214-closed-months"></script>
   <script src="unit.js?v=20261209-production"></script>
   <script src="directory-folders.js?v=20261209-guide-colors"></script>
   <script src="production-batches.js?v=20261209-stock-flow"></script>
@@ -644,11 +645,11 @@
       </form>
     </dialog>
   </template>
-  <script src="guide.js?v=20261212-one-sync" defer></script>
+  <script src="guide.js?v=20261214-closed-months" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261207-cloud-parts" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>
-  <script src="cloud-sync.js?v=20261211-order-scope" defer></script>
+  <script src="cloud-sync.js?v=20261214-closed-months" defer></script>
 </body>
 </html>
 

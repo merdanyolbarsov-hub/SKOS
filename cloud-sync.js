@@ -518,12 +518,18 @@
     const {applyFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261211-order-scope');
     applyFinanceReport(data,finance);
   }
+  function checkMarketplacePeriodOpen(info) {
+    if (info?.month && window.db.locked?.[info.month]) {
+      throw Object.assign(new Error('Месяц '+info.month+' закрыли во время загрузки.'),{marketplaceMonthClosed:true});
+    }
+  }
   async function applyMarketplaceCheckpoint(checkpoint,active) {
     const applyFinance = checkpoint.finance
       ? (await import('./marketplace-finance-reports.mjs?v=20261211-order-scope')).applyFinanceReport : null;
     checkMarketplaceOwner(active);
     const revision = apiRevision(window.db);
     if (revision===checkpoint.api.revision) return;
+    checkMarketplacePeriodOpen(checkpoint.info);
     if (revision!==checkpoint.localRevision && revision!==checkpoint.baseRevision) {
       throw new Error('База изменилась во время сохранения месяца. Откройте текущую версию.');
     }
@@ -551,6 +557,10 @@
       await draftStore('delete',id);
       return null;
     }
+    if (window.db.locked?.[saved.info?.month] && apiRevision(window.db)!==saved.api.revision) {
+      await draftStore('delete',id);
+      return null;
+    }
     if (published!==saved.baseRevision ||
         ![saved.baseRevision,saved.localRevision,saved.api.revision].includes(apiRevision(window.db))) {
       const snapshot = window.skosClone(capture());
@@ -563,12 +573,19 @@
       await draftStore('delete',id);
       throw new Error('В облаке обновлены данные API. Локальный месяц доступен в «Версии и восстановление». Запустите очередь из актуальной версии.');
     }
-    await applyMarketplaceCheckpoint(saved,active);
+    try {
+      await applyMarketplaceCheckpoint(saved,active);
+    } catch (error) {
+      if (!error.marketplaceMonthClosed) throw error;
+      await draftStore('delete',id);
+      return null;
+    }
     return saved;
   };
   window.saveSkosMarketplaceCheckpoint = async (api,localRevision,info,finance) => {
     const active = session;
     checkMarketplaceOwner(active);
+    checkMarketplacePeriodOpen(info);
     const baseRevision = publishedApiRevision();
     if (apiRevision(window.db)!==localRevision || (ownerLatest && baseRevision!==localRevision)) {
       throw new Error('Данные API изменились во время загрузки. Запустите очередь из текущей версии.');
@@ -584,7 +601,12 @@
     if (publishedApiRevision()!==baseRevision || apiRevision(window.db)!==localRevision) {
       throw new Error('Данные API изменились. Загруженный месяц сохранён в браузере.');
     }
-    await applyMarketplaceCheckpoint(checkpoint,active);
+    try {
+      await applyMarketplaceCheckpoint(checkpoint,active);
+    } catch (error) {
+      if (error.marketplaceMonthClosed) await draftStore('delete',checkpoint.id);
+      throw error;
+    }
     return checkpoint;
   };
   window.publishSkosMarketplaceCheckpoint = async (checkpoint,reportFailure) => {

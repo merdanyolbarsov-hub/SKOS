@@ -77,7 +77,7 @@ export function inactiveMarketplaceMonth(account, checks, cached, today, lastRep
   return through;
 }
 
-export function planMarketplaceFinanceMonths(accounts,checks,today,selectedMonth,{automatic = false} = {}) {
+export function planMarketplaceFinanceMonths(accounts,checks,today,selectedMonth,{automatic = false, isClosed = ()=>false} = {}) {
   const recent = recentStart(today).slice(0,7);
   const tasks = accounts.flatMap(account=>{
     const checked = checks[accountKey(account)] || {};
@@ -86,6 +86,7 @@ export function planMarketplaceFinanceMonths(accounts,checks,today,selectedMonth
     const from = selectedMonth ? later(start,selectedMonth) : start;
     const through = selectedMonth ? earlier(to,shiftDays(nextMonth(selectedMonth),-1)) : to;
     return [...periods(from+'-01',through)].filter(({month,through:endOfRange})=>{
+      if (isClosed(month)) return false;
       const check = checked[month];
       const day = check?.checked;
       const oldYandexSource = account.market==='YM' && check?.sourceVersion!==yandexFinanceSourceVersion;
@@ -120,7 +121,9 @@ export function marketplaceOrderCoverage(connections, cached, scope, today) {
   return {total,missing};
 }
 
-export function planMarketplaceMonths(accounts,previous,today,needsSupplement = ()=>false, {month: selectedMonth, refreshed = new Set()} = {}) {
+export function planMarketplaceMonths(accounts,previous,today,needsSupplement = ()=>false, {
+  month: selectedMonth, refreshed = new Set(), isClosed = ()=>false
+} = {}) {
   const refreshFrom = recentStart(today);
   // Capture FBS changes before a known Yandex FBY cabinet can report a stock increase.
   const yandexWarehouse = account => Number(account.market==='YM' && Boolean(previous[accountKey(account)]?.stockDay));
@@ -134,6 +137,7 @@ export function planMarketplaceMonths(accounts,previous,today,needsSupplement = 
     const selectedFrom = selectedMonth ? later(start+'-01',selectedMonth+'-01') : start+'-01';
     const selectedThrough = selectedMonth ? earlier(to,shiftDays(nextMonth(selectedMonth),-1)) : to;
     const tasks = [...periods(selectedFrom,selectedThrough)].flatMap(({month,from,through})=>{
+      if (isClosed(month)) return [];
       const saved = cached[month];
       const task = {account,month,from,through};
       const available = later(from,availableFrom);

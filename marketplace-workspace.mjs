@@ -2,7 +2,7 @@ import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum,
 import {createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
   from './marketplace-api.mjs?v=20261212-ozon-probes';
 import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
-  from './marketplace-months.mjs?v=20261213-payout-queue';
+  from './marketplace-months.mjs?v=20261214-closed-months';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails,readOzonFinanceTable}
   from './marketplace-ozon-finance.mjs?v=20261212-ozon-connect';
 import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from './marketplace-wb-status.mjs?v=20261212-funnel-shares';
@@ -759,6 +759,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
   const run = queue = {controller:new AbortController()};
   const {signal} = run.controller;
   const config = {...settings,accounts:readyAccounts};
+  const isClosed = month=>Boolean(window.db.locked?.[month]);
   const wbStatuses = createWbStatusLoader(config,{signal,timing:requestTiming});
   const retrying = new Map(), retried = new Set(), refreshed = new Set();
   const failed = new Map(), extraIssues = new Map(), attemptedSupplements = new Set(), attemptedWbStock = new Set();
@@ -793,7 +794,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
         if (attemptedSupplements.has(key)) return false;
         const work = ozonMonthWork(task,cached,today);
         return work.returns || work.balance;
-      },{month:selectedMonth,refreshed});
+      },{month:selectedMonth,refreshed,isClosed});
     const considered = new Set();
     let next;
     for (const task of tasks) {
@@ -861,13 +862,13 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
     signal.throwIfAborted();
     if (prepared) await persist(prepared);
     const financeToday = syncDay;
-    const financeTasks = planMarketplaceFinanceMonths(accounts,live().financeChecks || {},financeToday,selectedMonth,{automatic});
+    const financeTasks = planMarketplaceFinanceMonths(accounts,live().financeChecks || {},financeToday,selectedMonth,{automatic,isClosed});
     const financeAttempts = new Set(), financeBlocked = new Set(), financeRetries = new Map();
     function nextFinancePlan() {
       let next;
       for (const task of financeTasks) {
         const {account,month} = task, key = accountKey(account), attempt = key+'/'+month;
-        if (financeAttempts.has(attempt) || financeBlocked.has(key) || window.db.locked?.[month]) continue;
+        if (financeAttempts.has(attempt) || financeBlocked.has(key) || isClosed(month)) continue;
         const inactiveThrough = selectedMonth ? '' : inactiveCabinetMonth(account,financeToday);
         const check = live().financeChecks?.[key]?.[month];
         if (inactiveThrough && (month>inactiveThrough || (check?.empty && check.checked>window.stockMonthEnd(month) &&
@@ -906,6 +907,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
         finance = await loadFinanceReport(config,account,month,financeToday,signal,progress);
       } catch (error) {
         signal.throwIfAborted();
+        if (isClosed(month)) return;
         if (isTemporaryMarketplaceError(error) && !financeRetries.has(attempt)) {
           financeAttempts.delete(attempt);
           financeRetries.set(attempt,Math.max(Date.now()+temporaryRetryDelay,error.retryAt || 0));
@@ -921,6 +923,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
         extraIssues.set(attempt+'/finance',label+' · '+sourceIssue);
         if (account.market!=='YM' || disconnected || isTemporaryMarketplaceError(error)) return;
       }
+      if (isClosed(month)) return;
       const previousCheck = baseline.financeChecks?.[key]?.[month] || {};
       let payments = previousCheck.payments;
       const expected = finance?.report?.expectedPayout;
@@ -942,13 +945,14 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
           }
         } catch (error) {
           signal.throwIfAborted();
+          if (isClosed(month)) return;
           if (isTemporaryMarketplaceError(error)) defer(error.retryAt);
           sourceIssue = [sourceIssue,'Отчёт о платежах: '+error.message].filter(Boolean).join(' · ');
           rememberFinanceIssue(key,month,sourceIssue);
           extraIssues.set(attempt+'/finance',label+' · '+sourceIssue);
         }
       }
-      if (!finance && sourceIssue && payments===previousCheck.payments) return;
+      if (isClosed(month) || (!finance && sourceIssue && payments===previousCheck.payments)) return;
       if (!canManage() || window.db!==base || (live().revision ?? null)!==revision) {
         throw new Error('База изменилась во время загрузки финансового отчёта. Повторите из текущей версии.');
       }
@@ -987,6 +991,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
         checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,
           {month,account:key,label:label+(descriptions[state] || ''),financeOnly:true,financeState:state,empty,paymentsUpdated},reconciled.finance);
       } catch (error) {
+        if (error.marketplaceMonthClosed) return;
         if (!error.financeConflict) throw error;
         rememberFinanceIssue(key,month,error.message);
         extraIssues.set(key+'/'+month+'/finance',label+' · '+error.message);
@@ -1040,6 +1045,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
         });
       } catch (error) {
         if (signal.aborted) break;
+        if (isClosed(task.month)) continue;
         const note = label+(range && !error.message.includes(range) ? ' · '+range : '')+' · '+error.message;
         if (isTemporaryMarketplaceError(error) && !retried.has(attemptKey)) {
           retried.add(attemptKey);
@@ -1059,6 +1065,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
         setQueueView({error:'Ошибка · '+note});
         continue;
       }
+      if (isClosed(task.month)) continue;
       if (retrying.delete(key)) {
         const pending = [...retrying.values()].at(-1);
         setQueueView({error:pending ? 'Отложено до повтора · '+pending.note : ''});
@@ -1097,7 +1104,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
           extraIssues.set(statusAttempt,note);
         }
       }
-      if (work.returns) {
+      if (work.returns && !isClosed(task.month)) {
         try {
           setQueueView({detail:'Обновляем возвраты · '+label});
           const result = await loadOzonOrderReturns(config,task.account,task.month,today,next[key],
@@ -1114,7 +1121,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
           extraIssues.set(attempt+'/returns','Возвраты · '+label+' · '+error.message);
         }
       }
-      if (work.balance) {
+      if (work.balance && !isClosed(task.month)) {
         try {
           setQueueView({detail:'Загружаем начисления · '+label});
           const result = await readOzonBalanceDetails(config,task.account,task.month,today,{timing:requestTiming,signal});
@@ -1130,6 +1137,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
       if (task.account.market!=='WB' || wbStatusTask) attemptedSupplements.add(attempt);
       if (wbStockTask) attemptedWbStock.add(attempt);
       if (signal.aborted) break;
+      if (isClosed(task.month)) continue;
       if (!canManage() || window.db!==base || (live().revision ?? null)!==revision) {
         throw new Error('База изменилась во время загрузки. Откройте текущую версию и запустите очередь снова.');
       }
@@ -1157,14 +1165,21 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
       const supplementOnly = Boolean(task.onlySupplement && task.account.market==='OZON');
       const sourceLabel = wbStockTask ? ' · остатки WB' : wbStatusTask ? ' · статусы WB' : supplementOnly ?
         ' · возвраты и начисления Ozon' : ' · операции';
-      const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month:task.month,account:key,
-        label:label+sourceLabel+note,empty:Boolean(empty),stockOnly:Boolean(wbStockTask),
-        statusOnly:Boolean(wbStatusTask),supplementOnly});
+      let checkpoint;
+      try {
+        checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month:task.month,account:key,
+          label:label+sourceLabel+note,empty:Boolean(empty),stockOnly:Boolean(wbStockTask),
+          statusOnly:Boolean(wbStatusTask),supplementOnly});
+      } catch (error) {
+        if (error.marketplaceMonthClosed) continue;
+        throw error;
+      }
       await persist(checkpoint);
       if (!task.onlySupplement) refreshed.add(key);
     }
     const noWork = selectedMonth
-      ? 'За '+selectedMonth+' нет доступных данных для загрузки. Проверьте периоды активных кабинетов и глубину истории API.'
+      ? isClosed(selectedMonth) ? 'Месяц '+selectedMonth+' закрыт. Для загрузки исправления откройте этот месяц.'
+        : 'За '+selectedMonth+' нет доступных данных для загрузки. Проверьте периоды активных кабинетов и глубину истории API.'
       : 'Доступные данные в периодах активных кабинетов уже проверены. Для повторной загрузки выберите месяц.';
     const issues = [...failed.values(),...extraIssues.values()];
     const lastPeriod = lastSaved?.account && lastSaved.account+'/'+lastSaved.month+'/';
@@ -2060,6 +2075,9 @@ function openSettings(startSync = false) {
   };
   async function startQueue(selectedMonth,onlyAccount) {
     if (!canManage() || syncing || startingQueue || pendingCheck) return;
+    if (selectedMonth && window.db.locked?.[selectedMonth]) {
+      return tell('Месяц '+selectedMonth+' закрыт. Для загрузки исправления откройте этот месяц.');
+    }
     if (!cabinet.hidden) return tell('Сначала сохраните кабинет или закройте его форму.');
     const connections = managedConnections(settings).filter(account=>!account.archived);
     if (!connections.length) {

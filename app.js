@@ -704,6 +704,8 @@
   const taxPeriods = tax => tax.per ? [tax.per] : (quarterMonths[Number(tax.kv)] || []).map(month=>tax.yr + '-' + month);
   const lockedTaxMonth = tax => taxPeriods(tax).find(period=>window.db.locked?.[period]);
   const lockedMonthMessage = month => 'Месяц ' + month + ' закрыт. Откройте его для исправления.';
+  const confirmQuarterTax = tax => !lockedTaxMonth(tax) ||
+    confirm('Сохранить налог за '+tax.kv+' квартал '+tax.yr+' года? В ОПиУ обновится налог за месяцы этого квартала, включая закрытые.');
 
   function taxAccruals(tax) {
     if (tax.per) return [[tax.per,verificationCents(window.num(tax.mSum ?? tax.amt))]];
@@ -4738,14 +4740,12 @@
     if (!tax.org || !tax.type || !periods.length || !periods.every(isAccountingMonth) || !Number.isFinite(tax.amt)) {
       return alert('Выберите юрлицо, налог и квартал. Введите сумму.');
     }
-    const locked = periods.filter(period=>window.db.locked?.[period]);
-    if (locked.length===periods.length) return alert('Все месяцы квартала закрыты. Откройте месяц для исправления.');
     const matching = window.db.taxes.filter(row=>row.org===tax.org && row.type===tax.type);
     const quarterly = matching.filter(row=>!row.per && String(row.yr)===tax.yr && Number(row.kv)===tax.kv);
     if (quarterly.length>1) return alert('Найдено несколько квартальных начислений по этому налогу. Проверьте записи в журнале.');
     const existing = quarterly[0];
     if (!existing && !tax.amt) return alert('Введите сумму начисления за квартал.');
-    if (locked.length && !confirm('Часть месяцев квартала уже закрыта. Обновить только налоговое начисление в закрытых месяцах, не затрагивая продажи, остатки и себестоимость?')) return;
+    if (!confirmQuarterTax(tax)) return;
     if (!existing && matching.some(row=>periods.includes(row.per)) &&
       !confirm('За этот квартал уже есть отдельные помесячные начисления по этому налогу. Добавить квартальную сумму отдельно? Суммы будут сложены.')) return;
     if (existing) existing.amt = tax.amt;
@@ -4771,11 +4771,12 @@
     const tax = (window.db.taxes || []).find(row=>String(row.id)===String(id));
     if (window.__skosReadOnly || !tax) return;
     const locked = lockedTaxMonth(tax);
-    if (locked) return alert(lockedMonthMessage(locked));
+    if (locked && tax.per) return alert(lockedMonthMessage(locked));
     const raw = prompt('Сумма налога (₽):',tax.per ? tax.mSum ?? tax.amt : tax.amt);
     if (raw == null) return;
     const amount = readReportAmount(raw);
     if (!Number.isFinite(amount)) return alert('Введите сумму в рублях.');
+    if (!tax.per && !confirmQuarterTax(tax)) return;
     tax.amt = amount;
     if (tax.per) tax.mSum = amount;
     window.save(true); window.renderExpTab();
@@ -4906,9 +4907,9 @@
     const exCat = document.getElementById('ex-cat');
     if (exCat) { const c = exCat.value; exCat.innerHTML = window.getDictOptions(window.directoryRows('dictOpiuArticles',window.directorySelectMonth('ex-cat')), c); const lbl = exCat.parentElement?.querySelector('label'); if (lbl && !lbl.querySelector('button')) lbl.outerHTML = window.withPlusBtn('Статья ОПиУ', 'dictOpiuArticles', 'Статья ОПиУ', 'ex-cat'); }
 
-    const accrualActions = (row, locked) => window.__skosReadOnly ? '' : locked ? `Закрыт ${window.esc(locked)}` :
+    const accrualActions = (row, locked, quarterly = false) => window.__skosReadOnly ? '' : locked && !quarterly ? `Закрыт ${window.esc(locked)}` :
       `<button type="button" class="btn" data-accrual-edit="${window.esc(row.id)}">Редактировать</button>
-      <button type="button" class="btn btn-danger" data-accrual-delete="${window.esc(row.id)}">Удалить</button>`;
+      ${locked ? '' : `<button type="button" class="btn btn-danger" data-accrual-delete="${window.esc(row.id)}">Удалить</button>`}`;
     const taxTable = document.getElementById('tb-tax'), expenseTable = document.getElementById('tb-exp');
     taxTable.innerHTML = (window.db.taxes || []).map(tax => {
       const period = taxPeriods(tax)[0];
@@ -4918,7 +4919,7 @@
         <td class="bold">${window.esc(window.directoryName('orgs',tax.org,period))}</td>
         <td>${window.esc(window.directoryName('dictTaxTypes',tax.type,period))}</td>
         <td class="num">${window.fmtReportRub(tax.amt)}</td><td class="num bold text-red">${monthly}</td>
-        <td>${accrualActions(tax,lockedTaxMonth(tax))}</td></tr>`;
+        <td>${accrualActions(tax,lockedTaxMonth(tax),!tax.per)}</td></tr>`;
     }).join('');
     expenseTable.innerHTML = (window.db.expenses || []).map(expense => {
       const month = expenseMonth(expense);
