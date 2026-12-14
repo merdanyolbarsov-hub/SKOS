@@ -6546,6 +6546,7 @@
       const rows = new Map(), balances = new Map(), models = new Map();
       const financialReports = new Map();
       const selectedReports = [], reportsWithQuantities = new Set();
+      const detailGroups = new Map();
       const unassigned = 'Общие суммы без привязки к товару';
       const blank = (name, per, title) => ({org:name, per, title, qS:0, qR:0, netQty:0, netRev:0, cNet:0, log:0, comm:0, ads:0, missingCost:false});
       const moneyFields = ['netRev','cNet','log','comm','ads'];
@@ -6553,6 +6554,13 @@
         (yr === 'ALL' || per.slice(0,4) === yr) && (mo === 'ALL' || per.slice(5) === mo);
       const add = (row, values, sign = 1) => {
         for (const field of moneyFields) row[field] += sign * values[field];
+      };
+      const addUnitDetail = (target, amounts, sold, returned, missingCost = false) => {
+        add(target,amounts);
+        target.qS += sold;
+        target.qR += returned;
+        target.netQty += sold-returned;
+        target.missingCost ||= missingCost;
       };
       const hasAmounts = row => moneyFields.some(field => row[field] !== 0);
       const itemValues = (s,cost,r) => {
@@ -6603,11 +6611,21 @@
         const variant = byVariant && meta ? window.salesVariant(s,meta) : {};
         const row = getRow(name, per, title, meta?.art || '', variant.color, variant.size,model?.articleCode ?? meta?.art ?? '');
         row.qS += sold; row.qR += returned; row.netQty += net;
-        row.missingCost ||= net !== 0 && !(usd > 0 || s.hasCost || s.cost != null);
+        const missingCost = net !== 0 && !(usd > 0 || s.hasCost || s.cost != null);
+        row.missingCost ||= missingCost;
         const amounts = itemValues(s,cost,r);
         add(row, amounts);
         const remaining = balances.get(JSON.stringify([name, per]));
         if (remaining) add(remaining, amounts, -1);
+        const article = model==='ALL' ? '' : row.article;
+        const detailKey = JSON.stringify([name,per,r?.id ?? null,article]);
+        if (!detailGroups.has(detailKey)) detailGroups.set(detailKey,{...blank(name,per,title),article});
+        const detail = detailGroups.get(detailKey);
+        if (sold>0 || returned>0 || (!amounts.netRev && !amounts.cNet)) {
+          addUnitDetail(detail,amounts,sold,returned,missingCost);
+        } else {
+          detail.withoutQuantity = true;
+        }
       }
       for (const row of balances.values()) {
         if (hasAmounts(row)) {
@@ -6633,7 +6651,26 @@
         !reportsWithQuantities.has(r) && (window.num(r.rev) || window.num(r.ret) || window.num(r.sQty) || window.num(r.rQty)));
       const unreconciledSummary = mp === 'YM' && activeModel === 'ALL' && selectedReports.some(r =>
         r.source === 'sheets-2026' && reportsWithQuantities.has(r) && hasAmounts(balances.get(JSON.stringify([r.org, period(r)]))));
-      return {rows:result, articles:[...models.keys()], reportCount:selectedReports.length, summaryOnly, unreconciledSummary};
+      const subtotal = blank('','','');
+      for (const detail of detailGroups.values()) {
+        if ((activeModel!=='ALL' && activeModel!==detail.article) || detail.withoutQuantity || !detail.qS && !detail.qR) continue;
+        addUnitDetail(subtotal,detail,detail.qS,detail.qR,detail.missingCost);
+      }
+      if (activeModel==='ALL') {
+        for (const report of selectedReports) {
+          if (reportsWithQuantities.has(report) || report.sQty == null || report.rQty == null ||
+              report.partialDetails?.some(field => field==='sQty' || field==='rQty')) continue;
+          const sold = window.num(report.sQty), returned = window.num(report.rQty);
+          if (!(sold > 0 || returned > 0) || sold < 0 || returned < 0) continue;
+          const money = financialReports.get(report);
+          addUnitDetail(subtotal,{netRev:money.revenue,cNet:money.cogs,log:money.log,comm:money.com,ads:money.ads},sold,returned,
+            sold!==returned && !money.cogs);
+        }
+      }
+      const detailOverview = {qN:subtotal.netQty,rN:subtotal.netRev/100,cN:subtotal.cNet/100,l:subtotal.log/100,
+        cm:subtotal.comm/100,ad:subtotal.ads/100,m:(subtotal.netRev-subtotal.cNet-subtotal.log-subtotal.comm-subtotal.ads)/100,
+        missingCost:subtotal.missingCost};
+      return {rows:result, articles:[...models.keys()], reportCount:selectedReports.length, summaryOnly, unreconciledSummary,detailOverview};
     };
 
     const openUnitFolders = new Set();

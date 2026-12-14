@@ -144,42 +144,51 @@
   const share = (amount,total) => total>0 ? percent.format(amount/total) : '—';
   const unitAmount = (value,quantity) => quantity>0 ? value/quantity : null;
 
-  function unitOverview(total,rows,quantityKnown) {
-    const quantity = quantityKnown ? total.qN : null;
-    const expenses = total.l+total.cm+total.ad;
-    const incompleteCost = rows.some(row=>row.missingCost);
+  function unitOverview(total,rows,quantityKnown,detailOverview) {
+    const detailed = !quantityKnown && detailOverview?.qN>0 && detailOverview.rN>0;
+    const onUnit = quantityKnown || detailed;
+    const figures = detailed ? detailOverview : total;
+    const {qN,rN,cN,l,cm,ad,m} = figures;
+    const expenses = l+cm+ad;
+    const incompleteCost = detailed ? detailOverview.missingCost : rows.some(row=>row.missingCost);
+    const display = amount=>rub(!rows.length ? null : onUnit ? unitAmount(amount,qN) : amount);
     const cards = [
-      ['Средний чек (выкуп)', total.rN, '', quantity==null ? '— шт.' : decimal.format(quantity)+' чистых продаж'],
-      ['Себестоимость 1 шт.', total.cN, share(total.cN,total.rN), 'Всего '+rub(total.cN)],
-      ['Расходы МП на 1 шт.', expenses, share(expenses,total.rN), 'Логистика '+rub(unitAmount(total.l,quantity))+' · комиссия '+rub(unitAmount(total.cm,quantity))+' · реклама '+rub(unitAmount(total.ad,quantity))],
-      ['Чистая маржа 1 шт.', total.m, share(total.m,total.rN), 'Всего '+rub(total.m)]
+      [onUnit ? 'Средний чек (выкуп)' : 'Чистая выручка', rN, '', onUnit ? decimal.format(qN)+' чистых продаж' : ''],
+      [onUnit ? 'Себестоимость 1 шт.' : 'Себестоимость', cN, share(cN,rN), onUnit ? 'Всего '+rub(cN) : ''],
+      [onUnit ? 'Расходы МП на 1 шт.' : 'Расходы МП', expenses, share(expenses,rN),
+        rows.length ? 'Логистика '+display(l)+' · комиссия '+display(cm)+' · реклама '+display(ad) : ''],
+      [onUnit ? 'Чистая маржа 1 шт.' : 'Маржинальная прибыль', m, share(m,rN), onUnit ? 'Всего '+rub(m) : '']
     ];
-    return `<div class="unit-kpis" aria-label="На одну чистую продажу">${cards.map(([name,value,pct,detail],i)=>`
+    const scope = onUnit ? 'На одну чистую продажу' : 'За выбранный период';
+    const note = detailed ? 'Карточки и структура цены рассчитаны по отчётам с количеством. Итоги за весь выбранный период — в таблице.' :
+      !onUnit && rows.length ? 'Показаны суммы за период. Для расчёта на штуку нужны продажи и возвраты в штуках из того же отчёта.' : '';
+    return `${note ? `<p role="status" class="section-hint">${note}</p>` : ''}
+      <div class="unit-kpis" aria-label="${scope}">${cards.map(([name,value,pct,detail],i)=>`
       <article class="unit-kpi">
-        <div class="unit-kpi-heading"><h3>${name}${incompleteCost && (i===1 || i===3) ? ' <span title="Часть себестоимости отсутствует" aria-label="Часть себестоимости отсутствует">*</span>' : ''}</h3>${pct ? `<span class="badge ${i===3 ? (value>=0 ? 'badge-green' : 'badge-red') : 'badge-blue'}">${pct}</span>` : ''}</div>
-        <strong class="${i===3 ? (value>=0 ? 'text-green' : 'text-red') : ''}">${rub(unitAmount(value,quantity))}</strong>
-        <p>${detail}</p>
+        <div class="unit-kpi-heading"><h3>${name}${incompleteCost && (i===1 || i===3) ? ' <span title="Часть себестоимости отсутствует" aria-label="Часть себестоимости отсутствует">*</span>' : ''}</h3>${pct && pct!=='—' ? `<span class="badge ${i===3 ? (value>=0 ? 'badge-green' : 'badge-red') : 'badge-blue'}">${pct}</span>` : ''}</div>
+        <strong class="${i===3 ? (value>=0 ? 'text-green' : 'text-red') : ''}">${display(value)}</strong>
+        ${detail ? `<p>${detail}</p>` : ''}
       </article>`).join('')}</div>
       <div class="unit-charts">
-        <section class="unit-chart"><h3>Структура цены 1 товара (100%)</h3>${unitDonut(total,quantity)}</section>
+        <section class="unit-chart"><h3>${onUnit ? 'Структура цены 1 товара (100%)' : 'Структура выручки за период'}</h3>${unitDonut(figures,onUnit ? qN : null)}</section>
         <section class="unit-chart"><h3>Топ-10 моделей по маржинальной прибыли (₽)</h3>${modelRanking(rows)}</section>
       </div>`;
   }
 
   function unitDonut({m,l,cN,cm,ad,rN},quantity) {
-    if (!(quantity>0 && rN>0)) return '<p class="section-hint">Нет данных для структуры цены.</p>';
+    if (!(rN>0)) return '<p class="section-hint">Доли доступны при положительной выручке.</p>';
     const parts = [['Чистая маржа',m,'margin'],['Логистика',l,'log'],['Себестоимость',cN,'cost'],
       ['Комиссия МП',cm,'fee'],['Реклама и продвижение',ad,'ads']];
     const sum = parts.reduce((total,[,amount])=>total+Math.max(0,amount),0);
     const expenses = l+cN+cm+ad;
     const variableShare = (cm+ad)/rN;
-    const breakEven = variableShare<1 ? Math.ceil(Math.max(0,(cN+l)/quantity/(1-variableShare))*100-1e-8)/100 : null;
-    const unitSummary = [
+    const breakEven = quantity>0 && variableShare<1 ? Math.ceil(Math.max(0,(cN+l)/quantity/(1-variableShare))*100-1e-8)/100 : null;
+    const unitSummary = quantity>0 ? [
       ['Цена реализации (100%)',rN/quantity],
       ['Полные затраты на 1 шт.',expenses/quantity,share(expenses,rN)],
       ['Чистая прибыль на 1 шт.',m/quantity,share(m,rN)],
       ['Цена безубыточности',breakEven,'0% маржи','Себестоимость и логистика на штуку фиксированы. Комиссия и реклама сохраняют долю от цены.']
-    ];
+    ] : [];
     let offset = 0;
     const arcs = parts.map(([label,amount,code])=>{
       const size = Math.max(0,amount)/sum*100;
@@ -191,16 +200,16 @@
       return arc;
     }).join('');
     return `<div class="unit-donut">
-      <svg viewBox="10 10 134 134" role="img" aria-label="Доли составляющих цены товара">
+      <svg viewBox="10 10 134 134" role="img" aria-label="${quantity ? 'Доли составляющих цены товара' : 'Доли выручки за период'}">
         <circle cx="77" cy="77" r="58"/><g transform="rotate(-90 77 77)">${arcs}</g>
-        <text x="77" y="76" text-anchor="middle">${rub(rN/quantity)}</text>
-        <text x="77" y="94" text-anchor="middle" class="unit-donut-caption">за продажу</text>
+        <text x="77" y="76" text-anchor="middle">${quantity ? rub(rN/quantity) : '100%'}</text>
+        <text x="77" y="94" text-anchor="middle" class="unit-donut-caption">${quantity ? 'за продажу' : 'выручки'}</text>
       </svg>
       <dl>${parts.map(([label,amount,code])=>`<div><dt class="unit-slice-${code} ${amount<0 ? 'unit-negative' : ''}">${label}</dt>
-        <dd>${rub(amount/quantity)} <small>${share(amount,rN)}</small></dd></div>`).join('')}</dl>
+        <dd>${rub(quantity ? amount/quantity : amount)} <small>${share(amount,rN)}</small></dd></div>`).join('')}</dl>
     </div>${parts.some(([,amount])=>amount<0) ? '<p class="section-hint">Кольцо показывает положительные статьи. Отрицательные суммы указаны в легенде.</p>' : ''}
-    <dl class="unit-price-summary" aria-label="Итоги на одну продажу">${unitSummary.map(([label,amount,detail,hint])=>`<div${hint ? ` title="${hint}"` : ''}>
-      <dt>${label}</dt><dd>${rub(amount)}${detail ? `<small>${detail}</small>` : ''}</dd></div>`).join('')}</dl>`;
+    ${unitSummary.length ? `<dl class="unit-price-summary" aria-label="Итоги на одну продажу">${unitSummary.map(([label,amount,detail,hint])=>`<div${hint ? ` title="${hint}"` : ''}>
+      <dt>${label}</dt><dd>${rub(amount)}${detail ? `<small>${detail}</small>` : ''}</dd></div>`).join('')}</dl>` : ''}`;
   }
 
   function modelRanking(rows) {
@@ -270,7 +279,7 @@
     if (st.org !== 'ALL' && !orgs.some(row=>row.name===st.org)) st.org = 'ALL';
     const active = window.directoryModels(period).filter(row=>!row.arch);
     if (st.model !== 'ALL' && !active.some(row=>[row.art,row.name,row.dirLabel].includes(st.model))) st.model = 'ALL';
-    const { rows, articles, reportCount, summaryOnly, unreconciledSummary } = window.buildUnitRows(st.sub);
+    const { rows, articles, reportCount, summaryOnly, unreconciledSummary, detailOverview } = window.buildUnitRows(st.sub);
     const visibleArticles = new Set(articles);
     const models = active.filter(row=>visibleArticles.has(row.art)).map(row=>({...row,name:row.art,
       dirLabel:window.directoryModelCaption(row)}));
@@ -322,8 +331,7 @@
           <option value="MODEL" ${byVariant ? '' : 'selected'}>По моделям</option><option value="VARIANT" ${byVariant ? 'selected' : ''}>Артикул, цвет и размер</option>
         </select></div>
       </div>
-      ${unitOverview(tot,rows,showTotalEach)}
-      ${rows.length && summaryOnly ? '<p role="status" class="kpi-sub">Для части отчётов есть только общие суммы. Количество и показатели на штуку доступны в строках с детализацией.</p>' : ''}
+      ${unitOverview(tot,rows,showTotalEach,detailOverview)}
       ${byVariant ? '<p class="section-hint">Суммы на штуку рассчитаны по чистым продажам. Расходы без привязки показаны отдельной строкой.</p>' : ''}
       ${unreconciledSummary ? '<p role="status" class="kpi-sub">Суммы детализации расходятся со сводом. Разница показана в общих суммах без привязки к товару.</p>' : ''}
       <div class="unit-table-scroll" tabindex="0" role="region" aria-label="Таблица юнит-экономики">
