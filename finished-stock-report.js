@@ -24,6 +24,29 @@
   const records = (store,date,version = Infinity) => (store.finishedStockMoves || []).filter(move=>
     move.date<date || move.date===date && move.version<=version);
   const afterCount = (row,count) => !count || row.date>count.date || row.date===count.date && row.version>count.version;
+  const pageSize = 25;
+
+  function stockReportDates(store,today) {
+    const dates = new Map();
+    const remember = (date,label) => {
+      if (isDay(date) && date<=today) dates.set(date,label);
+    };
+    for (const row of [...(store.finishedStockCounts || []),...store.fgStocks]) {
+      remember(row.date || window.stockMonthEnd(row.month),'Фактический остаток');
+    }
+    for (const month of Object.keys(store.stockMonthFacts || {})) remember(window.stockMonthEnd(month),'Складская сверка');
+    for (const month of Object.keys(store.stockClosures || {})) remember(window.stockMonthEnd(month),'Закрытый месяц');
+    const year = Number(today.slice(0,4));
+    const dated = [...dates.keys(),...store.orders.map(row=>row.date),...(store.finishedStockMoves || []).map(row=>row.date)];
+    const start = dated.reduce((first,day)=>isDay(day) && day<=today ? Math.min(first,Number(day.slice(0,4))) : first,year);
+    for (let y=start;y<=year;y++) for (let m=1;m<=12;m++) {
+      const end = window.stockMonthEnd(`${y}-${String(m).padStart(2,'0')}`);
+      if (end>today) break;
+      const label = dates.get(end);
+      dates.set(end,label ? 'Конец месяца · '+label : 'Конец месяца');
+    }
+    return dates;
+  }
 
   function catalogFor(date,canonical = window.canonicalDirectoryModel) {
     const directory = window.directoryModels(date);
@@ -71,6 +94,7 @@
     const totals = new Map();
     const counted = new Map();
     const closures = store.stockClosures || {};
+    let readBalances;
     const stockKey = product => catalog.resolve(product) || product;
     function remember(product,day) {
       const art = stockKey(product);
@@ -87,7 +111,7 @@
         const saved = version!==Infinity ? null : day===date && historical ? historical.finished :
           day===window.stockMonthEnd(month) ? closures[month]?.finished : null;
         const map = new Map();
-        for (const row of saved || window.finishedGoodsByLocation(store,day,version)) {
+        for (const row of saved || (readBalances ||= window.finishedGoodsByLocationReader(store))(day,version)) {
           if (!row.product) continue;
           const art = stockKey(row.product);
           map.set(art,add(map.get(art) || fresh(0),places.map(place=>num(row[place+'Qty']))));
@@ -431,7 +455,8 @@
   }
 
   function renderIssues(host,issues) {
-    if (!issues.length) { host.replaceChildren(); return; }
+    host.hidden = !issues.length;
+    if (!issues.length) return;
     const byReport = new Map();
     let sold = 0, returned = 0;
     for (const issue of issues) {
@@ -442,16 +467,20 @@
       group.sold += issue.sold;
       group.returned += issue.returned;
     }
-    host.innerHTML = `<details class="director-checks finished-issues">
-      <summary>На сверку · продажи ${fmt(sold)} шт. · возвраты ${fmt(returned)} шт.</summary>
+    host.innerHTML = `<summary><strong>Требует сверки</strong>
+      <span class="badge badge-amber">Продажи ${fmt(sold)} · возвраты ${fmt(returned)}</span></summary>
       <p class="section-hint">Продажи без привязки к складу и возвраты без подтверждения приёмки в остатки не входят.</p>
-      <div class="director-table director-scroll"><table><thead><tr><th>Период</th><th>Площадка</th><th>Аккаунт</th><th>Продажи, шт.</th><th>Возвраты, шт.</th></tr></thead>
-      <tbody>${[...byReport.values()].sort((a,b)=>window.reportPeriod(b.report).localeCompare(window.reportPeriod(a.report)))
-        .map(({report,sold,returned})=>`<tr><td>${esc(window.reportPeriod(report))}</td><td>${esc(report.mp)}</td>
+      <div data-stock-pages></div><div class="director-table director-scroll"><table><thead><tr><th>Период</th><th>Площадка</th><th>Аккаунт</th><th>Продажи, шт.</th><th>Возвраты, шт.</th></tr></thead>
+      <tbody></tbody></table></div>
+      <button type="button" class="btn" onclick="document.getElementById('nav-rep').click()">Открыть отчёты МП</button>`;
+    const reports = [...byReport.values()].sort((a,b)=>window.reportPeriod(b.report).localeCompare(window.reportPeriod(a.report)));
+    const body = host.querySelector('tbody');
+    const pages = host.querySelector('[data-stock-pages]');
+    window.paginateRows(pages,reports,entries=>{
+      body.innerHTML = entries.map(({report,sold,returned})=>`<tr><td>${esc(window.reportPeriod(report))}</td><td>${esc(report.mp)}</td>
           <td>${esc(window.db.orgs.find(org=>org.id===report.org)?.name || report.org)}</td>
-          <td>${fmt(sold)}</td><td>${fmt(returned)}</td></tr>`).join('')}</tbody></table></div>
-      <button type="button" class="btn" onclick="document.getElementById('nav-rep').click()">Открыть отчёты МП</button>
-      </details>`;
+          <td>${fmt(sold)}</td><td>${fmt(returned)}</td></tr>`).join('');
+    },pageSize);
   }
 
   function sumKnown(rows) {
@@ -533,12 +562,20 @@
   function transitRows(store,date,models) {
     const known=window.finishedStockShipments(store,date);
     const pending=[...known];
+    const shippedByModel = new Map();
+    for (const row of known) {
+      const sent = shippedByModel.get(row.model) || {qty:0,variants:new Map()};
+      const key = variantKey(row.color,row.size);
+      sent.qty += row.qty;
+      sent.variants.set(key,(sent.variants.get(key) || 0)+row.qty);
+      shippedByModel.set(row.model,sent);
+    }
     for (const model of models) {
-      const shipments=known.filter(row=>row.model===model.art);
-      let left=(model.qty[2] || 0)-shipments.reduce((sum,row)=>sum+row.qty,0);
+      const shipments = shippedByModel.get(model.art);
+      let left=(model.qty[2] || 0)-(shipments?.qty || 0);
       if (left<=0) continue;
       for (const [key,row] of model.variants) {
-        const documented=shipments.filter(move=>variantKey(move.color,move.size)===key).reduce((sum,move)=>sum+move.qty,0);
+        const documented=shipments?.variants.get(key) || 0;
         const qty=Math.min(left,Math.max(0,(row.qty[2] || 0)-documented));
         if (!qty) continue;
         pending.push({model:model.art,color:row.color,size:row.size,qty});
@@ -556,9 +593,17 @@
     const name=window.directoryModelLookup();
     const colors = new Map(window.directoryRows('dictColors',date).map(row=>[row.name,row.dirLabel]));
     const sizes = new Map(window.directoryRows('dictSizes',date).map(row=>[row.name,row.dirLabel]));
-    host.innerHTML=`<h2>Партии в пути</h2><div class="director-table director-scroll"><table><thead><tr>
+    const units = rows.reduce((sum,row)=>sum+row.qty,0);
+    host.innerHTML=`<summary><strong>Партии в пути</strong><span class="badge badge-blue">${fmt(units)} шт.</span></summary>
+      <div data-stock-pages></div><div class="director-table director-scroll"><table><thead><tr>
       <th>Модель</th><th>Цвет</th><th>Размер</th><th class="num">Кол-во</th><th>Дата отправки</th><th>Срок</th>${editable ? '<th>Действие</th>' : ''}
-      </tr></thead><tbody>${rows.map((row,index)=>{
+      </tr></thead><tbody></tbody></table></div>`;
+    const body = host.querySelector('tbody');
+    const pages = host.querySelector('[data-stock-pages]');
+    let shown = [];
+    window.paginateRows(pages,rows,page=>{
+      shown = page;
+      body.innerHTML = page.map((row,index)=>{
         const days=row.date ? Math.max(0,Math.round((Date.parse(date)-Date.parse(row.date))/86400000)) : null;
         const model=name(row.model,date);
         const color=window.canonicalMarketVariant(row.color,'color'), size=window.canonicalMarketVariant(row.size,'size');
@@ -566,11 +611,12 @@
           <td>${esc(sizes.get(size) || size || '—')}</td><td class="num">${fmt(row.qty)} шт.</td><td>${row.date ? dateLabel(row.date) : '—'}</td>
           <td>${days==null ? 'По фактическому остатку' : 'В пути: '+days+' дн.'}</td>
           ${editable ? '<td><button class="btn" type="button" data-arrive="'+index+'">✓ Принять в РФ</button></td>' : ''}</tr>`;
-      }).join('')}</tbody></table></div>`;
+      }).join('');
+    },pageSize);
     host.onclick=event=>{
       const button=event.target.closest('[data-arrive]');
       if (!button || window.__skosReadOnly || store!==window.ensureStore() || button.disabled) return;
-      const row=rows[Number(button.dataset.arrive)];
+      const row=shown[Number(button.dataset.arrive)];
       const current=buildReport(today).models;
       const fresh=transitRows(store,today,current).find(candidate=>row.id ? candidate.id===row.id :
         !candidate.id && candidate.model===row.model && variantKey(candidate.color,candidate.size)===variantKey(row.color,row.size));
@@ -600,45 +646,50 @@
     const root = document.getElementById('tab-finished');
     const state = window.loadViewFilter('finished-stock',{});
     const store = window.ensureStore(), today = window.today();
-    const dates = new Map();
-    for (const row of [...(store.finishedStockCounts || []),...store.fgStocks]) {
-      const day = row.date || window.stockMonthEnd(row.month);
-      if (isDay(day) && day<=today) dates.set(day,'Факт');
-    }
-    for (const month of Object.keys(store.stockClosures || {})) {
-      const day = window.stockMonthEnd(month);
-      if (day<=today) dates.set(day,'Закрытый месяц');
-    }
-    for (const month of Object.keys(store.stockMonthFacts || {})) {
-      const day = window.stockMonthEnd(month);
-      if (day<=today) dates.set(day,'Складская сверка');
-    }
-    const editable=!window.__skosReadOnly && !window.stockClosingLock(today);
+    const dates = stockReportDates(store,today);
+    const monthEnd = window.stockMonthEnd(today.slice(0,7));
+    if (!dates.has(state.date)) state.date = '';
+    const date = state.date || today;
+    const period = date.slice(0,7);
+    const canCount = !window.__skosReadOnly && !window.stockClosingLock(date);
+    const canMove = canCount && date===today;
+    const openModels = new Set([...root.querySelectorAll('[data-stock-model][open]')].map(row=>row.dataset.stockModel));
+    const transitOpen = root.querySelector('[data-stock-transit]')?.open;
+    const issuesOpen = root.querySelector('[data-stock-issues]')?.open;
+    const showOptions = [['','Все модели'],['positive','С остатком'],['zero','Нулевой остаток'],['unknown','Есть неизвестный остаток']];
+    if (!showOptions.some(([value])=>value===state.availability)) state.availability = '';
     root.innerHTML = `<div class="card finished-stock">
-      <div class="card-header"><div><h1>Готовые товары на складах</h1><p class="section-hint">Остатки и себестоимость по местам хранения</p></div>
-        <div class="row-actions">
-          ${editable ? '<button type="button" class="btn btn-primary" data-move="send">🚚 Отправить с Фабрики в РФ</button>' : ''}
-          <button type="button" class="btn" data-transit-link hidden>Партии в пути</button>
-          ${editable ? '<button type="button" class="btn btn-primary" data-move="market">📤 Отгрузить со склада РФ на МП</button>' : ''}
+      <div class="card-header finished-header">
+        <div><h1>Остатки готовых товаров</h1><p class="section-hint">На ${dateLabel(date)}${state.date ? ' · '+esc(dates.get(date)) : ''}${date===today && monthEnd>today ? ' · конец месяца '+dateLabel(monthEnd) : ''}</p></div>
+        <div class="row-actions finished-commands">
+          ${canCount ? '<button type="button" class="btn btn-primary" data-count>Внести остаток</button>' : ''}
+          ${canMove ? '<button type="button" class="btn" data-move="send">Отправить в РФ</button><button type="button" class="btn" data-move="market">Отгрузить на МП</button>' : ''}
+          <details class="finished-tools"><summary>Ещё</summary><div class="finished-tool-list">
+            <button type="button" class="btn" data-export>Скачать CSV</button>
+            ${canCount ? '<button type="button" class="btn" data-import>Загрузить CSV</button>' : ''}
+            ${canMove ? '<button type="button" class="btn btn-danger" data-reset-stock>Очистить ручные остатки</button>' : ''}
+          </div></details>
         </div>
       </div>
-      <div class="row-actions finished-commands">
-        ${window.__skosReadOnly ? '' : '<button type="button" class="btn" data-count>Внести факт</button><button type="button" class="btn" data-import>Загрузить CSV</button>'}
-        <button type="button" class="btn" data-export>Скачать CSV</button>
-        ${editable ? '<button type="button" class="btn btn-danger" data-reset-stock>Очистить старые остатки</button>' : ''}
-      </div>
+      <div class="finished-totals" aria-live="polite"></div>
+      <details class="finished-panel finished-transit" data-stock-transit hidden ${transitOpen ? 'open' : ''}></details>
+      <details class="finished-panel finished-issues" data-stock-issues hidden ${issuesOpen ? 'open' : ''}></details>
+      <div class="finished-list-heading"><h2>По моделям</h2><span class="section-hint" data-stock-count aria-live="polite"></span></div>
       <div class="form-grid finished-filters" data-view-filters>
-        <label>Остаток на<select class="select" data-field="date"><option value="">Сегодня · ${dateLabel(today)}</option>
-          ${[...dates].sort((a,b)=>b[0].localeCompare(a[0])).map(([date,label])=>
-            `<option value="${date}">${dateLabel(date)} · ${label}</option>`).join('')}</select></label>
+        <label>Поиск товара<input type="search" class="input" data-field="query" placeholder="Артикул или название" value="${esc(state.query || '')}"></label>
+        <label>Дата остатка<select class="select" data-field="date"><option value="">Сегодня · ${dateLabel(today)}</option>
+          ${monthEnd>today ? `<option disabled value="${monthEnd}">${dateLabel(monthEnd)} · конец месяца (ещё не наступил)</option>` : ''}
+          ${[...dates].sort((a,b)=>b[0].localeCompare(a[0])).map(([day,label])=>
+            `<option value="${day}">${dateLabel(day)} · ${label}</option>`).join('')}</select></label>
         <label>Модель / артикул<select class="select" data-field="model"></select></label>
         <label>Цвет<select class="select" data-field="color"></select></label>
         <label>Размер<select class="select" data-field="size"></select></label>
+        <label>Наличие<select class="select" data-field="availability">${showOptions.map(([value,label])=>
+          `<option value="${value}" ${value===state.availability ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
       </div>
-      <div class="finished-totals" aria-live="polite"></div>
-      <p class="section-hint">Прочерк означает, что количество неизвестно. «Без разбивки» показывает остаток по модели или движения без точного цвета и размера.</p>
-      <section class="finished-transit" data-stock-transit hidden tabindex="-1" aria-label="Партии в пути"></section>
-      <div data-stock-issues></div>
+      <div class="finished-list-tools"><p class="section-hint">Прочерк означает, что остаток неизвестен. «Без разбивки» — количество без указания цвета и размера.</p>
+        <button type="button" class="btn" data-clear-filters hidden>Сбросить фильтры</button></div>
+      <div data-model-pages></div>
       <div data-stock-models></div>
     </div>`;
     const field = id => root.querySelector(`[data-field="${id}"]`);
@@ -648,27 +699,40 @@
       if (options.some(([value])=>value===state[id])) select.value = state[id];
       else state[id] = '';
     };
-    if (dates.has(state.date)) field('date').value = state.date;
-    else state.date = '';
-    const date=field('date').value || today;
+    field('date').value = state.date;
     const report = buildReport(date);
-    const period = date.slice(0,7), index = window.buildSkuIndex(period);
-    const rate = window.getAccountingRate(period);
-    const price = new Map(report.models.map(model=>{
-      const meta=window.resolveMarketplaceMeta(index,'',model.art,model.dirLabel,'','',period,model.art);
-      return [model.art,window.directoryModelRubCost(model.art,period) ?? (meta.usd>0 ? window.reportCents(meta.usd*rate)/100 : null)];
-    }));
-    const valueOf = (qty,unit) => qty==null || qty>0 && unit==null ? null : window.reportCents(qty*unit);
+    const prices = new Map();
+    let index;
+    const valueOf = (qty,model) => {
+      if (qty==null || qty===0) return qty;
+      if (!prices.has(model.art)) {
+        let price = window.directoryModelRubCost(model.art,period);
+        if (price==null) {
+          index ||= window.buildSkuIndex(period);
+          const meta = window.resolveMarketplaceMeta(index,'',model.art,model.dirLabel,'','',period,model.art);
+          if (meta.usd>0) price = window.reportCents(meta.usd*window.getAccountingRate(period))/100;
+        }
+        prices.set(model.art,price);
+      }
+      const price = prices.get(model.art);
+      return price==null ? null : window.reportCents(qty*price);
+    };
     const money = value => value==null ? '—' : window.fmtReportRub(value/100);
-    const moneyCell = (qty,unit)=>`<td class="stock-qty">${money(valueOf(total(qty),unit))}</td>`;
-    const transit = root.querySelector('[data-stock-transit]'), transitLink = root.querySelector('[data-transit-link]');
-    transitLink.hidden=!drawTransit(transit,store,date,report.models);
-    transitLink.onclick=()=>{transit.focus({preventScroll:true});transit.scrollIntoView({block:'start'});};
+    const moneyCell = (qty,model)=>`<td class="stock-qty">${money(valueOf(total(qty),model))}</td>`;
+    drawTransit(root.querySelector('[data-stock-transit]'),store,date,report.models);
     setOptions('model','Все модели',report.models.map(model=>[model.art,model.caption]));
     let visible = [];
-    const matchModel = model => !state.model || state.model===model.art;
+    const modelsHost = root.querySelector('[data-stock-models]');
+    const clear = root.querySelector('[data-clear-filters]');
+    const filterFields = ['query','model','color','size','availability'];
+    const selected = () => ({...state,model:state.model || (visible.length===1 ? visible[0].art : '')});
+    const matchesAvailability = qty => state.availability==='positive' ? qty.some(value=>value>0) :
+      state.availability==='zero' ? total(qty)===0 : state.availability==='unknown' ? qty.some(value=>value==null) : true;
+    const modelSearch = new Map(report.models.map(model=>[model.art,key([model.art,model.articleCode,model.dirLabel].join(' ')).replace(/ё/g,'е')]));
     function show() {
-      const models = report.models.filter(matchModel);
+      const query = key(state.query).replace(/ё/g,'е').split(' ').filter(Boolean);
+      const models = report.models.filter(model=>(!state.model || state.model===model.art) &&
+        query.every(word=>modelSearch.get(model.art).includes(word)));
       const variants = models.flatMap(model=>[...model.variants.values()]);
       for (const [id,label] of [['color','Все цвета'],['size','Все размеры']]) {
         const values = new Map();
@@ -680,46 +744,85 @@
       visible = models.map(model=>{
         const rows = [...model.variants.values()].filter(matches).sort((a,b)=>ordered(a.color,b.color) || ordered(a.size,b.size));
         return {...model,rows,qty:filtered ? sumKnown(rows) : model.qty};
-      }).filter(model=>!filtered || model.rows.length);
+      }).filter(model=>(!filtered || model.rows.length) && matchesAvailability(model.qty));
+      const constrained = filterFields.some(id=>state[id]);
+      clear.hidden = !constrained;
+      root.querySelector('[data-stock-count]').textContent = `${fmt(visible.length)} из ${fmt(report.models.length)}`;
       const totals = sumKnown(visible);
-      root.querySelector('.finished-totals').innerHTML = [...displayNames,'Итого по всем складам'].map((title,i)=> {
+      root.querySelector('.finished-totals').innerHTML = [...displayNames,'Итого по складам'].map((title,i)=> {
         const place=displayPlaces[i], qty=place==null ? total(totals) : totals[place];
-        const values=visible.map(model=>valueOf(place==null ? total(model.qty) : model.qty[place],price.get(model.art)));
+        const values=visible.map(model=>valueOf(place==null ? total(model.qty) : model.qty[place],model));
         const known=values.filter(value=>value!=null);
-        const value=known.length ? known.reduce((sum,value)=>sum+value,0) : null;
-        const partial=known.length!==values.length;
+        const partialValue = known.length!==values.length;
+        const value=known.length && (!partialValue || known.some(Boolean)) ? known.reduce((sum,value)=>sum+value,0) : null;
+        const partialQty = qty!=null && visible.some(model=>place==null ? model.qty.some(value=>value==null) : model.qty[place]==null);
         return `<div><span>${title}</span><strong>${qty==null ? '—' : fmt(qty)+' шт.'}</strong>
-          <small>${money(value)}${value!=null && partial ? ' · по известным ценам' : ''}</small></div>`;
+          <small>${value==null ? 'Себестоимость —' : money(value)+(partialValue ? ' · частичная оценка' : '')}</small>
+          ${partialQty ? '<small>Количество по известным остаткам</small>' : ''}</div>`;
       }).join('');
-      root.querySelector('[data-stock-models]').innerHTML = visible.map(model=>`<details class="finished-model">
-        <summary><span>${esc(model.caption)}</span><span class="finished-model-meta">
+      window.paginateRows(root.querySelector('[data-model-pages]'),visible,page=>{
+        modelsHost.innerHTML = page.map(model=>`<details class="finished-model" data-stock-model="${esc(model.art)}" ${openModels.has(model.art) ? 'open' : ''}>
+        <summary><span class="finished-model-name"><strong>${esc(model.articleCode || model.dirLabel)}</strong>
+          ${model.articleCode && model.articleCode!==model.dirLabel ? `<small>${esc(model.dirLabel)}</small>` : ''}
+          ${model.review ? '<span class="badge badge-amber">На сверку</span>' : ''}</span><span class="finished-model-meta">
           ${displayPlaces.map((index,i)=>`<span><small>${displayNames[i]}</small>${fmt(model.qty[index])}</span>`).join('')}
-          <span><small>Итого, шт.</small>${fmt(total(model.qty))}</span><span><small>Себестоимость</small>${money(valueOf(total(model.qty),price.get(model.art)))}</span></span></summary>
-        ${model.review ? '<p class="section-hint">Перемещения или списания требуют сверки разбивки по вариантам.</p>' : ''}
-        ${model.rows.length ? `<div class="director-table"><table>
-          <thead><tr><th>Цвет</th><th>Размер</th>${[...displayNames,'Итого'].map(title=>`<th class="stock-qty">${title} (шт.)</th>`).join('')}<th class="stock-qty">Себестоимость (₽)</th></tr></thead>
-          <tbody>${model.rows.map(row=>`<tr><td>${esc(row.color || (row.size?'—':'Без разбивки'))}</td>
-            <td>${esc(row.size || '—')}</td>${qtyCells(row.qty)}${moneyCell(row.qty,price.get(model.art))}</tr>`).join('')}</tbody>
-          <tfoot><tr><th colspan="2">Итого по модели</th>${qtyCells(model.qty)}${moneyCell(model.qty,price.get(model.art))}</tr></tfoot></table></div>` :
-          '<p class="section-hint">Остатки по модели пока не внесены.</p>'}
+          <span><small>Итого, шт.</small>${fmt(total(model.qty))}</span><span><small>Себестоимость</small>${money(valueOf(total(model.qty),model))}</span></span></summary>
         </details>`).join('') || '<p class="section-hint">По выбранным фильтрам товаров нет.</p>';
+        for (const [i,panel] of [...modelsHost.querySelectorAll('[data-stock-model]')].entries()) {
+          const model = page[i];
+          const mount = () => {
+            if (panel.querySelector('.finished-model-body')) return;
+            const body = document.createElement('div');
+            body.className = 'finished-model-body';
+            body.innerHTML = `${model.review ? '<p class="section-hint">Перемещения или списания требуют сверки разбивки по вариантам.</p>' : ''}
+              ${model.factDate ? `<p class="section-hint">Последний учтённый факт · ${dateLabel(model.factDate)}</p>` : ''}
+              ${canCount && !model.arch ? '<button type="button" class="btn" data-model-count>Внести остаток по модели</button>' : ''}
+              ${model.rows.length ? `<div data-stock-pages></div><div class="director-table"><table>
+              <thead><tr><th>Цвет</th><th>Размер</th>${[...displayNames,'Итого'].map(title=>`<th class="stock-qty">${title} (шт.)</th>`).join('')}<th class="stock-qty">Себестоимость (₽)</th></tr></thead>
+              <tbody></tbody><tfoot><tr><th colspan="2">Итого по модели</th>${qtyCells(model.qty)}${moneyCell(model.qty,model)}</tr></tfoot></table></div>` :
+              '<p class="section-hint">Остатки по модели пока не внесены.</p>'}`;
+            panel.append(body);
+            body.querySelector('[data-model-count]')?.addEventListener('click',()=>openCountDialog({...state,model:model.art},false));
+            if (!model.rows.length) return;
+            const table = body.querySelector('tbody');
+            window.paginateRows(body.querySelector('[data-stock-pages]'),model.rows,rows=>{
+              table.innerHTML = rows.map(row=>`<tr><td>${esc(row.color || (row.size?'—':'Без разбивки'))}</td>
+              <td>${esc(row.size || '—')}</td>${qtyCells(row.qty)}${moneyCell(row.qty,model)}</tr>`).join('');
+            },pageSize);
+          };
+          if (panel.open) mount();
+          panel.ontoggle = () => {
+            if (!panel.isConnected) return;
+            if (panel.open) {openModels.add(model.art);mount();}
+            else openModels.delete(model.art);
+          };
+        }
+      },pageSize);
+      const visibleModels = constrained ? new Set(visible.map(row=>row.art)) : null;
       renderIssues(root.querySelector('[data-stock-issues]'),report.issues.filter(issue=>{
-        if (state.model && issue.art!==state.model) return false;
+        if (visibleModels && !visibleModels.has(issue.art)) return false;
         const [color,size] = JSON.parse(issue.variant);
         return (!state.color || state.color===color) && (!state.size || state.size===size);
       }));
       window.saveViewFilter('finished-stock',state);
     }
-    for (const filter of root.querySelectorAll('[data-field]')) filter.onchange = () => {
+    for (const filter of root.querySelectorAll('select[data-field]')) filter.onchange = () => {
       state[filter.dataset.field] = filter.value;
       if (filter===field('date')) {
         window.saveViewFilter('finished-stock',state);
         window.renderFinishedStockReport();
       } else show();
     };
-    root.querySelector('[data-count]')?.addEventListener('click',()=>openCountDialog(state,false));
+    field('query').oninput = event => {state.query=event.target.value;show();};
+    clear.onclick = () => {
+      for (const fieldName of filterFields) state[fieldName] = field(fieldName).value = '';
+      show();
+    };
+    root.querySelector('[data-count]')?.addEventListener('click',()=>openCountDialog(selected(),false));
     root.querySelector('[data-import]')?.addEventListener('click',()=>openCountDialog(state,true));
-    for (const button of root.querySelectorAll('[data-move]')) button.onclick=()=>openStockMovement(store,button.dataset.move,state);
+    for (const button of root.querySelectorAll('[data-move]')) {
+      button.onclick=()=>openStockMovement(store,button.dataset.move,selected());
+    }
     root.querySelector('[data-reset-stock]')?.addEventListener('click',()=>resetManualStock(store));
     root.querySelector('[data-export]').onclick = () => {
       const date = field('date').value || today;

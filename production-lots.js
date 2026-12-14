@@ -87,7 +87,16 @@
       .map(({batch})=>[batch.id,lotState(batch,'',ledger)]));
   };
 
-  window.finishedGoodsByLocation = (store,cutoff,version,manual) => {
+  window.finishedGoodsByLocationReader = store => {
+    const catalog = batches(store);
+    const ledger = catalog.some(({batch})=>batch.tracking) ? postings() : new Map();
+    return (cutoff,version,manual) => finishedGoodsByLocation(store,cutoff,version,manual,catalog,ledger);
+  };
+
+  window.finishedGoodsByLocation = (store,cutoff,version,manual) =>
+    window.finishedGoodsByLocationReader(store)(cutoff,version,manual);
+
+  function finishedGoodsByLocation(store,cutoff,version,manual,catalog,ledger) {
     const counted = new Map();
     for (const stock of store.fgStocks) {
       if (!stock.product || !stock.month || !before(window.stockMonthEnd(stock.month),cutoff) ||
@@ -101,8 +110,6 @@
       if (!finished.has(product)) finished.set(product,{product,ruQty:0,tmQty:0,wayQty:0,usd:0});
       return finished.get(product);
     };
-    const catalog = batches(store);
-    const ledger = catalog.some(({batch})=>batch.tracking) ? postings() : new Map();
     const included = new Map();
     for (const {batch,product} of catalog) {
       if (!movementIncluded(batch,cutoff,version)) continue;
@@ -173,7 +180,7 @@
       }
     }
     return [...finished.values()];
-  };
+  }
 
   window.productionCountConflict = (store,product,month,values) => {
     const ledger = postings(), date = window.stockMonthEnd(month);

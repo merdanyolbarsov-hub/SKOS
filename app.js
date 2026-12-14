@@ -454,7 +454,8 @@
       if (selected) button?.setAttribute('aria-current','page');
       else button?.removeAttribute('aria-current');
     });
-    window.render();
+    const view = document.getElementById(id==='unit' ? 'page-unit' : 'tab-'+id);
+    window.render(previous!==id && Boolean(view?.firstElementChild));
   };
 
   const summaryFilterIds = ['f-yr', 'f-mo', 'f-cmp', 'f-org', 'f-mp'];
@@ -531,10 +532,10 @@
   }
 
   let rafQueued = false;
-  window.render = () => {
+  window.render = (afterTabPaint = false) => {
     if (rafQueued) return;
     rafQueued = true;
-    requestAnimationFrame(() => {
+    const draw = () => {
       rafQueued = false;
       window.ensureStore();
       window.initializeProductionModelCosts?.();
@@ -542,7 +543,8 @@
       window.fillAllSelects?.(act);
       const map = { dash: 'renderDashTab', abc: 'renderAbcTab', unit: 'renderUnitTab', sold: 'renderSoldGoods', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', finished: 'renderFinishedStockReport', fbo: 'renderMarketplaceStock', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', trade: 'renderTradeTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab', help: 'renderSkosGuide' };
       if (map[act] && typeof window[map[act]] === 'function') window[map[act]]();
-    });
+    };
+    requestAnimationFrame(afterTabPaint===true ? ()=>requestAnimationFrame(draw) : draw);
   };
   /* === Часть 5/10: Сводка руководителя (KPI, ИП/ООО, МП и детализация) === */
   let dynMode = 'MONTH';
