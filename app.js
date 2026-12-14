@@ -5302,7 +5302,20 @@
         window.setRate(rate.value);
       }
     });
-    ['f-yr', 'up-yr', 'tx-yr', 'ex-yr', 'mn-yr'].forEach(id => { const el = document.getElementById(id); if (!el) return; let h = id === 'f-yr' ? '<option value="ALL">Все года (2020–2050)</option>' : ''; for (let y = 2020; y <= 2050; y++) h += `<option value="${y}"${y === 2026 ? ' selected' : ''}>${y}</option>`; el.innerHTML = h; });
+    const [currentYear, currentMonth] = window.today().split('-');
+    for (const id of ['f-yr', 'up-yr', 'tx-yr', 'ex-yr', 'mn-yr']) {
+      const select = document.getElementById(id);
+      if (!select) continue;
+      let options = id === 'f-yr' ? '<option value="ALL">Все года (2020–2050)</option>' : '';
+      for (let year = 2020; year <= 2050; year++) {
+        options += `<option value="${year}"${String(year) === currentYear ? ' selected' : ''}>${year}</option>`;
+      }
+      select.innerHTML = options;
+    }
+    for (const id of ['up-mo', 'ex-mo', 'mn-mo']) {
+      const select = document.getElementById(id);
+      if (select) select.value = currentMonth;
+    }
     window.fillAllSelects();
     restoreSummaryFilters();
     window.tab(new URLSearchParams(location.search).get('view')==='help' ? 'help' : 'dash');
