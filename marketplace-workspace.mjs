@@ -445,6 +445,30 @@ function stockTable(rows) {
   }).join('');
 }
 
+const stockPageSize = 25;
+const stockSummary = (title,count) => `<summary><strong>${title}</strong>
+  <span class="badge badge-blue" data-fbo-count>${count}</span></summary>`;
+
+function renderStockJournal(section,rows) {
+  const kind = section.dataset.fboPanel;
+  const waiting = kind==='returns';
+  section.hidden = !rows.length;
+  if (!rows.length) return;
+  section.querySelector('[data-fbo-count]').textContent = waiting ? integer(sum(rows,row=>row.qty))+' шт.' : integer(rows.length);
+  const body = section.querySelector('tbody');
+  window.paginateRows(section.querySelector('[data-fbo-pages]'),rows,page=>{
+    body.innerHTML = page.map(row=>{
+      const date = (waiting ? row.at : row.date).slice(0,10).split('-').reverse().join('.');
+      const basis = row.method==='fifo' ? (row.source==='sale' ? 'По продаже FBO' : 'По приросту остатков') : '';
+      const movement = row.stage==='received' ? (basis ? 'Поступление на FBO по расчёту' : 'Принято на склад FBO') : 'Передано в доставку FBS';
+      return `<tr><td class="fbo-journal-date">${esc(date)}</td>
+        <td>${esc(marketNames[row.market] || row.market)}<small>${esc(orgName(row.org))}</small></td>
+        <td class="fbo-posting">${esc(row.id)}</td><td>${esc(row.sku)}</td><td class="num">${integer(row.qty)}</td>
+        ${waiting ? '' : `<td>${movement}<small>${esc(row.from)} → ${esc(row.to)}${basis ? ' · '+basis : ''}</small></td>`}</tr>`;
+    }).join('');
+  },stockPageSize);
+}
+
 window.renderMarketplaceStock = () => {
   updateStatus();
   const hidden = new Set(managedConnections({accounts:[]}).filter(row=>row.archived).map(accountKey));
@@ -468,6 +492,12 @@ window.renderMarketplaceStock = () => {
   if (!warehouses.has(criteria.warehouse)) criteria.warehouse='ALL';
   const warehouseLabel = warehouses.size ? 'Все' : last ? 'Нет складов в снимке' : 'Снимок ещё не загружен';
   const orgOptions=[...names()];
+  const openPanels = new Set([...stockRoot.querySelectorAll('[data-fbo-panel][open]')].map(panel=>panel.dataset.fboPanel));
+  const stockJournal = (kind,title,note) => `<details class="card fbo-panel" data-fbo-panel="${kind}" ${openPanels.has(kind) ? 'open' : ''}>
+    ${stockSummary(title,'')}<p class="section-hint">${note}</p><div data-fbo-pages></div>
+    <div class="market-table-scroll"><table aria-label="${title}"><thead><tr><th>Дата</th><th>Площадка и юрлицо</th>
+      <th>Отправление</th><th>ШК / SKU</th><th class="num">Шт.</th>${kind==='moves' ? '<th>Движение</th>' : ''}
+    </tr></thead><tbody></tbody></table></div></details>`;
   stockRoot.innerHTML = `<section class="card">
     <div class="card-header"><h1 class="card-title">Остатки на МП (FBO)</h1><span class="badge ${isDemo() || partial ? 'badge-amber' : 'badge-blue'}">${esc(listName)}</span></div>
     <div class="form-grid" data-fbo-filters>
@@ -480,15 +510,18 @@ window.renderMarketplaceStock = () => {
     </div>${partial ? '<p class="section-hint">* Данные по последним доступным снимкам.'+
       (missing.length ? ' Нет свежего снимка: '+missing.map(account=>esc(marketNames[account.market]+' / '+orgName(account.org))).join(', ')+'.' : '')+'</p>' : ''}</section>
     <div class="kpi-grid" data-fbo-kpi></div>
-    <section class="card"><div class="card-header"><h2 class="card-title">Остатки по артикулам и размерам</h2></div>
-      <div class="market-table-scroll"><table><thead><tr><th>Артикул и цвет</th><th>Размеры · шт.</th><th class="num">FBO · шт.</th>
+    <details class="card fbo-panel" data-fbo-panel="stock" ${openPanels.has('stock') ? 'open' : ''}>
+      ${stockSummary('Остатки по артикулам и размерам','0')}<div data-fbo-pages></div>
+      <div class="market-table-scroll"><table aria-label="Остатки по артикулам и размерам"><thead><tr><th>Артикул и цвет</th><th>Размеры · шт.</th><th class="num">FBO · шт.</th>
         <th class="num">К клиенту · шт.</th><th class="num">Возврат в пути · шт.</th><th class="num">Себестоимость</th><th class="num">Хватит на · дн.</th><th>Статус</th></tr></thead><tbody data-fbo-rows></tbody></table></div>
-      <div data-fbo-pages></div><p class="section-hint" data-fbo-note></p></section>
-    <section class="card" data-fbo-tracking hidden></section>`;
+      <p class="section-hint" data-fbo-note></p></details>
+    ${stockJournal('returns','Возвраты FBS, ожидающие приёмки','Самые давние возвраты показаны первыми.')}
+    ${stockJournal('moves','Отправки и приёмка FBS','У одного отправления могут быть две записи — передача в доставку и поступление на FBO.')}`;
   const index = isDemo() ? null : window.buildSkuIndex(date.slice(0,7));
   const findMeta = (row,account)=>isDemo() ? row : displayStockCost(row,account,date,index);
   const form = stockRoot.querySelector('[data-fbo-filters]');
   const button = form.querySelector('[data-fbo-export]');
+  const stockPanel = stockRoot.querySelector('[data-fbo-panel="stock"]');
   let output;
   function renderRows() {
     output = reportStock(snapshots,criteria,date,findMeta);
@@ -509,30 +542,16 @@ window.renderMarketplaceStock = () => {
     ];
     stockRoot.querySelector('[data-fbo-kpi]').innerHTML = kpi.map(([name,value,hint])=>`<div class="kpi-card"><div class="kpi-heading">${name}</div>
       <div class="kpi-val">${value}${value!=='—' && partial ? ' *' : ''}</div>${hint?`<div class="kpi-sub">${hint}</div>`:''}</div>`).join('');
-    const table = stockRoot.querySelector('[data-fbo-rows]');
-    window.paginateRows(stockRoot.querySelector('[data-fbo-pages]'),rows,page => {
+    stockPanel.querySelector('[data-fbo-count]').textContent = integer(rows.length);
+    const table = stockPanel.querySelector('[data-fbo-rows]');
+    window.paginateRows(stockPanel.querySelector('[data-fbo-pages]'),rows,page => {
       const empty = last ? 'Остатки по выбранным фильтрам отсутствуют.' : 'Текущие остатки появятся после синхронизации текущего месяца.';
       table.innerHTML = stockTable(page) || `<tr><td colspan="8">${empty}</td></tr>`;
-    });
-    const note = stockRoot.querySelector('[data-fbo-note]');
+    },stockPageSize);
+    const note = stockPanel.querySelector('[data-fbo-note]');
     note.textContent = !rows.length ? '' : !hasDemand ? 'Для запаса в днях нужна полная история чистых продаж за 30 дней.' :
       'Запас в днях рассчитан по чистым продажам FBO за последние 30 дней.';
     button.disabled = !details.length;
-    const transport = stockRoot.querySelector('[data-fbo-tracking]');
-    const rawMoves = scoped.flatMap(a=>tracking(a.orders,a.fboTransfers,isDemo() ? undefined : a.through)
-        .map(row=>({...row,market:a.market,org:a.org}))).sort((a,b)=>b.date.localeCompare(a.date));
-    const waiting = scoped.flatMap(account=>(account.fbsReturnBuffer || []).map(row=>({...row,market:account.market,org:account.org})))
-      .sort((a,b)=>a.at.localeCompare(b.at));
-    transport.hidden = !rawMoves.length && !waiting.length;
-    transport.innerHTML = (waiting.length ? `<details><summary>Возврат FBS на приёмку МП · ${integer(sum(waiting,row=>row.qty))} шт.</summary>
-      <div class="market-table-scroll"><table><thead><tr><th>Дата</th><th>Отправление</th><th>ШК / SKU</th><th>Шт.</th></tr></thead><tbody>
-      ${waiting.slice(0,150).map(row=>`<tr><td>${esc(row.at.slice(0,10))}</td><td>${esc(row.id)} · ${esc(row.market)} · ${esc(orgName(row.org))}</td>
-      <td>${esc(row.sku)}</td><td>${integer(row.qty)}</td></tr>`).join('')}</tbody></table></div></details>` : '') +
-      (rawMoves.length ? `<details><summary>Движения FBS → FBO · ${rawMoves.length}</summary>
-      <div class="market-table-scroll"><table><thead><tr><th>Дата</th><th>Отправление</th><th>ШК / SKU</th><th>Откуда</th><th>Куда</th><th>Шт.</th><th>Основание</th></tr></thead><tbody>
-      ${rawMoves.slice(0,150).map(row=>`<tr><td>${esc(row.date)}</td><td>${esc(row.id)} · ${esc(row.market)} · ${esc(orgName(row.org))}</td>
-      <td>${esc(row.sku)}</td><td>${esc(row.from)}</td><td>${esc(row.to)}</td><td>${integer(row.qty)}</td>
-      <td>${row.method==='fifo' ? (row.source==='sale' ? 'FIFO · продажа FBO' : 'FIFO · прирост остатков') : row.stage==='received' ? 'Приёмка' : 'Отправка'}</td></tr>`).join('')}</tbody></table></div></details>` : '');
   }
   form.addEventListener('change',event=>{
     const {name,value} = event.target;
@@ -545,6 +564,7 @@ window.renderMarketplaceStock = () => {
     criteria.query = event.target.value;
     scopeStock = {...criteria};
     window.saveViewFilter('marketplace-stock-filters',scopeStock);
+    if (criteria.query.trim()) stockPanel.open = true;
     renderRows();
   });
   button.onclick = async () => {
@@ -558,6 +578,12 @@ window.renderMarketplaceStock = () => {
     finally { button.disabled = !output.details.length; }
   };
   renderRows();
+  const waiting = scoped.flatMap(account=>(account.fbsReturnBuffer || []).map(row=>({...row,market:account.market,org:account.org})))
+    .sort((a,b)=>a.at.localeCompare(b.at));
+  const movements = scoped.flatMap(account=>tracking(account.orders,account.fboTransfers,isDemo() ? undefined : account.through)
+    .map(row=>({...row,market:account.market,org:account.org}))).sort((a,b)=>b.date.localeCompare(a.date));
+  renderStockJournal(stockRoot.querySelector('[data-fbo-panel="returns"]'),waiting);
+  renderStockJournal(stockRoot.querySelector('[data-fbo-panel="moves"]'),movements);
 };
 
 function sampleData() {

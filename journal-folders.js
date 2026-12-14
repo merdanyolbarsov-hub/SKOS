@@ -137,8 +137,7 @@
     };
   }
 
-  window.paginateRows = (host,rows,render) => {
-    const size = 200;
+  window.paginateRows = (host,rows,render,size = 200) => {
     host.replaceChildren();
     host.classList.add('abc-pagination');
     host.hidden = rows.length<=size;

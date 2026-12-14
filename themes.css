@@ -116,12 +116,31 @@ tbody tr:hover > td { background-color: var(--hover); }
 .sidebar-footer > .nav-btn { width: calc(100% - 20px); margin-inline: 10px; }
 #skos-api-status { white-space: nowrap; }
 #skos-market-funnel details { margin-top: 11px; }
-#skos-market-funnel summary, [data-fbo-tracking] summary { cursor: pointer; font-weight: 700; }
+#skos-market-funnel summary { cursor: pointer; font-weight: 700; }
 #market-accounting-scope:not([hidden]) { margin: 0 0 8px; font-weight: 700; }
 .market-table-scroll { overflow-x: auto; }
 .market-table-scroll table { min-width: 580px; }
 .market-table-scroll tbody th { text-transform: none; font-size: inherit; }
 .market-table-scroll small { display: block; color: var(--muted); margin-top: 4px; }
+.fbo-panel { padding-block: 0; }
+.fbo-panel > summary {
+  display: flex; align-items: center; gap: 10px; min-height: 48px;
+  list-style: none; color: var(--ink);
+}
+.fbo-panel > summary::-webkit-details-marker { display: none; }
+.fbo-panel > summary::after {
+  content: ''; flex: 0 0 8px; height: 8px; margin-inline-start: auto;
+  border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.fbo-panel[open] { padding-bottom: 12px; }
+.fbo-panel[open] > summary { border-bottom: 1px solid var(--line); color: var(--ink); }
+.fbo-panel[open] > summary::after { transform: rotate(225deg); }
+.fbo-panel > summary:hover { color: var(--blue-ink); }
+.fbo-panel [data-fbo-count] { white-space: nowrap; }
+.fbo-panel .market-table-scroll { margin-top: 8px; }
+.fbo-panel .abc-pagination { color: var(--muted); }
+.fbo-journal-date { white-space: nowrap; }
+.fbo-posting { overflow-wrap: anywhere; }
 .market-cost-shares { display: flex; flex-wrap: wrap; gap: 10px; margin-block: 10px; }
 .market-cost-shares div { display: flex; gap: 8px; background: var(--inside); padding: 7px 10px; border-radius: 8px; }
 .market-cost-shares strong { color: var(--blue-ink); }
