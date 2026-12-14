@@ -449,7 +449,123 @@ const stockPageSize = 25;
 const stockSummary = (title,count) => `<summary><strong>${title}</strong>
   <span class="badge badge-blue" data-fbo-count>${count}</span></summary>`;
 
-function renderStockJournal(section,rows) {
+function journalCatalogBarcode(catalog,barcode) {
+  return catalog.byExact.get(barcode) || catalog.byClean.get(window.normKey(barcode).replace(/^0+/,''));
+}
+
+function stockJournalProductLookup(catalog) {
+  const accounts = new Map();
+  const modelFor = window.directoryModelLookup();
+  const remember = (products,key,row) => {
+    if (!products.has(key)) products.set(key,row);
+    else if (products.get(key)?.art!==row.art) products.set(key,null);
+  };
+  return ({account,id,sku}) => {
+    const productCode = window.normStr(sku);
+    if (!productCode) return {article:''};
+    if (!accounts.has(account)) {
+      const byProduct = new Map(), byOrder = new Map();
+      const indexArticle = (row,order) => {
+        for (const code of new Set([row.sku,row.bc].map(window.normStr).filter(Boolean))) {
+          if (row.art) remember(byProduct,code,row);
+          if (order && row.id) remember(byOrder,JSON.stringify([String(row.id),code]),row);
+        }
+      };
+      for (const row of account.orders || []) indexArticle(row,true);
+      for (const row of account.stock || []) indexArticle(row,false);
+      accounts.set(account,{byProduct,byOrder});
+    }
+    const {byProduct,byOrder} = accounts.get(account);
+    const order = byOrder.get(JSON.stringify([String(id),productCode]));
+    const source = order===null ? null : order?.art ? order : byProduct.get(productCode) || order;
+    const {market} = account;
+    const sellerArticle = window.normStr(source?.art) || (market==='YM' ? productCode : '');
+    if (!catalog) return {article:sellerArticle};
+    const barcode = market==='WB' ? productCode : '';
+    const key = sellerArticle || barcode ? window.marketplaceProductKey(market,barcode,sellerArticle,'') :
+      JSON.stringify([market,'sku',account.catalog || account.store || '',account.org,productCode]);
+    const linked = catalog.marketLinks[key];
+    const meta = (sellerArticle || barcode) &&
+      window.resolveMarketplaceMeta(catalog,barcode,sellerArticle,'','',market);
+    const model = linked || (meta?.knownFolder ? meta.art : '');
+    const article = (model && modelFor(model,catalog.period)?.articleCode) || model || sellerArticle;
+    const registerBarcode = /^\d{8,14}$/.test(barcode) && !journalCatalogBarcode(catalog,barcode);
+    return {article,sellerArticle,key,model,barcode,registerBarcode,source,
+      review:!linked && (registerBarcode || !model)};
+  };
+}
+
+function openStockJournalProduct(row,product,period) {
+  const editable = () => canManage() && window.directoryCanChange(period);
+  if (!editable()) return;
+  const currentModels = () => window.directoryModels(period)
+    .filter(model=>!model.arch && window.canonicalDirectoryModel(model.art)===model.art)
+    .sort((a,b)=>window.directoryModelCaption(a).localeCompare(window.directoryModelCaption(b),'ru',{numeric:true}));
+  const dialog = document.createElement('dialog');
+  dialog.className = 'card report-column-dialog';
+  dialog.style.width = 'min(560px, 94vw)';
+  dialog.setAttribute('aria-labelledby','fbo-product-dialog-title');
+  dialog.innerHTML = `<form><h2 id="fbo-product-dialog-title">Куда добавить товар</h2>
+    <p class="section-hint">${esc(marketNames[row.account.market] || row.account.market)} · ${esc(product.sellerArticle || row.sku)}
+      ${product.sellerArticle && product.sellerArticle!==row.sku ? ' · '+esc(row.sku) : ''}</p>
+    <label for="fbo-product-model">Модель</label><select id="fbo-product-model" name="target" class="select" required>
+      <option value="">Выберите модель или создайте новую</option>
+      <option value="new">Создать новую модель</option>
+      ${currentModels().map(model=>select('model:'+model.art,product.model && 'model:'+product.model,window.directoryModelCaption(model))).join('')}
+    </select>
+    <div data-new-model hidden><div class="form-grid">
+      <label>Артикул модели<input class="input" name="article" value="${esc(product.sellerArticle)}"></label>
+      <label>Название модели<input class="input" name="title" value="${esc(product.source?.title || '')}"></label>
+    </div></div>
+    <p role="status"></p><div class="row-actions"><button type="submit" class="btn btn-primary">Сохранить</button>
+      <button type="button" class="btn">Отмена</button></div></form>`;
+  const form = dialog.querySelector('form');
+  const {target,article,title} = form.elements;
+  const status = form.querySelector('[role=status]');
+  target.onchange = () => {
+    const creating = target.value==='new';
+    form.querySelector('[data-new-model]').hidden = !creating;
+    article.required = title.required = creating;
+    status.textContent = '';
+  };
+  form.querySelector('[type=button]').onclick = () => dialog.close();
+  dialog.onclose = () => dialog.remove();
+  const store = window.ensureStore();
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!editable() || store!==window.ensureStore()) return;
+    const creating = target.value==='new';
+    const model = creating ? null : currentModels().find(model=>'model:'+model.art===target.value);
+    if (!creating && !model) return;
+    const key = model?.art || window.normStr(article.value);
+    const name = model?.dirLabel || window.normStr(title.value);
+    const catalog = window.buildSkuIndex(period);
+    const existing = product.barcode && journalCatalogBarcode(catalog,product.barcode);
+    const linked = catalog.marketLinks[product.key] || (existing && window.canonicalDirectoryModel(existing.art));
+    if (linked && linked!==key) {
+      status.textContent = 'Товар уже связан с другой моделью. Обновите раздел.';
+      return;
+    }
+    if (creating && !window.createDirectoryModel(key,name,period)) {
+      status.textContent = 'Укажите название и свободный артикул модели.';
+      return;
+    }
+    store.marketArticleLinks = {...store.marketArticleLinks,[product.key]:key};
+    if (product.registerBarcode && !existing) {
+      const cost = window.directoryModelCost(key,period);
+      window.db.skus.push({id:'sku-mp-'+product.barcode,bc:product.barcode,art:key,name,
+        col:product.source?.color || '—',siz:product.source?.size || '—',usd:0,isNew:!(cost>0),marketplaceSince:period});
+    }
+    window.save(true);
+    dialog.close();
+    window.renderMarketplaceStock();
+    window.showToastProgress('Товар добавлен к модели '+key,3000);
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function renderStockJournal(section,rows,findProduct,period) {
   const kind = section.dataset.fboPanel;
   const waiting = kind==='returns';
   section.hidden = !rows.length;
@@ -457,15 +573,25 @@ function renderStockJournal(section,rows) {
   section.querySelector('[data-fbo-count]').textContent = waiting ? integer(sum(rows,row=>row.qty))+' шт.' : integer(rows.length);
   const body = section.querySelector('tbody');
   window.paginateRows(section.querySelector('[data-fbo-pages]'),rows,page=>{
-    body.innerHTML = page.map(row=>{
+    const products = page.map(findProduct);
+    const editable = canManage() && window.directoryCanChange(period);
+    body.innerHTML = page.map((row,index)=>{
       const date = (waiting ? row.at : row.date).slice(0,10).split('-').reverse().join('.');
       const basis = row.method==='fifo' ? (row.source==='sale' ? 'По продаже FBO' : 'По приросту остатков') : '';
       const movement = row.stage==='received' ? (basis ? 'Поступление на FBO по расчёту' : 'Принято на склад FBO') : 'Передано в доставку FBS';
+      const {article,review} = products[index];
       return `<tr><td class="fbo-journal-date">${esc(date)}</td>
-        <td>${esc(marketNames[row.market] || row.market)}<small>${esc(orgName(row.org))}</small></td>
-        <td class="fbo-posting">${esc(row.id)}</td><td>${esc(row.sku)}</td><td class="num">${integer(row.qty)}</td>
+        <td>${esc(marketNames[row.account.market] || row.account.market)}<small>${esc(orgName(row.account.org))}</small></td>
+        <td class="fbo-posting">${esc(row.id)}</td>
+        <td title="${esc(article ? 'Код товара '+row.sku : 'Артикул не найден · код товара '+row.sku)}">${esc(article || '—')}
+          ${editable && review ? `<small><button type="button" class="btn" data-fbo-product="${index}">Куда добавить</button></small>` : ''}</td>
+        <td class="num">${integer(row.qty)}</td>
         ${waiting ? '' : `<td>${movement}<small>${esc(row.from)} → ${esc(row.to)}${basis ? ' · '+basis : ''}</small></td>`}</tr>`;
     }).join('');
+    for (const button of body.querySelectorAll('[data-fbo-product]')) {
+      const index = Number(button.dataset.fboProduct);
+      button.onclick = () => openStockJournalProduct(page[index],products[index],period);
+    }
   },stockPageSize);
 }
 
@@ -496,7 +622,7 @@ window.renderMarketplaceStock = () => {
   const stockJournal = (kind,title,note) => `<details class="card fbo-panel" data-fbo-panel="${kind}" ${openPanels.has(kind) ? 'open' : ''}>
     ${stockSummary(title,'')}<p class="section-hint">${note}</p><div data-fbo-pages></div>
     <div class="market-table-scroll"><table aria-label="${title}"><thead><tr><th>Дата</th><th>Площадка и юрлицо</th>
-      <th>Отправление</th><th>ШК / SKU</th><th class="num">Шт.</th>${kind==='moves' ? '<th>Движение</th>' : ''}
+      <th>Отправление</th><th>Артикул</th><th class="num">Шт.</th>${kind==='moves' ? '<th>Движение</th>' : ''}
     </tr></thead><tbody></tbody></table></div></details>`;
   stockRoot.innerHTML = `<section class="card">
     <div class="card-header"><h1 class="card-title">Остатки на МП (FBO)</h1><span class="badge ${isDemo() || partial ? 'badge-amber' : 'badge-blue'}">${esc(listName)}</span></div>
@@ -578,12 +704,14 @@ window.renderMarketplaceStock = () => {
     finally { button.disabled = !output.details.length; }
   };
   renderRows();
-  const waiting = scoped.flatMap(account=>(account.fbsReturnBuffer || []).map(row=>({...row,market:account.market,org:account.org})))
+  const waiting = scoped.flatMap(account=>(account.fbsReturnBuffer || []).map(row=>({...row,account})))
     .sort((a,b)=>a.at.localeCompare(b.at));
   const movements = scoped.flatMap(account=>tracking(account.orders,account.fboTransfers,isDemo() ? undefined : account.through)
-    .map(row=>({...row,market:account.market,org:account.org}))).sort((a,b)=>b.date.localeCompare(a.date));
-  renderStockJournal(stockRoot.querySelector('[data-fbo-panel="returns"]'),waiting);
-  renderStockJournal(stockRoot.querySelector('[data-fbo-panel="moves"]'),movements);
+    .map(row=>({...row,account}))).sort((a,b)=>b.date.localeCompare(a.date));
+  const findProduct = stockJournalProductLookup(index);
+  const period = date.slice(0,7);
+  renderStockJournal(stockRoot.querySelector('[data-fbo-panel="returns"]'),waiting,findProduct,period);
+  renderStockJournal(stockRoot.querySelector('[data-fbo-panel="moves"]'),movements,findProduct,period);
 };
 
 function sampleData() {

@@ -944,6 +944,16 @@
     return links.has(lookup) && links.get(lookup)!==article;
   }
 
+  window.createDirectoryModel = (article,title,period) => {
+    if (!title || !/[\p{L}\p{N}]/u.test(article) || modelArticleInUse(article,'',period)) return false;
+    const model = {name:title};
+    if (!window.updateDirectoryRecord(model,period,{exists:true,articleCode:article},true)) return false;
+    const store = window.ensureStore();
+    store.reportProductFolders = {...store.reportProductFolders,[article]:title};
+    store.directoryModels = {...store.directoryModels,[article]:model};
+    return true;
+  };
+
   window.openDirectoryModelCard = (article,date,focusField,recipeEditor) => {
     const period = window.directoryMonth(date);
     const newModel = !article;
@@ -1030,7 +1040,6 @@
       const previousRub = monthOnly ? enteredCost : scheduledCost;
       const costChanged = (!recipeEditor || rub!==enteredCost || monthOnly) && Number.isFinite(rub) && (rub!==previousRub || (monthOnly && !modelPrices(key).some(price=>price.from===period && price.monthOnly)));
       const changes = {
-        ...(newModel && {exists:true}),
         ...(title!==row.dirLabel && {label:title}),
         ...(codeChanged && {articleCode})
       };
@@ -1043,10 +1052,13 @@
         status.textContent = recipeChanges;
         return;
       }
-      if (canEdit && !window.updateDirectoryRecord(base,period,changes,newModel)) return;
-      if (!canEdit && !costChanged) return;
-      if (newModel) store.reportProductFolders = {...store.reportProductFolders,[key]:title};
-      store.directoryModels = {...store.directoryModels,[key]:base};
+      if (newModel) {
+        if (!window.createDirectoryModel(key,title,period)) return;
+      } else {
+        if (canEdit && !window.updateDirectoryRecord(base,period,changes)) return;
+        if (!canEdit && !costChanged) return;
+        store.directoryModels = {...store.directoryModels,[key]:base};
+      }
       if (costChanged) {
         saveModelPrice(store,key,from,rub,monthOnly);
         if (monthOnly) window.recalculateMarketplaceModelCost(key,period,undefined,period);

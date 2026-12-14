@@ -1880,6 +1880,7 @@
   const marketProductKey = (mp,bc,art,name) => JSON.stringify([
     mp, mp === 'WB' && bc ? window.normStr(bc) : window.normStr(art || bc || name).toLocaleLowerCase('ru')
   ]);
+  window.marketplaceProductKey = marketProductKey;
 
   window.reportPeriod = row => {
     const match=String(row.per || row.period || '').match(/^(\d{4})-(\d{1,2})(?:$|[-T ])/);
