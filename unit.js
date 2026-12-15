@@ -126,14 +126,13 @@
       const netQty = x.qN;
       const totalTried = x.qS > 0 ? x.qS : (netQty + x.qR);
       const retPct = totalTried > 0 ? (x.qR / totalTried) * 100 : 0;
-      const buyoutPct = totalTried > 0 ? (netQty / totalTried) * 100 : 0;
       const avgCheck = netQty > 0 ? x.netRev / netQty : 0;
       const costPct = x.netRev > 0 ? (x.cNet / x.netRev) * 100 : 0, costUnit = netQty > 0 ? x.cNet / netQty : 0;
       const logPct = x.netRev > 0 ? (x.log / x.netRev) * 100 : 0, logUnit = netQty > 0 ? x.log / netQty : 0;
       const commPct = x.netRev > 0 ? (x.comm / x.netRev) * 100 : 0, commUnit = netQty > 0 ? x.comm / netQty : 0;
       const margin = x.netRev - x.cNet - x.log - x.comm, margUnit = netQty > 0 ? margin / netQty : 0;
       const rentPct = x.netRev > 0 ? (margin / x.netRev) * 100 : 0;
-      return Object.assign(x, { qS: totalTried, netQty, retPct, buyoutPct, avgCheck, costPct, costUnit, logPct, logUnit, commPct, commUnit, margin, margUnit, rentPct });
+      return Object.assign(x, { qS: totalTried, netQty, retPct, avgCheck, costPct, costUnit, logPct, logUnit, commPct, commUnit, margin, margUnit, rentPct });
     }).sort((a, b) => b.netRev - a.netRev);
 
     return { rows, articles: Array.from(modelsSet).sort() };
@@ -153,11 +152,11 @@
     const incompleteCost = detailed ? detailOverview.missingCost : rows.some(row=>row.missingCost);
     const display = amount=>rub(!rows.length ? null : onUnit ? unitAmount(amount,qN) : amount);
     const cards = [
-      [onUnit ? 'Средний чек (выкуп)' : 'Чистая выручка', rN, '', onUnit ? decimal.format(qN)+' чистых продаж' : ''],
+      [onUnit ? 'Выручка на 1 шт.' : 'Чистая выручка', rN, '', onUnit ? decimal.format(qN)+' чистых продаж' : ''],
       [onUnit ? 'Себестоимость 1 шт.' : 'Себестоимость', cN, share(cN,rN), onUnit ? 'Всего '+rub(cN) : ''],
       [onUnit ? 'Расходы МП на 1 шт.' : 'Расходы МП', expenses, share(expenses,rN),
         rows.length ? 'Логистика '+display(l)+' · комиссия '+display(cm)+' · реклама '+display(ad) : ''],
-      [onUnit ? 'Чистая маржа 1 шт.' : 'Маржинальная прибыль', m, share(m,rN), onUnit ? 'Всего '+rub(m) : '']
+      [onUnit ? 'Маржа на 1 шт.' : 'Маржинальная прибыль', m, share(m,rN), onUnit ? 'Всего '+rub(m) : '']
     ];
     const scope = onUnit ? 'На одну чистую продажу' : 'За выбранный период';
     const note = detailed ? 'Карточки и структура цены рассчитаны по отчётам с количеством. Итоги за весь выбранный период — в таблице.' :
@@ -177,7 +176,7 @@
 
   function unitDonut({m,l,cN,cm,ad,rN},quantity) {
     if (!(rN>0)) return '<p class="section-hint">Доли доступны при положительной выручке.</p>';
-    const parts = [['Чистая маржа',m,'margin'],['Логистика',l,'log'],['Себестоимость',cN,'cost'],
+    const parts = [['Маржа',m,'margin'],['Логистика',l,'log'],['Себестоимость',cN,'cost'],
       ['Комиссия МП',cm,'fee'],['Реклама и продвижение',ad,'ads']];
     const sum = parts.reduce((total,[,amount])=>total+Math.max(0,amount),0);
     const expenses = l+cN+cm+ad;
@@ -185,8 +184,8 @@
     const breakEven = quantity>0 && variableShare<1 ? Math.ceil(Math.max(0,(cN+l)/quantity/(1-variableShare))*100-1e-8)/100 : null;
     const unitSummary = quantity>0 ? [
       ['Цена реализации (100%)',rN/quantity],
-      ['Полные затраты на 1 шт.',expenses/quantity,share(expenses,rN)],
-      ['Чистая прибыль на 1 шт.',m/quantity,share(m,rN)],
+      ['Себестоимость и расходы МП на 1 шт.',expenses/quantity,share(expenses,rN)],
+      ['Маржа на 1 шт.',m/quantity,share(m,rN)],
       ['Цена безубыточности',breakEven,'0% маржи','Себестоимость и логистика на штуку фиксированы. Комиссия и реклама сохраняют долю от цены.']
     ] : [];
     let offset = 0;
@@ -254,7 +253,7 @@
           <div style="grid-column:span 2"><label>Папка-модель (Курс: ${rate} ₽/$)</label><select class="select" onchange="unitCalcState.model=this.value;renderUnitTab()"><option value="">— Выберите модель —</option>${window.getDictOptions(modelEntries.map(row=>({...row,name:row.art,
             dirLabel:window.directoryModelCaption(row)})),c.model)}</select></div>
           <div><label>Цена ₽</label><input type="number" class="input" value="${c.price}" onchange="unitCalcState.price=num(this.value);renderUnitTab()"></div>
-          <div><label>% Выкупа</label><input type="number" class="input" value="${c.buyout}" onchange="unitCalcState.buyout=num(this.value);renderUnitTab()"></div>
+          <div><label for="unit-plan-buyout">Плановый выкуп, %</label><input id="unit-plan-buyout" type="number" class="input" value="${c.buyout}" onchange="unitCalcState.buyout=num(this.value);renderUnitTab()"></div>
           <div><label>Комиссия %</label><input type="number" step="0.1" class="input" value="${c.commPct}" onchange="unitCalcState.commPct=num(this.value);renderUnitTab()"></div>
           <div><label>Эквайринг %</label><input type="number" step="0.1" class="input" value="${c.acqPct}" onchange="unitCalcState.acqPct=num(this.value);renderUnitTab()"></div>
           <div><label>Логистика туда ₽</label><input type="number" class="input" value="${c.logTo}" onchange="unitCalcState.logTo=num(this.value);renderUnitTab()"></div>
@@ -293,7 +292,7 @@
     const mos = [['ALL', 'Все месяцы'], ['01', 'Январь'], ['02', 'Февраль'], ['03', 'Март'], ['04', 'Апрель'], ['05', 'Май'], ['06', 'Июнь'], ['07', 'Июль'], ['08', 'Август'], ['09', 'Сентябрь'], ['10', 'Октябрь'], ['11', 'Ноябрь'], ['12', 'Декабрь']];
     const moOpts = mos.map(([k, v]) => `<option value="${k}"${k === st.mo ? ' selected' : ''}>${v}</option>`).join('');
     const tot = rows.reduce((a, r) => { a.qS += r.qS; a.qR += r.qR; a.qN += r.netQty; a.rN += r.netRev; a.cN += r.cNet; a.l += r.log; a.cm += r.comm; a.ad += r.ads || 0; a.m += r.margin; return a; }, { qS: 0, qR: 0, qN: 0, rN: 0, cN: 0, l: 0, cm: 0, ad: 0, m: 0 });
-    const tRet = tot.qS>0 ? tot.qR/tot.qS*100 : 0, tBuy = tot.qS>0 ? Math.max(0,tot.qN)/tot.qS*100 : 0;
+    const tRet = tot.qS>0 ? tot.qR/tot.qS*100 : 0;
     const tRent = tot.rN>0 ? tot.m/tot.rN*100 : 0;
 
     const quantity = (show,value) => show ? decimal.format(value) : '—';
@@ -307,7 +306,7 @@
     const costCell = (amount,revenue) => `<td class="num">${rub(amount)} <small>(${share(amount,revenue)})</small></td>`;
     const cells = (r,hasQty,hasEach) => `
       <td class="num">${quantity(hasQty,r.qS)}</td><td class="num text-red">${quantity(hasQty,r.qR)}</td><td class="num bold">${quantity(hasQty,r.netQty)}</td>
-      <td class="num bold text-green">${percentOfUnits(hasQty && r.qS>0,r.buyoutPct)}</td><td class="num">${percentOfUnits(hasQty && r.qS>0,r.retPct)}</td>
+      <td class="num">${percentOfUnits(hasQty && r.qS>0,r.retPct)}</td>
       <td class="num bold">${each(r.netRev,r.netQty,hasEach)}</td><td class="num bold">${rub(r.netRev)}</td>
       ${costCell(r.cNet,r.netRev)}<td class="num">${each(r.cNet,r.netQty,hasEach)}</td>
       ${costCell(r.log,r.netRev)}<td class="num">${each(r.log,r.netQty,hasEach)}</td>
@@ -321,7 +320,7 @@
       ${byVariant ? `<td>${window.esc(window.directoryName('dictColors',r.color,r.per) || '—')}</td><td>${window.esc(window.directoryName('dictSizes',r.size,r.per) || '—')}</td>` : ''}
       ${cells(r,r.qS>0 || r.qR>0,r.netQty>0)}</tr>`;
     const total = {qS:tot.qS,qR:tot.qR,netQty:tot.qN,netRev:tot.rN,cNet:tot.cN,log:tot.l,comm:tot.cm,ads:tot.ad,margin:tot.m,
-      buyoutPct:tBuy,retPct:tRet,rentPct:tRent};
+      retPct:tRet,rentPct:tRent};
 
     sec.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">🧮 Юнит-экономика SKOS (${st.sub}) — ${byVariant ? 'По цветам и размерам' : 'По папкам-моделям'}</div></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">${nav}</div>
@@ -340,13 +339,13 @@
       <div class="unit-table-scroll" tabindex="0" role="region" aria-label="Таблица юнит-экономики">
         <table class="unit-report-table">
           <thead><tr><th>Аккаунт</th><th>Период</th><th>Папка-модель</th>${byVariant ? '<th>Цвет</th><th>Размер</th>' : ''}
-            <th class="num">Прод</th><th class="num">Возвр</th><th class="num">Чист</th><th class="num">Выкуп %</th><th class="num">Возврат %</th>
-            <th class="num">Ср. чек</th><th class="num">Выручка ₽</th><th class="num">Себест ₽ (%)</th><th class="num">Себ/шт</th>
+            <th class="num">Прод</th><th class="num">Возвр</th><th class="num">Чист</th><th class="num">Возврат %</th>
+            <th class="num">Выручка/шт</th><th class="num">Выручка ₽</th><th class="num">Себест ₽ (%)</th><th class="num">Себ/шт</th>
             <th class="num">Логист ₽ (%)</th><th class="num">Лог/шт</th><th class="num">Комиссия ₽ (%)</th><th class="num">Ком/шт</th>
             <th class="num">Реклама ₽ (%)</th>${byVariant ? '<th class="num">Реклама/шт</th>' : ''}<th class="num">Маржа ₽</th>
             <th class="num">Маржа/шт</th><th class="num">Рентаб %</th></tr>
           <tr class="unit-total"><td colspan="${byVariant ? 5 : 3}">${totalLabel}</td>${cells(total,showTotalQuantity,showTotalEach)}</tr></thead>
-          <tbody>${rows.length ? '' : `<tr><td colspan="${byVariant ? 23 : 20}">Нет данных за выбранный период</td></tr>`}</tbody>
+          <tbody>${rows.length ? '' : `<tr><td colspan="${byVariant ? 22 : 19}">Нет данных за выбранный период</td></tr>`}</tbody>
         </table>
       </div></div>`;
     return {rows:tableRows,rowHtml};

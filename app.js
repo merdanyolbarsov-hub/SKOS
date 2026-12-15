@@ -6682,8 +6682,7 @@
       const result = [...rows.values()].filter(r => activeModel === 'ALL' || activeModel === r.article).map(row => {
         const margin = (row.netRev-row.cNet-row.log-row.comm-row.ads)/100;
         const r = {...row,...Object.fromEntries(moneyFields.map(field=>[field,row[field]/100]))};
-        return {...r, margin, retPct:100*divide(r.qR,r.qS), adsPct:100*divide(r.ads,r.netRev),
-          buyoutPct:100*divide(Math.max(0,r.netQty),r.qS), avgCheck:divide(r.netRev,r.netQty),
+        return {...r, margin, retPct:100*divide(r.qR,r.qS), adsPct:100*divide(r.ads,r.netRev), avgCheck:divide(r.netRev,r.netQty),
           costPct:100*divide(r.cNet,r.netRev), costUnit:divide(r.cNet,r.netQty),
           logPct:100*divide(r.log,r.netRev), logUnit:divide(r.log,r.netQty),
           commPct:100*divide(r.comm,r.netRev), commUnit:divide(r.comm,r.netQty), adsUnit:divide(r.ads,r.netQty),
