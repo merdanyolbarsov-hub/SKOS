@@ -216,7 +216,12 @@ async function exportExcel(rows,name) {
   writeFile(book,name+'.xlsx');
 }
 
-const marketScope = scope=>({...scope,scheme,org:[...names()].find(([,name])=>name===scope.org)?.[0] || scope.org});
+function marketScope(scope) {
+  const orgs = window.db.orgs || [];
+  const record = orgs.find(row=>row.id===scope.org || row.name===scope.org);
+  const org = record?.id ?? [...names()].find(([,name])=>name===scope.org)?.[0] ?? scope.org;
+  return {...scope,scheme,org};
+}
 
 function readFinanceIssues() {
   try { return JSON.parse(localStorage.getItem(financeIssuesKey)) || {}; }

@@ -432,6 +432,16 @@ table tbody tr.journal-collapsed { display: none !important; }
 .bank-statement-review table label { display:block; margin-bottom:5px; }
 .bank-statement-review table [hidden] { display:none!important; }
 .bank-statement-review small,#skos-dds-journal small { display:block; margin-top:4px; color:#526981; }
+.dds-opening-balances { margin:10px 0; padding:10px; }
+.dds-opening-balances summary { cursor:pointer; font-size:13px; font-weight:700; }
+.dds-opening-grid {
+  display:grid; grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr)); gap:8px; margin-top:8px;
+}
+.dds-opening-wallet {
+  display:flex; justify-content:space-between; align-items:center; gap:8px; padding:5px 8px;
+  background:var(--inside); border:1px solid var(--line); border-radius:6px; font-size:12px;
+}
+.dds-opening-wallet .skos-init-inp { width:110px; min-width:0; text-align:right; }
 .bank-account-approval { display:block; margin:10px 0; }
 /* Monthly financial statements */
 .finance-panel { min-width:0; font-variant-numeric:tabular-nums; }
