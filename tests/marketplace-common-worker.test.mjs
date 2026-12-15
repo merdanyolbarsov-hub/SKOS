@@ -34,16 +34,18 @@ test('the common Worker requires its key and forwards validated WB status reques
 test('the deployment adds WB status handling without replacing previous common Worker routes',async ()=>{
   const current = await readFile(new URL('../cloudflare-worker.js',import.meta.url),'utf8');
   const previous = current.replace("import wbStatusWorker from './cloudflare-wb-worker.js';\n",'')
-    .replace(/      if \(operation==='wb-order-feed'.*?\n.*?wbStatusWorker\.fetch.*?\n      \}\n/s,'');
+    .replace(/      if \(operation==='wb-buyout-history'.*?\n.*?wbStatusWorker\.fetch.*?\n      \}\n/s,'');
   const {source,added} = addWbStatusRoutes(previous);
-  assert.equal(added.length,7);
+  assert.equal(added.length,8);
   assert.ok(source.includes("'ozon-fbs'") && source.includes("'ym-netting'"));
   assert.ok(source.includes('return wbStatusWorker.fetch('));
   assert.deepEqual(addWbStatusRoutes(source),{source,added:[]});
-  const deployedWithOnlyStatuses = source.replace(" && (operation.startsWith('wb-fbs-') || operation.startsWith('wb-stock-'))",
+  const beforeHistory = source.replace("operation==='wb-buyout-history' || ",'');
+  assert.deepEqual(addWbStatusRoutes(beforeHistory),{source,added:['wb-buyout-history']});
+  const deployedWithOnlyStatuses = beforeHistory.replace(" && (operation.startsWith('wb-fbs-') || operation.startsWith('wb-stock-'))",
     " && operation.startsWith('wb-fbs-')");
   assert.deepEqual(addWbStatusRoutes(deployedWithOnlyStatuses),{source,
-    added:['wb-stock-create','wb-stock-status','wb-stock-download']});
+    added:['wb-stock-create','wb-stock-status','wb-stock-download','wb-buyout-history']});
 });
 
 test('the payments route can be added to a Worker that already serves Yandex order report generation',async ()=>{

@@ -9,6 +9,7 @@
   const number = new Intl.NumberFormat('ru-RU');
   const fmt = value => value == null ? '—' : number.format(value);
   const ordered = (a,b) => a.localeCompare(b,'ru',{numeric:true});
+  const compareVariant = (field,a,b) => field==='size' ? window.compareSkosSizes(a,b) : ordered(a,b);
   const dateLabel = date => date.split('-').reverse().join('.');
   const isDay = date => /^\d{4}-\d{2}-\d{2}$/.test(date || '') &&
     Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0,10)===date;
@@ -380,7 +381,7 @@
         const choices = new Map([...variants.map(row=>[row[field],row[field]]),...active]);
         choices.delete('');
         const firstSelection = [...choices.keys()].find(value=>window.normalizeMarketVariant(value,field)===selected[field]);
-        options(fields[field],[...choices].sort((a,b)=>ordered(a[1],b[1])),'Без указания',
+        options(fields[field],[...choices].sort((a,b)=>compareVariant(field,a[1],b[1])),'Без указания',
           preferFilter ? firstSelection || fields[field].value : fields[field].value);
       }
       loadQuantities();
@@ -525,7 +526,8 @@
     const balance=new Map(report.models.map(model=>[model.art,model]));
     fill('model','Выберите модель',models.map(model=>[model.art,window.directoryModelCaption(model)]).sort((a,b)=>ordered(a[1],b[1])),selected.model);
     for (const [field,key,label] of [['color','dictColors','Выберите цвет'],['size','dictSizes','Выберите размер']]) {
-      const options=window.directoryRows(key,date).filter(row=>!row.arch).map(row=>[row.name,row.dirLabel]).sort((a,b)=>ordered(a[1],b[1]));
+      const options=window.directoryRows(key,date).filter(row=>!row.arch).map(row=>[row.name,row.dirLabel])
+        .sort((a,b)=>compareVariant(field,a[1],b[1]));
       const preferred=options.find(([value])=>window.normalizeMarketVariant(value,field)===selected[field]);
       fill(field,label,options,preferred?.[0]);
     }
@@ -737,12 +739,13 @@
       for (const [id,label] of [['color','Все цвета'],['size','Все размеры']]) {
         const values = new Map();
         for (const row of variants) if (row[id]) values.set(window.normalizeMarketVariant(row[id],id),row[id]);
-        setOptions(id,label,[...values].sort((a,b)=>ordered(a[1],b[1])));
+        setOptions(id,label,[...values].sort((a,b)=>compareVariant(id,a[1],b[1])));
       }
       const filtered = Boolean(state.color || state.size);
       const matches = row => ['color','size'].every(id=>!state[id] || window.normalizeMarketVariant(row[id],id)===state[id]);
       visible = models.map(model=>{
-        const rows = [...model.variants.values()].filter(matches).sort((a,b)=>ordered(a.color,b.color) || ordered(a.size,b.size));
+        const rows = [...model.variants.values()].filter(matches)
+          .sort((a,b)=>ordered(a.color,b.color) || window.compareSkosSizes(a.size,b.size));
         return {...model,rows,qty:filtered ? sumKnown(rows) : model.qty};
       }).filter(model=>(!filtered || model.rows.length) && matchesAvailability(model.qty));
       const constrained = filterFields.some(id=>state[id]);

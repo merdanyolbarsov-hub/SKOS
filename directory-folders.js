@@ -146,7 +146,8 @@
       if (!window.directoryFolderActive(folder,period) || state.usage !== key) continue;
       for (const row of records(store,folder)) add(window.directoryRecordView(row,period),state.label);
     }
-    return [...entries.values()];
+    const rows = [...entries.values()];
+    return key==='dictSizes' ? rows.sort((a,b)=>window.compareSkosSizes(a.dirLabel,b.dirLabel)) : rows;
   };
   window.directoryName = (key, value, date) => {
     const field = variantFields[key];
@@ -985,6 +986,7 @@
         add(item.bc,item.color,item.size);
       }
     }
+    const orderedVariants = [...variants.values()].sort((a,b)=>a[1].localeCompare(b[1],'ru') || window.compareSkosSizes(a[2],b[2]));
     const dialog = document.createElement('dialog');
     dialog.className = 'card report-column-dialog';
     dialog.style.width = 'min(680px, 94vw)';
@@ -1009,7 +1011,7 @@
       ${canEdit && recipeEditor ? recipeEditor.html : ''}
       ${newModel ? '' : `<details><summary>Варианты (${variants.size})</summary>
         <div style="max-height:35vh;overflow:auto"><table><thead><tr><th>Штрихкод</th><th>Цвет</th><th>Размер</th></tr></thead>
-        <tbody>${[...variants.values()].map(values=>`<tr>${values.map(value=>`<td>${esc(value || '—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+        <tbody>${orderedVariants.map(values=>`<tr>${values.map(value=>`<td>${esc(value || '—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
       </details>`}
       <p role="status"></p><div class="row-actions">${canEdit || canPrice?'<button class="btn btn-primary" type="submit">Сохранить</button>':''}
         <button class="btn" type="button">Закрыть</button></div></form>`;

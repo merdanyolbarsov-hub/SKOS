@@ -126,11 +126,15 @@ const wbStockOperations = ['wb-stock-create','wb-stock-status','wb-stock-downloa
 export function addWbStatusRoutes(source) {
   const workerImport = "import wbStatusWorker from './"+wbStatusModule+"';";
   const legacyBranch = "if (operation==='wb-order-feed' || typeof operation==='string' && operation.startsWith('wb-fbs-')) {";
-  const branchStart = "if (operation==='wb-order-feed' || typeof operation==='string' && (operation.startsWith('wb-fbs-') || operation.startsWith('wb-stock-'))) {";
+  const stockBranch = "if (operation==='wb-order-feed' || typeof operation==='string' && (operation.startsWith('wb-fbs-') || operation.startsWith('wb-stock-'))) {";
+  const branchStart = stockBranch.replace("if (","if (operation==='wb-buyout-history' || ");
   const registered = source.includes(workerImport) && source.includes('return wbStatusWorker.fetch(new Request(');
-  if (registered && source.includes("operation.startsWith('wb-stock-')")) return {source,added:[]};
+  if (registered && source.includes("operation==='wb-buyout-history'") && source.includes("operation.startsWith('wb-stock-')")) return {source,added:[]};
+  if (registered && source.includes(stockBranch)) {
+    return {source:source.replace(stockBranch,branchStart),added:['wb-buyout-history']};
+  }
   if (registered && source.includes(legacyBranch)) {
-    return {source:source.replace(legacyBranch,branchStart),added:wbStockOperations};
+    return {source:source.replace(legacyBranch,branchStart),added:[...wbStockOperations,'wb-buyout-history']};
   }
   if (source.includes('wbStatusWorker') || source.includes(wbStatusModule)) {
     throw new Error('Подключение статусов WB в опубликованном Worker требует проверки.');
@@ -149,7 +153,7 @@ export function addWbStatusRoutes(source) {
     '}'
   ].map(code=>indent+code).join(newline);
   return {source:workerImport+newline+source.replace(line,line+newline+branch),
-    added:['wb-order-feed','wb-fbs-orders','wb-fbs-status','wb-fbs-archive',...wbStockOperations]};
+    added:['wb-order-feed','wb-fbs-orders','wb-fbs-status','wb-fbs-archive',...wbStockOperations,'wb-buyout-history']};
 }
 
 async function readWorker(request) {

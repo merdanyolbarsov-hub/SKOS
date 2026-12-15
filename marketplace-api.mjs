@@ -98,7 +98,7 @@ async function requestError(response,operation,signal) {
       message += ' Worker запрещает запросы с этого адреса SKOS.';
     } else if (operation.startsWith('wb-') && reply?.error==='Площадка отклонила запрос.') {
       const category = operation.startsWith('wb-fbs-') ? 'Маркетплейс' :
-        operation==='wb-order-feed' || operation.startsWith('wb-stock-') ? 'Аналитика' :
+        operation==='wb-order-feed' || operation==='wb-buyout-history' || operation.startsWith('wb-stock-') ? 'Аналитика' :
         operation==='wb-finance' ? 'Финансы' : 'Статистика';
       message += ' Wildberries отклонил API-токен кабинета. Проверьте срок токена и категорию «'+category+'».';
     } else if (ozonPostingChecks.has(operation) && reply?.error==='Площадка отклонила запрос.') {
@@ -121,13 +121,14 @@ async function requestError(response,operation,signal) {
       message += ' Проверьте, опубликована ли версия Worker с методом финансового API.';
     }
   }
-  if (operation==='wb-order-feed' || operation.startsWith('wb-fbs-')) {
+  if (operation==='wb-buyout-history' || operation==='wb-order-feed' || operation.startsWith('wb-fbs-')) {
     if ([400,404].includes(response.status)) {
       const reply = await response.json().catch(()=>null);
       signal?.throwIfAborted();
       if (reply?.error?.startsWith?.('Неизвестная операция')) {
         workerOperationUnavailable = true;
-        message += ' Настроенный Worker ещё не поддерживает этот запрос статусов WB.';
+        message += operation==='wb-buyout-history' ? ' Настроенный Worker ещё не поддерживает историю выкупа WB.' :
+          ' Настроенный Worker ещё не поддерживает этот запрос статусов WB.';
       }
     }
   }
@@ -181,6 +182,7 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
       const paced = wbStatistics.has(operation) ? ['wb-statistics',61000] :
         operation==='wb-finance' ? ['wb-finance',61000] :
         operation==='wb-order-feed' ? ['wb-order-feed',61000] :
+        operation==='wb-buyout-history' ? [operation+'-'+accountKey(account),21000] :
         yandexReports.has(operation) ? [operation+'-'+account.business,121000] : null;
       const pause = Math.max(2000, Number(config.pause) || 0) + 300 + Math.round(random()*500);
       const nextRequest = Math.max(timing.lastRequest!=null ? timing.lastRequest+pause : 0,
@@ -738,6 +740,79 @@ export async function testMarketplaceConnection(config, account, today, dependen
   }
 }
 
+export function createMarketplaceBuyoutLoader(config,dependencies) {
+  const request = makeRequester(config,dependencies);
+  const campaigns = new Map();
+  async function yandexCampaign(account) {
+    const key = accountKey(account);
+    if (!campaigns.has(key)) {
+      campaigns.set(key,await findYandexCampaign(request,account));
+    }
+    return campaigns.get(key);
+  }
+  return async ({account,from,through},onProgress = ()=>{}) => {
+    if (account.market==='WB') {
+      const limit = 1000, cards = new Set();
+      const row = {scheme:'',ordered:0,sold:0,orderedRub:0,soldRub:0};
+      for (let offset=0; ; offset+=limit) {
+        onProgress(from,through);
+        const result = await request(account,'wb-buyout-history',{},
+          {selectedPeriod:{start:from,end:through},limit,offset});
+        const page = check(result?.data?.products,'воронка продаж WB');
+        for (const item of page) {
+          const id = code(item?.product?.nmId);
+          const {orderCount,buyoutCount,orderSum,buyoutSum} = item?.statistic?.selected || {};
+          if (!id || cards.has(id) || ![orderCount,buyoutCount].every(value=>Number.isSafeInteger(value) && value>=0) ||
+              buyoutCount>orderCount) throw new Error('В отчёте WB есть повтор карточки или несопоставимые количества.');
+          cards.add(id);
+          row.ordered += orderCount;
+          row.sold += buyoutCount;
+          for (const [field,value] of [['orderedRub',orderSum],['soldRub',buyoutSum]]) {
+            row[field] = row[field]!=null && Number.isFinite(value) ? row[field]+value : null;
+          }
+        }
+        if (page.length<limit) return {from,through,rows:[row],allSchemesOnly:true};
+        if (offset>=1000000) throw new Error('Слишком много страниц отчёта WB.');
+      }
+    }
+    const result = await connectors[account.market]({account,request,from,through,yandexCampaign,onProgress,
+      signal:dependencies?.signal,wait:dependencies?.wait,now:dependencies?.now});
+    const totals = new Map();
+    const seen = new Set();
+    let partial = Boolean(result.postingIssues?.length);
+    for (const order of result.orders) {
+      const id = JSON.stringify([order.scheme,order.id,order.line,order.sku]);
+      if (seen.has(id)) throw new Error('В отчёте о заказах есть повторяющиеся строки.');
+      seen.add(id);
+      if (!Number.isSafeInteger(order.ordered) || order.ordered<0) throw new Error('В отчёте нет количества заказа.');
+      const row = totals.get(order.scheme) || {scheme:order.scheme,ordered:0,sold:0,orderedRub:0,soldRub:0,comparable:0,placed:0};
+      row.placed += order.ordered;
+      if (Number.isSafeInteger(order.sold) && order.sold>=0 && order.sold<=order.ordered) {
+        row.ordered += order.ordered;
+        row.sold += order.sold;
+        row.comparable++;
+        for (const field of ['orderedRub','soldRub']) {
+          row[field] = row[field]!=null && Number.isFinite(order[field]) ? row[field]+order[field] : null;
+        }
+      } else partial = true;
+      totals.set(order.scheme,row);
+    }
+    const rows = [...totals.values()].filter(row=>row.comparable || row.placed)
+      .map(({comparable,placed,...row})=>({...row,placed,...(!comparable && {sold:null,soldRub:null})}));
+    return {from,through,rows,partial};
+  };
+}
+
+async function findYandexCampaign(request,account) {
+  const rows = await tokenPages(
+    token=>request(account,'ym-campaigns',{page_token:token || undefined}),
+    payload=>[check(payload.campaigns,'магазины Яндекс Маркета'),payload.paging?.nextPageToken]
+  );
+  const campaign = rows.find(row=>code(row.id)===account.store && code(row.business?.id)===account.business);
+  if (!campaign) throw new Error('ID бизнеса и магазина Яндекс Маркета не совпадают с ответом API.');
+  return campaign;
+}
+
 export function createMarketplaceMonthLoader(config,dependencies) {
   const request = makeRequester(config,dependencies);
   const campaigns = new Map();
@@ -745,12 +820,7 @@ export function createMarketplaceMonthLoader(config,dependencies) {
   async function yandexCampaign(account) {
     const key = accountKey(account);
     if (campaigns.has(key)) return campaigns.get(key);
-    const rows = await tokenPages(
-      token=>request(account,'ym-campaigns',{page_token:token || undefined}),
-      payload=>[check(payload.campaigns,'магазины Яндекс Маркета'),payload.paging?.nextPageToken]
-    );
-    const campaign = rows.find(row=>code(row.id)===account.store && code(row.business?.id)===account.business);
-    if (!campaign) throw new Error('ID бизнеса и магазина Яндекс Маркета не совпадают с ответом API.');
+    const campaign = await findYandexCampaign(request,account);
     campaigns.set(key,campaign);
     return campaign;
   }

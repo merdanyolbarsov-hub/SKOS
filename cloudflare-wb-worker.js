@@ -12,6 +12,7 @@ const routes = {
   'wb-stock-status': analytics + '/api/v1/warehouse_remains/tasks/{task}/status',
   'wb-stock-download': analytics + '/api/v1/warehouse_remains/tasks/{task}/download',
   'wb-order-feed': analytics + '/api/analytics/v1/order-feed',
+  'wb-buyout-history': analytics + '/api/analytics/v3/sales-funnel/products',
   'wb-fbs-orders': marketplace + '/api/v3/orders',
   'wb-fbs-status': marketplace + '/api/v3/orders/status',
   'wb-fbs-archive': marketplace + '/api/marketplace/v3/fbs/orders/archive'
@@ -31,6 +32,16 @@ function orderFeedBody(body) {
   if (!dateTime(start) || (end!=null && (!dateTime(end) || Date.parse(end)<Date.parse(start))) ||
       !isInteger(offset,0) || !isInteger(limit,1,1000) || (offset>0 && !snapshot)) return null;
   return {selectedPeriod:{start,...(end ? {end} : {})},pagination:{offset,limit,...(offset ? {snapshotTime} : {})}};
+}
+
+function buyoutHistoryBody(body) {
+  const {start,end} = body?.selectedPeriod || {};
+  const isDay = value=>typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10)===value;
+  const {limit,offset} = body || {};
+  if (!isDay(start) || !isDay(end) || start>end || start.slice(0,7)!==end.slice(0,7) ||
+      !isInteger(limit,1,1000) || !isInteger(offset,0,1000000)) return null;
+  return {selectedPeriod:{start,end},skipDeletedNm:false,limit,offset};
 }
 
 function statusPayload(operation,payload) {
@@ -104,6 +115,10 @@ export default {
       postBody = orderFeedBody(body);
       if (!postBody) return answer(400,'Некорректный период или страница ленты заказов WB.');
     }
+    if (operation==='wb-buyout-history') {
+      postBody = buyoutHistoryBody(body);
+      if (!postBody) return answer(400,'Некорректный период или страница истории выкупа WB.');
+    }
     if (operation==='wb-fbs-status') {
       const orders = body?.orders;
       if (!Array.isArray(orders) || !isInteger(orders.length,1,1000) || !orders.every(id=>isInteger(id,1))) {
@@ -136,6 +151,14 @@ export default {
         if (upstream.headers.has(name)) headers[name] = upstream.headers.get(name);
       }
       if (!upstream.ok) return answer(status,'Площадка отклонила запрос.');
+      if (operation==='wb-buyout-history') {
+        const products = (await upstream.json()).data?.products;
+        if (!Array.isArray(products)) return answer(502,'Площадка вернула неверный формат истории выкупа.');
+        return Response.json({data:{products:products.map(row=>{
+          const {orderCount,buyoutCount,orderSum,buyoutSum} = row?.statistic?.selected || {};
+          return {product:{nmId:row?.product?.nmId},statistic:{selected:{orderCount,buyoutCount,orderSum,buyoutSum}}};
+        })}},{headers});
+      }
       if (operation==='wb-order-feed' || operation.startsWith('wb-fbs-')) {
         const payload = JSON.parse(await upstream.text(),(key,value,context)=>
           key==='next' && typeof value==='number' && !Number.isSafeInteger(value) &&

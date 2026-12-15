@@ -285,6 +285,9 @@
       dirLabel:window.directoryModelCaption(row)}));
     const ym = st.sub === 'YM';
     const byVariant = st.groupBy === 'VARIANT';
+    const tableRows = byVariant ? [...rows].sort((a,b)=>String(a.per).localeCompare(String(b.per)) ||
+      String(a.org).localeCompare(String(b.org),'ru') || String(a.articleCode).localeCompare(String(b.articleCode),'ru') ||
+      String(a.color || '').localeCompare(String(b.color || ''),'ru') || window.compareSkosSizes(a.size,b.size)) : rows;
     let yrOpts = '<option value="ALL">Все годы</option>';
     for (let y = 2020; y <= 2050; y++) yrOpts += `<option value="${y}"${String(y) === st.yr ? ' selected' : ''}>${y}</option>`;
     const mos = [['ALL', 'Все месяцы'], ['01', 'Январь'], ['02', 'Февраль'], ['03', 'Март'], ['04', 'Апрель'], ['05', 'Май'], ['06', 'Июнь'], ['07', 'Июль'], ['08', 'Август'], ['09', 'Сентябрь'], ['10', 'Октябрь'], ['11', 'Ноябрь'], ['12', 'Декабрь']];
@@ -346,7 +349,7 @@
           <tbody>${rows.length ? '' : `<tr><td colspan="${byVariant ? 23 : 20}">Нет данных за выбранный период</td></tr>`}</tbody>
         </table>
       </div></div>`;
-    return {rows,rowHtml};
+    return {rows:tableRows,rowHtml};
   };
 
 })();

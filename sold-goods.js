@@ -193,7 +193,8 @@
       function table(target, items) {
         const variants = group(items,row=>JSON.stringify([row.org,row.mp,row.color,row.size,row.barcode]))
           .map(([,subset])=>({subset,total:aggregate(subset)}));
-        if (metric) variants.sort((a,b)=>metric(b.total)-metric(a.total));
+        variants.sort((a,b)=>(metric ? metric(b.total)-metric(a.total) : 0) ||
+          a.subset[0].color.localeCompare(b.subset[0].color,'ru') || window.compareSkosSizes(a.subset[0].size,b.subset[0].size));
         const showIssueColumn = items.some(row=>row.issues.length);
         const showLotColumn = items.some(row=>row.lotQty);
         const rowHtml = ({subset,total})=>{

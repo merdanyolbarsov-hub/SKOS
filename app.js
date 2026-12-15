@@ -1987,6 +1987,24 @@
   window.normalizeMarketVariant = normalizeMarketVariant;
   window.marketVariantValue = marketVariantValue;
 
+  const sizeCollator = new Intl.Collator('ru',{numeric:true,sensitivity:'base'});
+  function apparelSize(value) {
+    const text = String(value ?? '').trim().toUpperCase();
+    if (!text || /^(?:[-—–]|0|БАЗОВЫЙ|НЕ УКАЗАН|НЕТ РАЗМЕРА)$/.test(text)) return [3,0];
+    if (/^\d+(?:[.,]\d+)?(?:\s*[-–/]\s*\d+)?$/.test(text)) return [0,Number.parseFloat(text.replace(',','.'))];
+    const size = text.replace(/[ХСМЛ]/g, letter=>({Х:'X',С:'S',М:'M',Л:'L'})[letter])
+      .match(/^(?:(X+|[1-9]\d*X)?([SL])|(M))$/);
+    if (!size) return [2,0];
+    if (size[3]) return [1,0];
+    const prefix = size[1] || '';
+    const extra = /^\d/.test(prefix) ? Number.parseInt(prefix,10) : prefix.length;
+    return [1,(size[2]==='S' ? -1 : 1)*(extra+1)];
+  }
+  window.compareSkosSizes = (left,right) => {
+    const a = apparelSize(left), b = apparelSize(right);
+    return a[0]-b[0] || a[1]-b[1] || sizeCollator.compare(left ?? '',right ?? '');
+  };
+
   window.resolveMarketplaceMeta = function (idx, bc, sellerSku, name, reportedSize = '', marketplace = '',
     period = idx.period, assignedFolder = '') {
     const sku = window.normStr(sellerSku);
@@ -4097,7 +4115,8 @@
       variantsByFolder.set(art,variants);
     }
     const renderReportVariants = article => {
-      const variants = [...(variantsByFolder.get(article)?.values() || [])];
+      const variants = [...(variantsByFolder.get(article)?.values() || [])].sort((a,b)=>
+        sizeCollator.compare(a.color,b.color) || window.compareSkosSizes(a.size,b.size));
       return variants.length ? `<details class="journal-details"><summary>Цвета и размеры из отчётов (${variants.length})</summary>
         <table><thead><tr><th>Цвет</th><th>Размер</th></tr></thead><tbody>${variants.map(({color,size}) =>
           `<tr><td>${window.esc(color || '—')}</td><td>${window.esc(size || '—')}</td></tr>`).join('')}</tbody></table></details>` : '';
@@ -7212,7 +7231,8 @@
       const rows = sections.flatMap(source => records(store, source).map(row => ({row, source})))
         .map(entry => ({...entry, view:window.directoryRecordView(entry.row,period)}))
         .filter(({view}) => view.dirExists && norm(view.dirLabel).includes(norm(search.value)))
-        .sort((a,b) => Number(a.view.arch) - Number(b.view.arch) || a.view.dirLabel.localeCompare(b.view.dirLabel, 'ru', {numeric:true}));
+        .sort((a,b) => Number(a.view.arch) - Number(b.view.arch) || (key==='dictSizes' ?
+          window.compareSkosSizes(a.view.dirLabel,b.view.dirLabel) : a.view.dirLabel.localeCompare(b.view.dirLabel, 'ru', {numeric:true})));
       for (const {row, source, view} of rows) {
         const line = body.insertRow();
         line.insertCell().textContent = view.dirLabel;
@@ -7256,6 +7276,9 @@
     const period = window.directoryEditingMonth();
     const list = records(store,current), readOnly = !window.directoryCanChange(period);
     const rows = list.map((row,index) => ({row:window.directoryRecordView(row,period),index})).filter(({row})=>row.dirExists);
+    if (current.key==='dictSizes' || current.usage==='dictSizes') {
+      rows.sort((a,b)=>window.compareSkosSizes(a.row.dirLabel,b.row.dirLabel));
+    }
     const esc=window.esc, dds=current.key==='ddsCats' || current.usage==='ddsCats';
     const action=readOnly?'':'<button type="button" id="skos-dir-add" class="btn btn-primary">Добавить</button>';
     target.innerHTML=`<section class="card"><div class="card-header"><div class="card-title">Справочники SKOS</div></div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:8px">${all.map(s=>`<button type="button" class="btn ${s.id===current.id?'btn-primary':''}" data-directory="${esc(s.id)}" style="text-align:left;white-space:normal;min-height:46px">${esc(s.label)} (${s.count ?? records(store,s).filter(x=>!x.arch).length})</button>`).join('')}</div></section>

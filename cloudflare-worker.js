@@ -52,8 +52,7 @@ export default {
       if (source.length > 16000) return answer(413,'Слишком большой запрос.');
       const input = JSON.parse(source);
       const {operation,store,business,token,client,params,body} = input;
-      if (operation==='wb-order-feed' || typeof operation==='string' &&
-          (operation.startsWith('wb-fbs-') || operation.startsWith('wb-stock-'))) {
+      if (operation==='wb-buyout-history' || operation==='wb-order-feed' || typeof operation==='string' && (operation.startsWith('wb-fbs-') || operation.startsWith('wb-stock-'))) {
         return wbStatusWorker.fetch(new Request(request.url,{method:'POST',headers:request.headers,body:source}),env);
       }
       const pathId = operation==='ym-orders' ? business : store;

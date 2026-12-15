@@ -237,10 +237,12 @@
       historicalFixedAssets(store.osList,month);
     const tax = taxOpening + window.taxAccrualThrough(taxBalanceStart,month) +
       taxPayments.reduce((sum,{date,cents})=>date<=day ? sum+cents : sum,0)/100;
-    const stock = fbo == null ? null : inventory.totalUsd*stockRate + fbo;
-    const assets = stock == null || fixed == null ? null : cash+stock+fixed;
+    const stock = inventory.totalUsd*stockRate + (fbo ?? 0);
+    const assets = cash + stock + (fixed ?? 0);
+    const missing = [...(fbo == null ? ['остатки на МП (FBO)'] : []),
+      ...(fixed == null ? ['основные средства'] : [])];
     return {cash,stock,raw:inventory.rawUsd*stockRate,wip:inventory.wipUsd*stockRate,
-      fg:inventory.fgUsd*stockRate, fbo, fixed, tax, assets, net:assets == null ? null : assets-tax};
+      fg:inventory.fgUsd*stockRate, fbo, fixed, tax, assets, net:assets-tax, missing};
   }
 
   function historicalFixedAssets(items,month) {
@@ -292,12 +294,19 @@
     };
     const values = get(period) || balanceValues(cutoff(period),today,context);
     const prev = get(shiftedMonth(period,-1));
-    const delta = key => values[key] == null || prev?.[key] == null ? null : values[key]-prev[key];
+    const comparable = key => key === 'stock' ? (values.fbo == null) === (prev?.fbo == null) :
+      !['assets','net'].includes(key) || values.missing.join('/') === prev?.missing.join('/');
+    const delta = key => values[key] == null || prev?.[key] == null || !comparable(key) ? null : values[key]-prev[key];
+    const partial = key => key === 'stock' ? values.fbo == null : ['assets','net'].includes(key) && values.missing.length>0;
+    const displayedSum = key => asRub(values[key])+(partial(key) ? ' *' : '');
+    const displayedShare = key => asPercent(share(values[key],values.assets))+
+      (values[key]!=null && values.assets>0 && values.missing.length ? ' *' : '');
+    const assetChange = delta('assets');
     const cards = [
-      ['assets','Активы (Итого)', prev?.assets > 0 && values.assets != null ? signed(delta('assets')/prev.assets,asPercent) : signed(delta('assets'),rub)],
-      ['cash','Деньги на счетах и в кассах',asPercent(share(values.cash,values.assets))],
-      ['stock','Запасы и производство',asPercent(share(values.stock,values.assets))],
-      ['net','Чистые активы (Капитал)',asPercent(share(values.net,values.assets))]
+      ['assets','Активы (Итого)', assetChange!=null && prev?.assets>0 ? signed(assetChange/prev.assets,asPercent) : signed(assetChange,rub)],
+      ['cash','Деньги на счетах и в кассах',displayedShare('cash')],
+      ['stock','Запасы и производство',displayedShare('stock')],
+      ['net','Чистые активы (Капитал)',displayedShare('net')]
     ];
     const rows = [
       ['cash','Деньги на счетах и в кассах'],['stock','Запасы и производство'],
@@ -305,7 +314,10 @@
       ...(values.fbo || prev?.fbo || values.fbo == null ? [['fbo','Остатки на МП (FBO)',true]] : []),
       ['fixed','Основные средства'],['assets','Итого активы'],['tax','Учтённое налоговое сальдо'],['net','Чистые активы (Капитал)']
     ];
-    const series = monthNumbers.map(m=>period.slice(0,4)+'-'+m).filter(m=>m<=now).map(m=>({label:labelForMonth(m),value:get(m)?.net??null}));
+    const series = monthNumbers.map(m=>period.slice(0,4)+'-'+m).filter(m=>m<=now).map(month=>{
+      const value = get(month);
+      return {label:labelForMonth(month),value:value?.net ?? null,missing:value?.missing || []};
+    });
     target.innerHTML = `<section class="card finance-panel">
       <div class="card-header"><div><h2 class="card-title">Управленческий баланс</h2>
         <p class="section-hint">На ${cutoff(period).split('-').reverse().join('.')}</p></div>
@@ -313,7 +325,7 @@
       </div>
       <div class="finance-balance-kpis">${cards.map(([key,title,badge])=>`<article class="finance-balance-kpi">
         <div class="finance-kpi-heading"><h3>${title}</h3><span class="finance-chip ${key === 'assets' ? valueClass(delta(key)) : ''}">${badge}</span></div>
-        <strong>${asRub(values[key])}</strong>
+        <strong>${displayedSum(key)}</strong>
         <small>${key === 'assets' ? 'К прошлому месяцу' : key === 'net' ? 'После учтённого налогового сальдо' : 'Доля в активах'}
         ${key !== 'assets' && delta(key) != null ? ` · <span class="${valueClass(delta(key))}">${signed(delta(key),rub)}</span>` : ''}</small>
       </article>`).join('')}</div>
@@ -322,11 +334,12 @@
         <div class="card-header"><h2 class="card-title">Структура баланса</h2></div>
         <div class="finance-scroll"><table class="finance-table finance-balance-table"><thead><tr><th>Статья</th><th class="num">Сумма (₽)</th><th class="num">Доля (%)</th><th class="num">Изменение</th></tr></thead>
         <tbody>${rows.map(([key,label,child])=>`<tr class="${child ? 'finance-child' : ['assets','net'].includes(key) ? 'finance-total' : ''}">
-          <th scope="row">${label}</th><td class="num">${asRub(values[key])}</td>
-          <td class="num">${asPercent(share(values[key],values.assets))}</td>
+          <th scope="row">${label}</th><td class="num">${displayedSum(key)}</td>
+          <td class="num">${displayedShare(key)}</td>
           <td class="num ${valueClass(delta(key))}">${signed(delta(key),rub)}</td></tr>`).join('')}
         </tbody></table></div>
-        ${values.assets == null || (prev && prev.assets == null) ? '<p class="section-hint">За отдельные месяцы отсутствуют данные по основным средствам или остаткам FBO.</p>' : ''}
+        ${values.missing.length ? '<p class="section-hint">* По известным данным. За этот месяц отсутствуют '+esc(values.missing.join(', '))+'.</p>' : ''}
+        ${prev && !comparable('assets') ? '<p class="section-hint">Состав известных активов изменился. Сопоставимы изменения по отдельным статьям.</p>' : ''}
       </section><div class="finance-balance-aside">
         <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Структура активов</h2></div>${assetDonut(values)}</section>
         <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Динамика чистых активов · ${period.slice(0,4)}</h2></div>${balancePlot(series)}</section>
@@ -341,8 +354,8 @@
   };
 
   function assetDonut(values) {
-    if (values.assets == null) return '<p class="section-hint">Структура за месяц недоступна.</p>';
-    const parts = [['Деньги',values.cash],['Запасы и FBO',values.fg+values.fbo],['Сырьё',values.raw],['НЗП',values.wip],['Основные средства',values.fixed]];
+    const parts = [['Деньги',values.cash],[values.fbo == null ? 'Готовая продукция' : 'Готовая продукция и FBO',values.fg+(values.fbo ?? 0)],
+      ['Сырьё',values.raw],['НЗП',values.wip],['Основные средства',values.fixed]];
     const positive = parts.reduce((sum,[,value])=>sum+Math.max(0,value),0);
     let offset = 0;
     const segments = parts.map(([label,value],i)=>{
@@ -356,9 +369,9 @@
       <svg class="finance-donut" viewBox="7 7 122 122" role="img" aria-label="Кольцевая диаграмма активов">
         <circle class="finance-donut-track" cx="68" cy="68" r="51"/><g transform="rotate(-90 68 68)">${segments}</g>
         <text x="68" y="67" text-anchor="middle">${esc(shortRub.format(values.assets))} ₽</text>
-        <text class="finance-donut-caption" x="68" y="83" text-anchor="middle">Итого активы</text>
+        <text class="finance-donut-caption" x="68" y="83" text-anchor="middle">${values.missing.length ? 'Известные активы' : 'Итого активы'}</text>
       </svg>
-      <dl class="finance-donut-legend">${parts.map(([label,value],i)=>`<div><dt class="finance-key finance-asset-${i}">${label}</dt>
+      <dl class="finance-donut-legend">${parts.map(([label,value],i)=>value==null ? '' : `<div><dt class="finance-key finance-asset-${i}">${label}</dt>
         <dd>${asRub(value)} <small>${asPercent(share(value,values.assets))}</small></dd></div>`).join('')}</dl></div>
       ${parts.some(([,value])=>value<0) ? '<p class="section-hint">На кольце показаны положительные остатки.</p>' : ''}`;
   }
@@ -372,9 +385,14 @@
     return `<div class="finance-scroll"><svg class="finance-svg finance-balance-chart" viewBox="0 0 457 153" role="img" aria-label="Чистые активы по месяцам, в рублях">
       ${[min, ...(range ? [max] : [])].map(v=>`<line class="finance-gridline" x1="53" x2="438" y1="${y(v)}" y2="${y(v)}"/>
         <text x="48" y="${y(v)+4}" text-anchor="end">${esc(shortRub.format(v))}</text>`).join('')}
-      ${linePlot(series.map(row=>row.value),x,y,'finance-profit')}
-      ${series.map(({label,value},i)=>`<text x="${x(i)}" y="141" text-anchor="middle">${esc(label)}</text>
-        ${value == null ? '' : `<circle class="finance-profit finance-dot" cx="${x(i)}" cy="${y(value)}" r="3"><title>${esc(label)} · ${asRub(value)}</title></circle>`}`).join('')}
-    </svg></div>`;
+      ${series.map((row,i)=>{
+        const next = series[i+1];
+        return !next || row.value==null || next.value==null || row.missing.join('/')!==next.missing.join('/') ? '' :
+          `<path class="finance-profit" d="M${x(i)} ${y(row.value)} L${x(i+1)} ${y(next.value)}"/>`;
+      }).join('')}
+      ${series.map(({label,value,missing},i)=>`<text x="${x(i)}" y="141" text-anchor="middle">${esc(label)}${missing.length ? '*' : ''}</text>
+        ${value == null ? '' : `<circle class="finance-profit finance-dot" cx="${x(i)}" cy="${y(value)}" r="3"><title>${esc(label)} · ${asRub(value)}${missing.length ? ' · по известным данным' : ''}</title></circle>`}`).join('')}
+    </svg></div>
+    ${series.some(row=>row.missing.length) ? '<p class="section-hint">* По известным данным. Линия соединяет месяцы с одинаковым набором данных.</p>' : ''}`;
   }
 })();
