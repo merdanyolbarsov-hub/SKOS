@@ -69,7 +69,7 @@
       model.nodes = active(model.children).sort((a,b)=>collator.compare(a.label,b.label));
       colors.push(...model.nodes);
       for (const color of model.nodes) {
-        color.nodes = active(color.children).sort((a,b)=>collator.compare(a.label,b.label));
+        color.nodes = active(color.children).sort((a,b)=>window.compareSkosSizes(a.label,b.label));
         sizes.push(...color.nodes);
       }
     }

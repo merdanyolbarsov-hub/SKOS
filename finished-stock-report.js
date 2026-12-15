@@ -588,7 +588,8 @@
   }
 
   function drawTransit(host,store,date,models) {
-    const rows=transitRows(store,date,models);
+    const rows=transitRows(store,date,models).sort((a,b)=>ordered(a.model,b.model) ||
+      ordered(a.color,b.color) || window.compareSkosSizes(a.size,b.size));
     host.hidden=!rows.length;
     if (!rows.length) return false;
     const today=window.today(), editable=!window.__skosReadOnly && date===today && !window.stockClosingLock(today);

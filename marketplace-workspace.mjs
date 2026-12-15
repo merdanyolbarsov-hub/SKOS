@@ -496,7 +496,7 @@ window.renderMarketplaceFunnel = (scope, stats, financePartial = false) => {
   host.innerHTML = `<div class="card-header"><h2 class="card-title">Воронка продаж</h2><div class="row-actions">${status}
     ${canManage() && !isDemo() ? `<button type="button" class="btn" data-buyout-history>${buyoutRun ?
       'Остановить загрузку истории' : 'Загрузить историю выкупа · '+esc(historyYear)}</button>` : ''}</div></div>
-    <p class="section-hint" data-buyout-status role="status" ${buyoutNotice ? '' : 'hidden'}>${esc(buyoutNotice)}</p>
+    <p class="kpi-sub" data-buyout-status role="status" ${buyoutNotice ? '' : 'hidden'}>${esc(buyoutNotice)}</p>
     ${buyoutIssues.length ? `<details><summary>Периоды и кабинеты с замечаниями (${buyoutIssues.length})</summary>
       <ul class="section-hint">${buyoutIssues.map(issue=>'<li>'+esc(issue)+'</li>').join('')}</ul></details>` : ''}
     <div class="market-table-scroll"><table><thead><tr><th>Этап</th><th class="num">Штуки</th><th class="num">₽</th>

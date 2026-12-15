@@ -5608,7 +5608,8 @@
     const res = _origResolveSize.apply(this, arguments);
     if (!res.siz || res.siz === '—') {
       const src = (' ' + String(artRaw || '') + ' ' + String(nameRaw || '') + ' ' + String(bcRaw || '') + ' ').toUpperCase().replace(/Х/g, 'X');
-      const dictList = window.directoryRows('dictSizes').filter(x => !x.arch).map(x => String(x.name || '').toUpperCase().replace(/Х/g, 'X')).filter(Boolean).sort((a, b) => b.length - a.length);
+      const dictList = idx.fallbackSizes ||= window.directoryRows('dictSizes').filter(row=>!row.arch)
+        .map(row=>String(row.name || '').toUpperCase().replace(/Х/g,'X')).filter(Boolean).sort((a,b)=>b.length-a.length);
       for (let i = 0; i < dictList.length; i++) {
         const sz = dictList.at(i);
         if (src.includes(' ' + sz + ' ') || src.includes('-' + sz + ' ') || src.includes('-' + sz + '-') || src.endsWith(sz + ' ')) {

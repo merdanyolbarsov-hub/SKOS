@@ -18,7 +18,7 @@ test('buyout plans missing months for all three marketplaces and skips covered m
   ]);
 });
 
-test('a buyout archive fills a missing forecast period once and respects cabinet and scheme filters',()=>{
+test('a buyout archive fills an incomplete month once and respects cabinet and scheme filters',()=>{
   const key = accountKey(wb);
   const cached = {[key]:{...wb,orders:[{date:'2026-01-03',id:'old',scheme:'FBO',ordered:3,sold:2}]}};
   const archives = {[key]:{...wb,months:{'2026-01':{from:'2026-01-01',through:'2026-01-31',allSchemesOnly:true,
