@@ -1216,7 +1216,7 @@
   };
 
   function directorReportChecks(reports, yr, mo, org, marketplace,
-    coverage = window.marketplaceReportAvailability()(yr,mo,org,marketplace,reports), quantities = window.reportQuantities(reports)) {
+    coverage = window.marketplaceReportAvailability()(yr,mo,org,marketplace,reports)) {
     const withoutCost = new Map();
     for (const item of window.db.itemSales || []) {
       const id = String(reportItemId(item) || '');
@@ -1227,6 +1227,7 @@
       }
     }
     const saved = window.db.erp?.marketplaceDirectorChecks || {};
+    const quantities = window.reportQuantities(reports);
     return coverage.rows.map(group => {
       if (!group.reports.length) return group.empty ?
         {...group,status:'empty',notes:'API подтвердил отсутствие финансовых операций за период.'} :
@@ -1470,37 +1471,6 @@
       ${previous ? '' : '<p class="section-hint">За период сравнения отчёты не загружены.</p>'}`;
   }
 
-  function renderSummaryBuyout(stage, reports, quantities, missing) {
-    const badge = document.getElementById('k-bo');
-    const note = document.getElementById('k-bo-note');
-    note.hidden = true;
-    if (stage?.share) {
-      badge.textContent = 'Выкуп ' + stage.share;
-      badge.title = 'Выкуплено до возвратов / заказано в штуках по дате заказа';
-      return;
-    }
-    let sold = 0, returned = 0, partial = Boolean(missing);
-    if (document.getElementById('market-scheme').value === 'ALL') {
-      for (const report of reports) {
-        const count = quantities.get(report.id);
-        if (!count || count.missing || count.sold < 0 || count.returned < 0 ||
-            (window.num(report.ret) && !count.returned) ||
-            report.partialDetails?.some(field=>field==='sQty' || field==='rQty')) {
-          partial = true;
-          continue;
-        }
-        sold += count.sold;
-        returned += count.returned;
-      }
-    }
-    const retention = returned <= sold ? formatShare(sold-returned,sold,partial) : '—';
-    badge.textContent = retention === '—' ? 'Выкуп —' : 'После возвратов ' + retention;
-    badge.title = retention === '—' ? 'Нет сопоставимых заказов и выкупов' :
-      'Доля продаж в штуках за вычетом возвратов по финансовым отчётам'+(partial ? ' · по доступной детализации' : '');
-    note.textContent = 'Для выкупа нужны данные о заказах и выкупах по выбранным фильтрам.';
-    note.hidden = !reports.length;
-  }
-
   function renderSummaryBreakdowns(stats, reports, stock, {year,month,org,marketplace,receipts,today,coverage,orgCharges}) {
     const {fmtR, fmtU, num} = window;
     const write = (id, rows) => {
@@ -1727,8 +1697,7 @@
     const availability = window.marketplaceReportAvailability();
     const coverage = availability(yr,mo,orgF,marketplace,visibleReports);
     const funnelOrders = window.renderMarketplaceFunnel?.(orderScope,st,Boolean(coverage.missing)) || [];
-    const reportUnits = window.reportQuantities(visibleReports);
-    const checkRows = directorReportChecks(visibleReports,yr,mo,orgF,marketplace,coverage,reportUnits);
+    const checkRows = directorReportChecks(visibleReports,yr,mo,orgF,marketplace,coverage);
     const comparisonReports = prev ? filterMarketplaceReports(allReports,pYr,pMo,orgF,marketplace) : [];
     const prior = prev ? availability(pYr,pMo,orgF,marketplace,comparisonReports) : null;
     const profitPartial = Boolean(coverage.missing || checkRows.some(row=>row.status==='attention'));
@@ -1759,7 +1728,11 @@
         year.dispatchEvent(new Event('change'));
       };
     } else if (reportNotice) reportNotice.hidden = true;
-    renderSummaryBuyout(funnelOrders[1],visibleReports,reportUnits,coverage.missing);
+    const buyout = funnelOrders[1]?.share;
+    const buyoutBadge = document.getElementById('k-bo');
+    buyoutBadge.textContent = 'Выкуп ' + (buyout ?? '—');
+    buyoutBadge.title = buyout ? 'Выкуплено до возвратов / заказано в штуках по дате заказа' :
+      'По выбранным фильтрам нет сопоставимых данных о заказах и выкупах';
     const kp = document.getElementById('k-prof');
     kp.textContent = money(st.net,coverage,profitPartial);
     kp.className = 'kpi-val' + (coverage.available ? (st.net >= 0 ? ' text-green' : ' text-red') : '');
