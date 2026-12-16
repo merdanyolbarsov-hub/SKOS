@@ -1,4 +1,4 @@
-import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261218-summary-data';
+import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261218-ledger-audit';
 
 const TAX_RESERVE_RATE = 0.06;
 
@@ -13,26 +13,38 @@ function allocateCharge(value,record) {
   const weighted = record.allocationRevenue!=null || record.allocationTotalRevenue!=null;
   const selected = cents(weighted ? record.allocationRevenue : record.scopedRevenue);
   const total = cents(weighted ? record.allocationTotalRevenue : record.totalRevenue);
-  const before = record.allocationBeforeRevenue==null ? 0 : cents(record.allocationBeforeRevenue);
   const estimated = record.totalRevenueComplete===false;
   if (record.revenueComplete===false || (estimated && !(weighted && record.allowProvisionalAllocation===true)) ||
-      selected==null || total==null || before==null || total<=0 || selected<0 || before<0 || selected>total-before) {
+      selected==null || total==null || total<=0 || selected<0 || selected>total) {
     return {amount:null,estimated:false};
   }
-  const accrued = base=>cents(rubles(value)*base/total);
-  const end = accrued(before+selected), start = accrued(before);
-  return {amount:end==null || start==null ? null : end-start,estimated};
+  const slices = record.allocationSlices ? record.allocationSlices.map(({before,weight})=>[cents(before),cents(weight)]) :
+    [[record.allocationBeforeRevenue==null ? 0 : cents(record.allocationBeforeRevenue),selected]];
+  let previousEnd = 0, weightSum = 0, amount = 0;
+  for (const [before,weight] of slices) {
+    if (before==null || weight==null || before<previousEnd || weight<0 || weight>total-before) return {amount:null,estimated:false};
+    previousEnd = before+weight;
+    weightSum += weight;
+    const end = cents(rubles(value)*previousEnd/total), start = cents(rubles(value)*before/total);
+    if (end==null || start==null) return {amount:null,estimated:false};
+    amount += end-start;
+  }
+  return weightSum===selected ? {amount,estimated} : {amount:null,estimated:false};
 }
 
 function calculateCharges(record) {
   const revenue = cents(record.scopedRevenue);
   const booked = record.taxRecorded ? cents(record.tax) : record.taxRecorded===false ? 0 : null;
-  const hasReserve = !record.closed && booked===0 && record.revenueComplete!==false && revenue!=null;
-  const reserve = hasReserve ? cents(rubles(Math.max(0,revenue))*TAX_RESERVE_RATE) : 0;
-  const tax = hasReserve ? {amount:reserve,estimated:false} : allocateCharge(record.closed || booked ? booked : null,record);
+  const needsReserve = !record.closed && booked===0 && record.revenueComplete!==false && revenue!=null;
+  const reserveBase = record.fullScope ? revenue : cents(record.totalRevenue);
+  const pooledReserve = needsReserve && reserveBase!=null ? cents(rubles(Math.max(0,reserveBase))*TAX_RESERVE_RATE) : null;
+  const tax = allocateCharge(needsReserve ? pooledReserve : record.closed || booked ? booked : null,record);
+  const hasReserve = needsReserve && tax.amount!=null;
+  const reserve = hasReserve ? tax.amount : 0;
   const expenses = allocateCharge(cents(record.expenses),record);
-  return {tax:tax.amount,reserve,hasReserve,expenses:expenses.amount,estimated:tax.estimated || expenses.estimated,
-    allocated:!record.fullScope && Boolean(expenses.amount || (booked && tax.amount))};
+  return {tax:tax.amount,reserve,hasReserve,expenses:expenses.amount,estimated:tax.estimated || expenses.estimated ||
+    (hasReserve && !record.fullScope && record.totalRevenueComplete===false),
+    allocated:!record.fullScope && Boolean(expenses.amount || tax.amount)};
 }
 
 function scopeCharges(rows,metric) {
@@ -55,8 +67,10 @@ function waterfall(row,charges) {
   const commission = cents(commissionPart?.value);
   const logistics = cents(row.logistics), advertising = cents(row.advertising);
   const corrections = [gross,returns,revenue].every(value=>value!=null) ? revenue-gross+returns : null;
-  const otherKnown = [expenses,logistics,advertising].every(value=>value!=null);
-  const other = otherKnown ? expenses-logistics-advertising-(commission ?? 0) : null;
+  const otherKnown = expenses!=null;
+  const other = otherKnown ? expenses-(logistics ?? 0)-(advertising ?? 0)-(commission ?? 0) : null;
+  const includedInOther = value=>value==null && otherKnown;
+  const otherLabel = [commission,logistics,advertising].some(includedInOther) ? 'Услуги и прочие расходы МП' : 'Прочие расходы МП';
   const cost = cents(row.cost);
   const taxesAndExpenses = totalCents([charges.tax,charges.expenses]);
   const subtract = amount=>amount==null ? null : -amount || 0;
@@ -73,10 +87,12 @@ function waterfall(row,charges) {
     ...(corrections ? [step('revenueAdjustments','Корректировки выручки','delta',corrections,revenue)] : []),
     step('netRevenue','Чистая выручка','total',revenue,revenue),
     step('commission','Комиссия МП','delta',subtract(commission),revenue,
-      commission==null && otherKnown ? 'Включена в услуги и прочие расходы МП.' : '',commission==null && otherKnown),
-    step('logistics','Прямая и обратная логистика','delta',subtract(logistics),revenue),
-    step('advertising','Реклама и продвижение','delta',subtract(advertising),revenue),
-    step('otherExpenses',commission==null ? 'Услуги и прочие расходы МП' : 'Прочие расходы МП','delta',subtract(other),revenue),
+      includedInOther(commission) ? 'Включена в услуги и прочие расходы МП.' : '',includedInOther(commission)),
+    step('logistics','Прямая и обратная логистика','delta',subtract(logistics),revenue,
+      includedInOther(logistics) ? 'Включена в услуги и прочие расходы МП.' : '',includedInOther(logistics)),
+    step('advertising','Реклама и продвижение','delta',subtract(advertising),revenue,
+      includedInOther(advertising) ? 'Включено в услуги и прочие расходы МП.' : '',includedInOther(advertising)),
+    step('otherExpenses',otherLabel,'delta',subtract(other),revenue),
     step('cost','Себестоимость','delta',subtract(cost),revenue,
       row.costIncomplete ? 'Неуказанная себестоимость учтена как 0 ₽.' : ''),
     step('taxAndExpenses','Налоги и расходы юрлица','delta',subtract(taxesAndExpenses),revenue,

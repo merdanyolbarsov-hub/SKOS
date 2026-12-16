@@ -87,6 +87,31 @@ test('cumulative allocation partitions booked charges without losing a kopeck',(
   assert.deepEqual(tax,[0.33,0.34,0.33]);
 });
 
+test('open reserve is pooled per organization and then allocated to scopes without losing a kopeck',()=>{
+  const pooled = executive([charge({taxRecorded:false,closed:false,scopedRevenue:20000.16})],finance({rev:20000.16}));
+  const allocated = [0,10000.08].map(before=>executive([charge({taxRecorded:false,closed:false,fullScope:false,
+    scopedRevenue:10000.08,totalRevenue:20000.16,allocationRevenue:10000.08,allocationTotalRevenue:20000.16,
+    allocationSlices:[{before,weight:10000.08}]})],finance({rev:10000.08})).tax);
+  assert.equal(pooled.tax,1200.01);
+  assert.deepEqual(allocated,[600.01,600]);
+  const signedPool = {taxRecorded:false,closed:false,fullScope:false,totalRevenue:500,allocationTotalRevenue:1000};
+  const positive = executive([charge({...signedPool,scopedRevenue:1000,allocationRevenue:1000})],finance({rev:1000}));
+  const loss = executive([charge({...signedPool,scopedRevenue:-500,allocationRevenue:0})],finance({rev:-500}));
+  assert.equal(positive.tax,30);
+  assert.equal(loss.tax,0);
+});
+
+test('a selected scheme can occupy disjoint allocation slices across marketplaces',()=>{
+  const taxFor = slices=>executive([charge({tax:0.01,closed:true,fullScope:false,allocationRevenue:2,allocationTotalRevenue:4,
+    allocationSlices:slices})]).tax;
+  assert.deepEqual([
+    taxFor([{before:0,weight:1},{before:2,weight:1}]),
+    taxFor([{before:1,weight:1},{before:3,weight:1}])
+  ],[0,0.01]);
+  assert.equal(taxFor([{before:0,weight:1},{before:0,weight:1}]),null);
+  assert.equal(taxFor([{before:0,weight:1}]),null);
+});
+
 test('only an authorized confirmed subset can estimate allocation, and estimates cannot create exact deltas',()=>{
   const data = buildSummaryChartData({current:finance(),previous:finance({}, {period:'2026-03'})});
   const known = charge({tax:120,expenses:40,fullScope:false,totalRevenueComplete:false,closed:true});
@@ -128,6 +153,16 @@ test('waterfall reconciles revenue adjustments, signed costs, and missing commis
   assert.equal(stage(legacy,'commission').value,null);
   assert.equal(stage(legacy,'otherExpenses').value,-250);
   assert.equal(stage(legacy,'taxAndExpenses').to,138);
+});
+
+test('unknown itemized fees stay in the known marketplace expenses residual',()=>{
+  const metric = finance({ads:null,log:null,com:null});
+  const row = executive([charge({tax:50,expenses:12})],metric);
+  assert.equal(stage(row,'advertising').value,null);
+  assert.equal(stage(row,'logistics').value,null);
+  assert.equal(stage(row,'otherExpenses').value,-400);
+  assert.equal(stage(row,'otherExpenses').to,500);
+  assert.equal(stage(row,'netProfit').value,138);
 });
 
 test('exec charts return signed profit comparisons, per-month margins and shares of recognized profit',()=>{

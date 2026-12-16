@@ -28,14 +28,6 @@
 .executive-waterfall-row:is([data-waterfall-kind="profit"],[data-waterfall-kind="loss"]) .executive-waterfall-value strong { color: var(--waterfall-tone); }
 .executive-waterfall-row.is-partial .executive-waterfall-track i { opacity: .6; }
 .executive-waterfall-note { grid-column: 1 / -1; color: var(--muted); font-size: 11px; font-weight: 600; line-height: 1.35; }
-.executive-waterfall-stock { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line); }
-.executive-waterfall-stock header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 8px; }
-.executive-waterfall-stock h4 { margin: 0; font-size: 13px; }
-.executive-waterfall-stock time { color: var(--muted); font-size: 11px; font-weight: 600; }
-.executive-stock-total { display: block; margin-block: 4px 6px; font-size: clamp(20px,2.15vw,27px); font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
-.executive-stock-badges { display: flex; flex-wrap: wrap; gap: 5px; margin: 0; padding: 0; list-style: none; }
-.executive-stock-badges li { border-radius: 6px; padding: 4px 6px; background: var(--inside); color: var(--muted); font-size: 11px; }
-.executive-stock-badges b { color: var(--ink); font-size: 13px; font-weight: 700; }
 
 @supports (grid-template-columns: subgrid) {
   .executive-waterfall {

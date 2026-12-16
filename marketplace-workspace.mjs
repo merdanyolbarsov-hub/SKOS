@@ -1,10 +1,10 @@
 import {accountKey, funnel, marketplaceAccountInScope, marketplaceMarket, marketplaceOrderScheme, marketplaceOrgResolver,
   marketNames, normalizeMarketplaceOrderCache, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary}
-  from './marketplace-operations.mjs?v=20261218-order-filters';
+  from './marketplace-operations.mjs?v=20261218-order-cohorts';
 import {createMarketplaceBuyoutLoader,createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
   from './marketplace-api.mjs?v=20261218-order-filters';
 import {historyFunnelInputs,planBuyoutHistory} from './marketplace-buyout-history.mjs?v=20261218-order-filters';
-import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261218-order-filters';
+import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261218-order-cohorts';
 import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,ozonFinanceSourceVersion,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
   from './marketplace-months.mjs?v=20261218-order-filters';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,ozonBalanceSourceVersion,readOzonBalanceDetails,readOzonFinanceTable}
@@ -2676,3 +2676,4 @@ document.addEventListener('visibilitychange',checkAutomaticSync);
 window.addEventListener('online',checkAutomaticSync);
 setInterval(checkAutomaticSync,60000);
 if (window.db.tab==='dash' && window.skosSummaryReconciliation) window.renderDashTab?.();
+if (window.db.tab==='balance') window.renderBalanceTab?.();

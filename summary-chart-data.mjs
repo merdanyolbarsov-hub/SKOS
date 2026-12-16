@@ -26,22 +26,31 @@ function expensePart(id,label,value,partial = false) {
 
 function expenseParts(row,details = {}) {
   if (!row.available || row.marketplaceExpenses==null) return [];
-  const parts = [expensePart('advertising','Реклама',row.advertising),expensePart('logistics','Логистика',row.logistics)];
+  const knownExpense = (id,label,value)=>{
+    const detail = details[id];
+    const observed = money(detail?.total);
+    return detail?.partial ? expensePart(id,label,observed || null,true) : expensePart(id,label,value);
+  };
+  const parts = [knownExpense('advertising','Реклама',row.advertising),knownExpense('logistics','Логистика',row.logistics)];
   const knownDetails = [
     ['commission','Комиссия',details.commission], ['storage','Хранение',details.storage],
     ['penalties','Штрафы',details.penalties], ['other','Прочие расходы',details.other ?? details.otherExpenses]
   ].flatMap(([id,label,detail])=>{
     const value = money(typeof detail==='number' ? detail : detail?.total);
-    return value==null ? [] : [expensePart(id,label,value,detail?.partial)];
+    return value==null ? [] : [expensePart(id,label,detail?.partial && value===0 ? null : value,detail?.partial)];
   });
   if (knownDetails.length) {
     if (!knownDetails.some(part=>part.id==='commission')) parts.push(expensePart('commission','Комиссия',null));
     parts.push(...knownDetails);
-  } else parts.push(expensePart('commission','Комиссия и услуги',row.services));
+  } else if (row.advertising==null || row.logistics==null) parts.push(expensePart('commission','Комиссия',null));
+  else parts.push(expensePart('commission','Комиссия и услуги',row.services));
   const hasOther = parts.some(part=>part.id==='other');
   const assigned = sum(parts.map(part=>cents(part.value) ?? 0));
   const remainder = rubles(cents(row.marketplaceExpenses)-assigned);
-  if (remainder || !hasOther) {
+  const incompleteSplit = parts.some(part=>part.partial || part.value==null);
+  if (incompleteSplit) {
+    if (remainder) parts.push(expensePart('unallocated','Расходы без разбивки',remainder));
+  } else if (remainder || !hasOther) {
     parts.push(expensePart(hasOther ? 'adjustment' : 'other',
       hasOther ? 'Нераспределённые услуги и корректировки' : 'Прочие услуги и корректировки',remainder));
   }
@@ -57,8 +66,11 @@ function chartMetric(raw) {
   const available = Boolean(coverage.available ?? (empty || stats.reportCount>0));
   const partial = Boolean(coverage.missing || coverage.partial || coverage.schemeUnknown);
   const read = value => available ? empty ? 0 : money(value) : null;
+  const expenseDetails = empty ? {} : raw.expenseDetails ?? {};
+  const confirmed = (detail,value)=>detail===undefined ? value : detail.partial ? null : detail.total;
   const [grossSales,returns,netRevenue,marketplaceExpenses,advertising,logistics,services,reportedCost] = [
-    stats.grossSales,stats.ret,stats.rev,stats.mpFee,stats.ads,stats.log,stats.com,stats.cogs
+    stats.grossSales,stats.ret,stats.rev,stats.mpFee,
+    confirmed(expenseDetails.advertising,stats.ads),confirmed(expenseDetails.logistics,stats.log),stats.com,stats.cogs
   ].map(read);
   const incomplete = available && !empty && (Boolean(costIncomplete) || reportedCost==null);
   const cost = available ? reportedCost ?? 0 : null;
@@ -67,10 +79,11 @@ function chartMetric(raw) {
   const row = {id:id ?? market,market:market ?? id,label,fullLabel,period,year:raw.year ?? period?.slice(0,4),
     month:raw.month ?? period?.slice(5,7),future:Boolean(future),selected:Boolean(selected),available,empty,partial,
     financeSubset:Boolean(coverage.financeSubset),costIncomplete:incomplete,grossSales,returns,netRevenue,marketplaceExpenses,advertising,logistics,services,cost,marginalProfit,
+    compensation:read(stats.compensation),discounts:read(stats.discounts),reconciliation:read(stats.reconciliation),
     revenue:netRevenue,profit:marginalProfit,netShare:percent(netRevenue,grossSales),returnRate:percent(returns,grossSales),
     expenseRate:percent(marketplaceExpenses,netRevenue),advertisingRate:percent(advertising,netRevenue),
     costRate:percent(cost,netRevenue),margin:percent(marginalProfit,netRevenue)};
-  return {...row,parts:expenseParts(row,empty ? undefined : raw.expenseDetails ?? undefined)};
+  return {...row,parts:expenseParts(row,expenseDetails)};
 }
 
 function comparePeriods(current,previous) {

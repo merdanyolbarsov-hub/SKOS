@@ -35,9 +35,11 @@
       (window.reportCents(total)-window.reportCents(part))/100;
     const costs = metric.cost;
     const taxLabel = 'Налоги'+(metric.taxReserveMonths>0 ? ' (включая резерв 6%)' : '');
+    const adjustments = metric.waterfall?.find(step=>step.id==='revenueAdjustments')?.value;
     const lines = [
       ['Продажи до возвратов',metric.grossSales],
       ['− Возвраты',less(metric.returns)],
+      ...(adjustments ? [['Корректировки по отчётам',adjustments]] : []),
       ['Чистая выручка',metric.netRevenue,'wf-sub'],
       ['− Комиссия, логистика и услуги',less(remainder(allFees,metric.advertising))],
       ['− Реклама и выкупы',less(metric.advertising)],
@@ -49,7 +51,7 @@
       ['Чистая прибыль',metric.netProfit,'wf-tot']
     ];
     return lines.map(([label,value,css],index)=>{
-      const ratio = share(value,index<3 ? metric.grossSales : metric.netRevenue);
+      const ratio = share(value,index<2 ? metric.grossSales : metric.netRevenue);
       return `<div class="wf-row${css ? ' '+css : ''}${css==='wf-tot' && value<0 ? ' neg' : ''}"><span>${esc(label)}</span>
         <span>${asRub(value)}${ratio==null ? '' : ' · '+asPercent(ratio)}</span></div>`;
     }).join('');
@@ -217,7 +219,23 @@
     const missing = [...(fbo == null ? ['остатки на МП (FBO)'] : []),
       ...(fixed == null ? ['основные средства'] : [])];
     return {cash,stock,raw:inventory.rawUsd*stockRate,wip:inventory.wipUsd*stockRate,
-      fg:inventory.fgUsd*stockRate, fbo, fixed, tax, assets, net:assets-tax, missing};
+      fg:inventory.fgUsd*stockRate, fbo, fixed, tax, assets, net:assets-tax, missing, inventory, stockRate};
+  }
+
+  function balanceStockBreakdown(values,date,fboIncluded) {
+    const stock = window.skosSummaryCharts?.buildSummaryStockData({
+      date,stock:{...values.inventory,rate:values.stockRate},fboRub:values.fbo,fboIncluded
+    });
+    if (!stock) return '';
+    const shareText = value=>value==null ? 'Нет данных' : asPercent(value/100);
+    const quantity = new Intl.NumberFormat('ru-RU');
+    const transit = stock.transitFboShare==null ? [
+      stock.transitQty==null ? '' : `В пути ${quantity.format(stock.transitQty)} шт.`,
+      stock.fboUnavailable ? 'FBO нет данных' : stock.fboExcluded ? 'FBO вне учёта' : ''
+    ].filter(Boolean).join(' · ') || 'Нет данных' : shareText(stock.transitFboShare)+(stock.transitFboPartial ? ' *' : '');
+    return `<ul class="finance-stock-shares" title="${esc(stock.scopeNote)}">${[
+      ['Готовая продукция',shareText(stock.finishedShare)],['Сырьё',shareText(stock.rawShare)],['Товары в пути / FBO',transit]
+    ].map(([label,value])=>`<li>${label} <b>${esc(value)}</b></li>`).join('')}</ul>`;
   }
 
   function historicalFixedAssets(items,month) {
@@ -280,7 +298,7 @@
     const cards = [
       ['assets','Активы (Итого)', assetChange!=null && prev?.assets>0 ? signed(assetChange/prev.assets,asPercent) : signed(assetChange,rub)],
       ['cash','Деньги на счетах и в кассах',displayedShare('cash')],
-      ['stock','Запасы и производство',displayedShare('stock')],
+      ['stock','Запасы склада и МП',displayedShare('stock')],
       ['net','Чистые активы (Капитал)',displayedShare('net')]
     ];
     const rows = [
@@ -303,6 +321,7 @@
         <strong>${displayedSum(key)}</strong>
         <small>${key === 'assets' ? 'К прошлому месяцу' : key === 'net' ? 'После учтённого налогового сальдо' : 'Доля в активах'}
         ${key !== 'assets' && delta(key) != null ? ` · <span class="${valueClass(delta(key))}">${signed(delta(key),rub)}</span>` : ''}</small>
+        ${key==='stock' ? balanceStockBreakdown(values,cutoff(period),Boolean(store.marketplaceStockInAssets)) : ''}
       </article>`).join('')}</div>
       </section>
       <div class="finance-balance-grid"><section class="card finance-panel">

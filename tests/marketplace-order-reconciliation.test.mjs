@@ -151,7 +151,52 @@ test('the buyout denominator removes all open and pre-dispatch pieces and leaves
   assert.deepEqual(calculateHonestBuyout(totals),{value:70,partial:false});
   assert.deepEqual(calculateHonestBuyout(totals,false),{value:null,partial:true});
   assert.deepEqual(calculateHonestBuyout({...totals,inProgressUnits:{value:10,partial:true}}),{value:null,partial:true});
-  assert.deepEqual(calculateHonestBuyout({...totals,inProgressUnits:fact(80),netUnits:fact(0)}),{value:null,partial:false});
+  assert.deepEqual(calculateHonestBuyout({...totals,inProgressUnits:fact(80),netUnits:fact(0)}),{value:null,partial:true});
+  assert.deepEqual(calculateHonestBuyout({...totals,inProgressUnits:fact(80),netUnits:fact(0),
+    notRedeemed:fact(0),returnedAfterBuyout:fact(0)}),{value:null,partial:false});
+});
+
+test('the annual rate labels a complete observed cohort when calendar coverage is partial',()=>{
+  const left = line({ordered:10,recon:{orderId:'order',bought:7,returned:1,refused:1,preDispatch:1,open:1}});
+  const account = {org:'ORG',market:'YM',store:'12',orders:[left]};
+  const missingMonths = {total:12,missing:7};
+  const annual = reconcileMarketplaceOrders([account],scope,today,missingMonths);
+  assert.deepEqual(annual.honestBuyoutRate,{value:75,partial:true});
+  assert.deepEqual(annual.totals.orderedUnits,{value:10,partial:true});
+  const monthly = reconcileMarketplaceOrders([account],{...scope,month:'12'},today,{total:1,missing:1});
+  assert.deepEqual(monthly.honestBuyoutRate,{value:null,partial:true});
+  const unresolved = {...left,recon:{...left.recon,refused:null}};
+  assert.deepEqual(reconcileMarketplaceOrders([{...account,orders:[unresolved]}],scope,today,missingMonths)
+    .honestBuyoutRate,{value:null,partial:true});
+  assert.deepEqual(reconcileMarketplaceOrders([{...account,orders:[left,line({scheme:''})]}],
+    {...scope,scheme:'FBS'},today,missingMonths).honestBuyoutRate,{value:null,partial:true});
+});
+
+test('a contradictory order suppresses the rate even if another order offsets it in the aggregate',()=>{
+  const outcomes = {returned:0,preDispatch:0,open:0};
+  const account = {org:'ORG',market:'YM',store:'12',orders:[
+    line({ordered:2,recon:{...outcomes,bought:2,refused:1}}),
+    line({id:'second',ordered:2,recon:{...outcomes,bought:1,refused:0}})
+  ]};
+  const {totals,honestBuyoutRate} = reconcileMarketplaceOrders([account],scope,today,knownCoverage);
+  assert.deepEqual(calculateHonestBuyout(totals),{value:75,partial:false});
+  assert.deepEqual(honestBuyoutRate,{value:null,partial:true});
+});
+
+test('annual observed-group rate excludes unverified and contradictory orders from both counts',()=>{
+  const classified = line({ordered:10,recon:{bought:6,returned:1,refused:2,preDispatch:1,open:1}});
+  const incomplete = line({id:'incomplete',ordered:500,recon:{bought:400,returned:1,open:50,preDispatch:20}});
+  const contradictory = line({id:'contradictory',ordered:8,recon:{bought:8,returned:0,refused:8,preDispatch:0,open:0}});
+  const open = line({id:'open',ordered:2,recon:{bought:0,returned:0,refused:0,preDispatch:0,open:2}});
+  const account = {org:'ORG',market:'YM',store:'12',orders:[classified,incomplete,contradictory,open]};
+  const annual = reconcileMarketplaceOrders([account],scope,today,{total:12,missing:4});
+  assert.deepEqual(annual.totals.orderedUnits,{value:520,partial:true});
+  assert.deepEqual(annual.honestBuyoutRate,{value:null,partial:true});
+  assert.deepEqual(annual.observedBuyoutRate,{value:62.5,partial:true,eligibleUnits:8,netUnits:5});
+  const monthly = reconcileMarketplaceOrders([account],{...scope,month:'12'},today,knownCoverage);
+  assert.equal(monthly.observedBuyoutRate.value,null);
+  const none = reconcileMarketplaceOrders([{...account,orders:[incomplete,contradictory,open]}],scope,today,knownCoverage);
+  assert.deepEqual(none.observedBuyoutRate,{value:null,partial:true,eligibleUnits:0,netUnits:0});
 });
 
 test('preserves closed estimates and distinguishes no loaded data from confirmed zero',()=>{
@@ -204,4 +249,35 @@ test('a shared legal name includes linked wallet records while explicit IDs stay
   const selected = reconcileMarketplaceOrders(accounts,{...scope,org:'b'},today,knownCoverage);
   assert.deepEqual(named.totals.orderedUnits,{value:6,partial:false});
   assert.deepEqual(selected.totals.orderedUnits,{value:4,partial:false});
+});
+
+test('canonical snapshots win overlapping months and keep nonoverlapping legacy orders and coverage',()=>{
+  const oldOrg = 'ООО «Скос»', resolve = marketplaceOrgResolver([{id:'ORG',name:oldOrg}]);
+  const legacy = {org:oldOrg,market:'Ozon',store:'101',since:'2026-10-01',through:'2026-11-30',
+    orders:[
+      line({id:'excluded-by-empty',date:'2026-10-03',ordered:50}),
+      line({id:'saved-history',date:'2026-11-10',ordered:7}),
+      line({id:'moved',date:'2026-11-29',ordered:30}),
+      line({id:'overlap',date:'2026-12-11',ordered:90})
+    ],ozonReturnMonths:{'2026-11':{checked:'2026-12-10'}}};
+  const canonical = {org:'ORG',market:'OZON',store:'101',orders:[line({id:'moved',date:'2026-12-02',ordered:3})],
+    syncedMonths:{'2026-10':{from:'2026-10-01',through:'2026-10-31',empty:true},
+      '2026-12':{from:'2026-12-01',through:today}}};
+  const oldKey = accountKey(legacy), key = accountKey(canonical);
+  const cached = normalizeMarketplaceOrderCache({[oldKey]:legacy,[key]:canonical},resolve);
+  assert.deepEqual(normalizeMarketplaceOrderCache({[key]:canonical,[oldKey]:legacy},resolve),cached);
+  assert.deepEqual(Object.keys(cached),[key]);
+  assert.deepEqual(cached[key].orders.map(row=>row.id),['moved','saved-history']);
+  assert.deepEqual(cached[key].ozonReturnMonths['2026-11'],{checked:'2026-12-10'});
+  const select = month=>{
+    const selected = {...scope,month};
+    const coverage = marketplaceOrderCoverage([],cached,selected,today);
+    return reconcileMarketplaceOrders(Object.values(cached),selected,today,coverage).totals.orderedUnits;
+  };
+  assert.deepEqual(select('10'),{value:0,partial:false});
+  assert.deepEqual(select('11'),{value:7,partial:false});
+  assert.deepEqual(select('12'),{value:3,partial:false});
+  assert.equal(select('ALL').value,10);
+  assert.equal(legacy.orders.length,4);
+  assert.equal(canonical.orders.length,1);
 });

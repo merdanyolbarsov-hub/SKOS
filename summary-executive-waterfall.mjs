@@ -1,10 +1,8 @@
-import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261218-summary-data';
+import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261218-ledger-audit';
 
 const money = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:2});
 const compact = new Intl.NumberFormat('ru-RU',{notation:'compact',maximumFractionDigits:1});
 const percentage = new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1});
-const count = new Intl.NumberFormat('ru-RU');
-const dateFormat = new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'});
 const known = Number.isFinite;
 const escape = value=>String(value ?? '').replace(/[&<>"']/g,key=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[key]));
 const moneyValue = value=>known(value) ? money.format(value).replace(/^-/,'−') : 'Нет данных';
@@ -16,13 +14,14 @@ function compactWaterfall(current) {
   const source = new Map((current.waterfall || []).map(row=>[row.id,row]));
   const expenses = cents(current.marketplaceExpenses);
   source.set('marketplaceExpenses',{value:expenses==null ? null : rubles(-expenses || 0),partial:Boolean(current.partial)});
+  const correction = source.get('revenueAdjustments')?.value;
   const rows = [
     ['grossSales','Продажи до возвратов','total'], ['returns','Возвраты','delta'],
+    ...(correction ? [['revenueAdjustments','Корректировки по отчётам','delta']] : []),
     ['netRevenue','Чистая выручка','total'], ['marketplaceExpenses','Расходы МП','delta'],
     ['cost','Себестоимость','delta'], ['taxAndExpenses','Налоги и расходы юрлица','delta'],
     ['netProfit','Чистая прибыль','total']
   ];
-  const correction = source.get('revenueAdjustments')?.value;
   const allocationNote = 'Распределено по доступным отчётам';
   const unpricedNote = 'Себестоимость позиций без цены учтена по 0 ₽.';
   let previous = null;
@@ -34,7 +33,7 @@ function compactWaterfall(current) {
     const from = kind==='total' ? 0 : previous;
     const to = value==null || from==null ? null : from+value;
     previous = to;
-    const title = [id==='netRevenue' && known(correction) && correction!==0 ? `Корректировки выручки ${signed(correction,moneyValue)}` : '',
+    const title = [id==='revenueAdjustments' ? 'Баллы, скидки и сверка выручки с начислениями по реестру отчётов.' : '',
       current.allocationEstimated && ['taxAndExpenses','netProfit'].includes(id) ? allocationNote : '',
       current.costIncomplete && ['cost','netProfit'].includes(id) && value!=null ? unpricedNote : ''].filter(Boolean).join(' ');
     const note = id==='taxAndExpenses' ? row?.note?.split(' · ').filter(part=>part!==allocationNote).join(' · ') : '';
@@ -77,35 +76,11 @@ function waterfallMarkup(rows) {
     }).join('')}</ol>`;
 }
 
-function stockMarkup(stock) {
-  const share = value=>known(value) ? rateValue(value) : 'Нет данных';
-  const fbo = known(stock.fbo) ? `FBO ${moneyValue(stock.fbo)}` :
-    stock.fboExcluded ? 'FBO вне учёта' : stock.fboUnavailable ? 'FBO нет данных' : '';
-  const transit = known(stock.transitFboShare) ? share(stock.transitFboShare) : [
-    known(stock.transitQty) ? `в пути ${count.format(stock.transitQty)} шт.` : '',fbo
-  ].filter(Boolean).join(' · ') || 'Нет данных';
-  const date = typeof stock.date==='string' ? new Date(stock.date+'T00:00:00Z') : null;
-  const period = date && known(date.valueOf()) ? `<time datetime="${escape(stock.date)}">${dateFormat.format(date)}</time>` : '';
-  const scope = stock.scopeNote ? ` title="${escape(stock.scopeNote)}"` : '';
-  const transitNote = `${stock.transitFboPartial ? 'Доля по доступным данным. ' : ''}Учтённые товары в пути уже входят в готовую продукцию.`;
-  const badges = [
-    ['Готовая продукция',share(stock.finishedShare ?? stock.fgShare)],
-    ['Товары в пути / FBO',transit,` title="${transitNote}"`],
-    ['Сырьё',share(stock.rawShare)]
-  ];
-  return `<section class="executive-waterfall-stock" aria-labelledby="summary-stock-title">
-    <header><h4 id="summary-stock-title">Запасы склада и МП</h4>${period}</header>
-    <strong class="executive-stock-total"${scope}>${moneyValue(stock.total)}</strong>
-    <ul class="executive-stock-badges">${badges.map(([label,value,detail=''])=>
-      `<li${detail}>${label} <b>${escape(value)}</b></li>`).join('')}</ul></section>`;
-}
-
-export function renderExecutiveWaterfall(container,current,stock) {
+export function renderExecutiveWaterfall(container,current) {
   if (!container) return;
   container.classList.add('card','executive-waterfall');
   const rows = compactWaterfall(current);
   const periodLabel = current?.fullLabel || current?.label;
   container.innerHTML = `<header class="executive-waterfall-heading"><h3 id="summary-waterfall-title">Финансовая воронка</h3>
-    ${periodLabel ? `<p>${escape(periodLabel)}</p>` : ''}</header>${rows.some(row=>known(row.value)) ? waterfallMarkup(rows) : '<p class="executive-waterfall-empty">Нет отчёта за период</p>'}
-    ${stock ? stockMarkup(stock) : ''}`;
+    ${periodLabel ? `<p>${escape(periodLabel)}</p>` : ''}</header>${rows.some(row=>known(row.value)) ? waterfallMarkup(rows) : '<p class="executive-waterfall-empty">Нет отчёта за период</p>'}`;
 }

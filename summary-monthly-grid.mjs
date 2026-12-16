@@ -50,7 +50,23 @@ function monthCard(name,key,row,selected) {
     ${composition(revenue,expenses,cost,profit)}` : '<span class="summary-monthly-missing">Нет отчёта</span>'}</button>`;
 }
 
-export function renderMonthlyGrid(container,{periods=[],annual,year,selectedMonth='ALL',onMonthChange}={}) {
+function annualCard(year,annual,annualBuyout) {
+  const heading = year==='ALL' ? 'Итого за все годы' : /^\d{4}$/.test(year) ? `Итого за ${year} год` : 'Итого за год';
+  const {netRevenue:revenue,netProfit:profit,netMargin:margin} = annual ?? {};
+  const buyout = annualBuyout?.value;
+  const note = reportNote(annual);
+  return `<section class="summary-monthly-year" aria-label="${heading}"${note ? ` title="${note}" aria-description="${note}"` : ''}${known(profit) && profit<0 ? ' data-loss' : ''}>
+    <div class="summary-monthly-year-head"><h4>${heading}</h4><span class="summary-monthly-year-margin">Маржа
+      <strong class="summary-monthly-margin" data-year-metric="margin"${tone(margin)}>${known(margin) ? rate(margin,true) : 'Нет данных'}</strong></span></div>
+    <dl class="summary-monthly-year-values">
+      <div><dt>Выручка</dt><dd><strong data-year-metric="revenue"${known(revenue) ? '' : ' class="is-unknown"'}>${amount(revenue)}</strong></dd></div>
+      <div><dt>Чистая прибыль</dt><dd><strong data-year-metric="profit"${tone(profit)}${known(profit) ? '' : ' class="is-unknown"'}>${amount(profit)}</strong></dd></div>
+      <div class="summary-monthly-year-buyout"><dt>Выкуп заказов</dt><dd><strong data-year-metric="buyout"${known(buyout) ? '' : ' class="is-unknown"'}>${known(buyout) ? rate(buyout) : 'Нет данных'}</strong>
+        ${known(buyout) && annualBuyout.partial ? '<small class="summary-monthly-year-data-note">По доступным данным</small>' : ''}</dd></div>
+    </dl></section>`;
+}
+
+export function renderMonthlyGrid(container,{periods=[],annual,annualBuyout,year,selectedMonth='ALL',onMonthChange}={}) {
   if (!container) return;
   const active = document.activeElement;
   const restore = container.contains(active) ? active.dataset.month : null;
@@ -61,13 +77,10 @@ export function renderMonthlyGrid(container,{periods=[],annual,year,selectedMont
   const panel = document.createElement('div');
   panel.className = 'summary-monthly-overview';
   const allYears = year==='ALL';
-  const annualNote = reportNote(annual);
   panel.innerHTML = `<header class="summary-monthly-heading"><div><h3>Помесячная аналитика (₽ и %)</h3>
     <p>${allYears ? 'Итоги по загруженным финансовым отчётам по календарным месяцам за все годы' :
       'Итоги по загруженным финансовым отчётам за 12 месяцев (Январь – Декабрь)'}</p></div>
-    <p class="summary-monthly-year"${annualNote ? ` title="${annualNote}"` : ''}>
-      <b>${allYears ? 'Итого за все годы:' : 'Итого за год:'}</b><span>Выручка <strong>${amount(annual?.netRevenue)}</strong></span>
-      <span>Чистая прибыль <strong>${amount(annual?.netProfit)}</strong>${known(annual?.netMargin) ? ` <small>(Маржа ${rate(annual.netMargin)})</small>` : ''}</span></p></header>
+    ${annualCard(year,annual,annualBuyout)}</header>
     <div class="summary-monthly-cards" role="group" aria-label="Выбор месяца">${monthNames.map((name,index)=>{
       const key = monthKey(index);
       return monthCard(name,key,rows.get(key) ?? {},selectedMonth===key);

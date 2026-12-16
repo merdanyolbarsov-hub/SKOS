@@ -16,17 +16,28 @@
   background: #111824; color: var(--ink); color-scheme: dark; font-variant-numeric: tabular-nums;
 }
 .summary-monthly-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 9px; }
+.summary-monthly-heading > div { flex: 1 1 300px; min-width: 0; }
 .summary-monthly-heading h3 { margin: 0; font-size: 16px; }
 .summary-monthly-heading p { margin: 0; color: var(--muted); font-size: 11px; }
 .summary-monthly-heading h3 + p { margin-top: 3px; }
 .summary-monthly-year {
-  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; padding: 7px 9px;
-  border: 1px solid var(--line); border-radius: 8px; background: var(--inside);
+  flex: 1 1 440px; min-width: 0; max-width: 680px; margin-inline-start: auto; padding: 9px 11px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
 }
-.summary-monthly-year > span { padding-inline-start: 8px; border-inline-start: 1px solid var(--line); }
-.summary-monthly-year :is(b,strong,small) { color: var(--ink); font-weight: 700; }
-.summary-monthly-year strong { font-size: 15px; }
-.summary-monthly-year small { font-size: 13px; }
+.summary-monthly-year[data-loss] { border-color: color-mix(in srgb,var(--loss) 58%,var(--line)); }
+.summary-monthly-year-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.summary-monthly-year-head h4 { margin: 0; font-size: 13px; }
+.summary-monthly-year-margin { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
+.summary-monthly-year-values { display: grid; grid-template-columns: repeat(2,minmax(0,1.1fr)) minmax(96px,.8fr); margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--line); }
+.summary-monthly-year-values > div { min-width: 0; padding-inline-end: 10px; }
+.summary-monthly-year-values > div + div { padding: 0 0 0 10px; border-inline-start: 1px solid var(--line); }
+.summary-monthly-year-values dt { color: var(--muted); font-size: 11px; }
+.summary-monthly-year-values dd { margin: 2px 0 0; line-height: 1.16; }
+.summary-monthly-year-values strong { font-size: clamp(18px,1.8vw,27px); font-weight: 700; overflow-wrap: anywhere; }
+.summary-monthly-year-values strong[data-tone="profit"] { color: var(--profit); }
+.summary-monthly-year-values strong[data-tone="loss"] { color: var(--loss); }
+.summary-monthly-year-values strong.is-unknown { color: var(--muted); font-size: 13px; }
+.summary-monthly-year-data-note { display: block; color: var(--muted); font-size: 10px; line-height: 1.3; }
 .summary-monthly-cards { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 9px; }
 .summary-monthly-cell {
   display: grid; grid-template-rows: auto auto 1fr auto; gap: 8px; min-width: 0; min-height: 155px; padding: 10px 11px;
@@ -65,12 +76,25 @@
 
 @media (max-width: 995px) {
   .summary-monthly-cards { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .summary-monthly-year { max-width: none; }
+}
+@media (max-width: 620px) {
+  .summary-monthly-year-values { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .summary-monthly-year-values > .summary-monthly-year-buyout {
+    grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: baseline; gap: 6px;
+    margin-top: 6px; padding: 5px 0 0; border: 0; border-top: 1px solid var(--line);
+  }
+  .summary-monthly-year-buyout dd { text-align: end; }
 }
 @media (max-width: 430px) {
   .summary-monthly-cards { gap: 6px; }
   .summary-monthly-cell { padding-inline: 8px; }
-  .summary-monthly-year > span { padding-inline-start: 0; border: 0; }
+  .summary-monthly-year-values strong:not(.is-unknown) { font-size: 17px; }
 }
 @media (max-width: 365px) {
   .summary-monthly-cards { grid-template-columns: minmax(0,1fr); }
+  .summary-monthly-year-values { grid-template-columns: minmax(0,1fr); gap: 5px; }
+  .summary-monthly-year-values > div { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; padding: 0; }
+  .summary-monthly-year-values > div + div { padding: 0; border: 0; }
+  .summary-monthly-year-values dd { text-align: end; }
 }

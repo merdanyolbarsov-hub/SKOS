@@ -1,5 +1,5 @@
 import {accountKey,marketplaceAccountInScope,marketplaceOrderScheme,shiftDays,startDate}
-  from './marketplace-operations.mjs?v=20261218-order-filters';
+  from './marketplace-operations.mjs?v=20261218-order-cohorts';
 
 const fields = ['orders','orderedUnits','orderedSellerRub','orderedBuyerRub','marketplaceDiscountRub',
   'cancelledBeforeDispatch','notRedeemed','returnedAfterBuyout','boughtUnits','netUnits',
@@ -26,6 +26,7 @@ const stageForMoney = {
   inProgressBuyerRub:'inProgressUnits',recentOpenBuyerRub:'recentOpenUnits'
 };
 const stageIndices = fields.map(field=>fields.indexOf(stageForMoney[field]));
+const outcomes = ['cancelledBeforeDispatch','inProgressUnits','netUnits','notRedeemed','returnedAfterBuyout'];
 
 const notes = {
   unavailable:'Часть показателей отсутствует в данных кабинетов или в ранее загруженной истории.',
@@ -162,12 +163,27 @@ function record(target,facts) {
   }
 }
 
+function outcomePartition(ordered,read) {
+  let sum = 0, missing = false;
+  for (const outcome of outcomes) {
+    const count = read(outcome);
+    if (count==null) missing = true;
+    else {
+      if (!validQty(count,ordered)) return {conflict:true,complete:false};
+      sum += count;
+    }
+  }
+  return {conflict:sum>ordered,complete:!missing && sum===ordered};
+}
+
 export function calculateHonestBuyout(totals,verifiedPeriod = true) {
   const {orderedUnits,cancelledBeforeDispatch,inProgressUnits,netUnits} = totals;
   const facts = [orderedUnits,cancelledBeforeDispatch,inProgressUnits,netUnits];
   if (!verifiedPeriod || facts.some(fact=>!known(fact?.value) || fact.value<0 || fact.partial)) {
     return {value:null,partial:true};
   }
+  const partition = outcomePartition(orderedUnits.value,key=>totals[key]?.value);
+  if (partition.conflict) return {value:null,partial:true};
   const eligible = orderedUnits.value-cancelledBeforeDispatch.value-inProgressUnits.value;
   if (eligible<netUnits.value) return {value:null,partial:true};
   return {value:eligible>0 ? netUnits.value/eligible*100 : null,partial:false};
@@ -207,6 +223,8 @@ export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {}) {
   const scheme = marketplaceOrderScheme(scope.scheme || 'ALL');
   const selected = accounts.filter(account=>marketplaceAccountInScope(account,scope));
   let count = 0, schemesIncomplete = false, usedEstimates = false;
+  let conflict = false, completeObserved = true;
+  let observedEligible = 0, observedNet = 0;
   for (const account of selected) {
     const scoped = (account.orders || []).filter(order=>validQty(order.ordered,Number.MAX_SAFE_INTEGER) && order.ordered>0 &&
       order.recon?.status!=='cancelled_from_split_pending' && inPeriod(order.date,period));
@@ -231,6 +249,14 @@ export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {}) {
         continue;
       }
       const facts = sourceFacts(account,order,matched,freshFrom);
+      const partition = outcomePartition(facts.orderedUnits,key=>facts[key]);
+      const classified = partition.complete && !facts.statusesPartial;
+      conflict ||= partition.conflict;
+      completeObserved &&= classified;
+      if (classified && period.month==='ALL') {
+        observedEligible += facts.orderedUnits-facts.cancelledBeforeDispatch-facts.inProgressUnits;
+        observedNet += facts.netUnits;
+      }
       record(across,facts);
       const orderId = facts.orderId && JSON.stringify([key,facts.orderId]);
       putOrder(across,orderId);
@@ -267,6 +293,13 @@ export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {}) {
     ...(usedEstimates ? [notes.amounts] : []),
     ...(selected.some(account=>account.market==='YM') ? [notes.discount] : [])
   ].join(' ');
-  const honestBuyoutRate = calculateHonestBuyout(totals,total>0);
-  return {from:period.from,through:period.through,basis:'order-date',rows,totals,coverage,priceNote,honestBuyoutRate};
+  const useObserved = period.month==='ALL' && incomplete && !schemesIncomplete && count>0 && completeObserved;
+  const rateFacts = useObserved ? metrics(across,false,false) : totals;
+  const honestBuyoutRate = calculateHonestBuyout(rateFacts,total>0 && !conflict);
+  if (useObserved) honestBuyoutRate.partial = true;
+  const observedCountsKnown = known(observedEligible) && known(observedNet);
+  const observedBuyoutRate = {value:observedCountsKnown && observedEligible>0 ? observedNet/observedEligible*100 : null,
+    partial:true,eligibleUnits:observedCountsKnown ? observedEligible : null,netUnits:observedCountsKnown ? observedNet : null};
+  return {from:period.from,through:period.through,basis:'order-date',rows,totals,coverage,priceNote,
+    honestBuyoutRate,observedBuyoutRate};
 }

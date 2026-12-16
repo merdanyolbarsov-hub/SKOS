@@ -36,15 +36,55 @@ export function marketplaceOrgResolver(records) {
   return resolve;
 }
 
+function cacheOrderMonth(date) {
+  return typeof date==='string' && /^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(date) ? date.slice(0,7) : '';
+}
+
+function cacheOrderRanges(account) {
+  if (account.syncedMonths) return account.syncedMonths;
+  const from = account.since>=startDate ? account.since : startDate;
+  const through = account.through;
+  if (!cacheOrderMonth(account.since) || !cacheOrderMonth(through) || from>through) return {};
+  const ranges = {};
+  for (let first = from; first<=through;) {
+    const month = first.slice(0,7);
+    const [year,number] = month.split('-').map(Number);
+    const next = new Date(Date.UTC(year,number,1)).toISOString().slice(0,10);
+    ranges[month] = {from:first,through:next>through ? through : shiftDays(next,-1)};
+    first = next;
+  }
+  return ranges;
+}
+
+function mergeLegacyOrderMonths(current,legacy) {
+  const orders = current.orders || [], primary = cacheOrderRanges(current);
+  const months = new Set([...Object.keys(primary),...orders.map(order=>cacheOrderMonth(order.date))]);
+  const accepted = month=>Boolean(month) && !months.has(month);
+  const oldRanges = Object.entries(cacheOrderRanges(legacy)).filter(([month])=>accepted(month));
+  const oldOrders = (legacy.orders || []).filter(order=>accepted(cacheOrderMonth(order.date)));
+  if (!oldRanges.length && !oldOrders.length) return current;
+  const knownIds = new Set(orders.map(id));
+  const mergedOrders = [...orders,...oldOrders.filter(order=>!knownIds.has(id(order)))];
+  const supplement = field=>({...Object.fromEntries(Object.entries(legacy[field] || {}).filter(([month])=>accepted(month))),
+    ...current[field]});
+  return {...current,orders:mergedOrders,syncedMonths:{...Object.fromEntries(oldRanges),...primary},
+    wbStatusMonths:supplement('wbStatusMonths'),ozonReturnMonths:supplement('ozonReturnMonths')};
+}
+
 export function normalizeMarketplaceOrderCache(cached,resolveOrg) {
   const normalized = new Map();
   for (const [originalKey,account] of Object.entries(cached)) {
     const org = resolveOrg(account.org), market = marketplaceMarket(account.market);
     const entry = org===account.org && market===account.market ? account : {...account,org,market};
     const key = accountKey(entry);
-    if (!normalized.has(key) || originalKey===key) normalized.set(key,entry);
+    const group = normalized.get(key);
+    if (!group) normalized.set(key,{primary:entry,legacy:[]});
+    else if (originalKey===key) {
+      group.legacy.unshift(group.primary);
+      group.primary = entry;
+    } else group.legacy.push(entry);
   }
-  return Object.fromEntries(normalized);
+  return Object.fromEntries([...normalized].map(([key,{primary,legacy}])=>[key,legacy.reduce(mergeLegacyOrderMonths,primary)]));
 }
 
 export function marketplaceAccountInScope(account,{org = 'ALL',orgIds,market = 'ALL',shop = ''},key = accountKey(account)) {

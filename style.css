@@ -451,6 +451,9 @@ table tbody tr.journal-collapsed { display: none !important; }
 .finance-kpi-heading h3 { font-size:13px; color:var(--muted,#506579); }
 .finance-balance-kpi strong { font-size:clamp(19px,2.3vw,29px); font-weight:800; overflow-wrap:anywhere; }
 .finance-balance-kpi small,.finance-donut-legend small { color:var(--muted,#506579); }
+.finance-stock-shares { display:flex; flex-wrap:wrap; gap:4px; list-style:none; margin:2px 0 0; padding:0; }
+.finance-stock-shares li { padding:3px 6px; border-radius:6px; background:var(--surface); color:var(--muted); font-size:11px; }
+.finance-stock-shares b { color:var(--ink); white-space:nowrap; }
 .finance-chip { display:inline-block; padding:2px 7px; border-radius:999px; background:var(--blue-fill,#e0f2fe); color:var(--blue-ink,#075985); }
 .finance-panel .is-positive { color:var(--profit,#08734d); }
 .finance-panel .is-negative { color:var(--loss,#aa1d3e); }

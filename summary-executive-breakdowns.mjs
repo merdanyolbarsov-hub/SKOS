@@ -144,18 +144,18 @@ function expenseComposition(expenses) {
   const commission = source.find(part=>part.id==='commission');
   const combinedServices = commission?.label==='Комиссия и услуги';
   const isUnassigned = part=>part.id==='adjustment' || part.label==='Прочие услуги и корректировки';
-  const isObservedOther = part=>!seenOther.has(part.id) && !(combinedServices && part.value===0) &&
+  const isObservedOther = part=>part.id!=='unallocated' && !seenOther.has(part.id) && !(combinedServices && part.value===0) &&
     !(commission?.value==null && isUnassigned(part));
   const parts = expenseGroups.map(group=>{
     const included = source.filter(part=>group.id==='other' ? isObservedOther(part) : part.id===group.id);
     const observed = included.filter(part=>known(part.value));
     const value = observed.length ? observed.reduce((sum,part)=>sum+cents(part.value),0)/100 : null;
     const label = group.id==='commission' && combinedServices ? commission.label : group.label;
-    return {...group,label,value};
+    return {...group,label,value,partial:observed.some(part=>part.sourcePartial)};
   });
   const observed = parts.filter(part=>known(part.value));
   const remaining = known(total) ? (cents(total)-observed.reduce((sum,part)=>sum+cents(part.value),0))/100 : null;
-  const drawable = total>0 && observed.length>0 && !observed.some(part=>part.value<0) && remaining>=0 &&
+  const drawable = total>0 && !observed.some(part=>part.value<0) && remaining>=0 &&
     !(source.some(part=>known(part.value) && part.value<0) && remaining>0);
   const undivided = {label:'Расходы без разбивки',value:remaining,color:marketColors.other};
   const slices = drawable ? [...observed,...(remaining>0 ? [undivided] : [])] : [];
@@ -167,7 +167,8 @@ function expenseTable(parts,total,revenue) {
     <thead><tr><th scope="col">Статья</th><th scope="col">Сумма</th><th scope="col" title="Доля от чистой выручки">% выручки</th>
     <th scope="col" title="Доля от общих расходов маркетплейсов">% расходов</th></tr></thead>
     <tbody>${parts.map(part=>`<tr><th scope="row"><i style="--executive-swatch:${part.color}" aria-hidden="true"></i>${escape(part.label)}</th>
-      <td>${amount(part.value)}</td><td>${percent(share(part.value,revenue))}</td><td>${percent(share(part.value,total))}</td></tr>`).join('')}</tbody>
+      <td${part.partial ? ' title="Сумма по отчётам с разбивкой"' : ''}>${amount(part.value)}${part.partial ? ' *' : ''}</td>
+      <td>${percent(share(part.partial ? null : part.value,revenue))}</td><td>${percent(share(part.partial ? null : part.value,total))}</td></tr>`).join('')}</tbody>
   </table>`;
 }
 

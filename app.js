@@ -1509,25 +1509,29 @@
   }
 
   function executiveReportStats(reports,cost,readSales) {
-    let revenue = 0, gross = 0, returns = 0, cogs = 0, ads = 0, log = 0, com = 0;
+    let revenue = 0, gross = 0, returns = 0, cogs = 0, ads = 0, log = 0, com = 0, fees = 0;
+    let compensation = 0, discounts = 0, reconciliation = 0;
     let costsComplete = true;
     for (const report of reports) {
       const sales = readSales(report);
       revenue += sales.net ?? 0;
       gross += sales.gross ?? 0;
       returns += sales.returned;
-      ads += executiveAmount(report.ads) ?? 0;
-      log += executiveAmount(report.log) ?? 0;
-      com += executiveAmount(report.com) ?? 0;
+      ads += sales.ads;
+      log += sales.log;
+      com += sales.com;
+      fees += sales.fees;
+      compensation += sales.compensation;
+      discounts += sales.discounts;
+      reconciliation += sales.reconciliation;
       const amounts = cost(report);
       costsComplete &&= !amounts.incomplete;
       cogs += amounts.value;
     }
-    const fees = ads+log+com;
     return {reportCount:reports.length,rev:revenue/100,grossSales:gross/100,ret:returns/100,cogs:cogs/100,
       ads:ads/100,log:log/100,com:com/100,mpFee:fees/100,
       afterMp:(revenue-fees)/100,mpProf:(revenue-fees-cogs)/100,
-      costIncomplete:!costsComplete,compensation:0,discounts:0,reconciliation:0};
+      costIncomplete:!costsComplete,compensation:compensation/100,discounts:discounts/100,reconciliation:reconciliation/100};
   }
 
   const summaryMonths = Array.from({length:12},(_,i)=>{
@@ -1550,6 +1554,7 @@
   function executiveChargeRows(scope,scopedReports,coverageFor,readSales) {
     const charges = new Map(), memo = new Map();
     const today = window.today().slice(0,7);
+    const marketOrder = [...marketplaceNames.keys()];
     const get = (period,org)=>{
       const key = JSON.stringify([period,org]);
       if (!charges.has(key)) charges.set(key,{period,org,taxRecorded:false,tax:0,expenses:0});
@@ -1573,7 +1578,7 @@
       const groups = new Map();
       const group = (period,org)=>{
         const key = JSON.stringify([period,org]);
-        if (!groups.has(key)) groups.set(key,{period,org,revenue:0,byMarket:new Map(),incomplete:false,available:false});
+        if (!groups.has(key)) groups.set(key,{period,org,revenue:0,byMarket:new Map(),byScheme:new Map(),incomplete:false,available:false});
         return groups.get(key);
       };
       for (const {period,name,missing,empty,reports:groupReports} of coverage.rows) {
@@ -1584,13 +1589,15 @@
       for (const report of reports) {
         const row = group(window.reportPeriod(report),report.org);
         const net = readSales(report).net;
+        const scheme = report.scheme==='FBY' ? 'FBO' : report.scheme==='FBO' || report.scheme==='FBS' ? report.scheme : 'ALL';
+        const key = JSON.stringify([report.mp,scheme]);
         row.revenue += net;
         row.byMarket.set(report.mp,(row.byMarket.get(report.mp) ?? 0)+net);
+        row.byScheme.set(key,(row.byScheme.get(key) ?? 0)+net);
         row.available = true;
       }
       return groups;
     };
-    const positiveRevenue = byMarket=>[...(byMarket?.values() || [])].reduce((total,net)=>total+Math.max(0,net),0);
     const totals = (year,month,market,scheme)=>{
       const key = JSON.stringify([year,month,market,scheme]);
       if (!memo.has(key)) {
@@ -1599,6 +1606,31 @@
       }
       return memo.get(key);
     };
+    const allocation = (market,scheme,whole,fbo,fbs)=>{
+      let total = 0, selected = 0, inferred = false, exhaustive = true;
+      const slices = [];
+      for (const code of marketOrder) {
+        const marketNet = whole?.byMarket.get(code);
+        if (marketNet==null) continue;
+        const fboNet = fbo?.byMarket.get(code), fbsNet = fbs?.byMarket.get(code);
+        const canonicalFbo = whole.byScheme.get(JSON.stringify([code,'FBO']));
+        const canonicalFbs = whole.byScheme.get(JSON.stringify([code,'FBS']));
+        const hasUnsplit = whole.byScheme.has(JSON.stringify([code,'ALL']));
+        const remainder = marketNet-(fboNet ?? 0)-(fbsNet ?? 0);
+        // A named scheme hidden behind a mixed report changes the allocation estimate, not the recorded revenue.
+        inferred ||= fboNet!==canonicalFbo || fbsNet!==canonicalFbs;
+        for (const [kind,net] of [['FBO',fboNet],['FBS',fbsNet],['ALL',hasUnsplit || remainder ? remainder : undefined]]) {
+          if (net==null) continue;
+          const weight = Math.max(0,net);
+          if ((market==='ALL' || market===code) && (scheme==='ALL' || scheme===kind)) {
+            if (weight) slices.push({weight:weight/100,before:total/100});
+            selected += weight;
+          } else exhaustive = false;
+          total += weight;
+        }
+      }
+      return {total,selected,inferred,exhaustive,slices};
+    };
     return row=>{
       if (!row?.period) return [];
       const [year,month] = row.period.split('-');
@@ -1606,6 +1638,8 @@
       const fullScope = market==='ALL' && scheme==='ALL';
       const selected = totals(year,month,market,scheme);
       const all = fullScope ? selected : totals(year,month,'ALL','ALL');
+      const fbo = !fullScope && totals(year,month,'ALL','FBO');
+      const fbs = !fullScope && totals(year,month,'ALL','FBS');
       const selection = new Set([...selected].filter(([,group])=>group.available).map(([key])=>key));
       if (fullScope) {
         for (const [key,{period,org}] of charges) {
@@ -1617,17 +1651,15 @@
       return [...selection].map(key=>{
         const selectedMonth = selected.get(key), fullMonth = all.get(key);
         const entry = charges.get(key);
-        const total = positiveRevenue(fullMonth?.byMarket);
-        const selectedWeight = positiveRevenue(selectedMonth?.byMarket);
-        const marketOrder = [...marketplaceNames.keys()];
-        const preceding = scheme==='ALL' && marketplaceNames.has(market) ?
-          marketOrder.slice(0,marketOrder.indexOf(market)).reduce((sum,id)=>sum+Math.max(0,fullMonth?.byMarket.get(id) ?? 0),0) : 0;
+        const weight = fullScope ? null : allocation(market,scheme,fullMonth,fbo.get(key),fbs.get(key));
+        const totalComplete = Boolean(fullMonth && !fullMonth.incomplete && !weight?.inferred);
+        const direct = fullScope || totalComplete && weight.exhaustive && selectedMonth?.revenue===fullMonth.revenue;
         return {closed:Boolean(window.db.locked?.[selectedMonth?.period || entry?.period]),
           taxRecorded:Boolean(entry?.taxRecorded),tax:entry?.tax ?? 0,expenses:entry?.expenses ?? 0,
           scopedRevenue:(selectedMonth?.revenue ?? 0)/100,totalRevenue:(fullMonth?.revenue ?? 0)/100,
-          fullScope,revenueComplete:true,totalRevenueComplete:Boolean(fullMonth && !fullMonth.incomplete),
-          allocationRevenue:selectedWeight/100,allocationTotalRevenue:total/100,allocationBeforeRevenue:preceding/100,
-          allowProvisionalAllocation:Boolean(selectedMonth?.available && selectedWeight>0 && total>0)};
+          fullScope:direct,revenueComplete:true,totalRevenueComplete:totalComplete,
+          ...(weight && {allocationRevenue:weight.selected/100,allocationTotalRevenue:weight.total/100,
+            allocationSlices:weight.slices,allowProvisionalAllocation:Boolean(selectedMonth?.available && weight.total>0)})};
       });
     };
   }
@@ -1636,32 +1668,36 @@
     const reports = scopedReports(year,month,market);
     const stats = executiveReportStats(reports,readCost,readSales);
     const coverage = availability(year,month,market,reports);
+    const detail = (report,field)=>{
+      const document = reportDocumentAmounts(report);
+      return executiveAmount(document.fees)==null ? report[field] : document[field];
+    };
+    const other = report=>{
+      const document = reportDocumentAmounts(report);
+      if (executiveAmount(document.fees)!=null &&
+          marketExpenseFields.some(([field])=>executiveAmount(document[field])==null)) return null;
+      return useWbOtherAsAdvertising(report) ? null : readOtherMarketplaceExpenses(report);
+    };
+    const advertising = report=>{
+      const document = reportDocumentAmounts(report);
+      const source = executiveAmount(document.fees)==null ? readAdvertising(report) : document.ads;
+      return executiveAmount(source)==null ? null : readSales(report).ads/100;
+    };
+    const logistics = report=>executiveAmount(detail(report,'log'))==null ? null : readSales(report).log/100;
     const expenseDetails = {
-      commission:summarizeReportDetail(reports,'commission'),
-      storage:summarizeReportDetail(reports,'storage'),
-      penalties:summarizeReportDetail(reports,'penalties'),
-      other:summarizeReportDetail(reports,'otherExpenses')
+      advertising:summarizeReportDetail(reports,'advertising',advertising),
+      logistics:summarizeReportDetail(reports,'log',logistics),
+      commission:summarizeReportDetail(reports,'commission',report=>detail(report,'commission')),
+      storage:summarizeReportDetail(reports,'storage',report=>detail(report,'storage')),
+      penalties:summarizeReportDetail(reports,'penalties',report=>detail(report,'penalties')),
+      other:summarizeReportDetail(reports,'otherExpenses',other)
     };
     return {id:market,market,period:year+'-'+month,label,stats,coverage,costIncomplete:stats.costIncomplete,expenseDetails};
   }
 
-  function summaryStock(charts, year, month) {
-    const today = window.today();
-    const requested = month === 'ALL' ? year + '-12' : year + '-' + month;
-    const monthEnd = isAccountingMonth(requested) ? window.stockMonthEnd(requested) : '';
-    const historical = monthEnd && monthEnd <= today;
-    const date = historical ? monthEnd : today;
-    const stock = historical ? window.stockMonthState(requested) :
-      {...window.calcStockStats(today),rate:window.getRate(today.slice(0,7))};
-    const fboIncluded = Boolean(window.db.erp?.marketplaceStockInAssets);
-    const fboRub = fboIncluded ? window.marketplaceStockAsset?.(date) ?? null : null;
-    const fboReference = fboIncluded && fboRub==null ? window.marketplaceStockAssetCoverage?.(date) : null;
-    return charts.buildSummaryStockData({date,stock,fboRub,fboIncluded,fboReference});
-  }
-
   function executiveReconciliationReports(reports,readSales) {
     return reports.map(report=>({period:window.reportPeriod(report),org:report.org,market:report.mp,
-      scheme:report.scheme,shop:report.marketplaceShop,realization:readSales(report).net/100}));
+      scheme:report.scheme,shop:report.marketplaceShop,realization:readSales(report).realization}));
   }
 
   function dashboardReconciliationData(scope,reports,coverage,orders,readSales,payout) {
@@ -1687,7 +1723,14 @@
             allReports.filter(other=>other.mp==='OZON' && other.org===report.org && window.reportPeriod(other)===month &&
               (!other.marketplaceShop || other.marketplaceShop===shops[0].key)).length===1) realization = marker.reconciliation.realization;
       }
-      const sales = closedReportSales(report,realization);
+      const source = closedReportSales(report,realization);
+      const booked = window.marketplaceReportFinance(report);
+      const bookedSales = marketplaceSalesAmounts(report,booked);
+      const hasBookedRevenue = booked.recorded || executiveAmount(report.rev)!=null;
+      const sales = {...booked,...bookedSales,net:hasBookedRevenue ? bookedSales.net : source.net,
+        gross:hasBookedRevenue ? bookedSales.gross : source.gross,
+        returned:hasBookedRevenue ? bookedSales.returned : source.returned,
+        realization:source.net==null ? null : source.net/100};
       salesByReport.set(report,sales);
       return sales;
     };
@@ -1700,12 +1743,11 @@
     const isClosedReport = report=>{
       const month = window.reportPeriod(report);
       if (report.partialDetails?.some(field=>['rev','ret','realizationNet'].includes(field)) || report.ymPeriodReview) return false;
-      if (window.db.locked?.[month]) return true;
       const end = window.stockMonthEnd(month);
       const connection = byShop.get(report.marketplaceShop);
       const checked = report.financeThrough || connection?.checks?.[month]?.checked;
       if (report.source==='marketplace-api' && checked && checked<end) return false;
-      return end<today;
+      return Boolean(window.db.locked?.[month]) || end<today;
     };
     const hasScheme = report=>['FBO','FBS','FBY'].includes(report.scheme);
     const groups = new Map();
@@ -1714,7 +1756,7 @@
       if (!groups.has(key)) groups.set(key,[]);
       groups.get(key).push(report);
     }
-    const shopByReport = new WeakMap();
+    const shopByReport = new WeakMap(), ambiguousShops = new Set();
     for (const reports of groups.values()) {
       const [sample] = reports;
       const month = window.reportPeriod(sample);
@@ -1724,21 +1766,27 @@
             (!connection.end || month<=connection.end) && (!connection.archived || connection.end)) possibleShops.add(connection.key);
       }
       const onlyShop = possibleShops.size===1 ? possibleShops.values().next().value : '';
-      for (const report of reports) shopByReport.set(report,report.marketplaceShop || onlyShop);
+      const hasAssigned = reports.some(report=>Boolean(report.marketplaceShop));
+      for (const report of reports) {
+        const shop = report.marketplaceShop || onlyShop;
+        shopByReport.set(report,shop);
+        if (!shop && hasAssigned && possibleShops.size>1) ambiguousShops.add(report);
+      }
     }
     const scopeKey = report=>JSON.stringify([window.reportPeriod(report),report.org,report.mp,shopByReport.get(report)]);
     const aggregateReports = reports=>{
       const aggregateKeys = new Set(reports.filter(report=>!hasScheme(report)).map(scopeKey));
       return reports.filter(report=>!hasScheme(report) || !aggregateKeys.has(scopeKey(report)));
     };
-    const closed = accepted.filter(isClosedReport);
+    const scoped = accepted.filter(report=>!ambiguousShops.has(report));
+    const closed = scoped.filter(isClosedReport);
     const closedSet = new Set(closed);
-    const aggregate = aggregateReports(accepted), closedAggregate = aggregateReports(closed);
+    const aggregate = aggregateReports(scoped), closedAggregate = aggregateReports(closed);
     const scopedReports = (year,month,market,entity = org,selectedScheme = scheme,closedOnly = false) => {
       const key = JSON.stringify([year,month,entity,market,selectedScheme,closedOnly]);
       if (!windows.has(key)) {
         const reports = closedOnly ? (selectedScheme==='ALL' ? closedAggregate : closed) :
-          (selectedScheme==='ALL' ? aggregate : accepted);
+          (selectedScheme==='ALL' ? aggregate : scoped);
         windows.set(key,filterMarketplaceReports(reports,year,month,entity,market,selectedScheme));
       }
       return windows.get(key);
@@ -1747,7 +1795,16 @@
       const result = reportAvailability(year,month,entity,market,reports);
       const unassigned = selectedScheme==='ALL' ? new Set() : new Set(scopedReports(year,month,market,entity,'ALL')
         .filter(report=>!hasScheme(report)).map(report=>directorReportKey(window.reportPeriod(report),report.org,report.mp)));
+      const ambiguousRows = filterMarketplaceReports([...ambiguousShops],year,month,entity,market);
+      const ambiguousByGroup = new Map();
+      for (const report of ambiguousRows) {
+        const key = directorReportKey(window.reportPeriod(report),report.org,report.mp);
+        ambiguousByGroup.set(key,(ambiguousByGroup.get(key) || 0)+1);
+      }
       const sources = result.rows.map(row=>{
+        const ambiguous = ambiguousByGroup.get(row.key) || 0;
+        ambiguousByGroup.delete(row.key);
+        if (ambiguous) row = {...row,missing:row.missing+ambiguous,empty:false};
         if (unassigned.has(row.key) && !row.reports.length) return {...row,schemeUnknown:true,missing:row.missing || 1,empty:false};
         if (row.empty && !window.db.locked?.[row.period] && window.stockMonthEnd(row.period)>=today) {
           return {...row,missing:row.missing || 1,empty:false};
@@ -1755,9 +1812,10 @@
         return row;
       });
       const empty = !reports.length && sources.length>0 && sources.every(row=>row.empty);
-      const missing = sources.reduce((total,row)=>total+row.missing,0);
+      const ambiguous = ambiguousRows.length;
+      const missing = [...ambiguousByGroup.values()].reduce((total,value)=>total+value,sources.reduce((total,row)=>total+row.missing,0));
       return {...result,rows:sources,empty,available:reports.length>0 || empty,missing,
-        financeSubset:reports.length>0,schemeUnknown:Boolean(unassigned.size),
+        financeSubset:reports.length>0,schemeUnknown:Boolean(unassigned.size),ambiguous,
         financePending:reports.some(report=>!closedSet.has(report))};
     };
     const raw = (year,month,market,entity=org)=>{
@@ -1820,15 +1878,17 @@
     const orders = window.marketplaceOrderReconciliation?.({...orderScope,includeRows:false});
     document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(marketplace);
     const annual = mo==='ALL' ? current : finance.read({...orderScope,month:'ALL'}).metric;
+    const annualOrders = mo==='ALL' ? orders : window.marketplaceOrderReconciliation?.({...orderScope,month:'ALL',includeRows:false});
+    const annualBuyout = annualOrders?.honestBuyoutRate?.value==null ? annualOrders?.observedBuyoutRate : annualOrders.honestBuyoutRate;
     charts.renderMonthlyGrid(document.getElementById('summary-monthly-grid'),{
-      periods:data.periods,annual,year:yr,selectedMonth:mo,
+      periods:data.periods,annual,annualBuyout,year:yr,selectedMonth:mo,
       onMonthChange:next=>{
         const monthSelect = document.getElementById('f-mo');
         monthSelect.value = next;
         monthSelect.dispatchEvent(new Event('change',{bubbles:true}));
       }
     });
-    charts.renderExecutiveWaterfall(document.getElementById('summary-waterfall'),current,summaryStock(charts,yr,mo));
+    charts.renderExecutiveWaterfall(document.getElementById('summary-waterfall'),current);
     const breakdown = {...data,selectedMonth:mo==='ALL' ? null : Number(mo)-1};
     charts.renderExecutiveMarketplaces(document.getElementById('summary-marketplaces'),breakdown);
     charts.renderExecutiveExpenses(document.getElementById('summary-expenses'),breakdown);
@@ -4053,6 +4113,8 @@
       if (unresolved) notes.push('Отчётов без однозначного периода: '+unresolved+'.');
       if (omitted.length>unresolved) notes.push('Отчётов вне расчёта «Сводки» и ОПиУ: '+(omitted.length-unresolved)+
         '. Проверьте суммы реализации и пересекающиеся отчёты.');
+      if (calculated?.coverage.ambiguous) notes.push('Отчётов без однозначного кабинета рядом с отчётами магазинов: '+
+        calculated.coverage.ambiguous+'. Уточните кабинет и состав операций в реестре.');
       if (calculated?.coverage.financePending) notes.push('В расчёт вошли доступные суммы по незакрытым отчётам.');
       if (calculated?.metric?.taxReserveMonths) notes.push('Резерв налога 6%: '+formatReportAmount(calculated.metric.taxReserve)+'.');
       if (calculated?.metric?.chargeIncomplete && calculated.metric.available) notes.push('Для расчёта чистой прибыли не хватает данных о налогах или расходах юрлица.');

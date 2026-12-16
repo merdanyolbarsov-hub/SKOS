@@ -98,6 +98,38 @@ test('unavailable expense detail uses the published services subtotal and keeps 
   assert.equal(partial.expenses.donut.reason,'incomplete');
 });
 
+test('a confirmed fee total without advertising and logistics detail keeps those categories unknown',()=>{
+  const {current,expenses} = buildSummaryChartData({current:finance({mpFee:230,ads:0,log:0},{expenseDetails:{
+    advertising:{total:null},logistics:{total:null},commission:{total:null}
+  }})});
+  assert.equal(current.marketplaceExpenses,230);
+  assert.equal(current.marginalProfit,370);
+  assert.equal(current.advertising,null);
+  assert.equal(current.advertisingRate,null);
+  assert.equal(current.logistics,null);
+  assert.deepEqual(expenses.parts.map(part=>[part.id,part.value]),[
+    ['advertising',null],['logistics',null],['commission',null],['unallocated',230]
+  ]);
+});
+
+test('mixed reporting keeps verified nonzero expense subtotals and flags an incomplete split',()=>{
+  const {current,expenses} = buildSummaryChartData({current:finance({mpFee:400},{expenseDetails:{
+    advertising:{total:50,partial:true},logistics:{total:0,partial:true},commission:{total:120,partial:true},
+    storage:{total:10}
+  }})});
+  assert.equal(current.advertisingRate,null);
+  assert.equal(current.logistics,null);
+  assert.deepEqual(expenses.parts.map(part=>[part.id,part.value,part.sourcePartial]),[
+    ['advertising',50,true],['logistics',null,true],['commission',120,true],['storage',10,false],['unallocated',220,false]
+  ]);
+  assert.equal(expenses.parts.reduce((sum,part)=>sum+(part.value ?? 0),0),400);
+  const complete = buildSummaryChartData({current:finance({mpFee:230,ads:0,log:0},{expenseDetails:{
+    advertising:{total:0},logistics:{total:0}
+  }})});
+  assert.equal(complete.current.advertisingRate,0);
+  assert.equal(complete.current.logistics,0);
+});
+
 test('a selected marketplace preserves company shares without drawing other marketplaces as zero',()=>{
   const company = finance({grossSales:2000,rev:1800,mpFee:800,cogs:600});
   const current = finance({}, {market:'WB',label:'Wildberries'});
