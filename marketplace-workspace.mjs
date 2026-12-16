@@ -156,9 +156,15 @@ function updateStatus() {
   }
   status.removeAttribute('title');
   const accounts = Object.values(live().accounts || {});
-  status.textContent = isDemo() ? 'Демо API' : accounts.length ? '● API подключено' :
-    canManage() && managedConnections(getSettings()).length ? '◌ API настроено' : '○ API не настроено';
-  status.className = 'badge '+(accounts.length && !isDemo() ? 'badge-green' : 'badge-blue');
+  const settings = canManage() ? getSettings() : null;
+  const ready = settings && activeAccounts(settings).some(account=>marketplaceWorker(settings,account.market));
+  status.textContent = isDemo() ? 'Демо API' : ready ? '● API подключено' :
+    accounts.length ? 'API · данные из облака' :
+    settings && managedConnections(settings).length ? 'API · нужна настройка' : '○ API не настроено';
+  if (settings && accounts.length && !ready) {
+    status.title = 'Сохранённые данные доступны. Для загрузки истории откройте SKOS в браузере, где настроены ключи API и Worker.';
+  }
+  status.className = 'badge '+(ready && !isDemo() ? 'badge-green' : 'badge-blue');
 }
 
 function displayStockCost(stock,account,date,index) {
@@ -414,9 +420,11 @@ async function syncBuyoutHistory(scope,year) {
         if (skipped.has(key)) continue;
         const token = tokenOf(settings,account);
         const label = queueLabel(task);
-        if (!token || !marketplaceWorker(settings,account.market)) {
+        const worker = marketplaceWorker(settings,account.market);
+        if (!token || !worker) {
           skipped.add(key);
-          buyoutIssues.push(label+' · нужен API-ключ кабинета и настроенный Worker.');
+          const missing = [!token && 'API-ключ кабинета',!worker && 'настройки Worker'].filter(Boolean);
+          buyoutIssues.push(label+' · На этом устройстве отсутствуют: '+missing.join(', ')+'.');
           continue;
         }
         buyoutNotice = 'История заказов · сохранено '+integer(saved)+' из '+integer(tasks.length)+' · '+label;
@@ -451,7 +459,7 @@ async function syncBuyoutHistory(scope,year) {
         publication = published ? ' История сохранена в облаке.' : ' История сохранена в браузере.'+(reason ? ' '+reason : '');
       }
       buyoutNotice = (run.signal.aborted ? 'Загрузка остановлена. ' : '')+(tasks.length ?
-        'История выкупа · сохранено периодов '+integer(saved)+(partial ? ', из них частично '+integer(partial) : '')+
+        'История заказов · сохранено периодов '+integer(saved)+(partial ? ', из них частично '+integer(partial) : '')+
         '. Осталось '+integer(tasks.length-saved)+'.'+publication :
         'По выбранным фильтрам нет доступных периодов для дозагрузки.');
     } catch (error) {
