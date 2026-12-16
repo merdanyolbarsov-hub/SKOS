@@ -331,8 +331,8 @@ const summarizeOrderStages = report => report.stages.slice(0,4).map(([,value,rub
     share:shownShare(share,partial),rub:stageDisplay(report,index,1,rub,amount,partial),rubShare:shownShare(rubShare,partial)
   };
 });
-function scopedFunnel(scope,official,showWbTransactions = false) {
-  const result = funnel(data(),scope,official);
+function scopedFunnel(scope,showWbTransactions = false) {
+  const result = funnel(data(),scope);
   const today = window.today(), cached = live().accounts || {};
   const connections = isDemo() ? [] : marketplaceQueueAccounts(managedConnections(getSettings()),today);
   const coverage = isDemo() ? {total:0,missing:0} : marketplaceOrderCoverage(connections,cached,scope,today);
@@ -515,13 +515,13 @@ window.renderMarketplaceFunnel = (scope, stats, financePartial = false, financeA
   const host = document.getElementById('skos-market-funnel');
   if (!host) return;
   const current = marketScope(scope);
-  const official = scheme==='ALL' && stats.rev>0 && !isDemo() ?
-    {rev:stats.rev,profit:stats.mpProf,cost:stats.cogs,ads:stats.ads,log:stats.log,com:stats.com} : null;
-  const report = scopedFunnel(current,official,true);
-  const {stages,costs,count,coverage,wb,orderPeriodIncomplete,outcomePeriodIncomplete,schemeIncomplete,usesHistory,fulfillmentCoverage} = report;
+  const report = scopedFunnel(current,true);
+  const {stages,count,coverage,wb,orderPeriodIncomplete,outcomePeriodIncomplete,schemeIncomplete,usesHistory,fulfillmentCoverage} = report;
   const incompletePeriod = orderPeriodIncomplete || outcomePeriodIncomplete;
   const historyYear = current.year==='ALL' ? window.today().slice(0,4) : current.year;
   const partialRefusals = (count || report.confirmedRefusals) && stages[refusalStage][1]==null;
+  const showStages = partialRefusals || stages.some(([,units,value])=>units!=null || value!=null) ||
+    report.available.some(metrics=>metrics.some(value=>value!=null));
   const hasMinimum = stages[refusalStage][3]?.minimum;
   const incomplete = count && stages.some(([,units,value])=>units==null || value==null);
   const markedShares = stages.some(([, , ,units,rub])=>units?.partial || rub?.partial);
@@ -532,6 +532,7 @@ window.renderMarketplaceFunnel = (scope, stats, financePartial = false, financeA
     return note ? '<span title="'+esc(note)+'">'+esc(label)+'</span>' : esc(label);
   };
   const status = isDemo() ? '<span class="badge badge-amber">Тестовый набор</span>' :
+    !showStages ? '' :
     coverage.missing ? '<span class="badge badge-amber">Загружены не все месяцы</span>' :
     !count && !report.confirmedRefusals && coverage.total && !incompletePeriod && !wb?.unlinked && !wb?.unspecified ?
       '<span class="badge badge-blue">Заказов за период нет</span>' :
@@ -544,7 +545,7 @@ window.renderMarketplaceFunnel = (scope, stats, financePartial = false, financeA
     <p class="kpi-sub" data-buyout-status role="status" ${buyoutNotice ? '' : 'hidden'}>${esc(buyoutNotice)}</p>
     ${buyoutIssues.length ? `<details><summary>Периоды и кабинеты с замечаниями (${buyoutIssues.length})</summary>
       <ul class="section-hint">${buyoutIssues.map(issue=>'<li>'+esc(issue)+'</li>').join('')}</ul></details>` : ''}
-    <div class="market-table-scroll"><table><thead><tr><th>Этап</th><th class="num">Штуки</th><th class="num">₽</th>
+    ${showStages ? `<div class="market-table-scroll"><table><thead><tr><th>Этап</th><th class="num">Штуки</th><th class="num">₽</th>
       <th class="num">Доля, шт.</th><th class="num">Доля, ₽</th></tr></thead>
       <tbody>${stages.map(([label,units,value,unitsPct,rubPct],index)=>{
         const partial = index<=1 ? orderPeriodIncomplete : outcomePeriodIncomplete;
@@ -554,19 +555,16 @@ window.renderMarketplaceFunnel = (scope, stats, financePartial = false, financeA
           <td class="num">${stageDisplay(report,index,1,value,amount,partial)}</td>
           <td class="num">${shareCell(unitsPct,partial)}</td>
           <td class="num">${shareCell(rubPct,partial)}</td></tr>`;
-      }).join('')}</tbody><tfoot class="market-finance-total">${[
-        ['Продажи до возвратов по отчётам',stats.grossSales],['Возвраты по отчётам',stats.ret],['Чистая выручка по отчётам',stats.rev]
-      ].map(([label,value])=>`<tr><th scope="row">${label}</th><td></td>
-        <td class="num">${coverageDisplay(financeAvailable ? value : null,amount,financePartial)}</td><td colspan="2"></td></tr>`).join('')}</tfoot></table></div>
-    ${usesHistory && fulfillmentCoverage.missing>coverage.missing ? `<p class="section-hint">По заказам загружено ${integer(coverage.total-coverage.missing)} из ${integer(coverage.total)} периодов. История отказов и возвратов загружена частично.</p>` : ''}
-    ${count || incompletePeriod || partialRefusals ? `<p class="section-hint">По дате заказа. Доля возвратов — от выкупов.${coverage.missing ?
+      }).join('')}</tbody>${financeAvailable ? `<tfoot class="market-finance-total"><tr><th scope="row">Чистая выручка по отчётам</th>
+        <td></td><td class="num">${coverageDisplay(stats.rev,amount,financePartial)}</td><td colspan="2"></td></tr></tfoot>` : ''}</table></div>` :
+      '<p class="section-hint">История заказов по выбранным фильтрам пока не загружена.</p>'}
+    ${showStages && usesHistory && fulfillmentCoverage.missing>coverage.missing ? `<p class="section-hint">По заказам загружено ${integer(coverage.total-coverage.missing)} из ${integer(coverage.total)} периодов. История отказов и возвратов загружена частично.</p>` : ''}
+    ${showStages && (count || incompletePeriod || partialRefusals) ? `<p class="section-hint">По дате заказа. Доля возвратов — от выкупов.${coverage.missing ?
       ' По кабинетам полностью загружено '+integer(coverage.total-coverage.missing)+' из '+integer(coverage.total)+' месяцев.' : ''}${
       schemeIncomplete ? ' У части заказов схема неизвестна.' : ''}${
       incompletePeriod || markedShares || incomplete ? ' * По доступным данным. Доли рассчитаны по строкам с обеими величинами.' : ''}${
       hasMinimum ? ' Знак ≥ показывает подтверждённый минимум среди загруженных заказов.' : ''}</p>` : ''}
-    ${costs.length ? `<div class="market-cost-shares" aria-label="Доли от чистой выручки">${costs.map(({name,share})=>
-      `<div><span>${name}</span><strong>${coverageDisplay(share,fraction,financePartial)}</strong></div>`).join('')}</div>` : ''}
-    ${wb?.rows.length ? `<h3 class="card-title">Выкупы и возвраты WB по дате операции</h3>
+    ${wb?.rows.length ? `<details class="payout-details"><summary>Выкупы и возвраты WB по дате операции</summary>
       <div class="market-table-scroll"><table aria-label="Выкупы и возвраты WB по дате операции">
         <thead><tr><th>Схема</th><th class="num">Выкуплено, шт.</th><th class="num">Выкуплено, ₽</th>
         <th class="num">Возвращено, шт.</th><th class="num">Возвращено, ₽</th></tr></thead>
@@ -574,7 +572,7 @@ window.renderMarketplaceFunnel = (scope, stats, financePartial = false, financeA
           `<tr><th scope="row">${label}</th><td class="num">${integer(sold)}</td><td class="num">${display(soldRub,amount)}</td>
           <td class="num">${integer(returned)}</td><td class="num">${display(returnedRub,amount)}</td></tr>`).join('')}</tbody>
       </table></div><p class="section-hint">Суммы по оперативной статистике WB.${
-        wb.unlinked ? ' Операций без загруженного заказа — '+integer(wb.unlinked)+'. Они учтены в этой таблице.' : ''}</p>` : ''}`;
+        wb.unlinked ? ' Операций без загруженного заказа — '+integer(wb.unlinked)+'. Они учтены в этой таблице.' : ''}</p></details>` : ''}`;
   const label = document.getElementById('market-accounting-scope');
   const historyAction = host.querySelector('[data-buyout-history]');
   if (historyAction) historyAction.onclick = () => {

@@ -1044,11 +1044,12 @@
         return `<tr><td>${monthName(row.period)} ${year}</td><th scope="row">${window.esc(name)}</th>
           <td class="num">${order(ordered)}</td><td class="num">${order(bought)}</td><td class="num">${order(refused)}</td>
           <td class="num">${sales(row.gross)}</td><td class="num text-red">${sales(row.returned)}</td>
+          <td class="num">${sales(row.net-row.gross+row.returned)}</td>
           <td class="num bold">${sales(row.net)}</td><td class="num">${payout(row.expected)}</td>
           <td class="num">${payout(row.paid)}</td><td class="num bold">${payout(row.remaining)}</td></tr>`;
-      }).join('') || '<tr><td colspan="11">За выбранный период нет отчётов и поступлений.</td></tr>';
+      }).join('') || '<tr><td colspan="12">За выбранный период нет отчётов и поступлений.</td></tr>';
       pager.hidden = sorted.length<=pageSize;
-      count.textContent = `${offset+1}–${Math.min(offset+pageSize,sorted.length)} из ${sorted.length}`;
+      count.textContent = sorted.length ? `${offset+1}–${Math.min(offset+pageSize,sorted.length)} из ${sorted.length}` : '';
       previous.disabled = offset===0;
       next.disabled = offset+pageSize>=sorted.length;
     };
@@ -1547,7 +1548,7 @@
   }
 
   function renderSummaryBreakdowns(stats, reports, stock, {year,month,org,marketplace,receipts,today,coverage,orgCharges}) {
-    const {fmtR, fmtU, num} = window;
+    const {fmtR, fmtU} = window;
     const write = (id, rows) => {
       document.getElementById(id).innerHTML = rows.map(([label, value, market, share]) =>
         `<div><dt>${market ? marketplaceLabel(market, label) : window.esc(label)}</dt><dd>${window.esc(value)}${share && share !== '—' ? ` <small class="kpi-share">${window.esc(share)}</small>` : ''}</dd></div>`).join('');
@@ -1628,10 +1629,6 @@
     } else if (orgCharges) {
       profit.push(['Налоги юрлица',orgCharges.hasTaxAccruals ? orgCharges.taxMonth : null,false,true],
         ['Расходы юрлица',orgCharges.hasOperatingExpenses ? orgCharges.expRub : null,false,true]);
-    }
-    if (marketplace === 'YM' && payout.total != null) {
-      const payoutCogs = reports.reduce((sum, report) => sum + (report.expectedPayout == null ? 0 : num(report.cogs)), 0);
-      if (payout.partial) profit.push(['К выплате за вычетом себестоимости', payout.total - payoutCogs, true]);
     }
     write('k-profit-breakdown', profit.map(([label,amount,partial,reference])=>[label,amount==null ? '—' :
       formatReportAmount(amount)+(partial ? ' *' : ''),null,reference ? null : formatShare(amount,stats.rev,partial)]));
@@ -1771,6 +1768,11 @@
     const visibleReports = filterMarketplaceReports(allReports, yr, mo, orgF, marketplace);
     const availability = window.marketplaceReportAvailability();
     const coverage = availability(yr,mo,orgF,marketplace,visibleReports);
+    const chargesAvailable = orgCharges?.hasTaxAccruals || orgCharges?.hasOperatingExpenses;
+    for (const id of ['k-rev','k-ads','k-fee']) {
+      document.getElementById(id).closest('.kpi-card').hidden = !coverage.available;
+    }
+    document.getElementById('k-prof').closest('.kpi-card').hidden = !coverage.available && !chargesAvailable;
     const funnelOrders = window.renderMarketplaceFunnel?.(orderScope,st,Boolean(coverage.missing),coverage.available) || [];
     const checkRows = directorReportChecks(visibleReports,yr,mo,orgF,marketplace,coverage);
     const comparisonReports = prev ? filterMarketplaceReports(allReports,pYr,pMo,orgF,marketplace) : [];
@@ -1791,21 +1793,21 @@
         document.querySelector('#tab-dash .summary-filters').before(reportNotice);
       }
       reportNotice.hidden = false;
-      const latestYear = coverage.available ? '' : allReports.map(window.reportPeriod).filter(Boolean).sort().at(-1)?.slice(0,4);
+      const yearReports = coverage.available ? [] : filterMarketplaceReports(allReports,yr,'ALL',orgF,marketplace);
+      const latestYear = mo!=='ALL' && yearReports.length ? yr : '';
       reportNotice.innerHTML = (coverage.available ? '' : '<span>По выбранным фильтрам нет финансовых отчётов МП.</span>') +
         (latestYear ? '<button type="button" class="btn">Показать ' + latestYear + ' год</button>' : '') + balanceNotice;
       if (latestYear) reportNotice.querySelector('button').onclick = () => {
         const year = document.getElementById('f-yr');
         year.value = latestYear;
         document.getElementById('f-mo').value = 'ALL';
-        document.getElementById('f-org').value = 'ALL';
-        document.getElementById('f-mp').value = 'ALL';
         year.dispatchEvent(new Event('change'));
       };
     } else if (reportNotice) reportNotice.hidden = true;
     const buyout = funnelOrders[1]?.share;
     const buyoutBadge = document.getElementById('k-bo');
     buyoutBadge.textContent = 'Выкуп ' + (buyout ?? '—');
+    buyoutBadge.hidden = !buyout;
     buyoutBadge.title = buyout ? 'Выкуплено до возвратов / заказано в штуках по дате заказа' :
       'По выбранным фильтрам нет сопоставимых данных о заказах и выкупах';
     const kp = document.getElementById('k-prof');
@@ -1815,7 +1817,11 @@
     const showNetProfit = marketplace === 'ALL' && window.db.mode === 'FULL';
     const profitTitle = showNetProfit ? 'Чистая прибыль' : 'Маржинальная прибыль';
     const netTitle = st.net < 0 && coverage.available ? 'Чистый убыток' : 'Чистая прибыль';
-    document.getElementById('k-profit-title').textContent = showNetProfit ? netTitle : profitTitle;
+    document.getElementById('k-profit-title').textContent = !coverage.available && chargesAvailable ?
+      'Налоги и расходы юрлица' : showNetProfit ? netTitle : profitTitle;
+    kp.hidden = !coverage.available;
+    document.getElementById('k-mar').hidden = !coverage.available;
+    document.getElementById('k-cmp').hidden = !coverage.available;
     document.getElementById('market-profit-heading').textContent = profitTitle;
     document.getElementById('k-cmp').textContent = (cmp === 'MOM' && mo !== 'ALL' ? 'К прошл. мес.: ' : 'К прошл. году: ') +
       (diff == null ? '—' : (diff >= 0 ? '+' : '') + diff.toFixed(1) + '%');
