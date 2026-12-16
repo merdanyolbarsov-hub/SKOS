@@ -82,6 +82,11 @@
 .summary-reconcile-extra strong { color: var(--ink); }
 
 .executive-order-funnel {
+  --order-bought: var(--profit, #047857);
+  --order-open: var(--blue-ink, #2563eb);
+  --order-lost: var(--loss, #be123c);
+  --order-unresolved: var(--line, #405572);
+  container: executive-order-funnel / inline-size;
   min-inline-size: 0;
   margin-block: 0;
   font-variant-numeric: tabular-nums;
@@ -100,13 +105,19 @@
   border-radius: 5px;
   background: var(--inside);
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
-.executive-order-funnel-badge strong { color: var(--ink); }
+.executive-order-funnel-badge strong { color: var(--ink); font-size: 14px; font-weight: 700; }
+.executive-order-funnel-body {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(122px, 26%);
+  gap: 12px;
+  align-items: center;
+}
 .executive-order-funnel-table { width: 100%; table-layout: fixed; font-size: 12px; }
 .executive-order-funnel-qty { width: 15%; }
-.executive-order-funnel-rub { width: 27%; }
+.executive-order-funnel-rub { width: 29%; }
 .executive-order-funnel-share { width: 18%; }
 .executive-order-funnel-table :is(th,td) { padding: 7px 6px; border-color: var(--line); }
 .executive-order-funnel-table thead th { color: var(--muted); font-size: 11px; text-transform: none; }
@@ -119,21 +130,49 @@
   text-transform: none;
   overflow-wrap: anywhere;
 }
-.executive-order-funnel-table tbody td { font-weight: 650; }
+.executive-order-funnel-table tbody td { font-size: clamp(12px, 2.3cqi, 14px); font-weight: 700; }
 .executive-order-funnel-table tbody td:last-child { color: var(--muted); }
-.executive-order-funnel-table tbody tr { --stage-color: var(--muted); }
-.executive-order-funnel-table tr[data-stage="ordered"] { --stage-color: var(--blue-ink, #1d63b8); }
-.executive-order-funnel-table tr[data-stage="redeemed"] { --stage-color: var(--profit, #08734d); }
-.executive-order-funnel-table tr[data-stage="cancelled"] { --stage-color: var(--loss, #ad2740); }
+.executive-order-funnel-table tr[data-stage="redeemed"] { --stage-color: var(--order-bought); }
+.executive-order-funnel-table tr[data-stage="open"] { --stage-color: var(--order-open); }
+.executive-order-funnel-table tr[data-stage="cancelled"] { --stage-color: var(--order-lost); }
 .executive-order-funnel-table tbody i {
-  display: block;
-  width: var(--stage-width);
-  height: 2px;
-  margin-top: 3px;
-  border-radius: 2px;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 4px;
+  border-radius: 50%;
   background: var(--stage-color);
-  opacity: .65;
 }
+.executive-order-donut { display: grid; justify-items: center; gap: 6px; min-width: 0; margin: 0; }
+.executive-order-donut-ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(100%,152px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--order-pie,var(--order-unresolved));
+}
+.executive-order-donut-ring::before {
+  content: '';
+  position: absolute;
+  inset: 15%;
+  border-radius: inherit;
+  background: var(--surface, #152238);
+}
+.executive-order-donut-center {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  max-width: 69%;
+  color: var(--ink);
+  text-align: center;
+}
+.executive-order-donut-center strong { font-size: clamp(15px, 3.5cqi, 23px); font-weight: 700; line-height: 1.15; }
+.executive-order-donut-center small, .executive-order-donut figcaption { color: var(--muted); font-size: 10px; line-height: 1.25; }
+.executive-order-donut figcaption { max-width: 145px; text-align: center; }
+.executive-order-donut figcaption strong { color: var(--ink); white-space: nowrap; }
 .executive-order-funnel-sources {
   display: grid;
   grid-template-columns: repeat(2,minmax(0,1fr));
@@ -150,8 +189,13 @@
   margin: 3px 0 0;
   color: var(--ink);
   font-size: 13px;
-  font-weight: 750;
+  font-weight: 700;
   overflow-wrap: anywhere;
+}
+
+@container executive-order-funnel (max-width: 395px) {
+  .executive-order-funnel-body { grid-template-columns: minmax(0,1fr); }
+  .executive-order-donut-ring { width: min(100%,132px); }
 }
 
 @media (max-width: 1040px) {

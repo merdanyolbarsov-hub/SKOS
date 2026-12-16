@@ -153,6 +153,19 @@ function sumFunnelFacts(values,monetary = false) {
   return {value:valid && (total!==0 || !partial) ? total/(monetary ? 100 : 1) : null,partial};
 }
 
+function orderStatusDonut(ordered,stages) {
+  const outcomes = stages.filter(stage=>stage.id!=='ordered');
+  const statusCounts = outcomes.filter(stage=>stage.qty.value!=null);
+  if (statusCounts.some(({qty})=>!Number.isSafeInteger(qty.value) || qty.value<0)) return null;
+  const reported = statusCounts.reduce((total,stage)=>total+stage.qty.value,0);
+  if (!Number.isSafeInteger(ordered.value) || ordered.value<=0 ||
+      !Number.isSafeInteger(reported) || reported>ordered.value) return null;
+  const parts = statusCounts.filter(stage=>stage.qty.value>0).map(({id,label,qty})=>
+    ({id,label,value:qty.value,share:share(qty.value,ordered.value),partial:ordered.partial || qty.partial}));
+  return {total:ordered.value,parts,unresolved:ordered.value-reported,
+    partial:ordered.partial || outcomes.some(stage=>stage.qty.value==null || stage.qty.partial)};
+}
+
 export function buildExecutiveOrderFunnel({orders,finance,coverage} = {}) {
   const totals = orders?.totals;
   const ordered = metric(totals,'orderedUnits');
@@ -171,10 +184,11 @@ export function buildExecutiveOrderFunnel({orders,finance,coverage} = {}) {
   const api = metric(totals,'netBuyerRub');
   api.partial ||= Boolean(orders?.coverage?.comparisonPartial);
   const rate = metric(orders,'honestBuyoutRate');
-  return {title:'Воронка заказов и сверка',rate,
+  const donut = orderStatusDonut(ordered,stages);
+  return {title:'Воронка заказов и сверка',rate,donut,
     rows:stages.map(({qty,money,...stage})=>({...stage,qty,money,
-      share:!qty.partial && !ordered.partial && Number.isFinite(qty.value) && qty.value>=0 && qty.value<=ordered.value ?
-        share(qty.value,ordered.value) : null})),
+      share:(stage.id==='ordered' || donut) ? share(qty.value,ordered.value) : null,
+      sharePartial:ordered.partial || qty.partial})),
     report:{value:report.value,partial:report.partial},api};
 }
 

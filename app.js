@@ -1431,49 +1431,76 @@
       if (!items.has(id)) items.set(id,[]);
       items.get(id).push(item);
     }
+    function recognizedLots(lots,sales,returns) {
+      let sold = 0, returned = 0, amount = 0;
+      for (const {qty,unitRub,kind} of lots) {
+        const quantity = Number(qty), unit = Number(unitRub);
+        if (!Number.isFinite(quantity) || quantity<=0 || unitRub==null || unitRub==='' || !Number.isFinite(unit) || unit<0 ||
+            !['sale','return'].includes(kind)) return null;
+        const sign = kind==='return' ? -1 : 1;
+        if (kind==='return') returned += quantity;
+        else sold += quantity;
+        amount += sign*quantity*unit;
+      }
+      return sold>sales || returned>returns ? null : {amount,net:sold-returned};
+    }
     const get = report=>{
       const sourceCost = executiveAmount(report.cogs);
-      const incomplete = report.partialDetails?.includes('cogs');
+      const sourceIncomplete = Boolean(report.partialDetails?.includes('cogs'));
       const lines = items.get(String(report.id)) || [];
       const reportSales = closedReportSales(report);
       const period = window.reportPeriod(report);
-      if (sourceCost!=null && !incomplete && report.source==='sheets-2026') return sourceCost;
-      let sold = 0, returned = 0, booked = 0, unresolved = false, hasQuantityGap = false, repriced = false;
+      if (sourceCost && !sourceIncomplete && report.source==='sheets-2026') return {value:sourceCost,incomplete:false};
+      let sold = 0, returned = 0, original = 0, booked = 0, unresolved = false, quantityGap = false, repriced = false;
       for (const line of lines) {
         const returns = window.num(line.rQty ?? line.rq ?? line.retQty);
         const sales = line.sQty==null ? window.num(line.sold ?? line.q ?? line.qty)+returns : window.num(line.sQty);
         sold += sales;
         returned += returns;
         let cost = executiveAmount(line.cogs ?? line.cost);
-        if (line.missingQuantity) hasQuantityGap = true;
-        if (!line.hasCost && line.lotCosts?.length || sales!==returns && (cost==null || cost===0 && !line.hasCost)) {
+        original += cost ?? 0;
+        if (line.missingQuantity) {
+          quantityGap = true;
+          booked += cost ?? 0;
+          continue;
+        }
+        const net = sales-returns;
+        const needsCost = net!==0 && (cost==null || cost===0 && !line.hasCost);
+        if (needsCost || !line.hasCost && line.lotCosts?.length) {
           repriced = true;
-          const lots = line.lotCosts || [];
-          let lotCost = 0, remaining = sales-returns;
-          for (const {qty,unitRub,kind} of lots) {
-            const signed = kind==='return' ? -qty : qty;
-            lotCost += signed*unitRub;
-            remaining -= signed;
+          const lots = recognizedLots(line.lotCosts || [],sales,returns);
+          if (!lots) {
+            unresolved = true;
+            booked += cost ?? 0;
+            continue;
           }
+          const remaining = net-lots.net;
+          let amount = lots.amount;
           if (remaining) {
             const index = indices.get(period) || window.buildSkuIndex(period);
             indices.set(period,index);
             const meta = window.resolveImportedMarketplaceItem(index,{...line,per:period},report.mp);
-            const unit = meta?.rub || (meta?.usd>0 ? meta.usd*window.getAccountingRate(period) : null);
-            if (unit>0) lotCost += remaining*unit;
+            const unit = meta?.rub>0 ? meta.rub : meta?.usd>0 ? meta.usd*window.getAccountingRate(period) : null;
+            if (Number.isFinite(unit) && unit>0) amount += remaining*unit;
             else unresolved = true;
           }
-          cost = executiveAmount(lotCost);
+          cost = executiveAmount(amount);
         }
         booked += cost ?? 0;
       }
-      if (sourceCost && !incomplete && !repriced && !hasQuantityGap) return sourceCost;
-      const completeDetail = !hasQuantityGap && !unresolved && (sold || returned) &&
+      const completeDetail = !quantityGap && !unresolved && (sold || returned) &&
         (report.sQty==null || sold===Number(report.sQty)) && (report.rQty==null || returned===Number(report.rQty)) &&
         !report.partialDetails?.some(field=>field==='sQty' || field==='rQty');
-      if (completeDetail) return booked;
-      if (reportSales.gross===0 && reportSales.returned===0 && !sold && !returned) return sourceCost ?? 0;
-      return null;
+      const manualTotal = !report.source && !report.sources?.length;
+      const officialTotal = sourceCost && !sourceIncomplete &&
+        ((manualTotal || report.apiEdited) && sourceCost!==original || !quantityGap && !repriced);
+      if (officialTotal) return {value:sourceCost,incomplete:false};
+      if (completeDetail) return {value:booked,incomplete:false};
+      const noSales = reportSales.gross===0 && reportSales.returned===0 && !sold && !returned && !quantityGap;
+      if (noSales) return {value:sourceCost ?? 0,incomplete:false};
+      // When an existing total covers a different set of rows, it cannot be added to the detail again.
+      const value = sourceCost && sourceCost!==original ? sourceCost : booked;
+      return {value,incomplete:true};
     };
     return report=>{
       if (!cache.has(report)) cache.set(report,get(report));
@@ -1492,14 +1519,14 @@
       ads += executiveAmount(report.ads) ?? 0;
       log += executiveAmount(report.log) ?? 0;
       com += executiveAmount(report.com) ?? 0;
-      const value = cost(report);
-      costsComplete &&= value!=null;
-      cogs += value ?? 0;
+      const amounts = cost(report);
+      costsComplete &&= !amounts.incomplete;
+      cogs += amounts.value;
     }
     const fees = ads+log+com;
     return {reportCount:reports.length,rev:revenue/100,grossSales:gross/100,ret:returns/100,cogs:cogs/100,
       ads:ads/100,log:log/100,com:com/100,mpFee:fees/100,
-      afterMp:(revenue-fees)/100,mpProf:costsComplete ? (revenue-fees-cogs)/100 : null,
+      afterMp:(revenue-fees)/100,mpProf:(revenue-fees-cogs)/100,
       costIncomplete:!costsComplete,compensation:0,discounts:0,reconciliation:0};
   }
 
@@ -1668,15 +1695,18 @@
     const reportAvailability = window.marketplaceReportAvailability();
     const accepted = allReports.filter(report=>{
       const month = window.reportPeriod(report);
-      if (!isAccountingMonth(month) || month>today.slice(0,7) || readSales(report).net==null ||
-          report.partialDetails?.some(field=>['rev','ret','realizationNet'].includes(field)) || report.ymPeriodReview) return false;
+      return isAccountingMonth(month) && month<=today.slice(0,7) && readSales(report).net!=null;
+    });
+    const isClosedReport = report=>{
+      const month = window.reportPeriod(report);
+      if (report.partialDetails?.some(field=>['rev','ret','realizationNet'].includes(field)) || report.ymPeriodReview) return false;
       if (window.db.locked?.[month]) return true;
       const end = window.stockMonthEnd(month);
       const connection = byShop.get(report.marketplaceShop);
       const checked = report.financeThrough || connection?.checks?.[month]?.checked;
       if (report.source==='marketplace-api' && checked && checked<end) return false;
       return end<today;
-    });
+    };
     const hasScheme = report=>['FBO','FBS','FBY'].includes(report.scheme);
     const groups = new Map();
     for (const report of accepted) {
@@ -1684,15 +1714,33 @@
       if (!groups.has(key)) groups.set(key,[]);
       groups.get(key).push(report);
     }
-    const aggregate = accepted.filter(report=>{
-      const related = groups.get(directorReportKey(window.reportPeriod(report),report.org,report.mp));
-      return !hasScheme(report) || !related.some(other=>!hasScheme(other) &&
-        (!other.marketplaceShop || !report.marketplaceShop || other.marketplaceShop===report.marketplaceShop));
-    });
-    const scopedReports = (year,month,market,entity = org,selectedScheme = scheme) => {
-      const key = JSON.stringify([year,month,entity,market,selectedScheme]);
-      if (!windows.has(key)) windows.set(key,filterMarketplaceReports(selectedScheme==='ALL' ? aggregate : accepted,
-        year,month,entity,market,selectedScheme));
+    const shopByReport = new WeakMap();
+    for (const reports of groups.values()) {
+      const [sample] = reports;
+      const month = window.reportPeriod(sample);
+      const possibleShops = new Set(reports.map(report=>report.marketplaceShop).filter(Boolean));
+      for (const connection of connections) {
+        if (connection.org===sample.org && connection.market===sample.mp && month>=connection.start &&
+            (!connection.end || month<=connection.end) && (!connection.archived || connection.end)) possibleShops.add(connection.key);
+      }
+      const onlyShop = possibleShops.size===1 ? possibleShops.values().next().value : '';
+      for (const report of reports) shopByReport.set(report,report.marketplaceShop || onlyShop);
+    }
+    const scopeKey = report=>JSON.stringify([window.reportPeriod(report),report.org,report.mp,shopByReport.get(report)]);
+    const aggregateReports = reports=>{
+      const aggregateKeys = new Set(reports.filter(report=>!hasScheme(report)).map(scopeKey));
+      return reports.filter(report=>!hasScheme(report) || !aggregateKeys.has(scopeKey(report)));
+    };
+    const closed = accepted.filter(isClosedReport);
+    const closedSet = new Set(closed);
+    const aggregate = aggregateReports(accepted), closedAggregate = aggregateReports(closed);
+    const scopedReports = (year,month,market,entity = org,selectedScheme = scheme,closedOnly = false) => {
+      const key = JSON.stringify([year,month,entity,market,selectedScheme,closedOnly]);
+      if (!windows.has(key)) {
+        const reports = closedOnly ? (selectedScheme==='ALL' ? closedAggregate : closed) :
+          (selectedScheme==='ALL' ? aggregate : accepted);
+        windows.set(key,filterMarketplaceReports(reports,year,month,entity,market,selectedScheme));
+      }
       return windows.get(key);
     };
     const coverageFor = (year,month,market,entity,selectedScheme,reports = scopedReports(year,month,market,entity,selectedScheme)) => {
@@ -1709,7 +1757,8 @@
       const empty = !reports.length && sources.length>0 && sources.every(row=>row.empty);
       const missing = sources.reduce((total,row)=>total+row.missing,0);
       return {...result,rows:sources,empty,available:reports.length>0 || empty,missing,
-        financeSubset:reports.length>0,schemeUnknown:Boolean(unassigned.size)};
+        financeSubset:reports.length>0,schemeUnknown:Boolean(unassigned.size),
+        financePending:reports.some(report=>!closedSet.has(report))};
     };
     const raw = (year,month,market,entity=org)=>{
       const key = JSON.stringify([year,month,market,entity]);
@@ -1731,7 +1780,8 @@
       const legacy = includeLegacy ? window.calcPeriodStats(year,month,entity,market,scheme) : null;
       return {metric,legacy,coverage:input.coverage,stats:input.stats};
     };
-    return {raw,read,readCost,readSales,scopedReports,chargeRows};
+    const closedReports = (year,month,market)=>scopedReports(year,month,market,org,scheme,true);
+    return {raw,read,readCost,readSales,scopedReports,chargeRows,closedReports};
   }
 
   window.createExecutiveFinanceReader = scope=>{
@@ -1767,7 +1817,6 @@
     });
     const data = charts.buildExecutiveSummary(rawCharts,chargeRows);
     const current = data.current;
-    const {coverage} = now;
     const orders = window.marketplaceOrderReconciliation?.({...orderScope,includeRows:false});
     document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(marketplace);
     const annual = mo==='ALL' ? current : finance.read({...orderScope,month:'ALL'}).metric;
@@ -1784,9 +1833,12 @@
     charts.renderExecutiveMarketplaces(document.getElementById('summary-marketplaces'),breakdown);
     charts.renderExecutiveExpenses(document.getElementById('summary-expenses'),breakdown);
     const visibleReports = scopedReports(yr,mo,marketplace);
+    const closedReports = finance.closedReports(yr,mo,marketplace);
+    const {coverage} = now;
     const reconciliation = window.skosSummaryReconciliation;
     reconciliation.renderExecutiveOrderFunnel(document.getElementById('summary-reconciliation'),
-      reconciliation.buildExecutiveOrderFunnel({orders,coverage,finance:executiveReconciliationReports(visibleReports,finance.readSales)}));
+      reconciliation.buildExecutiveOrderFunnel({orders,coverage:{...coverage,missing:coverage.missing || coverage.financePending},
+        finance:executiveReconciliationReports(closedReports,finance.readSales)}));
     renderExecutiveDetailTables(orderScope,visibleReports,now,data,finance,priorPeriod);
     window.refreshSummaryMarketplace?.({...orderScope,comparison:cmp});
   };
@@ -1806,11 +1858,11 @@
         const value = finance.read({...scope,org:name})?.metric;
         const caption = directory.find(item=>item.name===name)?.dirLabel || name;
         const numbers = [value?.grossSales,value?.returns,value?.netRevenue,value?.marketplaceExpenses,
-          value?.costIncomplete ? null : value?.cost,value?.tax,value?.operatingExpenses,value?.netProfit];
+          value?.cost,value?.tax,value?.operatingExpenses,value?.netProfit];
         return '<tr><th scope="row">'+window.esc(caption)+'</th>'+numbers.map(amount=>'<td class="num">'+money(amount)+'</td>').join('')+'</tr>';
       }).join('');
       document.getElementById('tb-mps').innerHTML = data.marketplaces.map(row=>{
-        const numbers = [row.grossSales,row.returns,row.netRevenue,row.marketplaceExpenses,row.costIncomplete ? null : row.cost,row.netProfit];
+        const numbers = [row.grossSales,row.returns,row.netRevenue,row.marketplaceExpenses,row.cost,row.netProfit];
         return '<tr><th scope="row">'+marketplaceLabel(row.market)+'</th>'+numbers.map(amount=>'<td class="num">'+money(amount)+'</td>').join('')+
           '<td class="num">'+formatShare(row.netMargin,100)+'</td></tr>';
       }).join('');
@@ -3994,13 +4046,14 @@
       const eligible = finance.scopedReports(year,month,scope.market);
       const calculated = finance.read(scope);
       renderDirectorChecks(overview,directorReportChecks(reps,year,month,scope.org,scope.market,undefined,
-        report=>finance.readCost(report)==null),year,month);
+        report=>finance.readCost(report).incomplete),year,month);
       const omitted = reps.filter(report=>!eligible.includes(report));
       const notes = [];
       const unresolved = omitted.filter(report=>!window.reportPeriod(report)).length;
       if (unresolved) notes.push('Отчётов без однозначного периода: '+unresolved+'.');
       if (omitted.length>unresolved) notes.push('Отчётов вне расчёта «Сводки» и ОПиУ: '+(omitted.length-unresolved)+
-        '. Сюда входят неполные, ещё не закрытые и пересекающиеся отчёты.');
+        '. Проверьте суммы реализации и пересекающиеся отчёты.');
+      if (calculated?.coverage.financePending) notes.push('В расчёт вошли доступные суммы по незакрытым отчётам.');
       if (calculated?.metric?.taxReserveMonths) notes.push('Резерв налога 6%: '+formatReportAmount(calculated.metric.taxReserve)+'.');
       if (calculated?.metric?.chargeIncomplete && calculated.metric.available) notes.push('Для расчёта чистой прибыли не хватает данных о налогах или расходах юрлица.');
       const diagnostic = document.createElement('div');
@@ -4013,7 +4066,9 @@
         window.renderMarketplaceFunnel?.(scope,calculated?.stats,Boolean(calculated?.coverage.missing),Boolean(calculated?.coverage.available));
         const orders = window.marketplaceOrderReconciliation?.({...scope,includeRows:false});
         const payout = window.marketplacePayoutReconciliation?.(scope);
-        const data = dashboardReconciliationData(scope,eligible,calculated?.coverage || {},orders,finance.readSales,payout);
+        const coverage = calculated?.coverage || {};
+        const data = dashboardReconciliationData(scope,finance.closedReports(year,month,scope.market),
+          {...coverage,missing:coverage.missing || coverage.financePending},orders,finance.readSales,payout);
         if (!data) return;
         const reconciliation = document.getElementById('report-reconciliation-details');
         window.skosSummaryReconciliation.renderSummaryReconciliation(reconciliation,{

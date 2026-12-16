@@ -61,15 +61,15 @@ function chartMetric(raw) {
     stats.grossSales,stats.ret,stats.rev,stats.mpFee,stats.ads,stats.log,stats.com,stats.cogs
   ].map(read);
   const incomplete = available && !empty && (Boolean(costIncomplete) || reportedCost==null);
-  const cost = incomplete && reportedCost===0 ? null : reportedCost;
-  const marginalProfit = incomplete || netRevenue==null || marketplaceExpenses==null || cost==null ? null :
+  const cost = available ? reportedCost ?? 0 : null;
+  const marginalProfit = netRevenue==null || marketplaceExpenses==null || cost==null ? null :
     rubles(cents(netRevenue)-cents(marketplaceExpenses)-cents(cost));
   const row = {id:id ?? market,market:market ?? id,label,fullLabel,period,year:raw.year ?? period?.slice(0,4),
     month:raw.month ?? period?.slice(5,7),future:Boolean(future),selected:Boolean(selected),available,empty,partial,
     financeSubset:Boolean(coverage.financeSubset),costIncomplete:incomplete,grossSales,returns,netRevenue,marketplaceExpenses,advertising,logistics,services,cost,marginalProfit,
     revenue:netRevenue,profit:marginalProfit,netShare:percent(netRevenue,grossSales),returnRate:percent(returns,grossSales),
     expenseRate:percent(marketplaceExpenses,netRevenue),advertisingRate:percent(advertising,netRevenue),
-    costRate:incomplete ? null : percent(cost,netRevenue),margin:percent(marginalProfit,netRevenue)};
+    costRate:percent(cost,netRevenue),margin:percent(marginalProfit,netRevenue)};
   return {...row,parts:expenseParts(row,empty ? undefined : raw.expenseDetails ?? undefined)};
 }
 
@@ -77,9 +77,8 @@ function comparePeriods(current,previous) {
   return Object.fromEntries([...moneyFields,...percentFields].map(field=>{
     const value = current?.[field] ?? null, prior = previous?.[field] ?? null;
     const isMoney = moneyFields.includes(field);
-    const incompleteCost = field==='cost' && (current?.costIncomplete || previous?.costIncomplete);
-    const knownPrior = prior!=null && !previous.partial && !(field==='cost' && previous.costIncomplete);
-    const comparable = value!=null && knownPrior && !current.partial && !incompleteCost;
+    const knownPrior = prior!=null && !previous.partial;
+    const comparable = value!=null && knownPrior && !current.partial;
     const delta = comparable ? isMoney ? rubles(cents(value)-cents(prior)) : value-prior : null;
     return [field,{current:value,previous:prior,delta,ratio:isMoney ? percent(delta,prior) : null,knownPrior}];
   }));

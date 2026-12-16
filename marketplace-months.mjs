@@ -1,4 +1,5 @@
-import {accountKey,shiftDays,startDate} from './marketplace-operations.mjs?v=20261209-unit-margin';
+import {accountKey,marketplaceAccountInScope,marketplaceOrderScheme,shiftDays,startDate}
+  from './marketplace-operations.mjs?v=20261218-order-filters';
 
 const nextMonth = month => {
   const [year,number] = month.split('-').map(Number);
@@ -105,23 +106,34 @@ export function marketplaceOrderCoverage(connections, cached, scope, today) {
   for (const account of connections) accounts.set(accountKey(account),account);
   let total = 0, missing = 0;
   for (const [key,account] of accounts) {
-    if ((scope.org!=='ALL' && account.org!==scope.org) ||
-        (scope.market!=='ALL' && account.market!==scope.market)) continue;
+    if (!marketplaceAccountInScope(account,scope,key)) continue;
     const saved = syncedMonthRanges(cached[key]);
     const {start,end} = marketplaceSyncPeriod(account);
     const lastMonth = end || (account.archived ? Object.keys(saved).sort().at(-1) : today.slice(0,7));
     if (!lastMonth) continue;
-    for (const {month,from,through} of periods(start+'-01',earlier(today,shiftDays(nextMonth(lastMonth),-1)))) {
+    const first = later(start+'-01',scope.from || startDate);
+    const last = earlier(earlier(today,scope.through || today),shiftDays(nextMonth(lastMonth),-1));
+    for (const {month,from,through} of periods(first,last)) {
       if ((scope.year!=='ALL' && month.slice(0,4)!==scope.year) ||
           (scope.month!=='ALL' && month.slice(5)!==scope.month)) continue;
       total++;
       const range = saved[month];
       if (!range?.from || !range.through || range.from>from || range.through<through ||
-          range.postingPartial ||
+          !marketplacePostingSchemeCovered(range,scope.scheme,from,through) ||
           (account.market==='YM' && range.sourceVersion!==yandexOrderSourceVersion)) missing++;
     }
   }
   return {total,missing};
+}
+
+export function marketplacePostingSchemeCovered(range,scheme = 'ALL',from,through) {
+  if (!range?.postingPartial) return true;
+  const requested = marketplaceOrderScheme(scheme);
+  if (requested!=='FBO' && requested!=='FBS') return false;
+  if (range.postingsChecked && (range.postingsChecked.from>from || range.postingsChecked.through<through)) return false;
+  const unavailable = range.postingIssues?.map(issue=>marketplaceOrderScheme(String(issue).split(' — ')[0]));
+  return Boolean(unavailable?.length && unavailable.every(item=>['FBO','FBS'].includes(item)) &&
+    !unavailable.includes(requested));
 }
 
 export function planMarketplaceMonths(accounts,previous,today,needsSupplement = ()=>false, {

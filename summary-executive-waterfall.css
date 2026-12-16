@@ -6,37 +6,36 @@
 
 .executive-waterfall { --executive-waterfall-columns: minmax(92px,1.25fr) minmax(55px,1fr) minmax(106px,24%); }
 .executive-waterfall-axis, .executive-waterfall-row { display: grid; grid-template-columns: var(--executive-waterfall-columns); gap: 3px 8px; }
-.executive-waterfall-axis > div { grid-column: 2; display: flex; justify-content: space-between; gap: 3px; color: var(--muted); font-size: 9px; white-space: nowrap; }
+.executive-waterfall-axis > div { grid-column: 2; display: flex; justify-content: space-between; gap: 3px; color: var(--muted); font-size: 10px; font-weight: 600; white-space: nowrap; }
 .executive-waterfall-rows { list-style: none; margin: 3px 0 0; padding: 0; }
 .executive-waterfall-row { align-items: center; min-height: 26px; padding-block: 2px; }
 .executive-waterfall-label { font-size: 11px; line-height: 1.25; }
 .executive-waterfall-value { display: grid; justify-items: end; line-height: 1.15; }
-.executive-waterfall-value strong { color: var(--ink); font-size: 12px; white-space: nowrap; }
+.executive-waterfall-value strong { color: var(--ink); font-size: 14px; font-weight: 700; white-space: nowrap; }
 .executive-waterfall-value strong.is-unknown { color: var(--muted); font-size: 11px; font-weight: 500; }
-.executive-waterfall-value small { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.executive-waterfall-value small { color: var(--muted); font-size: 12px; font-weight: 700; white-space: nowrap; }
 .executive-waterfall-track { position: relative; height: 10px; border-radius: 3px; background: var(--inside); }
 .executive-waterfall-track::before { position: absolute; z-index: 1; inset-block: -2px; left: var(--executive-waterfall-zero); border-inline-start: 1px solid var(--muted); content: ''; opacity: .55; }
 .executive-waterfall-track i { position: absolute; inset-block: 0; border-radius: 3px; background: var(--waterfall-tone); }
 .executive-waterfall-track i.is-zero { width: 2px !important; transform: translateX(-1px); }
-.executive-waterfall-track b { position: absolute; left: 0; top: 100%; height: 16px; border-inline-start: 1px dashed var(--muted); opacity: .5; }
+.executive-waterfall-track b { position: absolute; left: 0; top: 100%; height: 20px; border-inline-start: 1px dashed var(--muted); opacity: .5; }
 .executive-waterfall-row[data-waterfall-kind="total"] { --waterfall-tone: var(--blue-ink); font-weight: 650; }
 .executive-waterfall-row[data-waterfall-kind="deduction"], .executive-waterfall-row[data-waterfall-kind="loss"] { --waterfall-tone: var(--loss); }
 .executive-waterfall-row[data-waterfall-kind="addition"] { --waterfall-tone: var(--blue-ink); }
 .executive-waterfall-row[data-waterfall-kind="profit"] { --waterfall-tone: var(--profit); }
-.executive-waterfall-row[data-waterfall-step="netProfit"] {
-  margin-top: 4px; border-top: 1px solid var(--line); font-weight: 750;
-}
+.executive-waterfall-row[data-waterfall-step="netProfit"] { margin-top: 4px; border-top: 1px solid var(--line); font-weight: 700; }
+.executive-waterfall-row[data-waterfall-step="netProfit"] strong:not(.is-unknown) { font-size: 16px; }
 .executive-waterfall-row:is([data-waterfall-kind="profit"],[data-waterfall-kind="loss"]) .executive-waterfall-value strong { color: var(--waterfall-tone); }
 .executive-waterfall-row.is-partial .executive-waterfall-track i { opacity: .6; }
-.executive-waterfall-note { grid-column: 1 / -1; color: var(--muted); font-size: 10px; line-height: 1.35; }
+.executive-waterfall-note { grid-column: 1 / -1; color: var(--muted); font-size: 11px; font-weight: 600; line-height: 1.35; }
 .executive-waterfall-stock { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line); }
 .executive-waterfall-stock header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 8px; }
 .executive-waterfall-stock h4 { margin: 0; font-size: 13px; }
-.executive-waterfall-stock time { color: var(--muted); font-size: 10px; }
-.executive-stock-total { display: block; margin-block: 4px 6px; font-size: clamp(18px,2vw,24px); color: var(--ink); overflow-wrap: anywhere; }
+.executive-waterfall-stock time { color: var(--muted); font-size: 11px; font-weight: 600; }
+.executive-stock-total { display: block; margin-block: 4px 6px; font-size: clamp(20px,2.15vw,27px); font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
 .executive-stock-badges { display: flex; flex-wrap: wrap; gap: 5px; margin: 0; padding: 0; list-style: none; }
-.executive-stock-badges li { border-radius: 6px; padding: 4px 6px; background: var(--inside); color: var(--muted); font-size: 10px; }
-.executive-stock-badges b { color: var(--ink); }
+.executive-stock-badges li { border-radius: 6px; padding: 4px 6px; background: var(--inside); color: var(--muted); font-size: 11px; }
+.executive-stock-badges b { color: var(--ink); font-size: 13px; font-weight: 700; }
 
 @supports (grid-template-columns: subgrid) {
   .executive-waterfall {

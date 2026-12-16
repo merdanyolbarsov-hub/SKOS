@@ -100,12 +100,14 @@ test('only an authorized confirmed subset can estimate allocation, and estimates
   assert.equal(result.comparison.netProfit.delta,null);
 });
 
-test('cost gaps, incomplete reports and mismatched charge scope do not show a final profit',()=>{
+test('profit uses booked cost with missing positions at zero, while unsupported report or charge scope remains unknown',()=>{
   const incompleteCost = executive([charge({tax:25})],finance({cogs:0},{costIncomplete:true}));
   assert.equal(incompleteCost.tax,25);
-  assert.equal(incompleteCost.netProfit,null);
-  assert.equal(incompleteCost.netMargin,null);
-  assert.equal(stage(incompleteCost,'cost').value,null);
+  assert.equal(incompleteCost.netProfit,475);
+  assert.equal(incompleteCost.netMargin,475/900*100);
+  assert.equal(incompleteCost.costIncomplete,true);
+  assert.equal(stage(incompleteCost,'cost').value,0);
+  assert.match(stage(incompleteCost,'cost').note,/0 ₽/);
   assert.equal(executive([charge()],finance({}, {coverage:{available:true,missing:1}})).netProfit,null);
   assert.equal(executive([charge({scopedRevenue:800})]).netProfit,null);
   assert.equal(executive([]).netProfit,null);
@@ -128,21 +130,24 @@ test('waterfall reconciles revenue adjustments, signed costs, and missing commis
   assert.equal(stage(legacy,'taxAndExpenses').to,138);
 });
 
-test('exec charts return signed profit comparisons, per-month margins and exact distributions',()=>{
-  const wb = finance({}, {market:'WB'}), ozon = finance({}, {market:'OZON'});
+test('exec charts return signed profit comparisons, per-month margins and shares of recognized profit',()=>{
+  const wb = finance({}, {market:'WB',costIncomplete:true}), ozon = finance({}, {market:'OZON'});
   const previous = finance({rev:700},{period:'2026-03'});
-  const company = finance({grossSales:2000,ret:200,rev:1800,mpFee:800,ads:100,log:200,com:500,cogs:600},{market:'ALL'});
+  const company = finance({grossSales:2000,ret:200,rev:1800,mpFee:800,ads:100,log:200,com:500,cogs:600},{market:'ALL',costIncomplete:true});
   const chart = buildSummaryChartData({current:company,company,previous,periods:[company],previousPeriods:[previous],
     markets:[wb,ozon],previousMarkets:[{...previous,market:'WB'}]});
-  const result = buildExecutiveSummary(chart,row=>[charge({tax:row.period==='2026-03' ? 30 : 10,
+  const result = buildExecutiveSummary(chart,row=>[charge({tax:row.period==='2026-03' ? 30 : row.market==='ALL' ? 20 : 10,
     scopedRevenue:row.netRevenue})]);
-  assert.equal(result.current.netProfit,390);
+  assert.equal(result.current.netProfit,380);
   assert.equal(result.previous.netProfit,-30);
-  assert.equal(result.comparison.netProfit.delta,420);
-  assert.equal(result.comparison.netProfit.ratio,1400);
-  assert.equal(result.periods[0].comparison.netProfit.delta,420);
+  assert.equal(result.comparison.netProfit.delta,410);
+  assert.equal(result.comparison.netProfit.ratio,410/30*100);
+  assert.equal(result.periods[0].comparison.netProfit.delta,410);
   assert.equal(result.marketplaces[0].displayProfit,190);
+  assert.equal(result.marketplaces[0].profitShare,50);
+  assert.equal(result.marketplaces[0].profitSharePartial,true);
   assert.equal(result.marketplaces[0].comparison.netProfit.delta,220);
   assert.equal(result.marketDonuts.netProfit.drawable,true);
+  assert.equal(result.marketDonuts.netProfit.partial,true);
   assert.deepEqual(result.marketDonuts.netProfit.parts.map(part=>part.share),[50,50]);
 });

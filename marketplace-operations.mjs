@@ -1,6 +1,63 @@
 export const startDate = '2026-01-01';
 export const marketNames = {WB:'Wildberries', OZON:'Ozon', YM:'Яндекс Маркет'};
 export const accountKey = ({org,market,store}) => JSON.stringify([org,market,store || '']);
+const marketAliases = new Map([
+  ['WILDBERRIES','WB'],['ВБ','WB'],['ВАЙЛДБЕРРИЗ','WB'],['ОЗОН','OZON'],['ЯМ','YM'],
+  ['ЯНДЕКС МАРКЕТ','YM'],['ЯНДЕКС.МАРКЕТ','YM'],['YANDEX MARKET','YM']
+]);
+export const marketplaceMarket = value=>{
+  const market = String(value || '').trim().replace(/\s+/g,' ').toUpperCase();
+  return marketAliases.get(market) || market;
+};
+const orgLabel = value=>String(value || '').normalize('NFKC').replace(/[«»„“”]/g,'"').trim().replace(/\s+/g,' ').toLowerCase();
+
+export function marketplaceOrgResolver(records) {
+  const ids = new Map(), aliases = new Map(), legalNames = new Map();
+  for (const record of records) {
+    if (!record.id) continue;
+    ids.set(String(record.id),record.id);
+    const legalName = orgLabel(record.name);
+    if (legalName) {
+      if (!legalNames.has(legalName)) legalNames.set(legalName,new Set());
+      legalNames.get(legalName).add(record.id);
+    }
+    for (const name of [record.name,record.dirLabel,...(record.aliases || [])]) {
+      const label = orgLabel(name);
+      if (!label) continue;
+      if (!aliases.has(label)) aliases.set(label,record.id);
+      else if (aliases.get(label)!==record.id) aliases.set(label,null);
+    }
+  }
+  const resolve = value=>ids.get(String(value)) ?? aliases.get(orgLabel(value)) ?? value;
+  resolve.group = value=>{
+    const group = !ids.has(String(value)) && legalNames.get(orgLabel(value));
+    return group?.size>1 ? [...group] : undefined;
+  };
+  return resolve;
+}
+
+export function normalizeMarketplaceOrderCache(cached,resolveOrg) {
+  const normalized = new Map();
+  for (const [originalKey,account] of Object.entries(cached)) {
+    const org = resolveOrg(account.org), market = marketplaceMarket(account.market);
+    const entry = org===account.org && market===account.market ? account : {...account,org,market};
+    const key = accountKey(entry);
+    if (!normalized.has(key) || originalKey===key) normalized.set(key,entry);
+  }
+  return Object.fromEntries(normalized);
+}
+
+export function marketplaceAccountInScope(account,{org = 'ALL',orgIds,market = 'ALL',shop = ''},key = accountKey(account)) {
+  const selectedMarket = marketplaceMarket(market);
+  const matchesOrg = org==='ALL' || org===account.org || orgIds?.includes(account.org) ||
+    Boolean(orgIds?.length && orgLabel(org)===orgLabel(account.org));
+  return matchesOrg && (selectedMarket==='ALL' || selectedMarket===marketplaceMarket(account.market)) &&
+    (!shop || shop==='ALL' || shop===key);
+}
+export const marketplaceOrderScheme = value=>{
+  const scheme = String(value || '').trim().toUpperCase();
+  return scheme==='FBY' ? 'FBO' : scheme;
+};
 export const shiftDays = (day,count) => new Date(Date.parse(day+'T00:00:00Z') + count*86400000).toISOString().slice(0,10);
 export const sum = (rows, get) => rows.reduce((total,row)=>total + get(row),0);
 export const number = value => value != null && value !== '' && Number.isFinite(Number(value)) ? Number(value) : null;
@@ -125,9 +182,8 @@ function indexedFunnelFacts(months) {
 }
 
 export function funnel(accounts, scope, official) {
-  const scoped = accounts.filter(row=>(scope.org==='ALL' || scope.org===row.org) &&
-    (scope.market==='ALL' || scope.market===row.market));
-  const inScheme = order=>scope.scheme==='ALL' || order.scheme===scope.scheme;
+  const scoped = accounts.filter(row=>marketplaceAccountInScope(row,scope));
+  const inScheme = order=>scope.scheme==='ALL' || marketplaceOrderScheme(order.scheme)===marketplaceOrderScheme(scope.scheme);
   let schemeIncomplete = false;
   let unmatchedRefusals = 0;
   const lines = scoped.flatMap(account=>{
@@ -225,7 +281,7 @@ export function wbTransactionSummary(accounts, scope) {
   const groups = new Map();
   let unlinked = 0, unspecified = 0;
   for (const account of accounts) {
-    if (account.market!=='WB' || (scope.org!=='ALL' && scope.org!==account.org)) continue;
+    if (marketplaceMarket(account.market)!=='WB' || !marketplaceAccountInScope(account,scope)) continue;
     const operations = new Map();
     for (const line of account.orders) {
       const scheme = labels.has(line.scheme) ? line.scheme : '';

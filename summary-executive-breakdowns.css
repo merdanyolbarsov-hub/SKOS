@@ -16,6 +16,7 @@
 }
 .executive-market-heading { display: flex; justify-content: space-between; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
 .executive-market-heading > strong { display: inline-flex; align-items: center; min-width: 0; font-size: 12px; }
+.executive-market-heading .badge { font-size: 11px; font-weight: 700; }
 .executive-market-heading i, .executive-ring-legend i, .executive-expense-table tbody i {
   width: 7px;
   height: 7px;
@@ -33,11 +34,10 @@
   margin: 0;
   align-content: start;
   gap: 4px;
-  font-size: 11px;
-  overflow-wrap: anywhere;
+  font-size: 12px;
 }
-.executive-market-metric dd strong { grid-row: 1; }
-.executive-market-metric-share { color: var(--muted); font-size: 10px; }
+.executive-market-metric dd strong { grid-row: 1; font-size: clamp(12px, 2.55cqi, 16px); font-weight: 700; }
+.executive-market-metric-share { color: var(--muted); font-size: 11px; font-weight: 700; }
 .executive-market-track { position: relative; min-width: 0; height: 5px; border-radius: 5px; background: var(--line); }
 .executive-market-track::before {
   content: '';
@@ -55,7 +55,10 @@
   background: var(--executive-bar-color);
 }
 .executive-market-share { display: grid; gap: 6px; }
-.executive-ring-figure { display: grid; place-items: center; position: relative; width: min(100%,185px); margin-inline: auto; }
+.executive-ring-figure {
+  display: grid; place-items: center; position: relative;
+  width: min(100%,185px); margin-inline: auto; container-type: inline-size;
+}
 .executive-ring { display: block; width: 100%; }
 .executive-ring circle { stroke-width: 18; }
 .executive-ring .executive-ring-track { stroke: var(--line); }
@@ -65,18 +68,20 @@
   stroke-linejoin: round;
   paint-order: stroke fill;
   font-size: 9px;
-  font-weight: 750;
+  font-weight: 700;
   pointer-events: none;
 }
 .executive-ring-center {
   display: grid; place-content: center; gap: 1px;
-  position: absolute; inset: 21%; text-align: center; color: var(--ink); pointer-events: none;
+  position: absolute; inset: 24%; text-align: center; color: var(--ink); pointer-events: none;
 }
-.executive-ring-center strong { font-size: clamp(12px, 2.6cqi, 19px); line-height: 1.15; overflow-wrap: anywhere; }
-.executive-ring-center small { color: var(--muted); font-size: clamp(9px, 1.8cqi, 12px); font-weight: 650; }
+.executive-ring-center strong {
+  font-size: clamp(9px, 7.5cqi, 19px); font-weight: 700; line-height: 1.12; white-space: nowrap; pointer-events: auto;
+}
+.executive-ring-center small { color: var(--muted); font-size: clamp(9px, 6cqi, 13px); font-weight: 700; white-space: nowrap; }
 .executive-ring-legend { display: grid; gap: 6px; }
 .executive-ring-legend li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 7px; font-size: 11px; }
-.executive-ring-legend li strong { margin-inline-start: auto; text-align: end; }
+.executive-ring-legend li strong { margin-inline-start: auto; text-align: end; font-size: 13px; font-weight: 700; }
 .executive-expense-card .executive-ring-figure { width: min(100%,208px); }
 .executive-expense-parts { width: 100%; min-width: 0; }
 .executive-expense-table { font-size: 11px; border-collapse: collapse; color: var(--ink); }
@@ -84,9 +89,9 @@
 .executive-expense-table :is(th,td):first-child { text-align: start; }
 .executive-expense-table thead th { color: var(--muted); font-size: 10px; text-transform: none; }
 .executive-expense-table tbody th { text-transform: none; font-size: inherit; font-weight: 600; }
-.executive-expense-table tbody :is(th,td) { overflow-wrap: anywhere; }
-.executive-expense-table tbody td { font-weight: 650; }
-.executive-breakdown-change { display: block; margin-block-start: 4px; color: var(--muted); font-size: 10px; line-height: 1.35; }
+.executive-expense-table tbody th { overflow-wrap: anywhere; }
+.executive-expense-table tbody td { font-size: clamp(12px, 2.35cqi, 15px); font-weight: 700; white-space: nowrap; }
+.executive-breakdown-change { display: block; margin-block-start: 4px; color: var(--muted); font-size: 11px; font-weight: 700; line-height: 1.35; }
 .executive-expense-trend { margin: 8px 0 0; padding-block-start: 7px; border-block-start: 1px solid var(--line); }
 .executive-expense-trend figcaption { color: var(--muted); font-size: 10px; }
 .executive-expense-plot { display: block; width: 100%; height: 72px; overflow: visible; }
@@ -102,6 +107,5 @@
 }
 @container executive-breakdown (max-width: 340px) {
   .executive-expense-table :is(th,td) { padding-inline: 3px; }
-}
-@media (max-width: 1040px) {
+  .executive-expense-table tbody td { font-size: 11.5px; }
 }

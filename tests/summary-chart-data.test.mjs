@@ -23,21 +23,26 @@ test('financial ratios and marginal profit follow the selected report amounts',(
   assert.deepEqual(comparison.marginalProfit,{current:200,previous:170,delta:30,ratio:30/170*100,knownPrior:true});
 });
 
-test('no report, an empty report and missing cost have distinct financial metrics',()=>{
+test('no report stays unknown, while an available report recognizes known costs including zero',()=>{
   const noReport = finance({}, {coverage:{available:false,missing:1}});
   const empty = finance({}, {coverage:{available:true,empty:true}});
-  const incomplete = finance({cogs:0}, {costIncomplete:true});
-  const {periods,comparison} = buildSummaryChartData({periods:[noReport,empty,incomplete],current:incomplete,previous:empty});
+  const incomplete = finance({cogs:null}, {costIncomplete:true});
+  const knownSubset = finance({cogs:-56.75}, {costIncomplete:true});
+  const {periods,comparison} = buildSummaryChartData({periods:[noReport,empty,incomplete,knownSubset],current:incomplete,previous:empty});
   assert.equal(periods[0].netRevenue,null);
+  assert.equal(periods[0].cost,null);
   assert.equal(periods[0].marginalProfit,null);
   assert.equal(periods[1].netRevenue,0);
   assert.equal(periods[1].marginalProfit,0);
   assert.equal(periods[1].margin,null);
-  assert.equal(periods[2].cost,null);
-  assert.equal(periods[2].costRate,null);
+  assert.equal(periods[2].cost,0);
+  assert.equal(periods[2].costRate,0);
   assert.equal(periods[2].netRevenue,900);
-  assert.equal(periods[2].marginalProfit,null);
-  assert.deepEqual(comparison.marginalProfit,{current:null,previous:0,delta:null,ratio:null,knownPrior:true});
+  assert.equal(periods[2].marginalProfit,500);
+  assert.equal(periods[2].costIncomplete,true);
+  assert.equal(periods[3].cost,-56.75);
+  assert.equal(periods[3].marginalProfit,556.75);
+  assert.deepEqual(comparison.marginalProfit,{current:500,previous:0,delta:500,ratio:null,knownPrior:true});
 });
 
 test('monthly charts use each series gross denominator and suppress partial deltas',()=>{

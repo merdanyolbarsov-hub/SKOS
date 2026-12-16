@@ -1,5 +1,6 @@
 const rubles = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:2});
 const numbers = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
+const compactUnits = new Intl.NumberFormat('ru-RU',{notation:'compact',maximumFractionDigits:1});
 const percentages = new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:2});
 const plurals = new Intl.PluralRules('ru-RU');
 const statuses = {ok:'В пределах допуска',warning:'Расхождение',missing:'Нет данных',partial:'Частично',error:'Ошибка источника'};
@@ -121,9 +122,40 @@ function reconciliationRow(row,section,threshold) {
     ${row.note ? `<p class="summary-reconcile-note">${escape(row.note)}</p>` : ''}</li>`;
 }
 
+function executiveOrderDonut(donut,{value:total,partial} = {}) {
+  const count = present(total) ? compactUnits.format(total) : 'Н/Д';
+  const residual = donut?.unresolved;
+  const residualShare = residual>0 ? residual/donut.total*100 : null;
+  const parts = donut ? [...donut.parts,...(residual>0 ?
+    [{id:'unresolved',label:'Статус не подтверждён',value:residual,share:residualShare,partial:donut.partial}] : [])] : [];
+  const shades = {redeemed:'--order-bought',open:'--order-open',cancelled:'--order-lost',unresolved:'--order-unresolved'};
+  let start = 0;
+  const stops = parts.map((part,index)=>{
+    const end = index===parts.length-1 ? 100 : start+part.share;
+    const color = `var(${shades[part.id]}) ${start}% ${end}%`;
+    start = end;
+    return color;
+  });
+  const fill = stops.length>1 ? `conic-gradient(${stops.join(',')})` : parts.length ? `var(${shades[parts[0].id]})` : '';
+  const style = fill ? ` style="--order-pie:${fill}"` : '';
+  const label = parts.length ? `Заказано ${format(total,'qty')}${partial ? ' по доступным данным' : ''}. ${parts.map(part=>
+    `${part.label} ${format(part.value,'qty')}, ${format(part.share,'percent')}${part.partial ? ' по доступным данным' : ''}`).join('. ')}` :
+    present(total) ? `Заказано ${format(total,'qty')}${partial ? ' по доступным данным' : ''}` : 'Количество заказанных единиц неизвестно';
+  return `<figure class="executive-order-donut">
+    <div class="executive-order-donut-ring" role="img" aria-label="${escape(label)}"${style}>
+      <span class="executive-order-donut-center" aria-hidden="true">
+        <strong>${count}${partialMark(total,partial)}</strong>
+        <small>${donut ? `Заказано · 100%${partialMark(100,partial)}` : 'Заказано, шт.'}</small>
+      </span>
+    </div>
+    ${residualShare!=null ? `<figcaption>Статус не подтверждён <strong>${format(residualShare,'percent')}
+      ${partialMark(residualShare,donut.partial)}</strong></figcaption>` : ''}
+  </figure>`;
+}
+
 export function renderExecutiveOrderFunnel(container,section) {
   if (!container || !section) return;
-  const {title,rate,rows,report,api} = section;
+  const {title,rate,rows,report,api,donut} = section;
   const value = (fact,unit)=>present(fact.value) ? format(fact.value,unit)+partialMark(fact.value,fact.partial) : 'Н/Д';
   const source = (label,fact,note)=>`<div><dt title="${note}">${label}</dt><dd>${value(fact,'rub')}</dd></div>`;
   container.classList.add('executive-order-funnel');
@@ -132,16 +164,19 @@ export function renderExecutiveOrderFunnel(container,section) {
     <span class="executive-order-funnel-badge" title="Чистый выкуп делится на число заказанных единиц за вычетом открытых и отменённых до отгрузки">
       Честный выкуп <strong>${value(rate,'percent')}</strong></span>
     </header>
+    <div class="executive-order-funnel-body">
     <table class="executive-order-funnel-table" aria-label="Воронка заказов по API">
       <colgroup><col><col class="executive-order-funnel-qty"><col class="executive-order-funnel-rub"><col class="executive-order-funnel-share"></colgroup>
       <thead><tr><th scope="col">Этап</th><th scope="col">Шт.</th><th scope="col">Сумма, ₽</th>
         <th scope="col" title="Доля от заказанных единиц">Доля, %</th></tr></thead>
       <tbody>${rows.map(row=>`<tr data-stage="${escape(row.id)}">
-        <th scope="row"${row.note ? ` title="${escape(row.note)}"` : ''}><span>${escape(row.label)}</span>
-          ${present(row.share) && row.share>0 ? `<i aria-hidden="true" style="--stage-width:${row.share}%"></i>` : ''}</th>
+        <th scope="row"${row.note ? ` title="${escape(row.note)}"` : ''}>
+          ${row.id!=='ordered' ? '<i aria-hidden="true"></i>' : ''}<span>${escape(row.label)}</span></th>
         <td>${value(row.qty,'number')}</td><td>${value(row.money,'number')}</td>
-        <td>${present(row.share) ? format(row.share,'percent') : 'Н/Д'}</td></tr>`).join('')}</tbody>
+        <td>${present(row.share) ? format(row.share,'percent')+partialMark(row.share,row.sharePartial) : 'Н/Д'}</td></tr>`).join('')}</tbody>
     </table>
+    ${executiveOrderDonut(donut,rows[0]?.qty)}
+    </div>
     <dl class="executive-order-funnel-sources" aria-label="Сверка выкупа">
       ${source('Реализация по закрытым финотчётам',report,'По дате продажи или возврата')}
       ${source('Чистый выкуп по API',api,'По дате заказа или отправления')}

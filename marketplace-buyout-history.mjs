@@ -1,5 +1,6 @@
-import {accountKey,shiftDays,startDate,sum} from './marketplace-operations.mjs';
-import {marketplaceSyncPeriod,syncedMonthRanges,yandexOrderSourceVersion} from './marketplace-months.mjs?v=20261216-ym-buyout';
+import {accountKey,marketplaceAccountInScope,marketplaceOrderScheme,shiftDays,startDate,sum}
+  from './marketplace-operations.mjs?v=20261218-order-filters';
+import {marketplaceSyncPeriod,syncedMonthRanges,yandexOrderSourceVersion} from './marketplace-months.mjs?v=20261218-order-filters';
 
 const currentOrdersSource = (market,range) => market!=='YM' || range?.sourceVersion===yandexOrderSourceVersion;
 const comparableOrders = rows => sum(rows,row=>Number.isFinite(row.sold) && row.sold>=0 &&
@@ -40,8 +41,7 @@ export function historyFunnelInputs(cached,archives,scope,requireFulfillment = f
   let included = false;
   const result = {...cached};
   for (const [key,archive] of Object.entries(archives)) {
-    if ((scope.org!=='ALL' && scope.org!==archive.org) ||
-        (scope.market!=='ALL' && scope.market!==archive.market)) continue;
+    if (!marketplaceAccountInScope(archive,scope,key)) continue;
     const account = cached[key];
     const dates = {...syncedMonthRanges(account)};
     const observations = new Map();
@@ -56,10 +56,12 @@ export function historyFunnelInputs(cached,archives,scope,requireFulfillment = f
           currentOrdersSource(archive.market,previous)) continue;
       if (entry.partial) {
         const overlapping = (account?.orders || []).filter(row=>row.ordered!=null &&
-          row.date>=entry.from && row.date<=entry.through && (scope.scheme==='ALL' || row.scheme===scope.scheme));
+          row.date>=entry.from && row.date<=entry.through &&
+          (scope.scheme==='ALL' || marketplaceOrderScheme(row.scheme)===marketplaceOrderScheme(scope.scheme)));
         const refreshedYandex = archive.market==='YM' && currentOrdersSource(archive.market,entry) &&
           !currentOrdersSource(archive.market,previous);
-        const archiveRows = entry.rows.filter(row=>scope.scheme==='ALL' || row.scheme===scope.scheme);
+        const archiveRows = entry.rows.filter(row=>scope.scheme==='ALL' ||
+          marketplaceOrderScheme(row.scheme)===marketplaceOrderScheme(scope.scheme));
         if (overlapping.length && (!refreshedYandex || comparableOrders(archiveRows)<=comparableOrders(overlapping))) continue;
       }
       observations.set(month,entry);

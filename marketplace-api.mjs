@@ -1,8 +1,9 @@
-import {accountKey, mergeAccount, number, ozonFunnelLine, shiftDays, startDate, sum} from './marketplace-operations.mjs?v=20261216-fulfillment';
+import {accountKey, marketplaceOrderScheme, mergeAccount, number, ozonFunnelLine, shiftDays, startDate, sum}
+  from './marketplace-operations.mjs?v=20261218-order-filters';
 import {reconcileFbsReturns} from './marketplace-fbs-fifo.mjs?v=20261212-api-recovery';
 import './marketplace-colors.js?v=20261216-color-aliases';
 import {coverageBounds,marketplaceMonthInPeriod,recentStart,syncedMonthRanges,yandexOrderSourceVersion}
-  from './marketplace-months.mjs?v=20261216-ym-buyout';
+  from './marketplace-months.mjs?v=20261218-order-filters';
 
 const gatewayStatuses = new Set([502,503,504]);
 const transientStatuses = new Set([408,429,500,...gatewayStatuses]);
@@ -679,6 +680,7 @@ function ymOrderFacts(order,states) {
 async function fetchYandex({account,request,from,through,liveStock,recent,activeNow,cached,yandexCampaign,onProgress}) {
   const campaign = await yandexCampaign(account);
   const fboApplicable = campaign.placementType ? campaign.placementType==='FBY' : undefined;
+  const orderScheme = marketplaceOrderScheme(campaign.placementType);
   const orders = [];
   let empty = true;
   const read = dateWindowReader((since,to,limit)=>tokenPages(
@@ -691,7 +693,7 @@ async function fetchYandex({account,request,from,through,liveStock,recent,active
     if (batch.length) empty = false;
     for (const order of batch) {
       const placed = day(order.creationDate);
-      if (order.fake || code(order.campaignId)!==account.store || !order.orderId || !placed || placed<since || placed>to) continue;
+      if (order.fake || code(order.campaignId)!==code(account.store) || !order.orderId || !placed || placed<since || placed>to) continue;
       for (const item of check(order.items,'товары Яндекс Маркета')) {
         if (!item.offerId || !item.count) continue;
         const unitStates = Array.isArray(item.itemStatuses) ? item.itemStatuses : [];
@@ -711,12 +713,13 @@ async function fetchYandex({account,request,from,through,liveStock,recent,active
         const returned = complete ? units('RETURNED') : cancelled ? 0 : null;
         const orderAmount = ymPrice(item.prices);
         const shipped = day(order.delivery?.shipments?.find(shipment=>shipment.shipmentDate)?.shipmentDate);
+        const scheme = marketplaceOrderScheme(order.programType) || orderScheme;
         orders.push({id:code(order.orderId),line:code(item.id),sku:code(item.offerId),art:code(item.offerId),
-          title:code(item.offerName),...colorFields(item),date:placed,scheme:order.programType==='FBY' ? 'FBO' : order.programType==='FBS' ? 'FBS' : '',
+          title:code(item.offerName),...colorFields(item),date:placed,scheme,
           ordered:quantity,orderedRub:orderAmount,sold,soldRub:wholeYmLineAmount(sold,quantity,orderAmount),
           refused,returned,returnedRub:wholeYmLineAmount(returned,quantity,orderAmount),
-          ...(order.programType==='FBS' && complete ? {fbsReturnQty:refused,fbsReturnAt:code(order.updateDate)} : {}),
-          shippedAt:order.programType==='FBS' ? shipped : '',
+          ...(scheme==='FBS' && complete ? {fbsReturnQty:refused,fbsReturnAt:code(order.updateDate)} : {}),
+          shippedAt:scheme==='FBS' ? shipped : '',
           recon:ymOrderFacts(order,{quantity,units,validCounts,reported,complete,cancelled,sold,returned,prices:item.prices})});
       }
     }
@@ -734,7 +737,7 @@ async function fetchYandex({account,request,from,through,liveStock,recent,active
   }
   if (recent && campaign.placementType==='FBS' && (orders.some(row=>row.fbsReturnQty>0) || cached?.fbsReturnBuffer?.length)) {
     // The relay's returns query has an open-ended range and is only used for active cabinets.
-    if (!activeNow) return {orders,stock,fboApplicable,empty:false};
+    if (!activeNow) return {orders,stock,fboApplicable,orderScheme,empty:false};
     const picked = await tokenPages(
       token=>request(account,'ym-picked-returns',{limit:50,pageToken:token || undefined,fromDate:from}),
       payload=>[check(payload.result?.returns,'выданные невыкупы Яндекс Маркета'),payload.result.paging?.nextPageToken]
@@ -768,7 +771,7 @@ async function fetchYandex({account,request,from,through,liveStock,recent,active
       }
     }
   }
-  return {orders,stock,fboApplicable,empty};
+  return {orders,stock,fboApplicable,orderScheme,empty};
 }
 
 const connectors = {WB:fetchWb,OZON:fetchOzon,YM:fetchYandex};
@@ -840,7 +843,7 @@ export async function testMarketplaceConnection(config, account, today, dependen
       token=>request(account,'ym-campaigns',{limit:100,pageToken:token || undefined}),
       payload=>[check(payload.campaigns,'магазины Яндекс Маркета'),payload.paging?.nextPageToken]
     );
-    if (!campaigns.some(row=>code(row.id)===account.store && code(row.business?.id)===account.business)) {
+    if (!campaigns.some(row=>code(row.id)===code(account.store) && code(row.business?.id)===code(account.business))) {
       throw new Error('У ключа нет доступа к выбранному магазину Яндекс Маркета.');
     }
   }
@@ -950,7 +953,7 @@ async function findYandexCampaign(request,account) {
     token=>request(account,'ym-campaigns',{page_token:token || undefined}),
     payload=>[check(payload.campaigns,'магазины Яндекс Маркета'),payload.paging?.nextPageToken]
   );
-  const campaign = rows.find(row=>code(row.id)===account.store && code(row.business?.id)===account.business);
+  const campaign = rows.find(row=>code(row.id)===code(account.store) && code(row.business?.id)===code(account.business));
   if (!campaign) throw new Error('ID бизнеса и магазина Яндекс Маркета не совпадают с ответом API.');
   return campaign;
 }
@@ -990,6 +993,8 @@ export function createMarketplaceMonthLoader(config,dependencies) {
       checked:today,
       ...(account.market==='YM' && {sourceVersion:yandexOrderSourceVersion}),
       ...(result.postingIssues?.length && {postingIssues:result.postingIssues,postingPartial:!previousFullMonth}),
+      ...(result.postingIssues?.length && {postingsChecked:{from,through}}),
+      ...(result.orderScheme && {orderScheme:result.orderScheme}),
       ...(result.stockIssue && {stockIssue:result.stockIssue}),
       empty:false
     };

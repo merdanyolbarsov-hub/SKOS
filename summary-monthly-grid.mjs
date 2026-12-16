@@ -9,11 +9,12 @@ const share = (value,revenue)=>known(value) && known(revenue) && revenue>0 ? val
 const monthKey = index=>String(index+1).padStart(2,'0');
 const tone = value=>!known(value) || value===0 ? '' : ` data-tone="${value<0 ? 'loss' : 'profit'}"`;
 const reportNote = row=>[row?.partial ? 'По доступным финансовым отчётам.' : '',
-  row?.allocationEstimated ? 'Расходы юрлица распределены по доступным отчётам.' : ''].filter(Boolean).join(' ');
+  row?.allocationEstimated ? 'Расходы юрлица распределены по доступным отчётам.' : '',
+  row?.costIncomplete && known(row.cost) ? 'Себестоимость позиций без цены учтена по 0 ₽.' : ''].filter(Boolean).join(' ');
 
 function costWithCharges(row) {
   const values = [row.cost,row.tax,row.operatingExpenses];
-  return !row.costIncomplete && values.every(known) ? values.reduce((sum,value)=>sum+Math.round(value*100),0)/100 : null;
+  return values.every(known) ? values.reduce((sum,value)=>sum+Math.round(value*100),0)/100 : null;
 }
 
 function composition(revenue,expenses,cost,profit) {
@@ -62,8 +63,8 @@ export function renderMonthlyGrid(container,{periods=[],annual,year,selectedMont
   const allYears = year==='ALL';
   const annualNote = reportNote(annual);
   panel.innerHTML = `<header class="summary-monthly-heading"><div><h3>Помесячная аналитика (₽ и %)</h3>
-    <p>${allYears ? 'Итоги по закрытым финансовым отчётам по календарным месяцам за все годы' :
-      'Итоги по закрытым финансовым отчётам за 12 месяцев (Январь – Декабрь)'}</p></div>
+    <p>${allYears ? 'Итоги по загруженным финансовым отчётам по календарным месяцам за все годы' :
+      'Итоги по загруженным финансовым отчётам за 12 месяцев (Январь – Декабрь)'}</p></div>
     <p class="summary-monthly-year"${annualNote ? ` title="${annualNote}"` : ''}>
       <b>${allYears ? 'Итого за все годы:' : 'Итого за год:'}</b><span>Выручка <strong>${amount(annual?.netRevenue)}</strong></span>
       <span>Чистая прибыль <strong>${amount(annual?.netProfit)}</strong>${known(annual?.netMargin) ? ` <small>(Маржа ${rate(annual.netMargin)})</small>` : ''}</span></p></header>

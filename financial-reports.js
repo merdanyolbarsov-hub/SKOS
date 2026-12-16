@@ -33,7 +33,7 @@
     const allFees = metric.marketplaceExpenses;
     const remainder = (total,part)=>total==null || part==null ? null :
       (window.reportCents(total)-window.reportCents(part))/100;
-    const costs = metric.costIncomplete ? null : metric.cost;
+    const costs = metric.cost;
     const taxLabel = 'Налоги'+(metric.taxReserveMonths>0 ? ' (включая резерв 6%)' : '');
     const lines = [
       ['Продажи до возвратов',metric.grossSales],
@@ -63,7 +63,7 @@
     const getFinance = window.createExecutiveFinanceReader?.({org,scheme}) || window.getExecutiveFinanceScope;
     const read = (yr,mo,includeLegacy=false) => {
       const {metric,legacy} = getFinance?.({year:yr,month:mo,org,market,scheme},includeLegacy) || {};
-      const provisional = Boolean(metric?.taxReserveMonths || metric?.allocationEstimated);
+      const provisional = Boolean(metric?.taxReserveMonths || metric?.allocationEstimated || metric?.costIncomplete);
       return {metric,legacy,stats:metric && {rev:metric.netRevenue,net:metric.netProfit},provisional,
         available:Boolean(metric?.available),partial:Boolean(metric?.partial),empty:Boolean(metric?.empty)};
     };
@@ -117,13 +117,13 @@
               ${missing ? `<td colspan="3" class="num muted">${missingReport}</td>` : rowValues(stats,partial,provisional)}</tr>`).join('')}</tbody>
             <tfoot><tr><th scope="row">${esc(totalLabel)}${partial ? ' · по доступным отчётам' : ''}</th>${rowValues(overview,partial,annual.provisional)}</tr></tfoot></table></div>
         </div>${data.some(row=>row.partial || row.provisional) || annual.partial || annual.provisional ?
-          '<p class="section-hint">* Учтены доступные отчёты, резерв налога 6% или предварительное распределение расходов юрлица.</p>' : ''}`}</section>
+          '<p class="section-hint">* Учтены доступные суммы по отчётам, себестоимости, налогам и расходам юрлица.</p>' : ''}`}</section>
       <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Структура прибыли за выбранный период</h2></div>
         ${scheme==='ALL' ? window.ozonBalanceNotice?.(year,month,org,market) || '' : ''}
         ${selected.available ? `${selected.metric.partial ? '<p class="section-hint">Итог по подтверждённым финансовым отчётам.</p>' : ''}
           ${selected.metric.taxReserveMonths ? '<p class="section-hint">Резерв 6% от чистой выручки по открытым месяцам без начисленного налога.</p>' : ''}
           ${selected.metric.allocationEstimated ? '<p class="section-hint">Налоги и расходы юрлица распределены пропорционально выручке по доступным закрытым отчётам.</p>' : ''}
-          ${selected.metric.costIncomplete ? '<p class="section-hint">Для чистой прибыли нужна полная себестоимость.</p>' : ''}
+          ${selected.metric.costIncomplete ? '<p class="section-hint">Для товаров без цены себестоимость принята за 0 ₽.</p>' : ''}
           ${selected.metric.netRevenue>0 ? '<p class="section-hint">Доли продаж и возвратов от продаж до возвратов. Доли расходов и прибыли от чистой выручки.</p>' : ''}
           ${opiuCalculation(selected.metric)}` : '<p class="section-hint">За выбранный период нет подтверждённых финансовых отчётов МП.</p>'}
         ${bookedCosts.length ? `<p class="section-hint">Справочно по учёту</p>${bookedCosts.map(([label,value])=>

@@ -32,6 +32,7 @@
 .summary-finance-row > div > .card { margin:0; min-width:0; }
 .executive-summary-details { margin-bottom:12px; }
 .executive-summary-details > summary { cursor:pointer; padding:8px 4px; color:var(--muted); font-size:.86rem; }
+#tab-dash .executive-summary-details td.num { font-size:13px; font-weight:700; }
 
 @media (max-width:1100px) {
   .summary-finance-row { grid-template-columns:minmax(0,1fr); }

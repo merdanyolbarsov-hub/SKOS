@@ -1,4 +1,4 @@
-import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261217-profit-recalc';
+import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261218-summary-data';
 
 const TAX_RESERVE_RATE = 0.06;
 
@@ -57,7 +57,7 @@ function waterfall(row,charges) {
   const corrections = [gross,returns,revenue].every(value=>value!=null) ? revenue-gross+returns : null;
   const otherKnown = [expenses,logistics,advertising].every(value=>value!=null);
   const other = otherKnown ? expenses-logistics-advertising-(commission ?? 0) : null;
-  const cost = row.costIncomplete ? null : cents(row.cost);
+  const cost = cents(row.cost);
   const taxesAndExpenses = totalCents([charges.tax,charges.expenses]);
   const subtract = amount=>amount==null ? null : -amount || 0;
   let previous = null;
@@ -77,9 +77,10 @@ function waterfall(row,charges) {
     step('logistics','Прямая и обратная логистика','delta',subtract(logistics),revenue),
     step('advertising','Реклама и продвижение','delta',subtract(advertising),revenue),
     step('otherExpenses',commission==null ? 'Услуги и прочие расходы МП' : 'Прочие расходы МП','delta',subtract(other),revenue),
-    step('cost','Себестоимость','delta',subtract(cost),revenue),
+    step('cost','Себестоимость','delta',subtract(cost),revenue,
+      row.costIncomplete ? 'Неуказанная себестоимость учтена как 0 ₽.' : ''),
     step('taxAndExpenses','Налоги и расходы юрлица','delta',subtract(taxesAndExpenses),revenue,
-      [charges.taxReserveMonths ? 'Резерв 6%' : '',charges.estimated ? 'Распределено по доступным отчётам' : ''].filter(Boolean).join(' · ')),
+      [charges.taxReserveMonths ? '(резерв 6%)' : '',charges.estimated ? 'Распределено по доступным отчётам' : ''].filter(Boolean).join(' · ')),
     step('netProfit','Чистая прибыль','total',cents(row.netProfit),revenue)];
 }
 
@@ -89,7 +90,7 @@ function calculateRow(metric,readChargeRows) {
   const charges = scopeCharges(rows,metric);
   const finance = [cents(metric.netRevenue),cents(metric.marketplaceExpenses),cents(metric.cost)];
   const verified = !metric.partial || metric.financeSubset;
-  const base = metric.available && verified && !metric.costIncomplete && !metric.future && finance.every(amount=>amount!=null) ?
+  const base = metric.available && verified && !metric.future && finance.every(amount=>amount!=null) ?
     totalCents([finance[0],-finance[1],-finance[2]]) : null;
   const netProfit = base!=null && !charges.incomplete ? rubles(totalCents([base,-charges.tax,-charges.expenses])) : null;
   const profitBeforeUnallocatedCharges = base!=null && charges.incomplete && charges.revenueMatches &&
@@ -114,13 +115,17 @@ function profitComparisons(current,previous) {
 }
 
 function marketProfitDonut(marketplaces,current,company) {
-  const parts = marketplaces.map(row=>({id:row.id,market:row.market,label:row.label,value:row.netProfit,
-    partial:row.partial || row.allocationEstimated}));
+  const actual = marketplaces.filter(row=>row.available);
+  const parts = actual.map(row=>({id:row.id,market:row.market,label:row.label,value:row.netProfit,
+    partial:row.partial || row.allocationEstimated || row.costIncomplete}));
   const sum = totalCents(parts.map(row=>cents(row.value)));
   const oneMarket = company && current?.market && current.market!=='ALL';
-  const reason = oneMarket || sum==null || parts.some(row=>row.partial) ? 'incomplete' :
+  const publishedCompany = cents(company?.netProfit);
+  const companyMismatch = company && (publishedCompany==null || publishedCompany!==sum);
+  const partial = actual.length!==marketplaces.length || parts.some(row=>row.partial) || Boolean(company?.partial);
+  const reason = oneMarket || sum==null || companyMismatch ? 'incomplete' :
     sum<=0 ? 'nonpositive' : parts.some(row=>row.value<0) ? 'negative' : '';
-  return {drawable:!reason,reason,total:rubles(sum),parts:parts.map(part=>({...part,
+  return {drawable:!reason,reason,total:rubles(sum),partial,parts:parts.map(part=>({...part,
     share:reason ? null : percent(part.value,rubles(sum))}))};
 }
 
@@ -140,7 +145,9 @@ export function buildExecutiveSummary(chartData,readChargeRows = ()=>[]) {
     const row = calculate(metric);
     return {...row,displayProfit:row.netProfit,displayMargin:row.netMargin,
       profitBasis:row.allocationEstimated ? 'По доступным отчётам и пропорциональному распределению' : 'Чистая прибыль',
-      profitShare:row.allocationEstimated ? null : percent(row.netProfit,company?.netProfit),
+      profitShare:percent(row.netProfit,company?.netProfit),
+      profitSharePartial:Boolean(row.partial || company?.partial || row.allocationEstimated || company?.allocationEstimated ||
+        row.costIncomplete || company?.costIncomplete),
       comparison:{...row.comparison,...profitComparisons(row,previousByMarket.get(row.market))}};
   });
   return {...chartData,current,previous,periods,previousPeriods,company,marketplaces,previousMarketplaces,markets:marketplaces,

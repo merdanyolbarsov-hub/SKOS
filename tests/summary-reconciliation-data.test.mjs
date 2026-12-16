@@ -75,9 +75,14 @@ test('the executive funnel groups losses without counting returned goods in net 
   assert.deepEqual(section.report,amount(120.05,true));
   assert.deepEqual(section.api,amount(135.05,true));
   assert.deepEqual(section.rate,orders.honestBuyoutRate);
+  assert.equal(section.donut.total,100);
+  assert.deepEqual(section.donut.parts.map(({id,share})=>[id,share]),[['redeemed',61],['open',12],['cancelled',27]]);
+  assert.equal(section.donut.unresolved,0);
   const container = {classList:{add:()=>{}}};
   renderExecutiveOrderFunnel(container,section);
   assert.equal((container.innerHTML.match(/data-stage=/g) || []).length,4);
+  assert.match(container.innerHTML,/conic-gradient\(var\(--order-bought\) 0% 61%,var\(--order-open\) 61% 73%,var\(--order-lost\) 73% 100%\)/);
+  assert.match(container.innerHTML,/role="img" aria-label="Заказано 100/);
   assert.match(container.innerHTML,/Честный выкуп/);
   assert.match(container.innerHTML,/Реализация по закрытым финотчётам/);
   assert.doesNotMatch(container.innerHTML,/данные отсутствуют|Разница|Предварительное расхождение/);
@@ -92,8 +97,36 @@ test('the executive funnel preserves partial loss subtotals and confirmed zeros'
   assert.deepEqual(section.rows[2].qty,amount(null));
   assert.deepEqual(section.rows[3].qty,amount(2,true));
   assert.deepEqual(section.rows[3].money,amount(null,true));
-  assert.equal(section.rows[3].share,null);
+  assert.equal(section.rows[3].share,20);
+  assert.equal(section.rows[3].sharePartial,true);
   assert.deepEqual(section.report,amount(0));
   assert.deepEqual(section.api,amount(0));
   assert.equal(section.rate.value,null);
+  assert.deepEqual(section.donut,{total:10,
+    parts:[{id:'cancelled',label:'Отмены и возвраты',value:2,share:20,partial:true}],unresolved:8,partial:true});
+});
+
+test('the executive donut uses observed quantities for partial cohorts and suppresses contradicted totals',()=>{
+  const totals = {orderedUnits:amount(10),netUnits:amount(6),inProgressUnits:amount(1),
+    cancelledBeforeDispatch:amount(1),notRedeemed:amount(null),returnedAfterBuyout:amount(0)};
+  const funnel = totals=>buildExecutiveOrderFunnel({orders:{totals}});
+  const section = funnel(totals);
+  assert.deepEqual(section.donut.parts.map(({id,share,partial})=>[id,share,partial]),
+    [['redeemed',60,false],['open',10,false],['cancelled',10,true]]);
+  assert.equal(section.donut.unresolved,2);
+  const container = {classList:{add:()=>{}}};
+  renderExecutiveOrderFunnel(container,section);
+  assert.match(container.innerHTML,/var\(--order-unresolved\) 80% 100%/);
+  assert.match(container.innerHTML,/Статус не подтверждён <strong>20/);
+  const observed = funnel({...totals,orderedUnits:amount(10,true)});
+  assert.deepEqual(observed.rows.map(row=>[row.share,row.sharePartial]),[[100,true],[60,true],[10,true],[10,true]]);
+  assert.equal(observed.donut.unresolved,2);
+  assert.equal(observed.donut.parts.every(part=>part.partial),true);
+  renderExecutiveOrderFunnel(container,observed);
+  assert.match(container.innerHTML,/Заказано · 100%<sup/);
+  assert.match(container.innerHTML,/60\s%<sup/);
+  assert.equal(funnel({...totals,orderedUnits:amount(0)}).donut,null);
+  const inconsistent = funnel({...totals,netUnits:amount(10)});
+  assert.equal(inconsistent.donut,null);
+  assert.deepEqual(inconsistent.rows.map(row=>row.share),[100,null,null,null]);
 });

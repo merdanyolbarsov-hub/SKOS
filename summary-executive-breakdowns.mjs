@@ -12,12 +12,15 @@ const marketMetrics = [
   {key:'displayProfit',shareKey:'profitShare',label:'Чистая прибыль',color:'var(--profit)'}
 ];
 const moneyFormat = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',minimumFractionDigits:0,maximumFractionDigits:2});
+const compactMoneyFormat = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',notation:'compact',maximumFractionDigits:1});
 const percentFormat = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1});
 const escape = value=>String(value ?? '').replace(/[&<>"']/g,char=>({
   '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
 })[char]);
 const known = Number.isFinite;
 const amount = value=>known(value) ? moneyFormat.format(value) : 'Нет данных';
+const compactAmount = value=>known(value) ? (Math.abs(value)>=1000 ? compactMoneyFormat.format(value) : amount(value)) : amount(value);
+const metricAmount = value=>escape(amount(value)).replace(/[\u00a0\u202f](?=\d)/g,'&nbsp;<wbr>');
 const percent = value=>known(value) ? percentFormat.format(value)+' %' : 'Н/Д';
 const share = (value,total)=>known(value) && total>0 ? value/total*100 : null;
 const cents = value=>Math.round(value*100);
@@ -32,7 +35,7 @@ const comparisonLine = comparison=>{
   return `<small class="executive-breakdown-change">К периоду сравнения ${change}${changePercent}</small>`;
 };
 
-function ring(parts,total,title,{center = percent(share(total,total)),caption = ''} = {}) {
+function ring(parts,total,title,{center = percent(share(total,total)),exactCenter = '',caption = ''} = {}) {
   let offset = 0;
   const arcs = parts.filter(part=>part.value>0).map(part=>{
     const width = share(part.value,total);
@@ -45,12 +48,12 @@ function ring(parts,total,title,{center = percent(share(total,total)),caption = 
     offset += width;
     return {circle,text};
   });
-  return `<div class="executive-ring-figure" role="img" aria-label="${escape([title,center,caption].filter(Boolean).join(' · '))}">
+  return `<div class="executive-ring-figure" role="img" aria-label="${escape([title,exactCenter || center,caption].filter(Boolean).join(' · '))}">
   <svg class="executive-ring" viewBox="0 0 120 120" aria-hidden="true">
     <circle cx="60" cy="60" r="45" class="executive-ring-track" fill="none"/>
     <g transform="rotate(-90 60 60)">${arcs.map(arc=>arc.circle).join('')}</g>
     ${arcs.map(arc=>arc.text).join('')}
-  </svg><div class="executive-ring-center" aria-hidden="true"><strong>${center}</strong>${caption ? `<small>${caption}</small>` : ''}</div></div>`;
+  </svg><div class="executive-ring-center" aria-hidden="true"><strong${exactCenter ? ` title="${escape(exactCenter)}"` : ''}>${escape(center)}</strong>${caption ? `<small>${escape(caption)}</small>` : ''}</div></div>`;
 }
 
 function ringLegend(parts,total,baseLabel='Доля от общей суммы') {
@@ -117,7 +120,7 @@ function marketCard(data) {
       return `<div class="executive-market-metric"><dt>${metric.label}</dt><dd>
         <span class="executive-market-track" style="--executive-baseline:${baseline}%" aria-hidden="true">${width ?
           `<i style="--executive-bar-color:${color};--executive-bar-from:${start}%;--executive-bar-width:${width}%"></i>` : ''}</span>
-        <strong${entry.allocationEstimated && metric.key==='displayProfit' ? ' title="По доступным отчётам и пропорциональному распределению"' : ''}>${amount(value)}</strong>${known(portion) ?
+        <strong${entry.allocationEstimated && metric.key==='displayProfit' ? ' title="По доступным отчётам и пропорциональному распределению"' : ''}>${metricAmount(value)}</strong>${known(portion) ?
           `<small class="executive-market-metric-share" title="Доля в общем показателе по выбранным году, месяцу, юрлицу и схеме">${percent(portion)} доля</small>` : ''}${known(rateOfRevenue) ?
           `<small class="executive-market-metric-share">${percent(rateOfRevenue)} выручки</small>` : ''}</dd></div>`;
     }).join('');
@@ -198,7 +201,7 @@ function expenseCard(data) {
   return `<section class="card executive-breakdown executive-expense-card" aria-labelledby="executive-expense-title">
     <h3 id="executive-expense-title">Структура затрат и удержаний МП</h3>
     <div class="executive-expense-split">
-      ${ring(slices,total,title,{center:amount(total),caption})}
+      ${ring(slices,total,title,{center:compactAmount(total),exactCenter:amount(total),caption})}
       <div class="executive-expense-parts">
         ${expenseTable(parts,total,cleanRevenue)}
         ${undivided ? `<p class="executive-breakdown-note">Без разбивки ${amount(undivided.value)} · ${percent(share(undivided.value,total))} расходов</p>` : ''}

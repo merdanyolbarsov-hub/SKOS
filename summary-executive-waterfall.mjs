@@ -1,4 +1,4 @@
-import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261217-profit-recalc';
+import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261218-summary-data';
 
 const money = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:2});
 const compact = new Intl.NumberFormat('ru-RU',{notation:'compact',maximumFractionDigits:1});
@@ -24,6 +24,7 @@ function compactWaterfall(current) {
   ];
   const correction = source.get('revenueAdjustments')?.value;
   const allocationNote = 'Распределено по доступным отчётам';
+  const unpricedNote = 'Себестоимость позиций без цены учтена по 0 ₽.';
   let previous = null;
   return rows.map(([id,label,kind])=>{
     const row = source.get(id);
@@ -33,9 +34,10 @@ function compactWaterfall(current) {
     const from = kind==='total' ? 0 : previous;
     const to = value==null || from==null ? null : from+value;
     previous = to;
-    const title = id==='netRevenue' && known(correction) && correction!==0 ? `Корректировки выручки ${signed(correction,moneyValue)}` :
-      current.allocationEstimated && ['taxAndExpenses','netProfit'].includes(id) ? allocationNote : '';
-    const note = row?.note?.split(' · ').filter(part=>part!==allocationNote).join(' · ');
+    const title = [id==='netRevenue' && known(correction) && correction!==0 ? `Корректировки выручки ${signed(correction,moneyValue)}` : '',
+      current.allocationEstimated && ['taxAndExpenses','netProfit'].includes(id) ? allocationNote : '',
+      current.costIncomplete && ['cost','netProfit'].includes(id) && value!=null ? unpricedNote : ''].filter(Boolean).join(' ');
+    const note = id==='taxAndExpenses' ? row?.note?.split(' · ').filter(part=>part!==allocationNote).join(' · ') : '';
     return {...row,id,label,kind,value:rubles(value),share:percent(row?.value,base),
       shareBasis:ofGrossSales ? 'От продаж до возвратов' : 'От чистой выручки',from:rubles(from),to:rubles(to),title,note};
   });

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createMarketplaceMonthLoader} from '../marketplace-api.mjs';
 import {calculateHonestBuyout,reconcileMarketplaceOrders} from '../marketplace-order-reconciliation.mjs';
-import {accountKey} from '../marketplace-operations.mjs';
+import {accountKey,marketplaceOrgResolver,normalizeMarketplaceOrderCache} from '../marketplace-operations.mjs';
+import {marketplaceOrderCoverage,yandexOrderSourceVersion} from '../marketplace-months.mjs';
 
 const today = '2026-12-17';
 const scope = {year:'2026',month:'ALL',org:'ORG',market:'ALL',scheme:'ALL'};
@@ -163,4 +164,44 @@ test('preserves closed estimates and distinguishes no loaded data from confirmed
   const selected = reconcileMarketplaceOrders([{market:'WB',org:'ORG',orders:[line({scheme:''})]}],
     {...scope,scheme:'FBS'},today,knownCoverage);
   assert.deepEqual(selected.totals.orderedUnits,{value:null,partial:true});
+});
+
+test('normalizes legal aliases, cabinet and market identifiers, and retains confirmed schemes across filters',()=>{
+  const resolve = marketplaceOrgResolver([{id:'ORG',name:'ООО «Скос»',aliases:['Старое название']},{id:'OTHER',name:'ИП А'}]);
+  const month = '2026-12';
+  const period = {from:month+'-01',through:today};
+  const wb = {org:'Старое название',market:'Wildberries',store:'',syncFrom:month,
+    syncedMonths:{[month]:period},
+    orders:[line({scheme:'',date:'2026-12-03',orderedRub:123.45})],
+    wbStatusMonths:{[month]:{facts:[{id:'1',date:'2026-12-03',scheme:'FBO',open:1,sold:0}]}}};
+  const ym = {org:'ООО "Скос"',market:'Яндекс Маркет',store:'12',syncFrom:month,
+    syncedMonths:{[month]:{...period,sourceVersion:yandexOrderSourceVersion}},
+    orders:[line({scheme:'FBY',ordered:4,orderedRub:410})]};
+  const ozon = {org:'OTHER',market:'OZON',store:'8',syncFrom:month,
+    syncedMonths:{[month]:{...period,postingPartial:true,postingIssues:['FBO — HTTP 403'],postingsChecked:period}},
+    orders:[line({ordered:8,recon:{orderId:'120',buyer:50000}})]};
+  const cached = normalizeMarketplaceOrderCache({wb,ym,ozon},resolve);
+  const calculate = selection=>{
+    const filter = {year:'2026',month:'12',org:'ALL',market:'ALL',scheme:'ALL',...selection};
+    return reconcileMarketplaceOrders(Object.values(cached),filter,today,marketplaceOrderCoverage([],cached,filter,today));
+  };
+  assert.deepEqual(calculate({org:'ORG',scheme:'FBO'}).totals.orderedUnits,{value:5,partial:false});
+  assert.deepEqual(calculate({market:'ВБ',scheme:'FBO'}).totals.inProgressUnits,{value:1,partial:false});
+  assert.deepEqual(calculate({market:'YANDEX MARKET',scheme:'FBY'}).totals.orderedBuyerRub,{value:410,partial:false});
+  assert.deepEqual(calculate({shop:accountKey({...ym,market:'YM',org:'ORG'}),scheme:'FBO'}).totals.orderedUnits,{value:4,partial:false});
+  assert.deepEqual(calculate({org:'OTHER',scheme:'FBS'}).totals.orderedUnits,{value:8,partial:false});
+  assert.deepEqual(calculate({org:'OTHER',scheme:'FBO'}).totals.orderedUnits,{value:null,partial:true});
+});
+
+test('a shared legal name includes linked wallet records while explicit IDs stay scoped',()=>{
+  const org = 'Одна организация';
+  const resolve = marketplaceOrgResolver([{id:'a',name:org},{id:'b',name:org},{id:'c',name:'Другая организация'}]);
+  const accounts = ['a','b','c'].map((id,index)=>({org:id,market:'OZON',store:String(index),
+    orders:[line({ordered:(index+1)*2})]}));
+  assert.deepEqual(resolve.group(org),['a','b']);
+  assert.equal(resolve.group('b'),undefined);
+  const named = reconcileMarketplaceOrders(accounts,{...scope,org:resolve(org),orgIds:resolve.group(org)},today,knownCoverage);
+  const selected = reconcileMarketplaceOrders(accounts,{...scope,org:'b'},today,knownCoverage);
+  assert.deepEqual(named.totals.orderedUnits,{value:6,partial:false});
+  assert.deepEqual(selected.totals.orderedUnits,{value:4,partial:false});
 });

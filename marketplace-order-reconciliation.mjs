@@ -1,4 +1,5 @@
-import {accountKey,shiftDays,startDate} from './marketplace-operations.mjs?v=20261216-fulfillment';
+import {accountKey,marketplaceAccountInScope,marketplaceOrderScheme,shiftDays,startDate}
+  from './marketplace-operations.mjs?v=20261218-order-filters';
 
 const fields = ['orders','orderedUnits','orderedSellerRub','orderedBuyerRub','marketplaceDiscountRub',
   'cancelledBeforeDispatch','notRedeemed','returnedAfterBuyout','boughtUnits','netUnits',
@@ -10,6 +11,11 @@ const estimateMetrics = fields.map(field=>['netBuyerRub','netSellerRub','netDisc
   'returnedAfterBuyoutBuyerRub'].includes(field));
 const validQty = (value,maximum)=>Number.isSafeInteger(value) && value>=0 && value<=maximum;
 const known = value=>Number.isSafeInteger(value);
+const cents = value=>{
+  if (typeof value!=='number' || !Number.isFinite(value)) return null;
+  const amount = Math.round(value*100);
+  return known(amount) && Math.abs(amount-value*100)<0.000001 ? amount : null;
+};
 const difference = (first,second)=>known(first) && known(second) && Number.isSafeInteger(first-second) ? first-second : null;
 const minimumMetrics = fields.map(field=>['boughtUnits','notRedeemed','returnedAfterBuyout','boughtBuyerRub',
   'notRedeemedBuyerRub','returnedAfterBuyoutBuyerRub'].includes(field));
@@ -48,19 +54,21 @@ function wbStates(order,fact) {
   const refundKnown = validQty(returned,sold);
   const bought = validQty(sold,order.ordered) && (!refundableConflict(fact,sales,returns)) ? sold : null;
   const netUnits = bought!=null && refundKnown ? bought-returned : null;
+  const operationPrice = (row,index)=>row[index] ?? (index===5 ? cents(row[2]) : null);
   const netAmount = index=>{
     if (!netUnits) return netUnits===0 ? 0 : null;
     if (sales.length!==bought || returns.length!==returned ||
-        !operations.every(row=>known(row[index]))) return null;
-    return sales.reduce((total,row)=>total+row[index],0)-returns.reduce((total,row)=>total+row[index],0);
+        !operations.every(row=>known(operationPrice(row,index)))) return null;
+    const amount = rows=>rows.reduce((total,row)=>total+operationPrice(row,index),0);
+    return amount(sales)-amount(returns);
   };
   const readOutcome = value=>validQty(value,order.ordered) ? value : null;
-  const operationsAmount = (lines,count)=>count===0 ? 0 : lines.length===count && lines.every(row=>known(row[5])) ?
-    lines.reduce((total,row)=>total+row[5],0) : null;
+  const operationsAmount = (lines,count)=>count===0 ? 0 : lines.length===count && lines.every(row=>known(operationPrice(row,5))) ?
+    lines.reduce((total,row)=>total+operationPrice(row,5),0) : null;
   return {boughtUnits:bought,returnedAfterBuyout:refundKnown ? returned : null,netUnits,
     notRedeemed:bought>0 || open ? 0 : readOutcome(fact?.refused),
     cancelledBeforeDispatch:bought>0 || open || fact?.refused===1 ? 0 : readOutcome(fact?.preDispatch),
-    inProgressUnits:bought>0 || fact?.sold===0 ? 0 : readOutcome(fact?.open),
+    inProgressUnits:open ? order.ordered : bought>0 || fact?.sold===0 ? 0 : readOutcome(fact?.open),
     boughtBuyerRub:operationsAmount(sales,bought),returnedAfterBuyoutBuyerRub:operationsAmount(returns,refundKnown ? returned : null),
     netSellerRub:netAmount(4),netBuyerRub:netAmount(5)};
 }
@@ -109,7 +117,7 @@ function ymStates(order) {
   const bought = open ? 0 : recon?.bought ?? order.sold;
   const returned = open ? 0 : recon?.returned ?? order.returned;
   const settled = open || !recon?.statusPartial;
-  const buyerPrice = count=>amountAtOrderPrice(recon?.buyer,count,qty,false);
+  const buyerPrice = count=>amountAtOrderPrice(recon?.buyer ?? cents(order.orderedRub),count,qty,false);
   const netUnits = settled && validQty(bought,qty) && validQty(returned,bought) ? bought-returned : null;
   return {boughtUnits:bought,returnedAfterBuyout:returned,netUnits,
     cancelledBeforeDispatch:open ? 0 : recon?.preDispatch ?? null,
@@ -124,7 +132,7 @@ function sourceFacts(account,order,fact,freshFrom) {
   const recon = order.recon;
   const stages = account.market==='WB' ? wbStates(order,fact) : account.market==='OZON' ? ozonStates(order) : ymStates(order);
   const orderedSellerRub = account.market==='OZON' && recon?.buyer==null ? null : recon?.seller ?? null;
-  const orderedBuyerRub = recon?.buyer ?? null;
+  const orderedBuyerRub = recon?.buyer ?? (account.market!=='OZON' ? cents(order.orderedRub) : null);
   const recentOpenUnits = order.date<freshFrom ? 0 : stages.inProgressUnits;
   const buyerPrice = count=>amountAtOrderPrice(orderedBuyerRub,count,order.ordered,account.market==='OZON');
   return {...stages,orderedUnits:order.ordered,orderedSellerRub,orderedBuyerRub,
@@ -196,13 +204,12 @@ export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {}) {
   const period = selectedBounds(scope,today);
   const freshFrom = shiftDays(today,-13);
   const across = bucket(), groups = new Map();
-  const market = scope.market || 'ALL', org = scope.org || 'ALL', scheme = scope.scheme || 'ALL';
-  const selected = accounts.filter(account=>(org==='ALL' || org===account.org) && (market==='ALL' || market===account.market));
+  const scheme = marketplaceOrderScheme(scope.scheme || 'ALL');
+  const selected = accounts.filter(account=>marketplaceAccountInScope(account,scope));
   let count = 0, schemesIncomplete = false, usedEstimates = false;
   for (const account of selected) {
     const scoped = (account.orders || []).filter(order=>validQty(order.ordered,Number.MAX_SAFE_INTEGER) && order.ordered>0 &&
       order.recon?.status!=='cancelled_from_split_pending' && inPeriod(order.date,period));
-    if (scheme!=='ALL' && scoped.some(order=>!order.scheme)) schemesIncomplete = true;
     const key = accountKey(account);
     const wbFacts = account.market==='WB' ? new Map(Object.values(account.wbStatusMonths || {})
       .flatMap(month=>month.facts || []).map(fact=>[fact.id,fact])) : null;
@@ -211,10 +218,18 @@ export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {}) {
       for (const row of scoped) wbIds.set(row.id,(wbIds.get(row.id) || 0)+1);
     }
     for (const order of scoped) {
-      if (scheme!=='ALL' && scheme!==order.scheme) continue;
+      const orderScheme = marketplaceOrderScheme(order.scheme);
       const fact = wbFacts?.get(order.id);
+      const factScheme = marketplaceOrderScheme(fact?.scheme);
       const matched = fact && !fact.conflict && wbIds.get(order.id)===1 && fact.date===order.date &&
-        (!fact.scheme || !order.scheme || fact.scheme===order.scheme) ? fact : null;
+        (!factScheme || !orderScheme || factScheme===orderScheme) ? fact : null;
+      const inferred = account.market==='YM' &&
+        (marketplaceOrderScheme(account.syncedMonths?.[order.date.slice(0,7)]?.orderScheme) || (account.fboApplicable ? 'FBO' : ''));
+      const resolvedScheme = orderScheme || (matched && factScheme) || inferred;
+      if (scheme!=='ALL' && scheme!==resolvedScheme) {
+        if (!resolvedScheme) schemesIncomplete = true;
+        continue;
+      }
       const facts = sourceFacts(account,order,matched,freshFrom);
       record(across,facts);
       const orderId = facts.orderId && JSON.stringify([key,facts.orderId]);
