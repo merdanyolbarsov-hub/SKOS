@@ -1558,6 +1558,11 @@
 
   function renderSummaryBreakdowns(stats, reports, stock, {year,month,org,marketplace,receipts,today,coverage,orgCharges}) {
     const {fmtR, fmtU} = window;
+    const writeShare = (id, share) => {
+      const element = document.getElementById(id);
+      element.textContent = share;
+      element.hidden = share === '—';
+    };
     const write = (id, rows) => {
       document.getElementById(id).innerHTML = rows.map(([label, value, market, share]) =>
         `<div><dt>${market ? marketplaceLabel(market, label) : window.esc(label)}</dt><dd>${window.esc(value)}${share && share !== '—' ? ` <small class="kpi-share">${window.esc(share)}</small>` : ''}</dd></div>`).join('');
@@ -1591,6 +1596,7 @@
     const reportMoney = amount => coverage.available ? formatReportAmount(amount)+(coverage.missing ? ' *' : '') : '—';
     write('k-rev-breakdown', revenueRows(stats).map(([label, amount])=>
       [label, reportMoney(amount), null, formatShare(amount,gross,Boolean(coverage.missing))]));
+    writeShare('k-rev-share', formatShare(coverage.available ? stats.rev : null,gross,Boolean(coverage.missing)));
     write('k-payout-breakdown', payoutRows);
     document.getElementById('k-payout-breakdown').lastElementChild.title =
       'Остаток по финансовым отчётам выбранного периода после зачёта поступлений в ДДС по '+today+'.';
@@ -1641,8 +1647,9 @@
     const advertising = summarizeAdvertising(reports);
     advertising.partial ||= advertising.total!=null && Boolean(coverage.missing);
     document.getElementById('k-ads').textContent = withPartialMarker(advertising);
-    const drr = document.getElementById('k-drr');
-    drr.textContent = 'ДРР ' + formatShare(advertising.total, stats.rev, advertising.partial);
+    const advertisingShare = shareOfRevenue(advertising.total,advertising.partial);
+    writeShare('k-ads-share', advertisingShare);
+    document.getElementById('k-drr').textContent = 'ДРР ' + advertisingShare;
     const platforms = marketplace === 'ALL'
       ? [...marketplaceNames, ...(reports.some(r => !marketplaceNames.has(r.mp)) ? [['OTHER', 'Другие площадки']] : [])]
       : [[marketplace, marketplaceNames.get(marketplace)]];
@@ -1680,6 +1687,7 @@
     const fees = stats.log + stats.com;
     document.getElementById('k-expenses-total').textContent = reportMoney(stats.mpFee);
     document.getElementById('k-fee').textContent = reportMoney(fees);
+    writeShare('k-services-share', shareOfRevenue(coverage.available ? fees : null));
     document.getElementById('k-fee-share').textContent = 'Доля расходов ' + formatShare(stats.mpFee, stats.rev, Boolean(coverage.missing));
     write('k-fee-breakdown', [
       [bundled ? 'Комиссия и услуги' : 'Комиссия', bundled ? {text:formatReportAmount(stats.com),total:stats.com} : commission],
