@@ -2,6 +2,7 @@ const monthNames = ['Январь','Февраль','Март','Апрель','�
 const money = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',minimumFractionDigits:0,maximumFractionDigits:2});
 const percentage = new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1});
 const signedPercentage = new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1,signDisplay:'exceptZero'});
+const quantity = new Intl.NumberFormat('ru-RU');
 const known = Number.isFinite;
 const amount = value=>known(value) ? money.format(value).replace(/^-/,'−') : 'Нет данных';
 const rate = (value,signed = false)=>(signed ? signedPercentage : percentage).format(value/100).replace(/^-/,'−');
@@ -54,6 +55,10 @@ function annualCard(year,annual,annualBuyout) {
   const heading = year==='ALL' ? 'Итого за все годы' : /^\d{4}$/.test(year) ? `Итого за ${year} год` : 'Итого за год';
   const {netRevenue:revenue,netProfit:profit,netMargin:margin} = annual ?? {};
   const buyout = annualBuyout?.value;
+  const {eligibleUnits,netUnits} = annualBuyout ?? {};
+  const hasCohort = Number.isSafeInteger(eligibleUnits) && eligibleUnits>0 && Number.isSafeInteger(netUnits);
+  const buyoutNote = hasCohort ? `Выкуплено ${quantity.format(netUnits)} из ${quantity.format(eligibleUnits)} шт. с подтверждённым итогом.` :
+    'Из расчёта исключены открытые заказы и отмены до отгрузки.';
   const note = reportNote(annual);
   return `<section class="summary-monthly-year" aria-label="${heading}"${note ? ` title="${note}" aria-description="${note}"` : ''}${known(profit) && profit<0 ? ' data-loss' : ''}>
     <div class="summary-monthly-year-head"><h4>${heading}</h4><span class="summary-monthly-year-margin">Маржа
@@ -61,8 +66,8 @@ function annualCard(year,annual,annualBuyout) {
     <dl class="summary-monthly-year-values">
       <div><dt>Выручка</dt><dd><strong data-year-metric="revenue"${known(revenue) ? '' : ' class="is-unknown"'}>${amount(revenue)}</strong></dd></div>
       <div><dt>Чистая прибыль</dt><dd><strong data-year-metric="profit"${tone(profit)}${known(profit) ? '' : ' class="is-unknown"'}>${amount(profit)}</strong></dd></div>
-      <div class="summary-monthly-year-buyout"><dt>Выкуп заказов</dt><dd><strong data-year-metric="buyout"${known(buyout) ? '' : ' class="is-unknown"'}>${known(buyout) ? rate(buyout) : 'Нет данных'}</strong>
-        ${known(buyout) && annualBuyout.partial ? '<small class="summary-monthly-year-data-note">По доступным данным</small>' : ''}</dd></div>
+      <div class="summary-monthly-year-buyout" title="${buyoutNote}"><dt>Выкуп заказов</dt><dd><strong data-year-metric="buyout"${known(buyout) ? '' : ' class="is-unknown"'}>${known(buyout) ? rate(buyout) : 'Нет данных'}</strong>
+        ${known(buyout) && annualBuyout.partial ? `<small class="summary-monthly-year-data-note">${hasCohort ? `Подтверждено ${quantity.format(eligibleUnits)} шт.` : 'По доступным данным'}</small>` : ''}</dd></div>
     </dl></section>`;
 }
 
