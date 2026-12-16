@@ -119,8 +119,23 @@ tbody tr:hover > td { background-color: #f6f9fd; }
 #tab-dash > .kpi-grid .kpi-sub { font-size: 12.5px; font-weight: 600; line-height: 1.4; }
 .kpi-breakdown dd { margin-inline-start: auto; color: var(--ink); font-weight: 700; font-variant-numeric: tabular-nums; }
 .kpi-share { margin-inline-start: 6px; color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
-#tab-dash .kpi-card.highlight { display: flex; flex-direction: column; }
+#tab-dash :is(.summary-expenses,.kpi-card.highlight) { display: flex; flex-direction: column; }
 #tab-dash .kpi-card[hidden], #tab-dash .kpi-card [hidden] { display: none; }
+#tab-dash .summary-revenue { border-inline-start: 4px solid var(--accent); }
+.summary-revenue #k-rev-breakdown { margin: 0; padding: 0; border: 0; }
+.summary-revenue #k-rev-breakdown > div:first-child { display: grid; gap: 4px; margin-bottom: 10px; }
+.summary-revenue #k-rev-breakdown > div:first-child dt, .summary-revenue-total .kpi-heading { color: var(--ink); font-weight: 700; }
+.summary-revenue #k-rev-breakdown > div:first-child dd {
+  margin: 0; font-size: clamp(19px, 1.65vw, 25px); font-weight: 800; overflow-wrap: anywhere;
+}
+.summary-revenue #k-rev-breakdown > div:nth-child(2) dd { color: var(--loss); }
+.summary-revenue-total { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line); }
+.summary-expenses #k-expenses-total { color: var(--loss); }
+.summary-expenses > .kpi-breakdown:first-of-type dt { color: var(--ink); }
+.summary-advertising { margin: 5px 0; }
+.summary-advertising > summary { cursor: pointer; }
+.summary-kpi-percentages { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 8px; }
+.summary-kpi-percentages:has(> :only-child[hidden]) { display: none; }
 #k-cmp { margin-bottom: 8px; }
 .profit-review { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; margin-bottom: 8px; }
 .summary-payout-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(180px,100%),1fr)); gap: 8px 20px; }

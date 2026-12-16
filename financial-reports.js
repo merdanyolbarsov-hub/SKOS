@@ -127,17 +127,17 @@
       <div class="form-grid finance-filters" data-opiu-filters></div>
       </section>
       <section class="card finance-panel" aria-labelledby="opiu-dynamics">
-        <div class="card-header"><h2 class="card-title" id="opiu-dynamics">Динамика выручки и ${full ? 'чистой' : 'маржинальной'} прибыли</h2></div>
+        <div class="card-header"><h2 class="card-title" id="opiu-dynamics">Динамика чистой выручки и ${full ? 'чистой' : 'маржинальной'} прибыли</h2></div>
         ${noSchemeData ? '<p class="section-hint">За период нет финансовых отчётов с выбранной схемой.</p>' : `
         <div class="finance-opiu-grid">
           <figure aria-label="График динамики">
-            <figcaption class="finance-legend"><span class="finance-key finance-revenue">Выручка</span>
+            <figcaption class="finance-legend"><span class="finance-key finance-revenue">Чистая выручка</span>
             <span class="finance-key finance-profit">${profitLabel}</span>
             <span class="finance-key finance-margin">Рентабельность</span></figcaption>
             <div class="finance-scroll">${opiuPlot(data,profitLabel)}</div>
           </figure>
           <div class="finance-scroll"><table class="finance-table" aria-label="Итоги ОПиУ по периодам">
-            <thead><tr><th>${year === 'ALL' ? 'Год' : 'Месяц'}</th><th class="num">Выручка (₽)</th><th class="num">Прибыль (₽)</th><th class="num">Рентаб. %</th></tr></thead>
+            <thead><tr><th>${year === 'ALL' ? 'Год' : 'Месяц'}</th><th class="num">Чистая выручка (₽)</th><th class="num">Прибыль (₽)</th><th class="num">Рентаб. %</th></tr></thead>
             <tbody>${data.map(({label,stats,chosen,missing,partial,empty})=>`<tr${chosen ? ' class="finance-selected"' : ''}><th scope="row">${esc(label)}${empty ? ' · без операций по API' : ''}</th>
               ${missing ? `<td colspan="3" class="num muted">${missingReport}</td>` : rowValues(stats,partial)}</tr>`).join('')}</tbody>
             <tfoot><tr><th scope="row">${esc(totalLabel)}${partial ? ' · по доступным отчётам' : ''}</th>${rowValues(overview,partial)}</tr></tfoot></table></div>
@@ -195,7 +195,7 @@
     const y = value => bottom-(bottom-top)*(value-lower)/(upper-lower || 1);
     const marginY = value => bottom-(bottom-top)*(value-marginBottom)/(marginTop-marginBottom);
     const bar = Math.min(step*.28,20);
-    return `<svg class="finance-svg finance-opiu-chart" viewBox="0 0 ${width} 266" role="img" aria-label="Выручка, прибыль и рентабельность по периодам">
+    return `<svg class="finance-svg finance-opiu-chart" viewBox="0 0 ${width} 266" role="img" aria-label="Чистая выручка, прибыль и рентабельность по периодам">
       ${data.map(({chosen},i)=>chosen ? `<rect class="finance-mark" x="${x(i)-step/2}" y="${top}" width="${step}" height="${bottom-top}"/>` : '').join('')}
       ${[0,.25,.5,.75,1].map(f=>{
         const yy = bottom-(bottom-top)*f, value = lower+(upper-lower)*f;
@@ -209,7 +209,7 @@
         const bars = stats ? [[stats.rev,center-bar-1,'finance-revenue'],[stats.net,center+1,stats.net < 0 ? 'finance-loss' : 'finance-profit']]
           .map(([value,xx,css])=>`<rect class="${css}" x="${xx}" y="${Math.min(y(0),y(value))}" width="${bar}" height="${Math.abs(y(0)-y(value))}" rx="2"/>`).join('') : '';
         const title = missing ? 'Нет финансового отчёта' :
-          `Выручка ${asRub(stats?.rev)} · ${profitLabel} ${asRub(stats?.net)} · Рентабельность ${asPercent(margins[index])}`;
+          `Чистая выручка ${asRub(stats?.rev)} · ${profitLabel} ${asRub(stats?.net)} · Рентабельность ${asPercent(margins[index])}`;
         return `<g><title>${esc(label)} · ${esc(title)}</title>
           ${bars}<text x="${center}" y="${bottom+18}" text-anchor="middle">${esc(label)}</text></g>`;
       }).join('')}

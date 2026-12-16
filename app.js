@@ -707,6 +707,15 @@
     return {gross:finance.sourceRevenue+returned-compensation,returned,net:finance.revenue,compensation};
   }
 
+  function revenueRows({grossSales,ret,compensation,discounts,reconciliation}) {
+    return [
+      ['Продажи до возвратов',grossSales], ['Возвраты',ret],
+      ...(compensation ? [['Компенсации',compensation]] : []),
+      ...(discounts ? [['Баллы и скидки',-discounts]] : []),
+      ...(reconciliation ? [['Сверка с начислениями',reconciliation]] : [])
+    ];
+  }
+
   const expenseMonth = expense => expense.yr+'-'+String(expense.mo).padStart(2,'0');
   const quarterMonths = {1:['01','02','03'],2:['04','05','06'],3:['07','08','09'],4:['10','11','12']};
   const taxPeriods = tax => tax.per ? [tax.per] : (quarterMonths[Number(tax.kv)] || []).map(month=>tax.yr + '-' + month);
@@ -1578,14 +1587,10 @@
       payoutRows.push(['Начислено к выплате','—'],received==null ? ['Оплачено по отчётам (ДДС)','—'] :
         ['Поступило в банк (ДДС)',payoutFormat.format(received),null,shareOfRevenue(received)],['Ожидаем к оплате','—']);
     }
-    const {grossSales:gross,compensation} = stats;
+    const gross = stats.grossSales;
     const reportMoney = amount => coverage.available ? formatReportAmount(amount)+(coverage.missing ? ' *' : '') : '—';
-    write('k-rev-breakdown', [
-      ['Продажи до возвратов', gross], ['Возвраты', stats.ret],
-      ...(compensation ? [['Компенсации', compensation]] : []),
-      ...(stats.discounts ? [['Баллы и скидки',-stats.discounts]] : []),
-      ...(stats.reconciliation ? [['Сверка с начислениями',stats.reconciliation]] : [])
-    ].map(([label, amount])=>[label, reportMoney(amount), null, formatShare(amount,gross,Boolean(coverage.missing))]));
+    write('k-rev-breakdown', revenueRows(stats).map(([label, amount])=>
+      [label, reportMoney(amount), null, formatShare(amount,gross,Boolean(coverage.missing))]));
     write('k-payout-breakdown', payoutRows);
     document.getElementById('k-payout-breakdown').lastElementChild.title =
       'Остаток по финансовым отчётам выбранного периода после зачёта поступлений в ДДС по '+today+'.';
@@ -1641,16 +1646,19 @@
     const platforms = marketplace === 'ALL'
       ? [...marketplaceNames, ...(reports.some(r => !marketplaceNames.has(r.mp)) ? [['OTHER', 'Другие площадки']] : [])]
       : [[marketplace, marketplaceNames.get(marketplace)]];
-    write('k-ads-breakdown', platforms.map(([key, name]) => {
+    const adRows = platforms.flatMap(([key, name]) => {
       const selected = reports.filter(report => (marketplaceNames.has(report.mp) ? report.mp : 'OTHER') === key);
+      if (!selected.length) return [];
       const amount = summarizeAdvertising(selected);
       const revenue = selected.reduce((sum, report) => sum + window.marketplaceReportFinance(report).revenue, 0)/100;
-      return [key === 'WB' ? 'Реклама ВБ' : name, withPartialMarker(amount), key, formatShare(amount.total, revenue, amount.partial)];
-    }));
+      return [[key === 'WB' ? 'Реклама ВБ' : name, withPartialMarker(amount), key, formatShare(amount.total, revenue, amount.partial)]];
+    });
+    write('k-ads-breakdown', adRows);
     const adNote = document.getElementById('k-ads-note');
     adNote.textContent = advertising.total == null ? 'Реклама отдельно не указана в отчётах.' :
-      'ДРР от чистой выручки. По строкам — от выручки площадки.' + (advertising.partial ? ' * По доступной детализации.' : '');
-    adNote.hidden = !reports.length;
+      advertising.partial ? '* Реклама по доступной детализации.' : '';
+    adNote.hidden = !reports.length || !adNote.textContent;
+    document.getElementById('summary-advertising').hidden = adRows.length < 2;
 
     const commission = summarizeReportDetail(reports, 'commission');
     const logistics = summarizeReportDetail(reports, 'log', report => {
@@ -1666,12 +1674,13 @@
     const bundled = reports.length && expenseDetails.every(amount => amount.text === '—');
     const points = [...marketplacePointLabels].flatMap(([key, label]) => {
       const selected = reports.filter(report => report.mp === key);
-      if (marketplace !== key && !selected.length) return [];
-      return [[label, summarizeReportDetail(selected, 'marketplacePoints')]];
+      const amount = summarizeReportDetail(selected, 'marketplacePoints');
+      return amount.total == null ? [] : [[label, amount]];
     });
     const fees = stats.log + stats.com;
+    document.getElementById('k-expenses-total').textContent = reportMoney(stats.mpFee);
     document.getElementById('k-fee').textContent = reportMoney(fees);
-    document.getElementById('k-fee-share').textContent = formatShare(fees, stats.rev, Boolean(coverage.missing));
+    document.getElementById('k-fee-share').textContent = 'Доля расходов ' + formatShare(stats.mpFee, stats.rev, Boolean(coverage.missing));
     write('k-fee-breakdown', [
       [bundled ? 'Комиссия и услуги' : 'Комиссия', bundled ? {text:formatReportAmount(stats.com),total:stats.com} : commission],
       ['Логистика', logistics],
@@ -1769,7 +1778,7 @@
     const availability = window.marketplaceReportAvailability();
     const coverage = availability(yr,mo,orgF,marketplace,visibleReports);
     const chargesAvailable = orgCharges?.hasTaxAccruals || orgCharges?.hasOperatingExpenses;
-    for (const id of ['k-rev','k-ads','k-fee']) {
+    for (const id of ['k-rev','k-expenses-total']) {
       document.getElementById(id).closest('.kpi-card').hidden = !coverage.available;
     }
     document.getElementById('k-prof').closest('.kpi-card').hidden = !coverage.available && !chargesAvailable;
@@ -1844,12 +1853,19 @@
         /* === Часть 6А: Таблицы ИП/МП и Каскад прибыли === */
     const directoryOrgs = window.directoryRows('orgs',yr + '-' + mo);
     const visNames = directoryOrgs.filter(row=>!row.arch).map(row=>row.name);
+    const revenueCells = (stats,scope) => `<td class="num">${money(stats.grossSales,scope)}</td>
+      <td class="num text-red">${money(stats.ret,scope)}</td>
+      <td class="num">${money(stats.rev-stats.grossSales+stats.ret,scope)}</td>`;
     document.getElementById('summary-org-cost-note').hidden = !showOrgCharges;
     document.getElementById('tb-orgs').innerHTML = (orgF === 'ALL' ? visNames : [orgF]).map(on => {
       const os = window.calcPeriodStats(yr, mo, on, marketplace);
       const charges = showOrgCharges ? (on === orgF ? orgCharges : periodOrgCharges(yr,mo,on)) : os;
       const scope = availability(yr,mo,on,marketplace);
-      return `<tr><td class="bold">${window.esc(directoryOrgs.find(row=>row.name===on)?.dirLabel || on)}</td><td class="num bold">${money(os.rev,scope)}</td><td class="num text-red">${money(os.ret,scope)}</td><td class="num">${money(os.mpFee,scope)}</td><td class="num">${money(os.cogs,scope)}</td><td class="num">${charges.hasTaxAccruals ? formatReportAmount(charges.taxMonth) : '—'}</td><td class="num">${charges.hasOperatingExpenses ? formatReportAmount(charges.expRub) : '—'}</td><td class="num bold ${os.net >= 0 ? 'text-green' : 'text-red'}">${money(os.net,scope)}</td></tr>`;
+      return `<tr><td class="bold">${window.esc(directoryOrgs.find(row=>row.name===on)?.dirLabel || on)}</td>
+        ${revenueCells(os,scope)}<td class="num bold">${money(os.rev,scope)}</td><td class="num">${money(os.mpFee,scope)}</td>
+        <td class="num">${money(os.cogs,scope)}</td><td class="num">${charges.hasTaxAccruals ? formatReportAmount(charges.taxMonth) : '—'}</td>
+        <td class="num">${charges.hasOperatingExpenses ? formatReportAmount(charges.expRub) : '—'}</td>
+        <td class="num bold ${os.net >= 0 ? 'text-green' : 'text-red'}">${money(os.net,scope)}</td></tr>`;
     }).join('');
 
     const assetsBlock = document.getElementById('company-assets');
@@ -1872,7 +1888,8 @@
     document.getElementById('tb-mps').innerHTML = (marketplace === 'ALL' ? [...marketplaceNames.keys()] : [marketplace]).map(m => {
       const sub = visibleReports.filter(report => report.mp === m);
       const scope = availability(yr,mo,orgF,m,sub);
-      const {rev:r,log:lg,com:cm,cogs:cg,mpProf:pr} = window.calcPeriodStats(yr, mo, orgF, m);
+      const mpStats = window.calcPeriodStats(yr, mo, orgF, m);
+      const {rev:r,log:lg,com:cm,cogs:cg,mpProf:pr} = mpStats;
       const advertising = summarizeAdvertising(sub);
       const otherExpenses = summarizeReportAmount(sub, readOtherMarketplaceExpenses, formatReportAmount);
       const [ordered,sold,refused,returned] = m===marketplace ? funnelOrders :
@@ -1884,6 +1901,7 @@
       return `<tr><th class="bold" scope="row">${marketplaceLabel(m)}</th>
         ${[ordered,sold,refused].map(value=>`<td class="num">${orderCell(value)}</td>`).join('')}
         <td class="num">${orderCell(returned)}${returned?.rub && returned.rub !== '—' ? `<small class="market-report-amount text-red">${returned.rub}${returned.rubShare ? ' · '+returned.rubShare : ''}</small>` : ''}</td>
+        ${revenueCells(mpStats,scope)}
         <td class="num bold">${moneyShare(r,st.rev,coverage.missing || scope.missing)}</td><td class="num">${withPartialMarker(advertising)}<small class="market-report-amount">${formatShare(advertising.total, r, advertising.partial)}</small></td>
         <td class="num">${withPartialMarker(otherExpenses)}${financialShare(otherExpenses.total,r)}</td><td class="num">${moneyShare(lg)}</td><td class="num">${moneyShare(cm)}</td><td class="num">${moneyShare(cg)}</td><td class="num">${bo}</td><td class="num bold ${pr >= 0 ? 'text-green' : 'text-red'}">${moneyShare(pr)}</td></tr>`;
     }).join('');
@@ -1920,7 +1938,7 @@
         <td class="num">${value(cogs)}</td><td class="num bold ${available ? (prof>=0 ? 'text-green' : 'text-red') : ''}">${value(prof)}</td></tr>`;
     };
     const yrChips = dynMode === 'YEAR' ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;font-size:12px"><b>Сравнить годы:</b> ${Array.from(new Set(['2024', '2025', '2026', ...compareYears])).sort().map(y => `<label style="padding:2px 7px;border:1px solid #cbd5e1;border-radius:6px;cursor:pointer"><input type="checkbox" ${compareYears.includes(y) ? 'checked' : ''} onchange="toggleSkosYr('${y}')"> ${y}</label>`).join('')} <select class="select" style="width:auto;padding:2px 6px" onchange="addSkosYr(this)"><option value="">+ Год...</option>${Array.from({ length: 31 }, (_, i) => 2020 + i).map(y => `<option value="${y}">${y}</option>`).join('')}</select></div>` : '';
-    dynBox.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">📈 Динамика продаж и прибыли</div><div style="display:flex;gap:6px"><button class="btn ${dynMode === 'WEEK' ? 'btn-primary' : ''}" onclick="setSkosDynMode('WEEK')">📅 По отчётам</button><button class="btn ${dynMode === 'MONTH' ? 'btn-primary' : ''}" onclick="setSkosDynMode('MONTH')">🗓️ По месяцам</button><button class="btn ${dynMode === 'YEAR' ? 'btn-primary' : ''}" onclick="setSkosDynMode('YEAR')">📊 По годам</button></div></div>${yrChips}<div style="overflow-x:auto"><table><thead><tr><th>Период</th><th class="num">Выручка</th><th class="num">Доля %</th><th class="num">Нагрузка МП</th><th class="num">Себестоимость</th><th class="num">Прибыль</th></tr></thead><tbody>${rowsData.map(displayRow).join('') || '<tr><td colspan="6">Нет данных</td></tr>'}</tbody></table></div>
+    dynBox.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">📈 Динамика чистой выручки и прибыли</div><div style="display:flex;gap:6px"><button class="btn ${dynMode === 'WEEK' ? 'btn-primary' : ''}" onclick="setSkosDynMode('WEEK')">📅 По отчётам</button><button class="btn ${dynMode === 'MONTH' ? 'btn-primary' : ''}" onclick="setSkosDynMode('MONTH')">🗓️ По месяцам</button><button class="btn ${dynMode === 'YEAR' ? 'btn-primary' : ''}" onclick="setSkosDynMode('YEAR')">📊 По годам</button></div></div>${yrChips}<div style="overflow-x:auto"><table><thead><tr><th>Период</th><th class="num">Чистая выручка</th><th class="num">Доля %</th><th class="num">Нагрузка МП</th><th class="num">Себестоимость</th><th class="num">Прибыль</th></tr></thead><tbody>${rowsData.map(displayRow).join('') || '<tr><td colspan="6">Нет данных</td></tr>'}</tbody></table></div>
       ${partialShares && rowsData.some(row=>row.available) ? '<p class="section-hint">* По доступным отчётам. Доли рассчитаны от показанной выручки.</p>' : ''}</div>`;
 
   };
@@ -1931,9 +1949,11 @@
       return delta ? `<div class="wf-row"><span>Округление до копеек</span><span>${formatReportAmount(delta / 100)}</span></div>` : '';
     };
     const share = value=>st.rev>0 ? ' · '+formatShare(value,st.rev,partial) : '';
-    let wf = `<div class="wf-row"><span>1. Чистая выручка маркетплейсов</span><span class="bold">${formatReportAmount(st.rev)}</span></div>
-      ${st.discounts ? `<div class="wf-row"><span>Баллы и скидки в расчёте выручки</span><span>${formatReportAmount(-st.discounts)}</span></div>` : ''}
-      ${st.reconciliation ? `<div class="wf-row"><span>Сверка выручки с начислениями</span><span>${formatReportAmount(st.reconciliation)}</span></div>` : ''}
+    const parts = revenueRows(st).map(([label,value],i)=>[label,i===1 ? -value : value]);
+    let wf = `${parts.map(([label,value])=>`<div class="wf-row"><span>${label}</span>
+        <span${value<0 ? ' class="text-red"' : ''}>${formatReportAmount(value)}</span></div>`).join('')}
+      ${roundingLine(st.rev,parts.map(([,value])=>value))}
+      <div class="wf-row wf-sub"><span>Чистая выручка маркетплейсов</span><span>${formatReportAmount(st.rev)}</span></div>
       <div class="wf-row"><span>− Комиссия, логистика и услуги</span><span class="text-red">${formatReportAmount(-(st.com + st.log))}${share(st.com+st.log)}</span></div>
       <div class="wf-row"><span>− Реклама и выкупы</span><span class="text-red">${formatReportAmount(-st.ads)}${share(st.ads)}</span></div>
       <div class="wf-row"><span>После расходов площадок</span><span>${formatReportAmount(st.afterMp)}${share(st.afterMp)}</span></div>
@@ -4103,10 +4123,11 @@
     const cnt = document.getElementById('rep-cnt'), tb = document.getElementById('tb-reps');
     if (cnt) cnt.textContent = reps.length+(reps.length===reports.length?' отчётов':' из '+reports.length);
     const lotReports = window.hasProductionLots() ? window.productionReportLinks() : new Map();
-    const {esc, num} = window;
+    const {esc} = window;
     const rowHtml = report => {
       const period = window.reportPeriod(report);
       const money = window.marketplaceReportFinance(report);
+      const sales = marketplaceSalesAmounts(report,money);
       const revenue = money.revenue/100, profit = money.profit/100;
       const cell = cents=>formatReportAmount(cents/100)+financialShare(cents/100,revenue);
       const title = money.discounts || money.reconciliation
@@ -4114,8 +4135,10 @@
       const lotAction = report.source!=='sheets-2026' && lotReports.has(String(report.id))
         ? `<button class="btn" type="button" data-view-action data-production-report="${esc(report.id)}">Партии продаж</button>` : '';
       return `<tr><td>${esc(period)}</td><td class="bold">${esc(window.directoryName('orgs',report.org,period))}</td>
-        <td><span class="badge badge-blue">${esc(report.mp)}</span></td><td class="num"${title}>${formatReportAmount(revenue)}</td>
-        <td class="num text-red">${cell(verificationCents(num(report.ret)))}</td><td class="num">${cell(money.ads)}</td><td class="num">${cell(money.log)}</td>
+        <td><span class="badge badge-blue">${esc(report.mp)}</span></td>
+        <td class="num">${formatReportAmount(sales.gross/100)}</td><td class="num text-red">${formatReportAmount(sales.returned/100)}${financialShare(sales.returned,sales.gross)}</td>
+        <td class="num"${title}>${formatReportAmount((sales.net-sales.gross+sales.returned)/100)}</td>
+        <td class="num bold">${formatReportAmount(revenue)}</td><td class="num">${cell(money.ads)}</td><td class="num">${cell(money.log)}</td>
         <td class="num">${cell(money.com)}</td><td class="num">${cell(money.cogs)}</td>
         <td class="num">${money.recorded ? payoutFormat.format(money.payout/100)+financialShare(money.payout/100,revenue) : '—'}</td>
         <td class="num bold ${profit>=0?'text-green':'text-red'}">${cell(money.profit)}</td><td style="white-space:nowrap">
@@ -4128,7 +4151,7 @@
     const sorted = reps.length>200 ? [...reps].sort((a,b)=>window.reportPeriod(b).localeCompare(window.reportPeriod(a))) : reps;
     window.paginateRows(document.getElementById('reports-pagination'),sorted,page=>{
       tb.innerHTML = page.length ? page.map(rowHtml).join('') :
-        '<tr><td colspan="12" style="text-align:center;padding:16px">Нет отчётов по выбранным фильтрам</td></tr>';
+        '<tr><td colspan="14" style="text-align:center;padding:16px">Нет отчётов по выбранным фильтрам</td></tr>';
       delete tb.dataset.journalGrouped;
       window.groupSkosReportsPage?.(tb.closest('table'));
     });
