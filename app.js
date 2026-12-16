@@ -1672,7 +1672,7 @@
       const connection = byShop.get(report.marketplaceShop);
       const checked = report.financeThrough || connection?.checks?.[month]?.checked;
       if (report.source==='marketplace-api' && checked && checked<end) return false;
-      return end<=today || Boolean(report.financeThrough && report.financeThrough>=end);
+      return end<today;
     });
     const hasScheme = report=>['FBO','FBS','FBY'].includes(report.scheme);
     const groups = new Map();
@@ -1698,7 +1698,7 @@
         .filter(report=>!hasScheme(report)).map(report=>directorReportKey(window.reportPeriod(report),report.org,report.mp)));
       const sources = result.rows.map(row=>{
         if (unassigned.has(row.key) && !row.reports.length) return {...row,schemeUnknown:true,missing:row.missing || 1,empty:false};
-        if (row.empty && !window.db.locked?.[row.period] && window.stockMonthEnd(row.period)>today) {
+        if (row.empty && !window.db.locked?.[row.period] && window.stockMonthEnd(row.period)>=today) {
           return {...row,missing:row.missing || 1,empty:false};
         }
         return row;
