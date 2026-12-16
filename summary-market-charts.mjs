@@ -29,15 +29,22 @@ function profitDonut(profit,entries) {
   let offset = 0;
   const slices = parts.filter(part=>part.value>0).map(part=>{
     const share = part.value / profit.total * 100;
+    const caption = packPercent(share);
+    const angle = (offset + share / 2) * Math.PI / 50 - Math.PI / 2;
+    const x = 60 + 45 * Math.cos(angle);
+    const y = 60 + 45 * Math.sin(angle);
     const mark = `<circle cx="60" cy="60" r="45" pathLength="100" fill="none" stroke="${marketColor(part)}"
-      stroke-width="14" stroke-dasharray="${share} ${100-share}" stroke-dashoffset="${-offset}"><title>${marketLabel(part)} · ${percent.format(share)} %</title></circle>`;
+      stroke-width="18" stroke-dasharray="${share} ${100-share}" stroke-dashoffset="${-offset}"><title>${marketLabel(part)} · ${packMoney(part.value)} · ${caption}</title></circle>`;
     offset += share;
-    return mark;
-  }).join('');
+    const label = share >= 12 ? `<text class="summary-market-slice-share" x="${x}" y="${y}"
+      text-anchor="middle" dominant-baseline="central">${caption}</text>` : '';
+    return {mark,label};
+  });
   return `<div class="summary-market-share-layout">
     <svg viewBox="0 0 120 120" class="summary-market-donut" role="img" aria-label="Доли площадок в маржинальной прибыли">
-      <circle class="summary-market-ring" cx="60" cy="60" r="45" fill="none" stroke-width="14"/>
-      <g transform="rotate(-90 60 60)">${slices}</g>
+      <circle class="summary-market-ring" cx="60" cy="60" r="45" fill="none" stroke-width="18"/>
+      <g transform="rotate(-90 60 60)">${slices.map(slice=>slice.mark).join('')}</g>
+      ${slices.map(slice=>slice.label).join('')}
       <text x="60" y="61" text-anchor="middle" dominant-baseline="middle">100 %</text>
     </svg>
     <ul class="summary-market-shares">${parts.map(part=>`<li>
