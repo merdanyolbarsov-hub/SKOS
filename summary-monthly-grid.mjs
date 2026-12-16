@@ -1,0 +1,75 @@
+const monthNames = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
+const money = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',minimumFractionDigits:0,maximumFractionDigits:2});
+const percentage = new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1});
+const signedPercentage = new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1,signDisplay:'exceptZero'});
+const known = Number.isFinite;
+const amount = value=>known(value) ? money.format(value).replace(/^-/,'−') : '—';
+const rate = (value,signed = false)=>known(value) ? (signed ? signedPercentage : percentage).format(value/100).replace(/^-/,'−') : '—';
+const share = (value,revenue)=>known(value) && known(revenue) && revenue>0 ? value/revenue*100 : null;
+const monthKey = index=>String(index+1).padStart(2,'0');
+const tone = value=>!known(value) || value===0 ? '' : ` data-tone="${value<0 ? 'loss' : 'profit'}"`;
+
+function costWithCharges(row) {
+  const values = [row.cost,row.tax,row.operatingExpenses];
+  return !row.costIncomplete && values.every(known) ? values.reduce((sum,value)=>sum+Math.round(value*100),0)/100 : null;
+}
+
+function composition(revenue,expenses,cost,profit) {
+  const components = [expenses,cost,profit];
+  const balanced = known(revenue) && revenue>0 && components.every(known) && expenses>=0 && cost>=0 &&
+    Math.abs(components.reduce((sum,value)=>sum+value,0)-revenue)<.011;
+  const loss = known(profit) && profit<0;
+  const widths = balanced ? [expenses,cost,Math.max(0,profit)].map(value=>value/Math.max(revenue,expenses+cost)*100) : [];
+  return `<span class="summary-monthly-stack" aria-hidden="true"${loss ? ' data-loss' : ''}>${widths.map((width,index)=>
+    `<i data-segment="${index}" style="flex-basis:${width}%"></i>`).join('')}</span>`;
+}
+
+function monthCard(name,key,row,selected) {
+  const {netRevenue:revenue,marketplaceExpenses:expenses,netProfit:profit,netMargin:margin} = row;
+  const cost = costWithCharges(row);
+  const loss = known(profit) && profit<0;
+  const outcome = loss ? 'Чистый убыток' : 'Чистая прибыль';
+  const metrics = [
+    ['Выручка',revenue,share(revenue,revenue)],
+    ['Расходы МП',expenses,share(expenses,revenue)],
+    ['С/с + Налог',cost,share(cost,revenue),row.taxReserveMonths>0 ? ' title="Налог учтён с резервом 6 %"' : '']
+  ];
+  return `<button class="summary-monthly-cell" type="button" data-month="${key}" aria-pressed="${selected}"
+    ${loss ? 'data-loss' : ''}${row.partial ? ' aria-description="По доступным финансовым отчётам"' : ''}>
+    <span class="summary-monthly-cell-head"><b>${name}</b><span class="summary-monthly-margin"${tone(margin)}
+      aria-label="Чистая маржа ${rate(margin,true)}">${rate(margin,true)}</span></span>
+    <span class="summary-monthly-outcome"${tone(profit)}>
+      <strong>${amount(profit)}</strong><span>${outcome}</span></span>
+    <span class="summary-monthly-metrics">${metrics.map(([label,value,portion,title=''])=>`<span class="summary-monthly-metric"${title}><span>${label}</span>
+      <span class="summary-monthly-metric-values"><b>${amount(value)}</b><small>· ${rate(portion)}</small></span></span>`).join('')}</span>
+    ${composition(revenue,expenses,cost,profit)}</button>`;
+}
+
+export function renderMonthlyGrid(container,{periods=[],annual,year,selectedMonth='ALL',onMonthChange}={}) {
+  if (!container) return;
+  const active = document.activeElement;
+  const restore = container.contains(active) ? active.dataset.month : null;
+  const rows = new Map(periods.map((row,index)=>{
+    const key = String(row?.month ?? row?.period?.split('-').at(-1) ?? '').padStart(2,'0');
+    return [/^(0[1-9]|1[0-2])$/.test(key) ? key : monthKey(index),row];
+  }));
+  const panel = document.createElement('div');
+  panel.className = 'summary-monthly-overview';
+  const allYears = year==='ALL';
+  panel.innerHTML = `<header class="summary-monthly-heading"><div><h3>Помесячная аналитика (₽ и %)</h3>
+    <p>${allYears ? 'Итоги по закрытым финансовым отчётам по календарным месяцам за все годы' :
+      'Итоги по закрытым финансовым отчётам за 12 месяцев (Январь – Декабрь)'}</p></div>
+    <p class="summary-monthly-year"${annual?.partial ? ' title="По доступным финансовым отчётам"' : ''}>
+      <b>${allYears ? 'Итого за все годы:' : 'Итого за год:'}</b><span>Выручка <strong>${amount(annual?.netRevenue)}</strong></span>
+      <span>Чистая прибыль <strong>${amount(annual?.netProfit)}</strong> <small>(Маржа ${rate(annual?.netMargin)})</small></span></p></header>
+    <div class="summary-monthly-cards" role="group" aria-label="Выбор месяца">${monthNames.map((name,index)=>{
+      const key = monthKey(index);
+      return monthCard(name,key,rows.get(key) ?? {},selectedMonth===key);
+    }).join('')}</div>`;
+  panel.querySelector('.summary-monthly-cards').addEventListener('click',event=>{
+    const button = event.target.closest('button[data-month]');
+    if (button) onMonthChange?.(button.dataset.month===selectedMonth ? 'ALL' : button.dataset.month);
+  });
+  container.replaceChildren(panel);
+  if (restore) panel.querySelector(`button[data-month="${restore}"]`)?.focus({preventScroll:true});
+}

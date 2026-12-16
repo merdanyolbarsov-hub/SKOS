@@ -1567,7 +1567,8 @@
       const selection = new Set(selected.keys());
       if (fullScope) {
         for (const [key,{period,org}] of charges) {
-          if (period<=today && (year==='ALL' || year===period.slice(0,4)) && (month==='ALL' || month===period.slice(5,7)) &&
+          if ((period<today || period===today && window.db.locked?.[period]) &&
+              (year==='ALL' || year===period.slice(0,4)) && (month==='ALL' || month===period.slice(5,7)) &&
               (scope.org==='ALL' || scope.org===org)) selection.add(key);
         }
       }
@@ -1752,16 +1753,12 @@
     const todayPeriod = window.today().slice(0,7);
     const monthRow = ({month,label,fullLabel}) => {
       const row = raw(yr,month,marketplace);
-      return {...row,id:row.period,label,fullLabel:fullLabel+(yr==='ALL' ? ' · все годы' : ' '+yr),
+      return {...row,id:row.period,year:yr,month,label,fullLabel:fullLabel+(yr==='ALL' ? ' · все годы' : ' '+yr),
         selected:month===mo,future:yr!=='ALL' && row.period>todayPeriod};
-    };
-    const previousMonth = ({month})=>{
-      const prior = priorSummaryPeriod(yr,month,cmp);
-      return prior ? {...raw(...prior,marketplace),label:prior.join('-')} : null;
     };
     const marketKeys = marketplace==='ALL' ? [...marketplaceNames.keys()] : [marketplace];
     const rawCharts = charts.buildSummaryChartData({
-      current:now,previous,periods:summaryMonths.map(monthRow),previousPeriods:summaryMonths.map(previousMonth),
+      current:now,previous,periods:summaryMonths.map(monthRow),
       markets:marketKeys.map(market=>raw(yr,mo,market)),
       previousMarkets:priorPeriod ? marketKeys.map(market=>raw(...priorPeriod,market)) : [],
       company:raw(yr,mo,'ALL')
@@ -1788,7 +1785,16 @@
     document.getElementById('k-mar').classList.toggle('badge-green',current.netMargin!=null && current.netMargin>=0);
     document.getElementById('k-mar').classList.toggle('badge-red',current.netMargin!=null && current.netMargin<0);
     renderExecutiveSparks(charts,data.periods,yr,stock);
-    charts.renderExecutiveTrends(document.getElementById('summary-charts'),{...data,selectedMonth});
+    const annual = mo==='ALL' ? current : finance.read({...orderScope,month:'ALL'}).metric;
+    charts.renderMonthlyGrid(document.getElementById('summary-monthly-grid'),{
+      periods:data.periods,annual,year:yr,selectedMonth:mo,
+      onMonthChange:next=>{
+        const monthSelect = document.getElementById('f-mo');
+        monthSelect.value = next;
+        monthSelect.dispatchEvent(new Event('change',{bubbles:true}));
+      }
+    });
+    charts.renderExecutiveWaterfall(document.getElementById('summary-waterfall'),current);
     charts.renderExecutiveBreakdowns(document.getElementById('summary-breakdown-charts'),{...data,selectedMonth});
     const visibleReports = scopedReports(yr,mo,marketplace);
     const reconciliation = dashboardReconciliationData(orderScope,visibleReports,coverage,orders,finance.readSales);

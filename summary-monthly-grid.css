@@ -1,0 +1,71 @@
+#summary-monthly-grid { margin: 0; padding: 0; border: 0; background: transparent; box-shadow: none; }
+#summary-monthly-grid > .summary-monthly-overview { margin: 0; }
+.summary-monthly-overview {
+  --surface: #1d2634;
+  --inside: #151d2a;
+  --hover: #283548;
+  --ink: #f1f5f9;
+  --muted: #a5b2c5;
+  --line: rgba(165,178,197,.18);
+  --accent: #5597ff;
+  --profit: #34d399;
+  --profit-fill: rgba(52,211,153,.15);
+  --loss: #fb7185;
+  --loss-fill: rgba(251,113,133,.15);
+  margin-block: 10px; padding: 9px; border: 1px solid var(--line); border-radius: 12px;
+  background: #111824; color: var(--ink); color-scheme: dark; font-variant-numeric: tabular-nums;
+}
+.summary-monthly-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 9px; }
+.summary-monthly-heading h3 { margin: 0; font-size: 16px; }
+.summary-monthly-heading p { margin: 0; color: var(--muted); font-size: 11px; }
+.summary-monthly-heading h3 + p { margin-top: 3px; }
+.summary-monthly-year {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; padding: 7px 9px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--inside);
+}
+.summary-monthly-year > span { padding-inline-start: 8px; border-inline-start: 1px solid var(--line); }
+.summary-monthly-year :is(b,strong) { color: var(--ink); }
+.summary-monthly-year small { font-size: inherit; }
+.summary-monthly-cards { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 9px; }
+.summary-monthly-cell {
+  display: grid; grid-template-rows: auto auto 1fr auto; gap: 8px; min-width: 0; padding: 10px 11px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink);
+  font: inherit; text-align: start; cursor: pointer;
+}
+.summary-monthly-cell[data-loss] { border-color: color-mix(in srgb,var(--loss) 58%,var(--line)); }
+.summary-monthly-cell:hover { background: var(--hover); border-color: var(--accent); }
+.summary-monthly-cell[data-loss]:hover { border-color: var(--loss); }
+.summary-monthly-cell[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--accent); }
+.summary-monthly-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.summary-monthly-cell-head { display: flex; justify-content: space-between; align-items: center; gap: 4px; font-size: 12px; }
+.summary-monthly-margin { padding: 3px 6px; border-radius: 10px; background: var(--inside); color: var(--muted); font-size: 10px; font-weight: 750; white-space: nowrap; }
+.summary-monthly-margin[data-tone="profit"] { color: var(--profit); background: var(--profit-fill); }
+.summary-monthly-margin[data-tone="loss"] { color: var(--loss); background: var(--loss-fill); }
+.summary-monthly-outcome { display: grid; gap: 2px; padding: 3px 0 0; text-align: center; }
+.summary-monthly-outcome strong { font-size: clamp(17px,1.55vw,24px); font-weight: 780; line-height: 1.12; overflow-wrap: anywhere; }
+.summary-monthly-outcome span { color: var(--muted); font-size: 10px; }
+.summary-monthly-outcome[data-tone="profit"] strong { color: var(--profit); }
+.summary-monthly-outcome[data-tone="loss"] :is(strong,span) { color: var(--loss); }
+.summary-monthly-metrics { display: grid; align-content: start; gap: 3px; padding-top: 6px; border-top: 1px solid var(--line); }
+.summary-monthly-metric { display: flex; flex-wrap: wrap; gap: 2px 6px; justify-content: space-between; align-items: baseline; color: var(--muted); font-size: 11px; }
+.summary-monthly-metric-values { display: inline-flex; flex-wrap: wrap; gap: 2px 4px; margin-inline-start: auto; justify-content: end; text-align: end; }
+.summary-monthly-metric b { color: var(--ink); font-size: 11px; white-space: nowrap; }
+.summary-monthly-metric small { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.summary-monthly-stack { display: flex; height: 6px; overflow: hidden; border-radius: 4px; background: var(--inside); }
+.summary-monthly-stack i { flex: 0 0 auto; }
+.summary-monthly-stack i[data-segment="0"] { background: #458df6; }
+.summary-monthly-stack i[data-segment="1"] { background: #8b5cf6; }
+.summary-monthly-stack i[data-segment="2"] { background: var(--profit); }
+.summary-monthly-stack[data-loss] { outline: 1px solid var(--loss); background: var(--loss-fill); }
+
+@media (max-width: 995px) {
+  .summary-monthly-cards { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 430px) {
+  .summary-monthly-cards { gap: 6px; }
+  .summary-monthly-cell { padding-inline: 8px; }
+  .summary-monthly-year > span { padding-inline-start: 0; border: 0; }
+}
+@media (max-width: 365px) {
+  .summary-monthly-cards { grid-template-columns: minmax(0,1fr); }
+}
