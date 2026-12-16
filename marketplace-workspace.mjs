@@ -467,7 +467,7 @@ window.ozonBalanceNotice = (year,month,org,market) => {
   }).join('')+'</ul>';
 };
 
-window.renderMarketplaceFunnel = (scope, stats, financePartial = false) => {
+window.renderMarketplaceFunnel = (scope, stats, financePartial = false, financeAvailable = false) => {
   const host = document.getElementById('skos-market-funnel');
   if (!host) return;
   const current = marketScope(scope);
@@ -504,12 +504,15 @@ window.renderMarketplaceFunnel = (scope, stats, financePartial = false) => {
       <tbody>${stages.map(([label,units,value,unitsPct,rubPct],index)=>{
         const historyStage = index<=1 && Boolean(buyoutCoverage);
         const partial = historyStage ? buyoutPeriodIncomplete : incompletePeriod;
-        return `<tr><th scope="row">${label}</th><td class="num">${index===refusalStage && partialRefusals ?
+        const stageLabel = index===refusalStage ? (scope.market==='OZON' ? 'Отказы при вручении' : 'Отказы до выкупа') : label;
+        return `<tr><th scope="row">${stageLabel}</th><td class="num">${index===refusalStage && partialRefusals ?
           refusalText(report.confirmedRefusals) : coverageDisplay(units,integer,partial)}</td>
           <td class="num">${coverageDisplay(value,amount,partial)}</td>
           <td class="num">${shareCell(unitsPct,partial,historyStage)}</td>
           <td class="num">${shareCell(rubPct,partial,historyStage)}</td></tr>`;
-      }).join('')}</tbody></table></div>
+      }).join('')}</tbody><tfoot class="market-finance-total"><tr><th scope="row">Чистая выручка по отчётам</th>
+        <td></td><td class="num">${coverageDisplay(financeAvailable ? stats.rev : null,amount,financePartial)}</td>
+        <td colspan="2"></td></tr></tfoot></table></div>
     ${buyoutCoverage ? `<p class="section-hint">Заказы и выкупы включают историю. Полных периодов по кабинетам ${integer(buyoutCoverage.total-buyoutCoverage.missing)} из ${integer(buyoutCoverage.total)}.</p>` : ''}
     ${count || incompletePeriod || partialRefusals ? `<p class="section-hint">По дате заказа. Доля возвратов — от выкупов.${coverage.missing ?
       ' По кабинетам полностью загружено '+integer(coverage.total-coverage.missing)+' из '+integer(coverage.total)+' месяцев.' : ''}${

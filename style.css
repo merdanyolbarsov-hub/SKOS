@@ -126,6 +126,13 @@ tbody tr:hover > td { background-color: #f6f9fd; }
 .summary-payout-grid > div { display: grid; gap: 3px; }
 .summary-payout-grid dd { margin-inline-start: 0; }
 .summary-payouts .section-hint { margin-bottom: 0; }
+.summary-monthly-title { margin: 14px 0 8px; }
+.summary-monthly-table td { font-variant-numeric: tabular-nums; }
+.summary-monthly-table td:first-child, .summary-monthly-table td.num { white-space: nowrap; }
+.summary-monthly-table th.num { white-space: normal; }
+.summary-monthly-pager { margin-top: 8px; justify-content: flex-end; }
+.summary-monthly-pager[hidden] { display: none; }
+.market-finance-total { border-top: 1px solid var(--line); font-weight: 700; }
 .payout-details { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 9px; }
 .payout-details > summary { color: var(--ink); font-weight: 650; }
 .payout-details .director-table { margin-top: 8px; }
@@ -803,6 +810,9 @@ table tbody tr.journal-collapsed { display: none !important; }
 .abc-charts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px; }
 .abc-charts .abc-panel { align-content: start; }
 .abc-matrix-table { table-layout: fixed; border-collapse: separate; border-spacing: 5px; margin-block: 6px 2px; }
+.abc-xyz-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 12px; }
+.abc-xyz-legend b { color: var(--ink); }
+.abc-xyz-help { margin-top: 8px; font-size: 12px; }
 #tab-abc .abc-matrix-table :is(th,td) { padding: 0; border: 0; background: transparent; }
 #tab-abc :is(.abc-matrix-table,.abc-legend) { display: table; }
 #tab-abc :is(.abc-matrix-table,.abc-legend) :is(th,td) { min-width: 0; }

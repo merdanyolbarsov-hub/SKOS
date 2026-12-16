@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/svg+xml" href="assets/skos-finance.svg" />
-  <link rel="stylesheet" href="style.css?v=20261215-summary-dds" />
+  <link rel="stylesheet" href="style.css?v=20261216-monthly-summary" />
   <link rel="stylesheet" href="themes.css?v=20261214-fbo-panels" />
   <script src="themes.js?v=20261209-tables"></script>
 </head>
@@ -163,8 +163,26 @@
           <div class="card-header"><h2 id="summary-payout-title" class="card-title">Выплаты маркетплейсов</h2></div>
           <dl class="kpi-breakdown summary-payout-grid" id="k-payout-breakdown"></dl>
           <div id="summary-payout-status" hidden></div>
+          <h3 class="card-title summary-monthly-title" id="summary-monthly-title">Продажи и выплаты по месяцам и юрлицам</h3>
+          <div class="director-table summary-monthly-table" tabindex="0" role="region" aria-labelledby="summary-monthly-title">
+            <table aria-labelledby="summary-monthly-title">
+              <thead><tr><th scope="col">Месяц</th><th scope="col">Юрлицо</th>
+                <th scope="col" class="num">Заказано, шт.</th><th scope="col" class="num">Выкуплено, шт.</th>
+                <th scope="col" class="num">Отказы, шт.</th><th scope="col" class="num">Продажи до возвратов</th>
+                <th scope="col" class="num">Возвраты</th><th scope="col" class="num">Чистая выручка</th>
+                <th scope="col" class="num">Начислено к выплате</th><th scope="col" class="num">Оплачено по отчётам</th>
+                <th scope="col" class="num">Ожидаем к оплате</th></tr></thead>
+              <tbody id="summary-monthly-rows"></tbody>
+            </table>
+          </div>
+          <div class="row-actions summary-monthly-pager" id="summary-monthly-pager" hidden>
+            <output aria-live="polite"></output>
+            <button class="btn" type="button" aria-label="Предыдущая страница">←</button>
+            <button class="btn" type="button" aria-label="Следующая страница">→</button>
+          </div>
+          <p class="section-hint">Штуки по дате заказа, суммы по финансовым отчётам. * Данные загружены частично. Прочерк означает, что данных нет.</p>
           <details id="payout-details" class="payout-details">
-            <summary>Сверка по месяцам</summary>
+            <summary>Сверка поступлений по площадкам</summary>
             <div id="payout-details-content"></div>
           </details>
         </section>
@@ -218,9 +236,19 @@
         <div class="abc-charts">
           <section class="card abc-panel" aria-labelledby="abc-matrix-title">
             <h2 id="abc-matrix-title">Матрица ABC-XYZ</h2>
-            <p class="section-hint">Модели и доля положительной выручки</p>
+            <p class="section-hint" id="abc-matrix-caption"></p>
+            <p class="section-hint">ABC показывает вклад модели по выбранному показателю. XYZ показывает, насколько меняются выкупы от месяца к месяцу.</p>
+            <div class="abc-xyz-legend">
+              <span><b>X</b> стабильные, до 10%</span>
+              <span><b>Y</b> переменные, свыше 10% до 25%</span>
+              <span><b>Z</b> нестабильные, свыше 25%</span>
+            </div>
             <div id="abc-matrix"></div>
             <button type="button" class="btn abc-pill" id="abc-no-xyz" aria-pressed="false" hidden></button>
+            <details class="abc-xyz-help">
+              <summary>Как читать группы</summary>
+              <p class="section-hint">AZ — модель с высоким вкладом и нестабильными выкупами. Для XYZ нужны хотя бы три месяца данных и ненулевое среднее число выкупов. Проценты X, Y и Z — коэффициент вариации выкупов.</p>
+            </details>
           </section>
           <section class="card abc-panel" aria-labelledby="abc-donut-title">
             <h2 id="abc-donut-title">Распределение по группам ABC</h2>
@@ -614,10 +642,10 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="abc-xyz.js?v=20261215-size-order"></script>
+  <script src="abc-xyz.js?v=20261216-xyz-legend"></script>
   <script src="marketplace-colors.js?v=20261209-guide-colors"></script>
-  <script src="app.js?v=20261215-unit-columns"></script>
-  <script type="module" src="marketplace-workspace.mjs?v=20261215-buyout-status"></script>
+  <script src="app.js?v=20261216-monthly-summary"></script>
+  <script type="module" src="marketplace-workspace.mjs?v=20261216-monthly-summary"></script>
   <script src="unit.js?v=20261215-unit-columns"></script>
   <script src="directory-folders.js?v=20261215-size-order"></script>
   <script src="production-batches.js?v=20261209-stock-flow"></script>

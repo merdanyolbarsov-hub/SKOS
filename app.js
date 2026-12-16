@@ -701,6 +701,12 @@
     return {revenue,sourceRevenue,discounts,reconciliation,ads,log,com,cogs,fees,payout:revenue-fees,profit:revenue-fees-cogs,recorded};
   };
 
+  function marketplaceSalesAmounts(report, finance = window.marketplaceReportFinance(report)) {
+    const returned = verificationCents(window.num(report.ret));
+    const compensation = verificationCents(window.num(reportDocumentAmounts(report).compensation));
+    return {gross:finance.sourceRevenue+returned-compensation,returned,net:finance.revenue,compensation};
+  }
+
   const expenseMonth = expense => expense.yr+'-'+String(expense.mo).padStart(2,'0');
   const quarterMonths = {1:['01','02','03'],2:['04','05','06'],3:['07','08','09'],4:['10','11','12']};
   const taxPeriods = tax => tax.per ? [tax.per] : (quarterMonths[Number(tax.kv)] || []).map(month=>tax.yr + '-' + month);
@@ -743,11 +749,14 @@
   window.calcPeriodStats = function (yr, mo, orgF, mp = 'ALL', scheme = 'ALL') {
     const reps = filterMarketplaceReports(window.db.reports || [], yr, mo, orgF, mp, scheme);
     let rev = 0, ret = 0, ads = 0, log = 0, com = 0, cogs = 0;
-    let sourceRevenue = 0, discounts = 0, reconciliation = 0;
+    let sourceRevenue = 0, grossSales = 0, compensation = 0, discounts = 0, reconciliation = 0;
     for (const report of reps) {
       const money = window.marketplaceReportFinance(report);
-      rev += money.revenue;
-      ret += verificationCents(window.num(report.ret));
+      const sales = marketplaceSalesAmounts(report,money);
+      rev += sales.net;
+      ret += sales.returned;
+      grossSales += sales.gross;
+      compensation += sales.compensation;
       ads += money.ads;
       log += money.log;
       com += money.com;
@@ -785,7 +794,8 @@
     }
     const net = mpProf - charges.taxMonth - charges.expRub - depMonth - defectRub;
     return { rev, ret, ads, log, com, mpFee, afterMp, cogs, mpProf, ...charges, depMonth, defectRub, net, reportCount:reps.length,
-      sourceRevenue:sourceRevenue/100, discounts:discounts/100, reconciliation:reconciliation/100 };
+      sourceRevenue:sourceRevenue/100, grossSales:grossSales/100, compensation:compensation/100,
+      discounts:discounts/100, reconciliation:reconciliation/100 };
   };
 
   const marketplaceNames = new Map([['WB', 'Wildberries'], ['OZON', 'Ozon'], ['YM', 'Яндекс Маркет']]);
@@ -969,9 +979,10 @@
           unappliedReceipts.push({month,inScope});
         }
       }
-      result.partial ||= hasSelected && months.some(([period,month]) => month.missing && period <= currentPeriod);
+      const settlementPartial = months.some(([period,month]) => month.missing && period <= currentPeriod);
+      result.partial ||= hasSelected && settlementPartial;
       for (const [period, month] of months) {
-        if (detailsFor?.(org,mp,period)) result.periods.push({org,mp,period,...month});
+        if (detailsFor?.(org,mp,period)) result.periods.push({org,mp,period,...month,settlementPartial});
         if (!month.selected) continue;
         result.paid += month.paid;
         result.remaining += month.remaining;
@@ -981,13 +992,77 @@
     return result;
   }
 
-  function renderMarketplacePayoutDetails(reports, receipts, today, inScope) {
+  function renderMonthlySalesAndPayouts(reports, coverage, periods, marketplace) {
+    const body = document.getElementById('summary-monthly-rows');
+    const pager = document.getElementById('summary-monthly-pager');
+    const rows = new Map();
+    const rowFor = (period,org) => {
+      const key = JSON.stringify([period,normalizePayoutText(org)]);
+      if (!rows.has(key)) rows.set(key,{period,org,gross:0,returned:0,net:0,expected:0,paid:0,remaining:0,
+        salesKnown:false,salesPartial:false,payoutKnown:false,payoutPartial:false});
+      return rows.get(key);
+    };
+    for (const group of coverage.rows) {
+      const row = rowFor(group.period,group.name);
+      row.salesKnown ||= group.empty;
+      row.salesPartial ||= Boolean(group.missing);
+      row.payoutPartial ||= Boolean(group.missing);
+    }
+    for (const report of reports) {
+      const period = window.reportPeriod(report);
+      if (!isAccountingMonth(period) || !report.org) continue;
+      const row = rowFor(period,report.org);
+      const amounts = marketplaceSalesAmounts(report);
+      row.gross += amounts.gross;
+      row.returned += amounts.returned;
+      row.net += amounts.net;
+      row.salesKnown = true;
+    }
+    for (const period of periods) {
+      const row = rowFor(period.period,period.org);
+      row.payoutPartial ||= period.missing || period.settlementPartial;
+      if (!period.hasPayout) continue;
+      row.expected += period.expected;
+      row.paid += period.paid;
+      row.remaining += period.remaining;
+      row.payoutKnown = true;
+    }
+    const cell = (cents,known,partial,format) => known ? withPartialMarker({text:format(cents/100),partial}) : '—';
+    const sorted = [...rows.values()].sort((a,b)=>b.period.localeCompare(a.period) || a.org.localeCompare(b.org,'ru'));
+    const [previous,next] = pager.querySelectorAll('button');
+    const count = pager.querySelector('output');
+    const pageSize = 12;
+    let offset = 0;
+    const paint = () => {
+      body.innerHTML = sorted.slice(offset, offset+pageSize).map(row=>{
+        const year = row.period.slice(0,4), month = row.period.slice(5);
+        const name = window.directoryName('orgs',row.org,row.period);
+        const [ordered,bought,refused] = window.marketplaceOrderSummary?.({year,month,org:row.org,market:marketplace}) || [];
+        const order = stage => window.esc(stage?.value ?? '—');
+        const sales = value=>cell(value,row.salesKnown,row.salesPartial,formatReportAmount);
+        const payout = value=>cell(value,row.payoutKnown,row.payoutPartial,payoutFormat.format);
+        return `<tr><td>${monthName(row.period)} ${year}</td><th scope="row">${window.esc(name)}</th>
+          <td class="num">${order(ordered)}</td><td class="num">${order(bought)}</td><td class="num">${order(refused)}</td>
+          <td class="num">${sales(row.gross)}</td><td class="num text-red">${sales(row.returned)}</td>
+          <td class="num bold">${sales(row.net)}</td><td class="num">${payout(row.expected)}</td>
+          <td class="num">${payout(row.paid)}</td><td class="num bold">${payout(row.remaining)}</td></tr>`;
+      }).join('') || '<tr><td colspan="11">За выбранный период нет отчётов и поступлений.</td></tr>';
+      pager.hidden = sorted.length<=pageSize;
+      count.textContent = `${offset+1}–${Math.min(offset+pageSize,sorted.length)} из ${sorted.length}`;
+      previous.disabled = offset===0;
+      next.disabled = offset+pageSize>=sorted.length;
+    };
+    previous.onclick = () => { offset -= pageSize; paint(); };
+    next.onclick = () => { offset += pageSize; paint(); };
+    paint();
+  }
+
+  function renderMarketplacePayoutDetails(balance) {
     const details = document.getElementById('payout-details');
     const body = document.getElementById('payout-details-content');
     const render = () => {
       if (!details.open) return;
-      const {periods,paidFromOtherPeriods,receiptsToOtherPeriods} =
-        marketplacePayoutBalance(window.db.reports || [],reports,receipts,today,inScope);
+      const {periods,paidFromOtherPeriods,receiptsToOtherPeriods} = balance;
       if (!periods.length) {
         body.innerHTML = '<p class="section-hint">За выбранный период нет отчётов и поступлений.</p>';
         return;
@@ -1007,7 +1082,7 @@
             <thead><tr><th>Месяц</th><th>Юрлицо</th><th>Площадка</th><th class="num">Начислено</th>
               <th class="num">Погашено по отчётам</th><th class="num">Остаток по отчётам</th>
               <th class="num">Поступило в банк</th><th class="num">Из поступлений без зачёта</th></tr></thead>
-            <tbody>${periods.sort(periodOrder).map(row=>{
+            <tbody>${[...periods].sort(periodOrder).map(row=>{
               const expected = row.hasPayout ? money(row.expected)+(row.missing ? ' *' : '') :
                 row.reports ? 'Нет суммы выплаты' : 'Нет отчёта';
               return `<tr><th scope="row">${row.period}</th><td>${window.esc(row.org)}</td>
@@ -1486,9 +1561,9 @@
       (marketplace === 'ALL' || marketplace === entryMp);
     const payoutRows = [];
     const shareOfRevenue = (value,partial) => formatShare(value,stats.rev,partial || Boolean(coverage.missing));
+    const balance = marketplacePayoutBalance(window.db.reports || [],reports,receipts,today,inPayoutScope);
     let payoutBalance = null;
     if (payout.text !== '—') {
-      const balance = marketplacePayoutBalance(window.db.reports || [],reports,receipts,today);
       const partial = payout.partial || balance.partial;
       payoutBalance = {...balance,partial};
       payoutRows.push(
@@ -1502,11 +1577,10 @@
       payoutRows.push(['Начислено к выплате','—'],received==null ? ['Оплачено по отчётам (ДДС)','—'] :
         ['Поступило в банк (ДДС)',payoutFormat.format(received),null,shareOfRevenue(received)],['Ожидаем к оплате','—']);
     }
-    const compensation = reports.reduce((total,report) => total + num(reportDocumentAmounts(report).compensation),0);
-    const gross = stats.sourceRevenue + stats.ret - compensation;
+    const {grossSales:gross,compensation} = stats;
     const reportMoney = amount => coverage.available ? formatReportAmount(amount)+(coverage.missing ? ' *' : '') : '—';
     write('k-rev-breakdown', [
-      ['До возвратов и корректировок', gross], ['Возвраты', stats.ret],
+      ['Продажи до возвратов', gross], ['Возвраты', stats.ret],
       ...(compensation ? [['Компенсации', compensation]] : []),
       ...(stats.discounts ? [['Баллы и скидки',-stats.discounts]] : []),
       ...(stats.reconciliation ? [['Сверка с начислениями',stats.reconciliation]] : [])
@@ -1514,7 +1588,8 @@
     write('k-payout-breakdown', payoutRows);
     document.getElementById('k-payout-breakdown').lastElementChild.title =
       'Остаток по финансовым отчётам выбранного периода после зачёта поступлений в ДДС по '+today+'.';
-    renderMarketplacePayoutDetails(reports,receipts,today,inPayoutScope);
+    renderMonthlySalesAndPayouts(reports,coverage,balance.periods,marketplace);
+    renderMarketplacePayoutDetails(balance);
     const payoutStatus = document.getElementById('summary-payout-status');
     if (payoutStatus) {
       const messages = [];
@@ -1696,7 +1771,7 @@
     const visibleReports = filterMarketplaceReports(allReports, yr, mo, orgF, marketplace);
     const availability = window.marketplaceReportAvailability();
     const coverage = availability(yr,mo,orgF,marketplace,visibleReports);
-    const funnelOrders = window.renderMarketplaceFunnel?.(orderScope,st,Boolean(coverage.missing)) || [];
+    const funnelOrders = window.renderMarketplaceFunnel?.(orderScope,st,Boolean(coverage.missing),coverage.available) || [];
     const checkRows = directorReportChecks(visibleReports,yr,mo,orgF,marketplace,coverage);
     const comparisonReports = prev ? filterMarketplaceReports(allReports,pYr,pMo,orgF,marketplace) : [];
     const prior = prev ? availability(pYr,pMo,orgF,marketplace,comparisonReports) : null;

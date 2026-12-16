@@ -78,27 +78,27 @@
 
   function classify(rows, months, metric) {
     const sorted = [...rows].sort((a,b) => collator.compare(a.title,b.title) || collator.compare(a.label || a.sku,b.label || b.sku));
-    const positiveRevenue = rows.reduce((sum, row) => sum + Math.max(0,row.rev), 0);
     return rankProducts(sorted, metric.value).map(entry => {
       const {row, abc} = entry;
       const cv = variation(row, months);
       const xyz = cv == null ? '' : cv <= 0.10 ? 'X' : cv <= 0.25 ? 'Y' : 'Z';
       const advice = !xyz ? 'Уточнить спрос' : xyz === 'Z' ? 'Под заказ' :
         xyz === 'Y' ? 'Страховой запас' : abc === 'C' ? 'Ограничить запас' : 'Пополнять регулярно';
-      return {...entry, cv, xyz, advice, revenueShare:positiveRevenue ? Math.max(0,row.rev) / positiveRevenue : null};
+      return {...entry, cv, xyz, advice};
     });
   }
 
   function renderCharts(view, ranked, metric) {
-    const canShowRevenue = ranked.some(entry => entry.revenueShare != null);
+    const canShowShares = ranked.some(entry => entry.share != null);
+    const shareOf = entries => canShowShares ? entries.reduce((sum, entry) => sum + entry.share, 0) : null;
     const renderCell = (abc, xyz) => {
       const group = abc + xyz;
       const entries = ranked.filter(entry => entry.abc === abc && entry.xyz === xyz);
-      const revenueShare = canShowRevenue ? entries.reduce((sum, entry) => sum + entry.revenueShare, 0) : null;
+      const share = formatPercent(shareOf(entries));
       const count = countModels(entries.length);
       return `<td><button class="abc-tile" type="button" data-abc-cell="${group}" aria-pressed="false"
-        aria-label="${group}, ${count}, доля выручки ${formatPercent(revenueShare)}" ${entries.length ? '' : 'disabled'}>
-        <strong>${group}</strong><span>${count}</span><b>${formatPercent(revenueShare)}</b>
+        aria-label="${group}, ${count}, ${metric.caption.toLowerCase()} ${share}" ${entries.length ? '' : 'disabled'}>
+        <strong>${group}</strong><span>${count}</span><b>${share}</b>
       </button></td>`;
     };
     view.matrix.innerHTML = `<table class="abc-matrix-table" aria-label="Распределение моделей по группам ABC и XYZ">
@@ -106,13 +106,12 @@
       <tbody>${groups.map(abc => `<tr><th scope="row">${abc}</th>${demandGroups.map(xyz => renderCell(abc, xyz)).join('')}</tr>`).join('')}</tbody>
     </table>`;
     const withoutXyz = ranked.filter(entry => !entry.xyz);
-    const unratedShare = canShowRevenue ? withoutXyz.reduce((sum, entry) => sum + entry.revenueShare, 0) : null;
     view.noXyz.hidden = !withoutXyz.length;
-    view.noXyz.textContent = `Без оценки XYZ · ${countModels(withoutXyz.length)} · ${formatPercent(unratedShare)}`;
-    const canShowShares = ranked.some(entry => entry.share != null);
+    view.noXyz.textContent = `Без оценки XYZ · ${countModels(withoutXyz.length)} · ${formatPercent(shareOf(withoutXyz))}`;
+    view.matrixCaption.textContent = 'Количество моделей · ' + metric.caption.toLowerCase();
     const distribution = groups.map(group => {
       const entries = ranked.filter(entry => entry.abc === group);
-      return {group, count:entries.length, share:canShowShares ? entries.reduce((sum, entry) => sum + entry.share, 0) : null};
+      return {group, count:entries.length, share:shareOf(entries)};
     });
     const visible = distribution.filter(entry => entry.share > 0);
     const circumference = 2 * Math.PI * 71;
@@ -284,7 +283,8 @@
   function makeView(root) {
     const get = id => root.querySelector('#abc-' + id);
     const saved = window.loadViewFilter('abc-xyz-criterion', 'revenue');
-    const view = {root, matrix:get('matrix'), donut:get('donut'), donutCaption:get('donut-caption'), noXyz:get('no-xyz'),
+    const view = {root, matrix:get('matrix'), matrixCaption:get('matrix-caption'),
+      donut:get('donut'), donutCaption:get('donut-caption'), noXyz:get('no-xyz'),
       title:get('assortment-title'), table:get('assortment-rows'), search:get('assortment-search'), status:get('assortment-status'),
       exportBtn:get('export'), expand:get('expand-all'), collapse:get('collapse-all'), allButton:root.querySelector('[data-abc-group=""]'), shareHeading:get('share-heading'), cvHeading:get('cv-heading'),
       pagination:get('pagination'), pageRange:get('page-range'), prev:get('page-prev'), next:get('page-next'),
