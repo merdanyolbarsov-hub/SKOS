@@ -224,11 +224,11 @@
   function balanceValues(day,today,{store,currency,opening,entries,taxPayments,taxOpening}) {
     const current = day === today;
     const month = day.slice(0,7);
-    const rate = current ? window.getRate() : window.getRate(month);
+    const rate = window.getRate(month);
     const toRub = (id,value) => num(value) * (currency.get(id)==='USD' || (!currency.has(id) && /^c[3-6]$/.test(id)) ? rate : 1);
     const cash = Object.entries(window.db.initBalances || {}).reduce((sum,[id,value])=>sum+toRub(id,value),0) +
-      entries.reduce((sum,{date,wal,amt})=>current || (date && date<=day) ? sum+toRub(wal,amt) : sum,0) +
-      (current || month >= '2027-01' ? opening.reduce((sum,[id,value])=>sum+toRub(id,value),0) : 0);
+      entries.reduce((sum,{date,wal,amt})=>date && date<=day ? sum+toRub(wal,amt) : sum,0) +
+      (month >= '2027-01' ? opening.reduce((sum,[id,value])=>sum+toRub(id,value),0) : 0);
     const savedStock = !current && (store.stockMonthFacts?.[month] || store.stockClosures?.[month]);
     const inventory = savedStock || window.calcStockStats(current ? undefined : day);
     const stockRate = savedStock?.rate ?? rate;

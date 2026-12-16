@@ -1,8 +1,8 @@
 import {accountKey, mergeAccount, number, ozonFunnelLine, shiftDays, startDate, sum} from './marketplace-operations.mjs?v=20261216-fulfillment';
 import {reconcileFbsReturns} from './marketplace-fbs-fifo.mjs?v=20261212-api-recovery';
-import './marketplace-colors.js?v=20261209-guide-colors';
+import './marketplace-colors.js?v=20261216-color-aliases';
 import {coverageBounds,marketplaceMonthInPeriod,recentStart,syncedMonthRanges,yandexOrderSourceVersion}
-  from './marketplace-months.mjs?v=20261212-ozon-connect';
+  from './marketplace-months.mjs?v=20261216-ym-buyout';
 
 const gatewayStatuses = new Set([502,503,504]);
 const transientStatuses = new Set([408,429,500,...gatewayStatuses]);
@@ -290,13 +290,19 @@ export async function testMarketplaceFinance(config,account,period,today,depende
     return results.join(' ');
   }
   if (account.market==='YM') {
-    const reply = await request(account,'ym-netting',{},{
-      businessId:Number(account.business),campaignIds:[Number(account.store)],dateFrom:from,dateTo:through
-    });
-    if (reply?.status!=='OK' || !reply.result?.reportId) {
-      throw new Error('Яндекс Маркет не подтвердил формирование отчёта по платежам.');
+    const body = {businessId:Number(account.business),campaignIds:[Number(account.store)],dateFrom:from,dateTo:through};
+    const results = [];
+    for (const [operation,label] of [['ym-finance-orders','По заказам'],['ym-netting','По платежам']]) {
+      try {
+        const reply = await request(account,operation,{format:'FILE',language:'RU'},body);
+        results.push(label+' — '+(reply?.status==='OK' && reply.result?.reportId ?
+          'запрос принят.' : 'площадка не подтвердила формирование отчёта.'));
+      } catch (error) {
+        dependencies?.signal?.throwIfAborted();
+        results.push(label+' — '+error.message);
+      }
     }
-    return 'Яндекс Маркет принял запрос финансового отчёта по платежам за '+period+'.';
+    return results.join(' ');
   }
   throw new Error('Выберите кабинет WB, Ozon или Яндекс Маркета.');
 }
@@ -579,6 +585,10 @@ function wholeYmLineAmount(quantity,total,amount) {
   return quantity===total ? amount : null;
 }
 
+const ymUnpurchasedItemStatuses = new Set(['CANCELLED','LOST','REJECTED']);
+const ymFinalItemStatuses = new Set([...ymUnpurchasedItemStatuses,'DELIVERED_TO_BUYER','RETURNED']);
+const ymItemStatuses = new Set([...ymFinalItemStatuses,'CREATED','SHIPPED']);
+
 async function fetchYandex({account,request,from,through,liveStock,recent,activeNow,cached,yandexCampaign,onProgress}) {
   const campaign = await yandexCampaign(account);
   const fboApplicable = campaign.placementType ? campaign.placementType==='FBY' : undefined;
@@ -598,12 +608,20 @@ async function fetchYandex({account,request,from,through,liveStock,recent,active
       for (const item of check(order.items,'товары Яндекс Маркета')) {
         if (!item.offerId || !item.count) continue;
         const unitStates = Array.isArray(item.itemStatuses) ? item.itemStatuses : [];
-        const units = status=>sum(unitStates.filter(row=>row.status===status),row=>positive(row.count));
+        const units = status=>sum(unitStates.filter(row=>row?.status===status),row=>positive(row.count));
         const quantity = positive(item.count);
-        const complete = unitStates.length && sum(unitStates,row=>positive(row.count))===quantity;
-        const sold = complete ? units('DELIVERED_TO_BUYER')+units('RETURNED') :
-          order.status==='DELIVERED' ? quantity : null;
-        const refused = complete ? units('REJECTED') : null, returned = complete ? units('RETURNED') : null;
+        const reported = unitStates.every(row=>ymItemStatuses.has(row?.status) &&
+          Number.isSafeInteger(row.count) && row.count>=0) ? sum(unitStates,row=>row.count) : null;
+        const complete = quantity>0 && reported===quantity && unitStates.every(row=>ymFinalItemStatuses.has(row.status));
+        const purchases = units('DELIVERED_TO_BUYER')+units('RETURNED');
+        const validCounts = reported!=null && reported<=quantity;
+        const delivered = order.status==='DELIVERED' && validCounts &&
+          !unitStates.some(row=>row.count>0 && ymUnpurchasedItemStatuses.has(row.status));
+        // A cancelled order accounts for unresolved units when none is reported purchased.
+        const cancelled = order.status==='CANCELLED' && quantity>0 && validCounts && purchases===0;
+        const sold = complete ? purchases : delivered ? quantity : cancelled ? 0 : null;
+        const refused = complete ? units('REJECTED') : null;
+        const returned = complete ? units('RETURNED') : cancelled ? 0 : null;
         const orderAmount = ymPrice(item.prices);
         const shipped = day(order.delivery?.shipments?.find(shipment=>shipment.shipmentDate)?.shipmentDate);
         orders.push({id:code(order.orderId),line:code(item.id),sku:code(item.offerId),art:code(item.offerId),
@@ -834,7 +852,8 @@ export function createMarketplaceBuyoutLoader(config,dependencies) {
         return {...row,...(!comparable && {sold:null,soldRub:null}),...(
           Object.keys(available).length && {available})};
       });
-    return {from,through,rows,partial,fulfillment,...(returnsIssue && {returnsIssue})};
+    return {from,through,rows,partial,fulfillment,
+      ...(account.market==='YM' && {sourceVersion:yandexOrderSourceVersion}),...(returnsIssue && {returnsIssue})};
   };
 }
 

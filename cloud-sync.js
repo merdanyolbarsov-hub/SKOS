@@ -515,7 +515,7 @@
   }
   async function applyMarketplaceFinance(data, finance) {
     if (!finance) return;
-    const {applyFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261211-order-scope');
+    const {applyFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261216-protect-quantities');
     applyFinanceReport(data,finance);
   }
   function checkMarketplacePeriodOpen(info) {
@@ -525,7 +525,7 @@
   }
   async function applyMarketplaceCheckpoint(checkpoint,active) {
     const applyFinance = checkpoint.finance
-      ? (await import('./marketplace-finance-reports.mjs?v=20261211-order-scope')).applyFinanceReport : null;
+      ? (await import('./marketplace-finance-reports.mjs?v=20261216-protect-quantities')).applyFinanceReport : null;
     checkMarketplaceOwner(active);
     const revision = apiRevision(window.db);
     if (revision===checkpoint.api.revision) return;
@@ -620,6 +620,19 @@
     return 'published';
   };
 
+  window.unpublishedMarketplaceHistory = ({org,market,year,month}) => {
+    if (role!=='owner' || openedArchive || !ownerLatest?.snapshot) return {};
+    const local = window.db.erp?.marketplaceBuyoutHistory || {};
+    const published = ownerLatest.snapshot.data.erp?.marketplaceBuyoutHistory || {};
+    return Object.fromEntries(Object.entries(local).flatMap(([key,account])=>{
+      if ((org!=='ALL' && account.org!==org) || (market!=='ALL' && account.market!==market)) return [];
+      const months = Object.fromEntries(Object.entries(account.months || {}).filter(([period,entry])=>
+        period.slice(0,4)===year && (month==='ALL' || period.slice(5)===month) &&
+        JSON.stringify(entry)!==JSON.stringify(published[key]?.months?.[period])));
+      return Object.keys(months).length ? [[key,{...account,months}]] : [];
+    }));
+  };
+
   window.syncCloud = async (options = {}) => {
     const apiPatch = options.marketplaceApi;
     const historyPatch = options.marketplaceHistory;
@@ -664,7 +677,13 @@
       if (historyPatch) {
         const history = {...snapshot.data.erp?.marketplaceBuyoutHistory};
         for (const [key,account] of Object.entries(historyPatch)) {
-          history[key] = {...account,months:{...history[key]?.months,...account.months}};
+          const months = {...history[key]?.months};
+          for (const [period,entry] of Object.entries(account.months)) {
+            const saved = months[period];
+            if (saved && (entry.from>saved.from || entry.through<saved.through || (entry.partial && !saved.partial))) continue;
+            months[period] = entry;
+          }
+          history[key] = {...account,months};
         }
         snapshot.data.erp = {...snapshot.data.erp,marketplaceBuyoutHistory:history};
       }

@@ -121,7 +121,7 @@ tbody tr:hover > td { background-color: #f6f9fd; }
 .kpi-share { margin-inline-start: 6px; color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
 #tab-dash :is(.summary-expenses,.kpi-card.highlight) { display: flex; flex-direction: column; }
 #tab-dash .kpi-card[hidden], #tab-dash .kpi-card [hidden] { display: none; }
-#tab-dash .summary-revenue { border-inline-start: 4px solid var(--accent); }
+#tab-dash .summary-revenue { display: flex; flex-direction: column; border-inline-start: 4px solid var(--accent); }
 .summary-revenue #k-rev-breakdown { margin: 0; padding: 0; border: 0; }
 .summary-revenue #k-rev-breakdown > div:first-child { display: grid; gap: 4px; margin-bottom: 10px; }
 .summary-revenue #k-rev-breakdown > div:first-child dt, .summary-revenue-total .kpi-heading { color: var(--ink); font-weight: 700; }
@@ -130,6 +130,10 @@ tbody tr:hover > td { background-color: #f6f9fd; }
 }
 .summary-revenue #k-rev-breakdown > div:nth-child(2) dd { color: var(--loss); }
 .summary-revenue-total { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line); }
+.summary-buyout { margin-top: auto; }
+#k-revenue-finance:not([hidden]) + .summary-buyout { padding-top: 9px; }
+.summary-buyout .kpi-heading { color: var(--ink); }
+.summary-buyout .kpi-sub { margin-top: 4px; }
 .summary-expenses #k-expenses-total { color: var(--loss); }
 .summary-expenses > .kpi-breakdown:first-of-type dt { color: var(--ink); }
 .summary-advertising { margin: 5px 0; }

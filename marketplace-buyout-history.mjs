@@ -1,5 +1,9 @@
-import {accountKey,shiftDays,startDate} from './marketplace-operations.mjs';
-import {marketplaceSyncPeriod,syncedMonthRanges,yandexOrderSourceVersion} from './marketplace-months.mjs';
+import {accountKey,shiftDays,startDate,sum} from './marketplace-operations.mjs';
+import {marketplaceSyncPeriod,syncedMonthRanges,yandexOrderSourceVersion} from './marketplace-months.mjs?v=20261216-ym-buyout';
+
+const currentOrdersSource = (market,range) => market!=='YM' || range?.sourceVersion===yandexOrderSourceVersion;
+const comparableOrders = rows => sum(rows,row=>Number.isFinite(row.sold) && row.sold>=0 &&
+  Number.isFinite(row.ordered) && row.sold<=row.ordered ? row.ordered : 0);
 
 export function planBuyoutHistory(accounts,cached,history,year,today,selectedMonth = 'ALL') {
   if (!/^\d{4}$/.test(year)) return [];
@@ -18,9 +22,10 @@ export function planBuyoutHistory(accounts,cached,history,year,today,selectedMon
       const from = month+'-01'<first ? first : month+'-01';
       const archived = history[key]?.months?.[month], operations = periods[month];
       const archComplete = archived?.from<=from && archived?.through>=through && !archived.partial &&
+        currentOrdersSource(account.market,archived) &&
         (account.market==='WB' || archived.fulfillment===true);
       const opsComplete = operations?.from<=month+'-01' && operations?.through>=through && !operations.postingPartial &&
-        (account.market!=='YM' || operations.sourceVersion===yandexOrderSourceVersion);
+        currentOrdersSource(account.market,operations);
       const returnsComplete = account.market!=='OZON' || operations?.empty ||
         cached[key]?.ozonReturnMonths?.[month]?.checked>=through;
       if (!archComplete && !(opsComplete && returnsComplete)) {
@@ -48,11 +53,17 @@ export function historyFunnelInputs(cached,archives,scope,requireFulfillment = f
       const preferFulfillment = entry.fulfillment && archive.market==='OZON' &&
         !(account?.ozonReturnMonths?.[month]?.checked>=entry.through);
       if (!preferFulfillment && previous?.from<=entry.from && previous?.through>=entry.through && !previous.postingPartial &&
-          (archive.market!=='YM' || previous.sourceVersion===yandexOrderSourceVersion)) continue;
-      if (entry.partial && account?.orders?.some(row=>row.ordered!=null &&
-          row.date>=entry.from && row.date<=entry.through)) continue;
+          currentOrdersSource(archive.market,previous)) continue;
+      if (entry.partial) {
+        const overlapping = (account?.orders || []).filter(row=>row.ordered!=null &&
+          row.date>=entry.from && row.date<=entry.through && (scope.scheme==='ALL' || row.scheme===scope.scheme));
+        const refreshedYandex = archive.market==='YM' && currentOrdersSource(archive.market,entry) &&
+          !currentOrdersSource(archive.market,previous);
+        const archiveRows = entry.rows.filter(row=>scope.scheme==='ALL' || row.scheme===scope.scheme);
+        if (overlapping.length && (!refreshedYandex || comparableOrders(archiveRows)<=comparableOrders(overlapping))) continue;
+      }
       observations.set(month,entry);
-      dates[month] = {from:entry.from,through:entry.through,sourceVersion:yandexOrderSourceVersion,
+      dates[month] = {from:entry.from,through:entry.through,sourceVersion:entry.sourceVersion,
         postingPartial:Boolean(entry.partial)};
     }
     if (!observations.size) continue;

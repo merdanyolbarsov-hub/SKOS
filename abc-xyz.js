@@ -1,6 +1,8 @@
 (() => {
   const groups = ['A', 'B', 'C'];
   const demandGroups = ['X', 'Y', 'Z'];
+  const contribution = {A:'Высокий вклад', B:'Средний вклад', C:'Малый вклад'};
+  const demand = {X:'Стабильные выкупы', Y:'Выкупы колеблются', Z:'Выкупы нестабильны'};
   const colors = {A:'#087653', B:'#00888e', C:'#aab8c7'};
   const metrics = {
     revenue: {value:row => row.rev, caption:'Доля положительной выручки', file:'выручка'},
@@ -96,14 +98,15 @@
       const entries = ranked.filter(entry => entry.abc === abc && entry.xyz === xyz);
       const share = formatPercent(shareOf(entries));
       const count = countModels(entries.length);
+      const meaning = contribution[abc] + ' · ' + demand[xyz];
       return `<td><button class="abc-tile" type="button" data-abc-cell="${group}" aria-pressed="false"
-        aria-label="${group}, ${count}, ${metric.caption.toLowerCase()} ${share}" ${entries.length ? '' : 'disabled'}>
-        <strong>${group}</strong><span>${count}</span><b>${share}</b>
+        aria-label="${group}, ${meaning}, ${count}, ${metric.caption.toLowerCase()} ${share}" ${entries.length ? '' : 'disabled'}>
+        <strong>${group}</strong><span>${contribution[abc]}<br>${demand[xyz]}</span><span>${count}</span><b>${share}</b>
       </button></td>`;
     };
     view.matrix.innerHTML = `<table class="abc-matrix-table" aria-label="Распределение моделей по группам ABC и XYZ">
-      <thead><tr><td></td>${demandGroups.map(group => `<th scope="col">${group}</th>`).join('')}</tr></thead>
-      <tbody>${groups.map(abc => `<tr><th scope="row">${abc}</th>${demandGroups.map(xyz => renderCell(abc, xyz)).join('')}</tr>`).join('')}</tbody>
+      <thead><tr><td></td>${demandGroups.map(group => `<th scope="col" title="${demand[group]}">${group}</th>`).join('')}</tr></thead>
+      <tbody>${groups.map(abc => `<tr><th scope="row" title="${contribution[abc]}">${abc}</th>${demandGroups.map(xyz => renderCell(abc, xyz)).join('')}</tr>`).join('')}</tbody>
     </table>`;
     const withoutXyz = ranked.filter(entry => !entry.xyz);
     view.noXyz.hidden = !withoutXyz.length;
@@ -251,12 +254,12 @@
       const {utils, writeFile} = await getExcelLibrary();
       const data = [
         ['Товар', 'Артикул', 'Штрихкод / SKU', 'Продажи, шт.', 'Выручка, ₽', metric.caption,
-          'Накопленная доля', 'CV спроса', 'Группа ABC-XYZ', 'Рекомендация по закупкам'],
+          'Накопленная доля', 'CV спроса', 'Группа ABC-XYZ', 'Рекомендация по закупкам', 'Цвет', 'Размер'],
         ...rows.map(({row, abc, xyz, share, cumulative, cv, advice}) =>
-          [row.title, row.article, row.sku, row.qty, row.rev, share, cumulative, cv, abc + (xyz || '–'), advice])
+          [row.title, row.article, row.sku, row.qty, row.rev, share, cumulative, cv, abc + (xyz || '–'), advice, row.color, row.size])
       ];
       const sheet = utils.aoa_to_sheet(data);
-      sheet['!cols'] = [38, 24, 24, 16, 16, 24, 21, 16, 18, 28].map(wch => ({wch}));
+      sheet['!cols'] = [38, 24, 24, 16, 16, 24, 21, 16, 18, 28, 26, 12].map(wch => ({wch}));
       for (let r = 1; r < data.length; r++) {
         for (const c of [5, 6, 7]) {
           const cell = sheet[utils.encode_cell({r, c})];
@@ -271,6 +274,14 @@
       ]);
       summary['!cols'] = [38,24,16,16,16,16,16,18].map(wch=>({wch}));
       utils.book_append_sheet(book,summary,'Модели');
+      const {roots} = assortmentTree(rows.map(({row})=>row));
+      const byColor = utils.aoa_to_sheet([
+        ['Модель','Артикул','Цвет','Чист. шт.','Возвраты','Выручка','Себестоимость','Прибыль'],
+        ...roots.flatMap(model=>model.nodes.map(color=>
+          [model.title,model.article,color.label,color.qty,color.returns,color.rev,color.cost,color.pr]))
+      ]);
+      byColor['!cols'] = [38,24,26,16,16,16,16,16].map(wch=>({wch}));
+      utils.book_append_sheet(book,byColor,'Цвета');
       writeFile(book, `SKOS ABC-XYZ · ${period} · ${metric.file}.xlsx`);
     } catch {
       view.status.textContent = 'Не удалось выгрузить Excel. Нажмите «Экспорт в Excel» ещё раз.';

@@ -9,7 +9,7 @@ const earlier = (a,b) => a<b ? a : b;
 
 export const defaultMarketplaceMonth = startDate.slice(0,7);
 export const yandexFinanceSourceVersion = 4;
-export const yandexOrderSourceVersion = 2;
+export const yandexOrderSourceVersion = 3;
 export const isMarketplaceMonth = value => typeof value==='string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value) &&
   value>=defaultMarketplaceMonth;
 
@@ -122,30 +122,33 @@ export function marketplaceOrderCoverage(connections, cached, scope, today) {
 }
 
 export function planMarketplaceMonths(accounts,previous,today,needsSupplement = ()=>false, {
-  month: selectedMonth, refreshed = new Set(), isClosed = ()=>false
+  month: selectedMonth, refreshed = new Set(), isClosed = ()=>false, prioritizeCurrent = false
 } = {}) {
   const refreshFrom = recentStart(today);
+  const currentMonth = today.slice(0,7);
   // Capture FBS changes before a known Yandex FBY cabinet can report a stock increase.
   const yandexWarehouse = account => Number(account.market==='YM' && Boolean(previous[accountKey(account)]?.stockDay));
   const ordered = [...accounts].sort((a,b)=>yandexWarehouse(a)-yandexWarehouse(b));
-  return ordered.flatMap(account=>{
+  const pending = ordered.flatMap(account=>{
     const cached = syncedMonthRanges(previous[accountKey(account)]);
     const availableFrom = account.market==='WB' ? wbAvailableFrom(today) : startDate;
     const {start,end} = marketplaceSyncPeriod(account);
-    const closed = Boolean(end && end<today.slice(0,7));
+    const probeCurrent = prioritizeCurrent && !selectedMonth && account.inferredInactive;
+    const closed = Boolean(end && end<currentMonth && !probeCurrent);
     const to = closed ? shiftDays(nextMonth(end),-1) : today;
     const selectedFrom = selectedMonth ? later(start+'-01',selectedMonth+'-01') : start+'-01';
     const selectedThrough = selectedMonth ? earlier(to,shiftDays(nextMonth(selectedMonth),-1)) : to;
     const tasks = [...periods(selectedFrom,selectedThrough)].flatMap(({month,from,through})=>{
-      if (isClosed(month)) return [];
+      if (isClosed(month) || (probeCurrent && end && month>end && month!==currentMonth)) return [];
       const saved = cached[month];
-      const task = {account,month,from,through};
+      const taskAccount = probeCurrent && month===currentMonth ? {...account,syncTo:''} : account;
+      const task = {account:taskAccount,month,from,through};
       const available = later(from,availableFrom);
       const force = selectedMonth===month && !refreshed.has(accountKey(account));
       const oldYandexSource = account.market==='YM' && saved?.sourceVersion!==yandexOrderSourceVersion;
+      const refresh = (!account.inferredInactive || month===currentMonth) && through>=refreshFrom;
       if (available<=through && (force || !saved || saved.from>available || saved.through<through ||
-          oldYandexSource || (((!account.inferredInactive && through>=refreshFrom) || saved.postingPartial) &&
-            saved.checked!==today))) return [{...task,from:available}];
+          oldYandexSource || ((refresh || saved.postingPartial) && saved.checked!==today))) return [{...task,from:available}];
       if (account.inferredInactive && saved?.empty) return [];
       return needsSupplement(task,previous[accountKey(account)]) ? [{...task,onlySupplement:true}] : [];
     });
@@ -154,4 +157,6 @@ export function planMarketplaceMonths(accounts,previous,today,needsSupplement = 
       return Number(Boolean(a.onlySupplement))-Number(Boolean(b.onlySupplement));
     }) : tasks;
   });
+  const currentOrders = task=>Number(task.month===currentMonth && !task.onlySupplement);
+  return prioritizeCurrent ? pending.sort((a,b)=>currentOrders(b)-currentOrders(a)) : pending;
 }

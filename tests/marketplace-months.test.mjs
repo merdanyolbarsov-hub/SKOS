@@ -49,6 +49,18 @@ test('a selected month can be reloaded for every eligible marketplace after an e
   assert.deepEqual(planMarketplaceMonths(accounts,cached(today),today,undefined,{month:'2026-12'}),[]);
 });
 
+test('the live queue loads orders through today for every active cabinet before historical months',()=>{
+  const active = accounts.map(account=>({...account,syncTo:''}));
+  const pausedByHistory = {...active[2],syncTo:'2026-10',inferredInactive:true};
+  const tasks = planMarketplaceMonths([...active.slice(0,2),pausedByHistory],{},today,undefined,{prioritizeCurrent:true});
+  assert.deepEqual(tasks.slice(0,3).map(task=>[task.account.market,task.month,task.through]),
+    active.map(account=>[account.market,'2026-12',today]));
+  assert.ok(!tasks.some(task=>task.account===pausedByHistory && task.month==='2026-11'));
+  assert.ok(!planMarketplaceMonths(accounts,{},today,undefined,{prioritizeCurrent:true})
+    .some(task=>task.month==='2026-12'));
+  assert.ok(!planMarketplaceMonths(active,{},today,undefined,{prioritizeCurrent:true,isClosed:()=>true}).length);
+});
+
 test('selecting a month respects the Wildberries API history window',()=>{
   const month = '2026-08';
   const olderAccounts = accounts.map(account=>({...account,syncFrom:month}));

@@ -88,11 +88,26 @@ function reportConflict(message) {
   return Object.assign(new Error(message),{financeConflict:true});
 }
 
+function losesOzonQuantities(report, items, previous, previousItems) {
+  const hasSales = row => Number(row.sQty ?? row.sold ?? row.q ?? row.qty) > 0;
+  const hasReturns = row => Number(row.rQty ?? row.rq ?? row.retQty) > 0;
+  const incoming = [report,...items];
+  const losesQuantity = hasQuantity => previousItems.some(hasQuantity) ? !items.some(hasQuantity) :
+    previous.some(hasQuantity) && !incoming.some(hasQuantity);
+  const returned = Number(report.ret ?? 0);
+  const gross = Number(report.rev ?? 0) + returned;
+  if ((gross > 0 && losesQuantity(hasSales)) || (returned > 0 && losesQuantity(hasReturns))) return true;
+  const hasBookedCost = row => Boolean(Number(row.cogs));
+  return (gross > 0 || returned > 0) &&
+    !incoming.some(hasSales) && !incoming.some(hasReturns) &&
+    (previous.some(hasBookedCost) || previousItems.some(hasBookedCost));
+}
+
 export function applyFinanceReport(data,patch) {
   if (!patch) return;
   const {report,items,replaces = []} = patch;
   if (data.locked?.[report.per]) throw reportConflict('Месяц '+report.per+' закрыт для изменений.');
-  const {conflicts,linked,frozen} = financeReportScope(data,report.mp,report.org,report.per,report.marketplaceShop);
+  const {conflicts,linked,frozen,api} = financeReportScope(data,report.mp,report.org,report.per,report.marketplaceShop);
   const expected = new Map(replaces.map(row=>[row.id,row.fingerprint]));
   const scoped = new Set(conflicts);
   const moved = (data.reports || []).some(row=>expected.has(row.id) && !scoped.has(row));
@@ -101,6 +116,13 @@ export function applyFinanceReport(data,patch) {
     throw reportConflict('За '+report.per+' уже есть финансовый отчёт, покрывающий этот кабинет, или данные изменились во время сверки.');
   }
   const replacedIds = new Set([report.id,...conflicts.map(row=>row.id)]);
+  if (report.mp === 'OZON' && (api || conflicts.length)) {
+    const previous = api ? [api,...conflicts] : conflicts;
+    const previousItems = (data.itemSales || []).filter(row=>replacedIds.has(itemReportId(row)));
+    if (losesOzonQuantities(report,items,previous,previousItems)) {
+      throw reportConflict('Прежний отчёт Ozon сохранён: в новых начислениях нет количества для сверки продаж, возвратов или себестоимости.');
+    }
+  }
   data.reports = [report,...(data.reports || []).filter(row=>!replacedIds.has(row.id))];
   data.itemSales = [...(data.itemSales || []).filter(row=>!replacedIds.has(itemReportId(row))),...items];
 }

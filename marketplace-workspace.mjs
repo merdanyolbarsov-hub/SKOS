@@ -1,9 +1,9 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261216-fulfillment';
 import {createMarketplaceBuyoutLoader,createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261216-fulfillment';
-import {historyFunnelInputs,planBuyoutHistory} from './marketplace-buyout-history.mjs?v=20261216-fulfillment';
+  from './marketplace-api.mjs?v=20261216-ym-buyout';
+import {historyFunnelInputs,planBuyoutHistory} from './marketplace-buyout-history.mjs?v=20261216-ym-buyout';
 import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
-  from './marketplace-months.mjs?v=20261214-closed-months';
+  from './marketplace-months.mjs?v=20261216-ym-buyout';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails,readOzonFinanceTable}
   from './marketplace-ozon-finance.mjs?v=20261212-ozon-connect';
 import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from './marketplace-wb-status.mjs?v=20261212-funnel-shares';
@@ -13,7 +13,7 @@ import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexBusinessCampaigns
 import {wbFinanceTable} from './marketplace-finance-tables.mjs?v=20261211-finance';
 import {summarizeYandexPayments,yandexPaymentSellers} from './marketplace-yandex-payments.mjs?v=20261212-ym-sellers';
 import {yandexServicesTable} from './marketplace-yandex-services.mjs?v=20261212-ym-sellers';
-import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261212-ym-finance';
+import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261216-protect-quantities';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -35,7 +35,8 @@ const autoSyncEnabledKey = 'skos_marketplace_auto_sync';
 const autoSyncScheduleKey = 'skos_marketplace_auto_schedule';
 const autoSyncRetryDelay = 15*60*1000;
 let autoStarting = false, marketplaceSettingsBusy = ()=>false;
-let buyoutRun = null, buyoutNotice = '', buyoutIssues = [];
+let buyoutRun = null, buyoutNotice = '', buyoutIssues = [], buyoutStatusScope = '';
+const buyoutScopeKey = ({year,month,org,market}) => JSON.stringify([year,month,org,market]);
 
 function automaticSyncEnabled() {
   try { return localStorage.getItem(autoSyncEnabledKey)!=='off'; }
@@ -370,7 +371,7 @@ window.marketplaceOrderSummary = scope => summarizeOrderStages(scopedFunnel(mark
 
 function paintBuyoutHistory() {
   const host = document.querySelector('#skos-market-funnel [data-buyout-status]');
-  if (host) {
+  if (host?.dataset.buyoutStatus===buyoutStatusScope) {
     host.textContent = buyoutNotice;
     host.hidden = !buyoutNotice;
   }
@@ -390,6 +391,8 @@ async function syncBuyoutHistory(scope,year) {
       return account.archived && !end ? [] : [{...account,...(end && {syncTo:end})}];
     });
     const tasks = planBuyoutHistory(accounts,live().accounts || {},history,year,today,scope.month);
+    buyoutStatusScope = buyoutScopeKey(scope);
+    buyoutNotice = '';
     const run = buyoutRun = new AbortController();
     const dependencies = {signal:run.signal,timing:requestTiming,rateScope:'buyout-history'};
     const load = createMarketplaceBuyoutLoader(settings,{...dependencies,
@@ -402,7 +405,7 @@ async function syncBuyoutHistory(scope,year) {
     const skipped = new Set();
     buyoutIssues = [];
     const updated = {...history};
-    const changes = {};
+    const changes = window.unpublishedMarketplaceHistory?.({...scope,year}) || {};
     let saved = 0, partial = 0, persisted = 0;
     const save = () => {
       if (canManage() && window.db===base && saved>persisted) {
@@ -433,6 +436,11 @@ async function syncBuyoutHistory(scope,year) {
           const entry = await load({...task,account:{...account,token}});
           if (run.signal.aborted || !canManage() || window.db!==base) break;
           const {org,market,store,syncFrom,syncTo} = account;
+          const previous = updated[key]?.months?.[month];
+          if (entry.partial && previous && !previous.partial) {
+            buyoutIssues.push(label+' · Сохранена более полная история. Новый ответ API неполный.');
+            continue;
+          }
           updated[key] = {org,market,store:store || '',syncFrom:syncFrom || '',syncTo:syncTo || '',
             months:{...updated[key]?.months,[month]:entry}};
           const {months,...cabinet} = updated[key];
@@ -453,7 +461,7 @@ async function syncBuyoutHistory(scope,year) {
       if (!canManage() || window.db!==base) throw new Error('Рабочая база обновилась. Продолжите загрузку из текущей версии.');
       save();
       let publication = '';
-      if (saved) {
+      if (Object.keys(changes).length) {
         let reason = '';
         const published = await window.syncCloud?.({marketplaceHistory:changes,reportFailure:error=>{reason=error.message;}});
         publication = published ? ' История сохранена в облаке.' : ' История сохранена в браузере.'+(reason ? ' '+reason : '');
@@ -461,7 +469,7 @@ async function syncBuyoutHistory(scope,year) {
       buyoutNotice = (run.signal.aborted ? 'Загрузка остановлена. ' : '')+(tasks.length ?
         'История заказов · сохранено периодов '+integer(saved)+(partial ? ', из них частично '+integer(partial) : '')+
         '. Осталось '+integer(tasks.length-saved)+'.'+publication :
-        'По выбранным фильтрам нет доступных периодов для дозагрузки.');
+        'По выбранным фильтрам нет доступных периодов для дозагрузки.'+publication);
     } catch (error) {
       save();
       buyoutNotice = error.message;
@@ -470,6 +478,8 @@ async function syncBuyoutHistory(scope,year) {
       if (document.querySelector('#skos-market-funnel [data-buyout-status]')) window.renderDashTab();
     }
   },()=>{
+    buyoutStatusScope = buyoutScopeKey(scope);
+    buyoutIssues = [];
     buyoutNotice = 'Дождитесь завершения синхронизации API.';
     paintBuyoutHistory();
   });
@@ -522,6 +532,10 @@ window.renderMarketplaceFunnel = (scope, stats, financePartial = false, financeA
   const partialRefusals = (count || report.confirmedRefusals) && stages[refusalStage][1]==null;
   const showStages = partialRefusals || stages.some(([,units,value])=>units!=null || value!=null) ||
     report.available.some(metrics=>metrics.some(value=>value!=null));
+  const orderStages = summarizeOrderStages(report);
+  const buyoutShare = orderStages[1]?.share;
+  const buyoutNote = buyoutShare ? (buyoutShare.endsWith('*') ? 'По доступным данным.' : '') : !showStages ? 'История заказов пока не загружена.' :
+    stages[0][1]===0 && !orderPeriodIncomplete ? 'Заказов за период нет.' : 'Не хватает сопоставимых данных о заказах и выкупах.';
   const hasMinimum = stages[refusalStage][3]?.minimum;
   const incomplete = count && stages.some(([,units,value])=>units==null || value==null);
   const markedShares = stages.some(([, , ,units,rub])=>units?.partial || rub?.partial);
@@ -539,11 +553,13 @@ window.renderMarketplaceFunnel = (scope, stats, financePartial = false, financeA
     !count && report.confirmedRefusals ? '<span class="badge badge-amber">Есть подтверждённые невыкупы</span>' :
     !count ? '<span class="badge badge-amber">Нет данных API за период</span>' :
     incomplete || schemeIncomplete ? '<span class="badge badge-amber">Данные API неполные</span>' : '<span class="badge badge-blue">Данные API</span>';
+  const scopeKey = buyoutScopeKey(current);
+  const showHistoryStatus = scopeKey===buyoutStatusScope;
   host.innerHTML = `<div class="card-header"><h2 class="card-title">Воронка продаж</h2><div class="row-actions">${status}
     ${canManage() && !isDemo() ? `<button type="button" class="btn" data-buyout-history>${buyoutRun ?
       'Остановить загрузку истории' : 'Загрузить историю заказов · '+esc(historyYear+(current.month==='ALL' ? '' : '-'+current.month))}</button>` : ''}</div></div>
-    <p class="kpi-sub" data-buyout-status role="status" ${buyoutNotice ? '' : 'hidden'}>${esc(buyoutNotice)}</p>
-    ${buyoutIssues.length ? `<details><summary>Периоды и кабинеты с замечаниями (${buyoutIssues.length})</summary>
+    <p class="kpi-sub" data-buyout-status="${esc(scopeKey)}" role="status" ${showHistoryStatus && buyoutNotice ? '' : 'hidden'}>${showHistoryStatus ? esc(buyoutNotice) : ''}</p>
+    ${showHistoryStatus && buyoutIssues.length ? `<details><summary>Периоды и кабинеты с замечаниями (${buyoutIssues.length})</summary>
       <ul class="section-hint">${buyoutIssues.map(issue=>'<li>'+esc(issue)+'</li>').join('')}</ul></details>` : ''}
     ${showStages ? `<div class="market-table-scroll"><table><thead><tr><th>Этап</th><th class="num">Штуки</th><th class="num">₽</th>
       <th class="num">Доля, шт.</th><th class="num">Доля, ₽</th></tr></thead>
@@ -573,16 +589,13 @@ window.renderMarketplaceFunnel = (scope, stats, financePartial = false, financeA
           <td class="num">${integer(returned)}</td><td class="num">${display(returnedRub,amount)}</td></tr>`).join('')}</tbody>
       </table></div><p class="section-hint">Суммы по оперативной статистике WB.${
         wb.unlinked ? ' Операций без загруженного заказа — '+integer(wb.unlinked)+'. Они учтены в этой таблице.' : ''}</p></details>` : ''}`;
-  const label = document.getElementById('market-accounting-scope');
   const historyAction = host.querySelector('[data-buyout-history]');
   if (historyAction) historyAction.onclick = () => {
     if (buyoutRun) buyoutRun.abort();
     else syncBuyoutHistory(current,historyYear);
   };
-  label.hidden = scheme==='ALL';
-  label.textContent = 'Финансовые суммы · все схемы';
   updateStatus();
-  return summarizeOrderStages(report);
+  return {stages:orderStages,buyoutNote};
 };
 const schemeFilter = document.getElementById('market-scheme');
 schemeFilter.value = scheme;
@@ -1111,7 +1124,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
         if (attemptedSupplements.has(key)) return false;
         const work = ozonMonthWork(task,cached,today);
         return work.returns || work.balance;
-      },{month:selectedMonth,refreshed,isClosed});
+      },{month:selectedMonth,refreshed,isClosed,prioritizeCurrent:!selectedMonth});
     const considered = new Set();
     let next;
     for (const task of tasks) {
@@ -1329,7 +1342,9 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
     while (!signal.aborted && canManage()) {
       const nextTaskPlan = nextTask();
       const operationsReady = nextTaskPlan && nextTaskPlan.until<=Date.now();
-      const financePlan = preferFinance || !operationsReady ? nextFinancePlan() : null;
+      const currentOrdersReady = !selectedMonth && operationsReady && !nextTaskPlan.task.onlySupplement &&
+        nextTaskPlan.task.month===window.today().slice(0,7);
+      const financePlan = !currentOrdersReady && (preferFinance || !operationsReady) ? nextFinancePlan() : null;
       if (financePlan && financePlan.until<=Date.now()) {
         await syncFinanceTask(financePlan.task);
         preferFinance = false;

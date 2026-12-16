@@ -140,23 +140,29 @@
   const rub = amount=>amount == null ? '—' : window.fmtReportRub(amount);
   const decimal = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:0});
   const percent = new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1});
-  const share = (amount,total) => total>0 ? percent.format(amount/total) : '—';
-  const unitAmount = (value,quantity) => quantity>0 ? value/quantity : null;
+  const share = (amount,total) => amount!=null && total>0 ? percent.format(amount/total) : '—';
+  const unitAmount = (value,quantity) => value!=null && quantity>0 ? value/quantity : null;
+  const costNote = '<span title="Часть себестоимости отсутствует" aria-label="Часть себестоимости отсутствует">*</span>';
+  const rowKind = row => row.kind || (!row.article ? 'unallocated' :
+    ['Без папки','Без артикула','Без распределения по товарам'].includes(row.article) ? 'unmatched' : 'model');
 
-  function unitOverview(total,rows,quantityKnown,detailOverview) {
+  function unitOverview(total,rows,quantityKnown,detailOverview,totalMissingCost) {
     const detailed = !quantityKnown && detailOverview?.qN>0 && detailOverview.rN>0;
     const onUnit = quantityKnown || detailed;
     const figures = detailed ? detailOverview : total;
     const {qN,rN,cN,l,cm,ad,m} = figures;
     const expenses = l+cm+ad;
-    const incompleteCost = detailed ? detailOverview.missingCost : rows.some(row=>row.missingCost);
+    const incompleteCost = detailed ? detailOverview.missingCost : totalMissingCost;
+    const availableCost = incompleteCost && cN===0 ? null : cN;
     const display = amount=>rub(!rows.length ? null : onUnit ? unitAmount(amount,qN) : amount);
     const cards = [
       [onUnit ? 'Выручка на 1 шт.' : 'Чистая выручка', rN, '', onUnit ? decimal.format(qN)+' чистых продаж' : ''],
-      [onUnit ? 'Себестоимость 1 шт.' : 'Себестоимость', cN, share(cN,rN), onUnit ? 'Всего '+rub(cN) : ''],
+      [onUnit ? 'Себестоимость 1 шт.' : 'Себестоимость', availableCost, incompleteCost ? '' : share(cN,rN),
+        incompleteCost ? (availableCost==null ? 'Нет данных о себестоимости' : 'По доступной себестоимости') : onUnit ? 'Всего '+rub(cN) : ''],
       [onUnit ? 'Расходы МП на 1 шт.' : 'Расходы МП', expenses, share(expenses,rN),
         rows.length ? 'Логистика '+display(l)+' · комиссия '+display(cm)+' · реклама '+display(ad) : ''],
-      [onUnit ? 'Маржа на 1 шт.' : 'Маржинальная прибыль', m, share(m,rN), onUnit ? 'Всего '+rub(m) : '']
+      [onUnit ? 'Маржа на 1 шт.' : 'Маржинальная прибыль', m, incompleteCost ? '' : share(m,rN),
+        incompleteCost ? 'До учёта недостающей себестоимости' : onUnit ? 'Всего '+rub(m) : '']
     ];
     const scope = onUnit ? 'На одну чистую продажу' : 'За выбранный период';
     const note = detailed ? 'Карточки и структура цены рассчитаны по отчётам с количеством. Итоги за весь выбранный период — в таблице.' :
@@ -164,25 +170,26 @@
     return `${note ? `<p role="status" class="section-hint">${note}</p>` : ''}
       <div class="unit-kpis" aria-label="${scope}">${cards.map(([name,value,pct,detail],i)=>`
       <article class="unit-kpi">
-        <div class="unit-kpi-heading"><h3>${name}${incompleteCost && (i===1 || i===3) ? ' <span title="Часть себестоимости отсутствует" aria-label="Часть себестоимости отсутствует">*</span>' : ''}</h3>${pct && pct!=='—' ? `<span class="badge ${i===3 ? (value>=0 ? 'badge-green' : 'badge-red') : 'badge-blue'}">${pct}</span>` : ''}</div>
-        <strong class="${i===3 ? (value>=0 ? 'text-green' : 'text-red') : ''}">${display(value)}</strong>
+        <div class="unit-kpi-heading"><h3>${name}${incompleteCost && (i===1 || i===3) ? ' '+costNote : ''}</h3>${pct && pct!=='—' ? `<span class="badge ${i===3 ? (value>=0 ? 'badge-green' : 'badge-red') : 'badge-blue'}">${pct}</span>` : ''}</div>
+        <strong class="${i===3 && !incompleteCost ? (value>=0 ? 'text-green' : 'text-red') : ''}">${display(value)}</strong>
         ${detail ? `<p>${detail}</p>` : ''}
       </article>`).join('')}</div>
       <div class="unit-charts">
-        <section class="unit-chart"><h3>${onUnit ? 'Структура цены 1 товара (100%)' : 'Структура выручки за период'}</h3>${unitDonut(figures,onUnit ? qN : null)}</section>
+        <section class="unit-chart"><h3>${onUnit ? 'Структура цены 1 товара (100%)' : 'Структура выручки за период'}</h3>${unitDonut(figures,onUnit ? qN : null,incompleteCost)}</section>
         <section class="unit-chart"><h3>Топ-10 моделей по маржинальной прибыли (₽)</h3>${modelRanking(rows)}</section>
       </div>`;
   }
 
-  function unitDonut({m,l,cN,cm,ad,rN},quantity) {
+  function unitDonut({m,l,cN,cm,ad,rN},quantity,incompleteCost) {
     if (!(rN>0)) return '<p class="section-hint">Доли доступны при положительной выручке.</p>';
-    const parts = [['Маржа',m,'margin'],['Логистика',l,'log'],['Себестоимость',cN,'cost'],
+    const parts = [[incompleteCost ? 'Остаток до полной себестоимости' : 'Маржа',m,'margin'],['Логистика',l,'log'],
+      [incompleteCost ? 'Учтённая себестоимость' : 'Себестоимость',incompleteCost && cN===0 ? null : cN,'cost'],
       ['Комиссия МП',cm,'fee'],['Реклама и продвижение',ad,'ads']];
     const sum = parts.reduce((total,[,amount])=>total+Math.max(0,amount),0);
     const expenses = l+cN+cm+ad;
     const variableShare = (cm+ad)/rN;
     const breakEven = quantity>0 && variableShare<1 ? Math.ceil(Math.max(0,(cN+l)/quantity/(1-variableShare))*100-1e-8)/100 : null;
-    const unitSummary = quantity>0 ? [
+    const unitSummary = quantity>0 && !incompleteCost ? [
       ['Цена реализации (100%)',rN/quantity],
       ['Себестоимость и расходы МП на 1 шт.',expenses/quantity,share(expenses,rN)],
       ['Маржа на 1 шт.',m/quantity,share(m,rN)],
@@ -205,7 +212,7 @@
         <text x="77" y="94" text-anchor="middle" class="unit-donut-caption">${quantity ? 'за продажу' : 'выручки'}</text>
       </svg>
       <dl>${parts.map(([label,amount,code])=>`<div><dt class="unit-slice-${code} ${amount<0 ? 'unit-negative' : ''}">${label}</dt>
-        <dd>${rub(quantity ? amount/quantity : amount)} <small>${share(amount,rN)}</small></dd></div>`).join('')}</dl>
+        <dd>${rub(quantity ? unitAmount(amount,quantity) : amount)} <small>${share(amount,rN)}</small></dd></div>`).join('')}</dl>
     </div>${parts.some(([,amount])=>amount<0) ? '<p class="section-hint">Кольцо показывает положительные статьи. Отрицательные суммы указаны в легенде.</p>' : ''}
     ${unitSummary.length ? `<dl class="unit-price-summary" aria-label="Итоги на одну продажу">${unitSummary.map(([label,amount,detail,hint])=>`<div${hint ? ` title="${hint}"` : ''}>
       <dt>${label}</dt><dd>${rub(amount)}${detail ? `<small>${detail}</small>` : ''}</dd></div>`).join('')}</dl>` : ''}`;
@@ -214,13 +221,15 @@
   function modelRanking(rows) {
     const byArticle = new Map();
     for (const row of rows) {
-      if (!row.article) continue;
-      const item = byArticle.get(row.article) || {code:String(row.articleCode || row.article),title:row.title,profit:0};
+      if (rowKind(row)!=='model' || !row.article) continue;
+      const item = byArticle.get(row.article) || {code:String(row.articleCode || row.article),title:row.title,profit:0,missingCost:false};
       item.profit += row.margin;
+      item.missingCost ||= Boolean(row.missingCost);
       byArticle.set(row.article,item);
     }
-    const items = [...byArticle.values()].sort((a,b)=>b.profit-a.profit || a.code.localeCompare(b.code,'ru')).slice(0,10);
-    if (!items.length) return '<p class="section-hint">Нет данных по моделям.</p>';
+    const complete = [...byArticle.values()].filter(row=>!row.missingCost);
+    const items = complete.sort((a,b)=>b.profit-a.profit || a.code.localeCompare(b.code,'ru')).slice(0,10);
+    if (!items.length) return `<p class="section-hint">${byArticle.size ? 'Нет моделей с полной себестоимостью за период.' : 'Нет сопоставленных моделей за период.'}</p>`;
     const min = Math.min(0,...items.map(row=>row.profit)), max = Math.max(0,...items.map(row=>row.profit));
     const span = max-min || 1, zero = (0-min)/span*100;
     return `<ol class="unit-ranking" style="--unit-zero:${zero}%">${items.map(row=>{
@@ -228,7 +237,7 @@
       return `<li><strong title="${window.esc(row.title)}">${window.esc(row.code)}</strong>
         <span class="unit-bar" aria-hidden="true"><i class="${row.profit<0 ? 'unit-negative' : ''}" style="left:${left}%;width:${width}%"></i></span>
         <span class="unit-ranking-value">${rub(row.profit)}</span></li>`;
-    }).join('')}</ol>`;
+    }).join('')}</ol>${complete.length<byArticle.size ? '<p class="section-hint">В рейтинге модели с полной себестоимостью.</p>' : ''}`;
   }
 
   window.renderUnitTab = function () {
@@ -284,9 +293,12 @@
       dirLabel:window.directoryModelCaption(row)}));
     const ym = st.sub === 'YM';
     const byVariant = st.groupBy === 'VARIANT';
-    const tableRows = byVariant ? [...rows].sort((a,b)=>String(a.per).localeCompare(String(b.per)) ||
+    const modelRows = rows.filter(row=>rowKind(row)==='model');
+    const otherRows = rows.filter(row=>rowKind(row)!=='model');
+    if (byVariant) modelRows.sort((a,b)=>String(a.per).localeCompare(String(b.per)) ||
       String(a.org).localeCompare(String(b.org),'ru') || String(a.articleCode).localeCompare(String(b.articleCode),'ru') ||
-      String(a.color || '').localeCompare(String(b.color || ''),'ru') || window.compareSkosSizes(a.size,b.size)) : rows;
+      String(a.color || '').localeCompare(String(b.color || ''),'ru') || window.compareSkosSizes(a.size,b.size));
+    const tableRows = [...modelRows,...otherRows];
     let yrOpts = '<option value="ALL">Все годы</option>';
     for (let y = 2020; y <= 2050; y++) yrOpts += `<option value="${y}"${String(y) === st.yr ? ' selected' : ''}>${y}</option>`;
     const mos = [['ALL', 'Все месяцы'], ['01', 'Январь'], ['02', 'Февраль'], ['03', 'Март'], ['04', 'Апрель'], ['05', 'Май'], ['06', 'Июнь'], ['07', 'Июль'], ['08', 'Август'], ['09', 'Сентябрь'], ['10', 'Октябрь'], ['11', 'Ноябрь'], ['12', 'Декабрь']];
@@ -294,33 +306,42 @@
     const tot = rows.reduce((a, r) => { a.qS += r.qS; a.qR += r.qR; a.qN += r.netQty; a.rN += r.netRev; a.cN += r.cNet; a.l += r.log; a.cm += r.comm; a.ad += r.ads || 0; a.m += r.margin; return a; }, { qS: 0, qR: 0, qN: 0, rN: 0, cN: 0, l: 0, cm: 0, ad: 0, m: 0 });
     const tRet = tot.qS>0 ? tot.qR/tot.qS*100 : 0;
     const tRent = tot.rN>0 ? tot.m/tot.rN*100 : 0;
+    const totalMissingCost = rows.some(row=>row.missingCost) || Boolean(summaryOnly && tot.rN && !tot.cN);
 
     const quantity = (show,value) => show ? decimal.format(value) : '—';
     const percentOfUnits = (available,value) => available ? percent.format(value/100) : '—';
-    const showTotalQuantity = !summaryOnly && (tot.qS > 0 || tot.qR > 0);
+    const showTotalQuantity = !summaryOnly && !rows.some(row=>row.missingQuantity) && (tot.qS > 0 || tot.qR > 0);
     const showTotalEach = showTotalQuantity && !unreconciledSummary && tot.qN>0;
     const totalLabel = ym && st.model === 'ALL' && reportCount
       ? 'ИТОГО ПО ОТЧЁТАМ (' + reportCount + ')'
       : 'ИТОГО (' + rows.length + ' строк)';
     const each = (amount,count,show) => rub(show ? unitAmount(amount,count) : null);
-    const costCell = (amount,revenue) => `<td class="num">${rub(amount)} <small>(${share(amount,revenue)})</small></td>`;
-    const cells = (r,hasQty,hasEach) => `
+    const costCell = (amount,revenue,missing = false) => `<td class="num">${rub(missing && amount===0 ? null : amount)}${missing ? ' '+costNote : ` <small>(${share(amount,revenue)})</small>`}</td>`;
+    const cells = (r,hasQty,hasEach) => {
+      const marginColor = r.missingCost ? '' : r.margin>=0 ? 'text-green' : 'text-red';
+      return `
       <td class="num">${quantity(hasQty,r.qS)}</td><td class="num text-red">${quantity(hasQty,r.qR)}</td><td class="num bold">${quantity(hasQty,r.netQty)}</td>
       <td class="num">${percentOfUnits(hasQty && r.qS>0,r.retPct)}</td>
       <td class="num bold">${each(r.netRev,r.netQty,hasEach)}</td><td class="num bold">${rub(r.netRev)}</td>
-      ${costCell(r.cNet,r.netRev)}<td class="num">${each(r.cNet,r.netQty,hasEach)}</td>
+      ${costCell(r.cNet,r.netRev,r.missingCost)}<td class="num">${each(r.cNet,r.netQty,hasEach && !r.missingCost)}</td>
       ${costCell(r.log,r.netRev)}<td class="num">${each(r.log,r.netQty,hasEach)}</td>
       ${costCell(r.comm,r.netRev)}<td class="num">${each(r.comm,r.netQty,hasEach)}</td>
       ${costCell(r.ads,r.netRev)}${byVariant ? `<td class="num">${each(r.ads,r.netQty,hasEach)}</td>` : ''}
-      <td class="num bold ${r.margin>=0 ? 'text-green' : 'text-red'}">${rub(r.margin)}</td>
-      <td class="num bold ${r.margin>=0 ? 'text-green' : 'text-red'}">${each(r.margin,r.netQty,hasEach)}</td>
-      <td class="num"><span class="badge ${r.rentPct>=25 ? 'badge-green' : r.rentPct>=10 ? 'badge-amber' : 'badge-red'}">${share(r.margin,r.netRev)}</span></td>`;
-    const rowHtml = r => `<tr>
-      <td>${window.esc(window.directoryName('orgs',r.org,r.per))}</td><td>${window.esc(r.per)}</td><td class="bold">${window.esc(window.directoryModelCaption({articleCode:r.articleCode,dirLabel:r.title}))}</td>
-      ${byVariant ? `<td>${window.esc(window.directoryName('dictColors',r.color,r.per) || '—')}</td><td>${window.esc(window.directoryName('dictSizes',r.size,r.per) || '—')}</td>` : ''}
-      ${cells(r,r.qS>0 || r.qR>0,r.netQty>0)}</tr>`;
+      <td class="num bold ${marginColor}">${rub(r.margin)}${r.missingCost ? ' '+costNote : ''}</td>
+      <td class="num bold ${marginColor}">${each(r.margin,r.netQty,hasEach && !r.missingCost)}</td>
+      <td class="num">${r.missingCost ? '—' : `<span class="badge ${r.rentPct>=25 ? 'badge-green' : r.rentPct>=10 ? 'badge-amber' : 'badge-red'}">${share(r.margin,r.netRev)}</span>`}</td>`;
+    };
+    const rowHtml = r => {
+      const kind = rowKind(r);
+      const label = kind==='model' ? window.directoryModelCaption({articleCode:r.articleCode,dirLabel:r.title}) :
+        kind==='unmatched' ? 'Товары без сопоставления' : 'Общие суммы отчёта';
+      return `<tr>
+        <td>${window.esc(window.directoryName('orgs',r.org,r.per))}</td><td>${window.esc(r.per)}</td><td class="bold">${window.esc(label)}</td>
+        ${byVariant ? `<td>${window.esc(window.directoryName('dictColors',r.color,r.per) || '—')}</td><td>${window.esc(window.directoryName('dictSizes',r.size,r.per) || '—')}</td>` : ''}
+        ${cells(r,!r.missingQuantity && (r.qS>0 || r.qR>0),!r.missingQuantity && r.netQty>0)}</tr>`;
+    };
     const total = {qS:tot.qS,qR:tot.qR,netQty:tot.qN,netRev:tot.rN,cNet:tot.cN,log:tot.l,comm:tot.cm,ads:tot.ad,margin:tot.m,
-      retPct:tRet,rentPct:tRent};
+      retPct:tRet,rentPct:tRent,missingCost:totalMissingCost};
 
     sec.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">🧮 Юнит-экономика SKOS (${st.sub}) — ${byVariant ? 'По цветам и размерам' : 'По папкам-моделям'}</div></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">${nav}</div>
@@ -333,8 +354,8 @@
           <option value="MODEL" ${byVariant ? '' : 'selected'}>По моделям</option><option value="VARIANT" ${byVariant ? 'selected' : ''}>Артикул, цвет и размер</option>
         </select></div>
       </div>
-      ${unitOverview(tot,rows,showTotalEach,detailOverview)}
-      ${byVariant ? '<p class="section-hint">Суммы на штуку рассчитаны по чистым продажам. Расходы без привязки показаны отдельной строкой.</p>' : ''}
+      ${unitOverview(tot,rows,showTotalEach,detailOverview,totalMissingCost)}
+      ${otherRows.length ? '<p class="section-hint">Итоги включают товары без сопоставления и общие суммы отчёта, если они есть в выбранном периоде.</p>' : ''}
       ${unreconciledSummary ? '<p role="status" class="kpi-sub">Суммы детализации расходятся со сводом. Разница показана в общих суммах без привязки к товару.</p>' : ''}
       <div class="unit-table-scroll" tabindex="0" role="region" aria-label="Таблица юнит-экономики">
         <table class="unit-report-table">

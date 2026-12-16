@@ -5,7 +5,7 @@
   const firstDate = firstMonth + '-01';
   const markets = {WB:'Wildberries', OZON:'Ozon', YM:'Яндекс Маркет'};
   const fields = [
-    ['revenue','Чистая выручка, ₽'], ['fees','Расходы МП, ₽'],
+    ['revenue','Выручка в исходном отчёте МП, ₽'], ['fees','Расходы в исходном отчёте МП, ₽'],
     ['sold','Продажи, шт.'], ['returned','Возвраты, шт.']
   ];
   const esc = window.esc;
@@ -190,7 +190,8 @@
           </div>
           <div class="reconciliation-block">
             <h3>Маркетплейсы</h3>
-            <p>Сравните чистую выручку и расходы площадки (комиссия, логистика, продвижение). Штуки сверяются по детализации.</p>
+            <p>Сверьте выручку и расходы с исходным отчётом площадки. Расходы включают комиссию, логистику и продвижение.</p>
+            <p>В «Сводке» чистая выручка учитывает доступные начисления к выплате и корректировки. Продажи и возвраты в штуках сверяйте по детализации.</p>
             ${market.map((row,index) => {
               const hasQuantity = row.hasQuantity && !row.missing;
               return `<details class="reconciliation-market" data-market="${index}" data-group-key="${esc(row.key)}"><summary>${esc(row.title)} <span data-market-status></span></summary>

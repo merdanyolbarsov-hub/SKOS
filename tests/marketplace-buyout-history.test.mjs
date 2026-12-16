@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createMarketplaceBuyoutLoader} from '../marketplace-api.mjs';
 import {historyFunnelInputs,planBuyoutHistory} from '../marketplace-buyout-history.mjs';
+import {marketplaceOrderCoverage,yandexOrderSourceVersion} from '../marketplace-months.mjs';
 import {accountKey,funnel} from '../marketplace-operations.mjs';
 
 const wb = {org:'a',market:'WB',syncFrom:'2026-01'};
@@ -56,6 +57,36 @@ test('a buyout archive fills an incomplete month once and respects cabinet and s
   assert.equal(cached[key].orders[0].ordered,3);
   assert.equal(historyFunnelInputs(cached,archives,{...scope,scheme:'FBO'}),null);
   assert.equal(historyFunnelInputs(cached,archives,{...scope,org:'b'}),null);
+});
+
+test('older Yandex archives remain visible as partial coverage and are eligible for reload',()=>{
+  const key = accountKey(yandex);
+  const dates = {from:'2026-01-01',through:'2026-01-31'};
+  const entry = {...dates,fulfillment:true,rows:[{scheme:'FBO',ordered:8,sold:4}]};
+  const archive = {[key]:{...yandex,months:{'2026-01':entry}}};
+  const tasks = planBuyoutHistory([yandex],{},archive,'2026','2026-03-15','01');
+  assert.equal(tasks.length,1);
+  const inputs = historyFunnelInputs({},archive,scope);
+  assert.equal(funnel(Object.values(inputs),scope).stages[1][3].value,0.5);
+  assert.deepEqual(marketplaceOrderCoverage([yandex],inputs,scope,'2026-03-15'),{total:1,missing:1});
+  entry.sourceVersion = yandexOrderSourceVersion;
+  assert.deepEqual(planBuyoutHistory([yandex],{},archive,'2026','2026-03-15','01'),[]);
+});
+
+test('a refreshed Yandex archive can replace stale overlapping orders without double counting',()=>{
+  const key = accountKey(yandex);
+  const dates = {from:'2026-01-01',through:'2026-01-31'};
+  const cached = {[key]:{...yandex,syncedMonths:{'2026-01':{...dates,sourceVersion:2}},
+    orders:[{date:'2026-01-03',id:'old',scheme:'FBO',ordered:3,sold:null}]}};
+  const entry = {...dates,fulfillment:true,partial:true,sourceVersion:yandexOrderSourceVersion,
+    rows:[{scheme:'FBO',ordered:5,sold:2,placed:8}]};
+  const archive = {[key]:{...yandex,months:{'2026-01':entry}}};
+  const inputs = historyFunnelInputs(cached,archive,scope);
+  assert.equal(inputs[key].orders.length,1);
+  assert.equal(funnel(Object.values(inputs),scope).stages[1][3].value,0.4);
+  assert.deepEqual(marketplaceOrderCoverage([yandex],inputs,scope,'2026-03-15'),{total:1,missing:1});
+  entry.rows = [{scheme:'FBO',ordered:0,sold:null,placed:8}];
+  assert.equal(historyFunnelInputs(cached,archive,scope),null);
 });
 
 test('archived WB data come from one seller report for the same order dates',async ()=>{

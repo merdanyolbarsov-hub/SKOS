@@ -5,6 +5,7 @@ import {wbFinanceTable} from '../marketplace-finance-tables.mjs';
 import {ozonAccrualTable} from '../marketplace-ozon-finance.mjs';
 
 const ym = {market:'YM',org:'o1',store:'42'};
+const ozon = {market:'OZON',org:'o1',store:'17'};
 const org = 'ООО Магазин';
 const period = '2026-11';
 
@@ -94,6 +95,51 @@ test('a verified API discrepancy replaces the old report and its item rows witho
   applyFinanceReport(db,{report,items:[{repId:report.id}]});
   assert.equal(db.reports.length,2);
   assert.equal(db.itemSales.length,2);
+});
+
+test('an Ozon accrual total with zero quantities cannot replace verified item detail',()=>{
+  const previous = {id:'manual-ozon',mp:'OZON',org,per:period,rev:200,ret:50,expectedPayout:170,cogs:90};
+  const item = {repId:previous.id,sQty:5,rQty:1,cogs:90};
+  const data = {reports:[previous],itemSales:[item]};
+  const report = makeFinanceReport(ozon,org,period,[{rev:220,ret:50,expectedPayout:190,sQty:0,rQty:0,cogs:0}]);
+  const {finance,state} = reconcileFinanceReport({report,items:[{repId:report.id,rev:220,sQty:0,rQty:0}]},[previous]);
+  assert.equal(state,'replaced');
+  assert.throws(()=>applyFinanceReport(data,finance),{financeConflict:true,message:/Прежний отчёт Ozon сохранён/});
+  assert.deepEqual(data,{reports:[previous],itemSales:[item]});
+});
+
+test('an Ozon report with booked cost survives a quantity-free refresh even without item rows',()=>{
+  const previous = makeFinanceReport(ozon,org,period,[{rev:200,ret:50,expectedPayout:170,cogs:90}]);
+  const data = {reports:[previous]};
+  const report = {...previous,rev:220,expectedPayout:190,cogs:0};
+  assert.throws(()=>applyFinanceReport(data,{report,items:[]}),{financeConflict:true});
+  assert.deepEqual(data,{reports:[previous]});
+});
+
+test('an Ozon API refresh keeps sales and return quantities until the new detail is complete',()=>{
+  const previous = makeFinanceReport(ozon,org,period,[{rev:200,ret:50,expectedPayout:170,sQty:5,rQty:1,cogs:90}]);
+  const item = {repId:previous.id,sQty:5,rQty:1,cogs:90};
+  const data = {reports:[previous],itemSales:[item]};
+  const report = makeFinanceReport(ozon,org,period,[{rev:220,ret:50,expectedPayout:190,sQty:6,rQty:1,cogs:110}]);
+  const partial = {repId:report.id,sQty:6,rQty:0,cogs:120};
+  assert.throws(()=>applyFinanceReport(data,{report,items:[partial]}),{financeConflict:true});
+  assert.deepEqual(data,{reports:[previous],itemSales:[item]});
+
+  const complete = {repId:report.id,sQty:6,rQty:1,cogs:110};
+  applyFinanceReport(data,{report,items:[complete]});
+  assert.deepEqual(data,{reports:[report],itemSales:[complete]});
+
+  const noRefunds = {...report,ret:0,rQty:0,cogs:120};
+  applyFinanceReport(data,{report:noRefunds,items:[partial]});
+  assert.deepEqual(data,{reports:[noRefunds],itemSales:[partial]});
+});
+
+test('a new Ozon month accepts accrual amounts while quantities are unavailable',()=>{
+  const report = makeFinanceReport(ozon,org,period,[{rev:220,ret:50,expectedPayout:190,sQty:0,rQty:0,cogs:0}]);
+  const items = [{repId:report.id,rev:220,sQty:0,rQty:0}];
+  const data = {reports:[],itemSales:[]};
+  applyFinanceReport(data,{report,items});
+  assert.deepEqual(data,{reports:[report],itemSales:items});
 });
 
 test('matching amounts and incomplete amounts leave a single old report',()=>{

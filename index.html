@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/svg+xml" href="assets/skos-finance.svg" />
-  <link rel="stylesheet" href="style.css?v=20261216-revenue-order" />
+  <link rel="stylesheet" href="style.css?v=20261216-order-coverage" />
   <link rel="stylesheet" href="themes.css?v=20261214-fbo-panels" />
   <script src="themes.js?v=20261209-tables"></script>
 </head>
@@ -149,10 +149,16 @@
         <p id="market-accounting-scope" class="section-hint" hidden></p>
         <div class="kpi-grid">
           <div class="kpi-card summary-revenue">
-            <dl class="kpi-breakdown kpi-sub" id="k-rev-breakdown"></dl>
-            <div class="summary-revenue-total">
-              <div class="kpi-heading"><span>Чистая выручка</span><span class="badge badge-blue" id="k-bo" hidden>Выкуп —</span></div>
-              <div class="kpi-val"><span id="k-rev">—</span> <small class="kpi-share" id="k-rev-share" title="Доля от продаж до возвратов" hidden></small></div>
+            <div id="k-revenue-finance">
+              <dl class="kpi-breakdown kpi-sub" id="k-rev-breakdown"></dl>
+              <div class="summary-revenue-total">
+                <div class="kpi-heading">Чистая выручка</div>
+                <div class="kpi-val"><span id="k-rev">—</span> <small class="kpi-share" id="k-rev-share" title="Доля от продаж до возвратов" hidden></small></div>
+              </div>
+            </div>
+            <div class="summary-buyout">
+              <div class="kpi-heading"><span>Выкуп заказов</span><span class="badge badge-blue" id="k-bo" title="Выкуплено до возвратов от заказанного количества">—</span></div>
+              <div class="kpi-sub" id="k-bo-status" hidden></div>
             </div>
           </div>
           <div class="kpi-card summary-expenses">
@@ -194,7 +200,7 @@
           <div class="director-table summary-monthly-table" tabindex="0" role="region" aria-labelledby="summary-monthly-title">
             <table aria-labelledby="summary-monthly-title">
               <thead><tr><th scope="col">Месяц</th><th scope="col">Юрлицо</th>
-                <th scope="col" class="num">Заказано, шт.</th><th scope="col" class="num">Выкуплено, шт.</th>
+                <th scope="col" class="num">Заказано, шт.</th><th scope="col" class="num">Выкуплено, шт. / %</th>
                 <th scope="col" class="num">Отказы, шт.</th><th scope="col" class="num">Продажи до возвратов</th>
                 <th scope="col" class="num">Возвраты</th><th scope="col" class="num">Корректировки</th>
                 <th scope="col" class="num">Чистая выручка</th>
@@ -670,19 +676,19 @@
   </script>
   
   <script src="browser-compat.js?v=20261130-4"></script>
-  <script src="abc-xyz.js?v=20261216-xyz-legend"></script>
-  <script src="marketplace-colors.js?v=20261209-guide-colors"></script>
-  <script src="app.js?v=20261216-summary-shares"></script>
-  <script type="module" src="marketplace-workspace.mjs?v=20261216-reconciliation"></script>
-  <script src="unit.js?v=20261215-unit-columns"></script>
+  <script src="abc-xyz.js?v=20261216-readable-groups"></script>
+  <script src="marketplace-colors.js?v=20261216-color-aliases"></script>
+  <script src="app.js?v=20261216-order-coverage"></script>
+  <script type="module" src="marketplace-workspace.mjs?v=20261216-order-coverage"></script>
+  <script src="unit.js?v=20261216-model-matching"></script>
   <script src="directory-folders.js?v=20261215-size-order"></script>
   <script src="production-batches.js?v=20261209-stock-flow"></script>
   <script src="production-lots.js?v=20261214-finished-stock"></script>
   <script src="inventory-workbook.js?v=20261209-production"></script>
   <script src="contractor-reconciliation.js?v=20261201-reader1"></script>
-  <script src="financial-reports.js?v=20261216-revenue-order"></script>
+  <script src="financial-reports.js?v=20261216-cash-date"></script>
   <script src="journal-folders.js?v=20261214-fbo-panels"></script>
-  <script src="monthly-reconciliation.js?v=20261206-summary-dds"></script>
+  <script src="monthly-reconciliation.js?v=20261216-source-revenue"></script>
   <script src="dds-journal.js?v=20261209-tables"></script>
   <script src="sold-goods.js?v=20261215-size-order"></script>
   <script src="finished-stock-report.js?v=20261215-size-order-transit"></script>
@@ -703,11 +709,11 @@
       </form>
     </dialog>
   </template>
-  <script src="guide.js?v=20261216-summary-shares" defer></script>
+  <script src="guide.js?v=20261216-order-coverage" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261207-cloud-parts" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>
-  <script src="cloud-sync.js?v=20261216-fulfillment" defer></script>
+  <script src="cloud-sync.js?v=20261216-order-coverage" defer></script>
 </body>
 </html>
 
