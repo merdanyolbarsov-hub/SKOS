@@ -75,7 +75,7 @@ function createSkos2026File() {
       const keys = sheet.getRange(start,1,last-start+1,3).getValues();
       while (last>=start) {
         const [account,month,product] = keys[last-start];
-        if (account && Number.isInteger(month) && month>=1 && month<=12 && product) break;
+        if (account && skos2026MonthNumber(month) && product) break;
         last--;
       }
       if (last < start) return [];
@@ -100,6 +100,12 @@ function onlyFolder(parent,name) {
   const folder = matches.next();
   if (matches.hasNext()) throw new Error('Найдено несколько папок «' + name + '».');
   return folder;
+}
+
+function skos2026MonthNumber(value) {
+  if (typeof value!=='string' && typeof value!=='number') return 0;
+  const month = String(value).trim();
+  return /^(?:0?[1-9]|1[0-2])$/.test(month) ? Number(month) : 0;
 }
 
 function buildSkos2026File(read) {
@@ -134,7 +140,10 @@ function buildSkos2026File(read) {
     return local ? local[3]+'-'+local[2]+'-'+local[1] : '';
   };
   const inYear = value => dateOnly(value).startsWith(year+'-');
-  const period = value => Number.isInteger(value) && value>=1 && value<=12 ? year+'-'+String(value).padStart(2,'0') : '';
+  const period = value => {
+    const month = skos2026MonthNumber(value);
+    return month ? year+'-'+String(month).padStart(2,'0') : '';
+  };
   const currency = value => text(value).toUpperCase()==='USD' ? 'USD' : 'RUB';
   const stamp = day => ({yr:day.slice(0,4),mo:day.slice(5,7),per:day.slice(0,7)});
   const id = (kind,row) => 'gs26-'+kind+'-'+row;

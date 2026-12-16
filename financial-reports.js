@@ -28,54 +28,72 @@
     return new Date(Date.UTC(year,month-1+offset,1)).toISOString().slice(0,7);
   };
 
-  let opiuScheme = window.loadViewFilter('opiuScheme','ALL');
-  if (!['ALL','FBO','FBS'].includes(opiuScheme)) opiuScheme = 'ALL';
+  function opiuCalculation(metric) {
+    const less = amount=>amount==null ? null : -amount;
+    const allFees = metric.marketplaceExpenses;
+    const remainder = (total,part)=>total==null || part==null ? null :
+      (window.reportCents(total)-window.reportCents(part))/100;
+    const costs = metric.costIncomplete ? null : metric.cost;
+    const taxLabel = 'Налоги'+(metric.taxReserveMonths>0 ? ' (включая резерв 6%)' : '');
+    const lines = [
+      ['Продажи до возвратов',metric.grossSales],
+      ['− Возвраты',less(metric.returns)],
+      ['Чистая выручка',metric.netRevenue,'wf-sub'],
+      ['− Комиссия, логистика и услуги',less(remainder(allFees,metric.advertising))],
+      ['− Реклама и выкупы',less(metric.advertising)],
+      ['После расходов площадок',remainder(metric.netRevenue,allFees)],
+      ['− Себестоимость чистых продаж',less(costs)],
+      ['Маржинальная прибыль площадок',metric.marginalProfit,'wf-sub'],
+      ['− '+taxLabel,less(metric.tax)],
+      ['− Расходы юрлица',less(metric.operatingExpenses)],
+      ['Чистая прибыль',metric.netProfit,'wf-tot']
+    ];
+    return lines.map(([label,value,css],index)=>{
+      const ratio = share(value,index<3 ? metric.grossSales : metric.netRevenue);
+      return `<div class="wf-row${css ? ' '+css : ''}${css==='wf-tot' && value<0 ? ' neg' : ''}"><span>${esc(label)}</span>
+        <span>${asRub(value)}${ratio==null ? '' : ' · '+asPercent(ratio)}</span></div>`;
+    }).join('');
+  }
 
   window.renderOpiuTab = () => {
     const target = document.getElementById('tab-opiu');
-    const fields = [['f-yr','Год'], ['f-mo','Месяц'], ['f-org','Юрлицо / Аккаунт'], ['f-mp','Площадка МП']];
+    const fields = [['f-yr','Год'], ['f-mo','Месяц'], ['f-org','Юрлицо / Аккаунт'], ['f-mp','Площадка МП'], ['market-scheme','Схема FBO / FBS']];
     const selections = fields.map(([id])=>document.getElementById(id));
-    const [year,month,org,market] = selections.map(select=>select.value || 'ALL');
-    const availability = window.marketplaceReportAvailability();
-    const read = (yr,mo) => {
-      const stats = window.calcPeriodStats(yr,mo,org,market,opiuScheme);
-      const coverage = opiuScheme==='ALL' ? availability(yr,mo,org,market) : null;
-      return {stats,available:Boolean(stats.reportCount || coverage?.empty),partial:Boolean(coverage?.missing),
-        empty:Boolean(coverage?.empty)};
+    const [year,month,org,market,scheme] = selections.map(select=>select.value || 'ALL');
+    const getFinance = window.createExecutiveFinanceReader?.({org,scheme}) || window.getExecutiveFinanceScope;
+    const read = (yr,mo,includeLegacy=false) => {
+      const {metric,legacy} = getFinance?.({year:yr,month:mo,org,market,scheme},includeLegacy) || {};
+      return {metric,legacy,stats:metric && {rev:metric.netRevenue,net:metric.netProfit},reserve:Boolean(metric?.taxReserveMonths),
+        available:Boolean(metric?.available),partial:Boolean(metric?.partial),empty:Boolean(metric?.empty)};
     };
-    const selected = read(year,month);
-    const full = window.db.mode === 'FULL' && market === 'ALL' && opiuScheme === 'ALL';
+    const selected = read(year,month,true);
     const currentPeriod = window.today().slice(0,7);
-    const profitLabel = full ? 'Чистая прибыль / убыток' : 'Маржинальная прибыль / убыток';
+    const profitLabel = 'Чистая прибыль / убыток';
     const periods = year === 'ALL' ? [...new Set((window.db.reports || []).map(row=>window.reportPeriod(row).slice(0,4))
       .concat((window.db.expenses || []).map(row=>String(row.yr)),(window.db.taxes || []).map(row=>String(row.yr))))]
       .filter(value=>/^\d{4}$/.test(value)).sort().map(value=>[value,month,value]) :
       monthNumbers.map(value=>[year,value,labelForMonth(year+'-'+value)]);
     const data = periods.map(([yr,mo,label])=>{
-      const {stats,available,partial,empty} = read(yr,mo);
+      const {stats,available,partial,reserve,empty} = read(yr,mo);
       const inPastOrCurrent = (mo === 'ALL' ? yr+'-01' : yr+'-'+mo) <= currentPeriod;
-      return {label,stats:available ? stats : null,missing:!available && inPastOrCurrent,partial,empty,
+      return {label,stats:available ? stats : null,missing:!available && inPastOrCurrent,partial,reserve,empty,
         chosen:year !== 'ALL' && mo === month};
     });
     const annual = year === 'ALL' || month === 'ALL' ? selected : read(year,'ALL');
     const overview = annual.available ? annual.stats : null;
     const totalLabel = year === 'ALL' ? (month === 'ALL' ? 'Итого за все годы' : 'Итого за выбранный месяц по годам') : 'Итого за '+year+' год';
-    const noSchemeData = opiuScheme !== 'ALL' && !overview;
+    const noSchemeData = scheme !== 'ALL' && !overview;
     const partial = Boolean(overview && (annual.partial || data.some(row=>row.missing)));
     const missingReport = 'Нет финансового отчёта';
-    const selectedStats = selected.stats;
-    const bookedCosts = full ? [
-      ['Налоги',selectedStats.taxMonth,selectedStats.hasTaxAccruals],
-      ['Операционные расходы',selectedStats.expRub,selectedStats.hasOperatingExpenses],
-      ['Амортизация',selectedStats.depMonth,selectedStats.depMonth!==0],
-      ['Списанный брак',selectedStats.defectRub,selectedStats.defectRub!==0]
-    ].filter(([, ,known])=>known) : [];
-    const rowValues = (stats,incomplete) => {
-      const marker = stats && incomplete ? ' *' : '';
+    const bookedCosts = [['Амортизация',selected.legacy?.depMonth],['Списанный брак',selected.legacy?.defectRub]]
+      .filter(([,value])=>Number.isFinite(value) && value!==0);
+    const rowValues = (stats,incomplete,reserve) => {
+      const marker = incomplete ? ' *' : '';
+      const profitMarker = incomplete || reserve ? ' *' : '';
       const margin = share(stats?.net,stats?.rev);
-      return `<td class="num">${asRub(stats?.rev)}${marker}</td>
-        <td class="num ${stats?.net < 0 ? 'is-negative' : ''}">${asRub(stats?.net)}${marker}</td>
-        <td class="num">${asPercent(margin)}${margin==null ? '' : marker}</td>`;
+      return `<td class="num">${asRub(stats?.rev)}${stats?.rev==null ? '' : marker}</td>
+        <td class="num ${stats?.net < 0 ? 'is-negative' : ''}">${asRub(stats?.net)}${stats?.net==null ? '' : profitMarker}</td>
+        <td class="num">${asPercent(margin)}${margin==null ? '' : profitMarker}</td>`;
     };
     target.innerHTML = `<section class="card finance-panel">
       <div class="card-header"><h2 class="card-title">Отчёт о прибылях и убытках</h2>
@@ -83,7 +101,7 @@
       <div class="form-grid finance-filters" data-opiu-filters></div>
       </section>
       <section class="card finance-panel" aria-labelledby="opiu-dynamics">
-        <div class="card-header"><h2 class="card-title" id="opiu-dynamics">Динамика чистой выручки и ${full ? 'чистой' : 'маржинальной'} прибыли</h2></div>
+        <div class="card-header"><h2 class="card-title" id="opiu-dynamics">Динамика чистой выручки и чистой прибыли</h2></div>
         ${noSchemeData ? '<p class="section-hint">За период нет финансовых отчётов с выбранной схемой.</p>' : `
         <div class="finance-opiu-grid">
           <figure aria-label="График динамики">
@@ -94,17 +112,20 @@
           </figure>
           <div class="finance-scroll"><table class="finance-table" aria-label="Итоги ОПиУ по периодам">
             <thead><tr><th>${year === 'ALL' ? 'Год' : 'Месяц'}</th><th class="num">Чистая выручка (₽)</th><th class="num">Прибыль (₽)</th><th class="num">Рентаб. %</th></tr></thead>
-            <tbody>${data.map(({label,stats,chosen,missing,partial,empty})=>`<tr${chosen ? ' class="finance-selected"' : ''}><th scope="row">${esc(label)}${empty ? ' · без операций по API' : ''}</th>
-              ${missing ? `<td colspan="3" class="num muted">${missingReport}</td>` : rowValues(stats,partial)}</tr>`).join('')}</tbody>
-            <tfoot><tr><th scope="row">${esc(totalLabel)}${partial ? ' · по доступным отчётам' : ''}</th>${rowValues(overview,partial)}</tr></tfoot></table></div>
-        </div>`}</section>
+            <tbody>${data.map(({label,stats,chosen,missing,partial,reserve,empty})=>`<tr${chosen ? ' class="finance-selected"' : ''}><th scope="row">${esc(label)}${empty ? ' · без операций по API' : ''}</th>
+              ${missing ? `<td colspan="3" class="num muted">${missingReport}</td>` : rowValues(stats,partial,reserve)}</tr>`).join('')}</tbody>
+            <tfoot><tr><th scope="row">${esc(totalLabel)}${partial ? ' · по доступным отчётам' : ''}</th>${rowValues(overview,partial,annual.reserve)}</tr></tfoot></table></div>
+        </div>${data.some(row=>row.partial || row.reserve) || annual.partial || annual.reserve ?
+          '<p class="section-hint">* Итог по подтверждённым отчётам или прибыль с резервом налога 6% за открытые месяцы.</p>' : ''}`}</section>
       <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Структура прибыли за выбранный период</h2></div>
-        ${opiuScheme==='ALL' ? window.ozonBalanceNotice?.(year,month,org,market) || '' : ''}
-        ${selected.available ? `${selected.partial ? '<p class="section-hint">* По доступным финансовым отчётам.</p>' : ''}
-          ${selectedStats.rev>0 ? '<p class="section-hint">Доли от чистой выручки.</p>' : ''}
-          ${window.getOpiuRows(selectedStats,full,selected.partial)}` :
-          `<p class="section-hint">За выбранный период нет финансовых отчётов МП.</p>
-          ${bookedCosts.map(([label,value])=>`<div class="wf-row"><span>${label}</span><span>${asRub(value)}</span></div>`).join('')}`}</section>`;
+        ${scheme==='ALL' ? window.ozonBalanceNotice?.(year,month,org,market) || '' : ''}
+        ${selected.available ? `${selected.metric.partial ? '<p class="section-hint">Итог по подтверждённым финансовым отчётам.</p>' : ''}
+          ${selected.metric.taxReserveMonths ? '<p class="section-hint">Резерв 6% от чистой выручки по открытым месяцам без начисленного налога.</p>' : ''}
+          ${selected.metric.costIncomplete ? '<p class="section-hint">Для чистой прибыли нужна полная себестоимость.</p>' : ''}
+          ${selected.metric.netRevenue>0 ? '<p class="section-hint">Доли продаж и возвратов от продаж до возвратов. Доли расходов и прибыли от чистой выручки.</p>' : ''}
+          ${opiuCalculation(selected.metric)}` : '<p class="section-hint">За выбранный период нет подтверждённых финансовых отчётов МП.</p>'}
+        ${bookedCosts.length ? `<p class="section-hint">Справочно по учёту</p>${bookedCosts.map(([label,value])=>
+          `<div class="wf-row"><span>${label}</span><span>${asRub(value)}</span></div>`).join('')}` : ''}</section>`;
     const filters = target.querySelector('[data-opiu-filters]');
     const addFilter = (title, options, value, onChange) => {
       const label = document.createElement('label');
@@ -121,11 +142,6 @@
       select.value = value;
       select.dispatchEvent(new Event('change'));
     }));
-    addFilter('Схема FBO / FBS',[new Option('Все схемы','ALL'),new Option('FBO / FBY','FBO'),new Option('FBS','FBS')],opiuScheme,value=>{
-      opiuScheme = value;
-      window.saveViewFilter('opiuScheme',value);
-      window.render();
-    });
   };
 
   function linePlot(values, x, y, css) {
@@ -141,7 +157,7 @@
 
   function opiuPlot(data, profitLabel) {
     if (!data.length) return '<p class="section-hint">Нет данных для графика.</p>';
-    const values = data.flatMap(({stats})=>stats ? [stats.rev,stats.net] : []);
+    const values = data.flatMap(({stats})=>stats ? [stats.rev,stats.net] : []).filter(Number.isFinite);
     const margins = data.map(({stats})=>share(stats?.net,stats?.rev));
     const upper = Math.max(0,...values), lower = Math.min(0,...values);
     const marginTop = Math.max(0.01,...margins), marginBottom = Math.min(0,...margins);
@@ -163,6 +179,7 @@
       ${data.map(({label,stats,missing},index)=>{
         const center = x(index);
         const bars = stats ? [[stats.rev,center-bar-1,'finance-revenue'],[stats.net,center+1,stats.net < 0 ? 'finance-loss' : 'finance-profit']]
+          .filter(([value])=>Number.isFinite(value))
           .map(([value,xx,css])=>`<rect class="${css}" x="${xx}" y="${Math.min(y(0),y(value))}" width="${bar}" height="${Math.abs(y(0)-y(value))}" rx="2"/>`).join('') : '';
         const title = missing ? 'Нет финансового отчёта' :
           `Чистая выручка ${asRub(stats?.rev)} · ${profitLabel} ${asRub(stats?.net)} · Рентабельность ${asPercent(margins[index])}`;

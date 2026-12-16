@@ -45,7 +45,7 @@ function expenseParts(row,details = {}) {
     parts.push(expensePart(hasOther ? 'adjustment' : 'other',
       hasOther ? 'Нераспределённые услуги и корректировки' : 'Прочие услуги и корректировки',remainder));
   }
-  return parts.map(part=>({...part,share:percent(part.value,row.netRevenue),
+  return parts.map(part=>({...part,sourcePartial:part.partial,share:percent(part.value,row.netRevenue),
     expenseShare:percent(part.value,row.marketplaceExpenses),partial:row.partial || part.partial}));
 }
 
@@ -66,7 +66,7 @@ function chartMetric(raw) {
     rubles(cents(netRevenue)-cents(marketplaceExpenses)-cents(cost));
   const row = {id:id ?? market,market:market ?? id,label,fullLabel,period,year:raw.year ?? period?.slice(0,4),
     month:raw.month ?? period?.slice(5,7),future:Boolean(future),selected:Boolean(selected),available,empty,partial,
-    costIncomplete:incomplete,grossSales,returns,netRevenue,marketplaceExpenses,advertising,logistics,services,cost,marginalProfit,
+    financeSubset:Boolean(coverage.financeSubset),costIncomplete:incomplete,grossSales,returns,netRevenue,marketplaceExpenses,advertising,logistics,services,cost,marginalProfit,
     revenue:netRevenue,profit:marginalProfit,netShare:percent(netRevenue,grossSales),returnRate:percent(returns,grossSales),
     expenseRate:percent(marketplaceExpenses,netRevenue),advertisingRate:percent(advertising,netRevenue),
     costRate:incomplete ? null : percent(cost,netRevenue),margin:percent(marginalProfit,netRevenue)};

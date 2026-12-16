@@ -1,4 +1,4 @@
-import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261217-executive';
+import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261217-exact-finance';
 
 const TAX_RESERVE_RATE = 0.06;
 
@@ -18,11 +18,12 @@ function allocateCharge(value,record) {
 
 function calculateCharges(record) {
   const revenue = cents(record.scopedRevenue);
-  const hasReserve = record.taxRecorded===false && record.revenueComplete!==false && revenue!=null;
+  const booked = record.taxRecorded ? cents(record.tax) : record.taxRecorded===false ? 0 : null;
+  const hasReserve = !record.closed && booked===0 && record.revenueComplete!==false && revenue!=null;
   const reserve = hasReserve ? cents(rubles(Math.max(0,revenue))*TAX_RESERVE_RATE) : 0;
-  const tax = record.taxRecorded===true ? allocateCharge(cents(record.tax),record) : hasReserve ? reserve : null;
+  const tax = hasReserve ? reserve : record.closed || booked ? allocateCharge(booked,record) : null;
   const expenses = allocateCharge(cents(record.expenses),record);
-  return {tax,reserve,hasReserve,expenses,allocated:!record.fullScope && Boolean(expenses || (record.taxRecorded && tax))};
+  return {tax,reserve,hasReserve,expenses,allocated:!record.fullScope && Boolean(expenses || (booked && tax))};
 }
 
 function scopeCharges(rows,metric) {
@@ -39,13 +40,14 @@ function scopeCharges(rows,metric) {
 function waterfall(row,charges) {
   const gross = cents(row.grossSales), returns = cents(row.returns);
   const revenue = cents(row.netRevenue), expenses = cents(row.marketplaceExpenses);
-  const commissionPart = row.parts?.find(part=>part.id==='commission' && part.label==='Комиссия' && !part.partial);
+  const commissionPart = row.parts?.find(part=>part.id==='commission' && part.label==='Комиссия' && !(part.sourcePartial ?? part.partial));
   const commission = cents(commissionPart?.value);
   const logistics = cents(row.logistics), advertising = cents(row.advertising);
   const corrections = [gross,returns,revenue].every(value=>value!=null) ? revenue-gross+returns : null;
   const otherKnown = [expenses,logistics,advertising].every(value=>value!=null);
   const other = otherKnown ? expenses-logistics-advertising-(commission ?? 0) : null;
-  const costAndTax = row.costIncomplete ? null : totalCents([cents(row.cost),charges.tax]);
+  const cost = row.costIncomplete ? null : cents(row.cost);
+  const taxesAndExpenses = totalCents([charges.tax,charges.expenses]);
   const subtract = amount=>amount==null ? null : -amount || 0;
   let previous = null;
   const step = (id,label,kind,value,base,note = '',includedInOther = false)=>{
@@ -56,17 +58,17 @@ function waterfall(row,charges) {
       to:rubles(to),partial:Boolean(row.partial),note};
   };
   return [step('grossSales','Продажи до возвратов','total',gross,gross),
-    step('returns','Возвраты','delta',subtract(returns),gross),
-    ...(corrections ? [step('revenueAdjustments','Корректировки выручки','delta',corrections,gross)] : []),
-    step('netRevenue','Чистая выручка','total',revenue,gross),
+    step('returns','Возвраты','delta',subtract(returns),revenue),
+    ...(corrections ? [step('revenueAdjustments','Корректировки выручки','delta',corrections,revenue)] : []),
+    step('netRevenue','Чистая выручка','total',revenue,revenue),
     step('commission','Комиссия МП','delta',subtract(commission),revenue,
       commission==null && otherKnown ? 'Включена в услуги и прочие расходы МП.' : '',commission==null && otherKnown),
-    step('logistics','Логистика','delta',subtract(logistics),revenue),
+    step('logistics','Прямая и обратная логистика','delta',subtract(logistics),revenue),
     step('advertising','Реклама и продвижение','delta',subtract(advertising),revenue),
     step('otherExpenses',commission==null ? 'Услуги и прочие расходы МП' : 'Прочие расходы МП','delta',subtract(other),revenue),
-    step('costAndTax','Себестоимость и налог','delta',subtract(costAndTax),revenue,
-      charges.taxReserveMonths ? 'Налог включает резерв 6%.' : ''),
-    step('operatingExpenses','Расходы юрлица','delta',subtract(charges.expenses),revenue),
+    step('cost','Себестоимость','delta',subtract(cost),revenue),
+    step('taxAndExpenses','Налоги и расходы юрлица','delta',subtract(taxesAndExpenses),revenue,
+      charges.taxReserveMonths ? '(резерв 6%)' : ''),
     step('netProfit','Чистая прибыль','total',cents(row.netProfit),revenue)];
 }
 
@@ -74,9 +76,11 @@ function calculateRow(metric,readChargeRows) {
   if (!metric) return null;
   const rows = metric.available && !metric.future ? readChargeRows(metric) || [] : [];
   const charges = scopeCharges(rows,metric);
-  const marginal = cents(metric.marginalProfit);
-  const netProfit = metric.available && !metric.partial && !metric.costIncomplete && !metric.future &&
-    !charges.incomplete && marginal!=null ? rubles(totalCents([marginal,-charges.tax,-charges.expenses])) : null;
+  const finance = [cents(metric.netRevenue),cents(metric.marketplaceExpenses),cents(metric.cost)];
+  const verified = !metric.partial || metric.financeSubset;
+  const netProfit = metric.available && verified && !metric.costIncomplete && !metric.future &&
+    !charges.incomplete && finance.every(amount=>amount!=null) ?
+    rubles(totalCents([finance[0],-finance[1],-finance[2],-charges.tax,-charges.expenses])) : null;
   const row = {...metric,netProfit,netMargin:percent(netProfit,metric.netRevenue),tax:rubles(charges.tax),
     taxReserve:rubles(charges.taxReserve),taxReserveMonths:charges.taxReserveMonths,operatingExpenses:rubles(charges.expenses),
     chargeIncomplete:charges.incomplete,expensesAllocated:charges.allocated};
@@ -86,7 +90,8 @@ function calculateRow(metric,readChargeRows) {
 function compare(current,previous,field) {
   const value = current?.[field] ?? null, prior = previous?.[field] ?? null;
   const money = field==='netProfit';
-  const delta = value==null || prior==null ? null : money ? rubles(cents(value)-cents(prior)) : value-prior;
+  const delta = value==null || prior==null || current.partial || previous.partial ? null :
+    money ? rubles(cents(value)-cents(prior)) : value-prior;
   return {current:value,previous:prior,delta,ratio:money ? percent(delta,Math.abs(prior)) : null,knownPrior:prior!=null};
 }
 

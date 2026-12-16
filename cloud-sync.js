@@ -515,7 +515,7 @@
   }
   async function applyMarketplaceFinance(data, finance) {
     if (!finance) return;
-    const {applyFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261216-ozon-quantities');
+    const {applyFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261217-exact-finance');
     applyFinanceReport(data,finance);
   }
   function checkMarketplacePeriodOpen(info) {
@@ -525,7 +525,7 @@
   }
   async function applyMarketplaceCheckpoint(checkpoint,active) {
     const applyFinance = checkpoint.finance
-      ? (await import('./marketplace-finance-reports.mjs?v=20261216-ozon-quantities')).applyFinanceReport : null;
+      ? (await import('./marketplace-finance-reports.mjs?v=20261217-exact-finance')).applyFinanceReport : null;
     checkMarketplaceOwner(active);
     const revision = apiRevision(window.db);
     if (revision===checkpoint.api.revision) return;

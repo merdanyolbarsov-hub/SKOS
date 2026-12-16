@@ -656,20 +656,23 @@ function ymOrderFacts(order,states) {
   const {quantity,units,validCounts,reported,complete,cancelled,sold,returned,prices} = states;
   const open = ymOpenStatuses.has(order.status);
   const reportedOpen = units('CREATED')+units('SHIPPED');
-  const knownOpen = validCounts && reported===quantity && open ? reportedOpen : null;
+  const allUnitsReported = validCounts && reported===quantity && (complete || open);
+  const knownOpen = allUnitsReported ? reportedOpen : null;
   const preDispatch = cancelled && ymBeforeDispatch.has(order.substatus) && !units('SHIPPED') && !units('REJECTED');
   const explicitlyFinished = complete || cancelled;
   const payment = rubles(prices?.payment?.currencyId) ? kopecks(prices.payment.value) : null;
   const points = prices?.cashback==null ? 0 : rubles(prices.cashback.currencyId) ? kopecks(prices.cashback.value) : null;
   const buyer = payment!=null && points!=null && Number.isSafeInteger(payment+points) ? payment+points : null;
-  const net = sold!=null && returned!=null ? sold-returned : null;
+  const purchases = units('DELIVERED_TO_BUYER')+units('RETURNED');
+  const bought = allUnitsReported ? purchases : validCounts && sold!=null ? sold : validCounts && purchases || null;
+  const returnedUnits = allUnitsReported ? units('RETURNED') : returned ?? (validCounts && units('RETURNED') || null);
+  const refusedUnits = allUnitsReported ? units('REJECTED') : validCounts && units('REJECTED') || null;
+  const net = bought!=null && returnedUnits!=null ? bought-returnedUnits : null;
   return {status:code(order.status),buyer,orderId:code(order.orderId),
     open:knownOpen ?? (open && reported===0 ? quantity : explicitlyFinished || ymClosedStatuses.has(order.status) ? 0 : null),
-    preDispatch:preDispatch ? quantity : sold===quantity ? 0 : null,
-    bought:validCounts && sold!=null ? sold : validCounts && units('DELIVERED_TO_BUYER')+units('RETURNED') || null,
-    returned:returned ?? (validCounts && units('RETURNED') || null),
-    refused:complete ? units('REJECTED') : validCounts && units('REJECTED') || null,
-    statusPartial:!explicitlyFinished,
+    preDispatch:preDispatch ? quantity : sold===quantity ||
+      allUnitsReported && !units('CANCELLED') && !units('LOST') ? 0 : null,
+    bought,returned:returnedUnits,refused:refusedUnits,statusPartial:!(allUnitsReported || explicitlyFinished),
     netBuyer:net===0 ? 0 : net===quantity ? buyer : null};
 }
 

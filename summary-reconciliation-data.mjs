@@ -1,4 +1,3 @@
-const rubles = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:2});
 const schemes = new Set(['FBO','FBS','FBY']);
 
 export function reconciliationCents(amount) {
@@ -66,36 +65,25 @@ const row = (label,fact,unit = 'rub',options = {}) => ({label,unit,actual:fact.v
 function orderRows(orders) {
   const facts = orders?.totals;
   const total = metric(facts,'orderedUnits'), count = metric(facts,'orders');
-  const net = metric(facts,'netUnits'), netRub = metric(facts,'netBuyerRub');
-  const recentOpen = metric(facts,'recentOpenUnits');
-  const open = metric(facts,'inProgressUnits');
-  const cancelled = metric(facts,'cancelledBeforeDispatch');
-  const afterShipment = metric(facts,'notRedeemed'), returned = metric(facts,'returnedAfterBuyout');
-  const lostFacts = [cancelled,afterShipment,returned];
-  const lost = lostFacts.some(fact=>fact.value!=null) ? {
-    value:lostFacts.reduce((sum,fact)=>sum+(fact.value ?? 0),0),
-    partial:lostFacts.some(fact=>fact.partial || fact.value==null)
-  } : {value:null};
-  const complete = Boolean(orders?.coverage?.complete);
-  const split = [net,open,lost];
-  const mismatch = split.every(fact=>fact.value!=null && !fact.partial) && total.value!=null && !total.partial &&
-    split.reduce((sum,fact)=>sum+fact.value,0)!==total.value;
-  const quantity = (label,fact,options)=>row(label,fact,'qty',{
-    share:!total.partial && !fact.partial ? share(fact.value,total.value) : null,...options});
-  const status = mismatch ? 'warning' : total.value==null ? 'missing' : !complete ||
-    [count,...split].some(fact=>fact.value==null || fact.partial) ? 'partial' : undefined;
-  const notes = [mismatch ? 'Сумма по статусам расходится с заказанным количеством.' : '',
-    orders?.coverage?.notes?.join(' ') || (!complete ? 'По части кабинетов, периодов или статусов ещё нужны данные API.' : '')];
-  return {id:'orders',title:'Воронка заказов по API',description:'Товары по дате оформления заказа. Доли от заказанных штук.',
-    status,note:notes.filter(Boolean).join(' '),rows:[
-      quantity('Заказано',total,{secondary:{label:count.partial ? 'Заказы по доступным данным' : 'Заказы',value:count.value,unit:'orders'}}),
-      quantity('Выкуплено после возвратов',net,{amount:netRub.value,note:netRub.partial ? 'Сумма по доступным заказам.' : ''}),
-      quantity('В пути / ещё не закрыто',open,{note:'У свежих заказов процент выкупа ещё формируется.'}),
-      ...(recentOpen.value==null ? [] : [quantity('Свежие незакрытые заказы за 14 дней',recentOpen,{detail:true})]),
-      quantity('Отмены и невыкупы',lost),
-      quantity('Отмены до отгрузки',cancelled,{detail:true}),
-      quantity('Невыкупы после отправки',afterShipment,{detail:true}),
-      quantity('Возвраты после выкупа',returned,{detail:true})
+  const quantity = (label,key,price,options)=>{
+    const fact = metric(facts,key), amount = metric(facts,price);
+    return row(label,fact,'qty',{amount:amount.value,amountPartial:amount.partial,
+      share:!total.partial && !fact.partial ? share(fact.value,total.value) : null,...options});
+  };
+  const orderCount = count.value==null ? undefined :
+    {value:count.value,unit:'orders',partial:count.partial};
+  return {id:'orders',layout:'stairs',title:'Воронка заказов по API',
+    description:'По дате заказа или отправления. Суммы в ценах покупателя.',rows:[
+      quantity('Заказано','orderedUnits','orderedBuyerRub',{secondary:orderCount}),
+      quantity('Отменено до отгрузки','cancelledBeforeDispatch','cancelledBeforeDispatchBuyerRub'),
+      quantity('В работе / в пути','inProgressUnits','inProgressBuyerRub'),
+      quantity('Из них за последние 14 дней','recentOpenUnits','recentOpenBuyerRub',{detail:true}),
+      quantity('Невыкуп после отправки','notRedeemed','notRedeemedBuyerRub'),
+      quantity('Выкуплено до возвратов','boughtUnits','boughtBuyerRub'),
+      quantity('Возвраты после выкупа','returnedAfterBuyout','returnedAfterBuyoutBuyerRub'),
+      quantity('Чистый выкуп','netUnits','netBuyerRub'),
+      row('Выкуп по закрытым заказам',metric(orders,'honestBuyoutRate'),'percent',
+        {note:'Чистый выкуп ÷ (заказано − отмены до отгрузки − заказы в работе) × 100 %.'})
     ]};
 }
 
@@ -108,14 +96,11 @@ function priceRows(orders,market) {
   const buyer = orderPrices ? metric(facts,'orderedBuyerRub') : realized;
   const values = [own,discount,buyer];
   const known = values.filter(fact=>fact.value!=null);
-  const mismatch = known.length===values.length && known.every(fact=>!fact.partial) &&
-    reconciliationCents(own.value)-reconciliationCents(discount.value)!==reconciliationCents(buyer.value);
-  const status = mismatch ? 'warning' : known.length===0 ? 'missing' : known.length<values.length ||
+  const status = known.length===0 ? 'missing' : known.length<values.length ||
     values.some(fact=>fact.partial) ? 'partial' : undefined;
   return {id:'prices',title:'Цена продавца и цена реализации',description:orderPrices ?
     'Цены при заказе. Реализация после возвратов показана отдельной строкой.' : 'Суммы по выкупленным товарам за вычетом возвратов.',status,
-    note:mismatch ? 'Цена продавца за вычетом скидок расходится со стоимостью реализации в данных API.' :
-      orders?.priceNote || (status ? 'Сверка скидок требует сопоставимых цен по одним и тем же товарам.' : ''),rows:[
+    rows:[
       row('По цене продавца',own),row(market==='OZON' ? 'Скидки и СПП Ozon' : 'Скидки и СПП',
         {...discount,value:discount.value==null ? null : -discount.value},'rub',
         {share:discount.value==null || own.partial || discount.partial ? null : share(-discount.value,own.value)}),
@@ -124,26 +109,15 @@ function priceRows(orders,market) {
     ]};
 }
 
-function revenueRows(orders,report,scope) {
+function revenueRows(orders,report) {
   const api = metric(orders?.totals,'netBuyerRub');
   api.partial ||= Boolean(orders?.coverage?.comparisonPartial ?? !orders?.coverage?.complete);
-  const comparison = compareReconciliationAmounts(api,report);
-  const warning = comparison.status==='warning' ? 'Расхождение с фин. отчётом на '+rubles.format(Math.abs(comparison.delta))+
-    ' — проверьте загрузку отчётов FBO/FBS.' : '';
-  const notes = [warning,
-    report.schemeUnknown ? 'Часть отчётов не содержит разбивки по выбранной схеме.' : '',
-    report.missing ? 'В выбранном периоде загружены не все финансовые отчёты.' : '',
-    report.ambiguous ? 'Отчёты по всем схемам пересекаются с отдельными отчётами по схемам. Повторяющиеся суммы исключены.' : '',
-    report.unavailable ? 'В части сохранённых отчётов сумма реализации не выделена отдельно от корректировок.' : '',
-    api.value!=null && api.partial || report.value!=null && report.partial ? 'Сравнение по доступным данным.' : '',
-    api.value!=null && report.value!=null && scope.includesCurrentMonth ? 'Текущий месяц ещё открыт для новых операций.' : ''];
-  const statusLabel = comparison.status==='warning' && (api.partial || report.partial) ? 'Предварительное расхождение' : undefined;
-  return {id:'revenue',title:'Выручка по заказам и финансовым отчётам',status:comparison.status,statusLabel,
-    description:'В API заказы отнесены к дате оформления, в финансовых отчётах реализация отнесена к дате операции.',
-    note:notes.filter(Boolean).join(' '),rows:[
+  const {delta,deltaPercent} = compareReconciliationAmounts(api,report);
+  return {id:'revenue',layout:'comparison',title:'Продажи после возвратов',
+    description:'API по дате заказа или отправления. Финансовые отчёты по дате операции.',rows:[
       {label:'Сумма реализации после возвратов',unit:'rub',actual:api.value,reference:report.value,
-        actualLabel:'Чистый выкуп по API',referenceLabel:'По финансовым отчётам',
-        ...comparison,statusLabel},
+        actualLabel:'Чистый выкуп по API',referenceLabel:'Реализация по финотчётам',
+        actualPartial:api.partial,referencePartial:report.partial,deltaPartial:api.partial || report.partial,delta,deltaPercent},
       ...(report.legacy==null ? [] : [row('Выручка с корректировками по сохранённым отчётам',{value:report.legacy,partial:true})])
     ]};
 }
@@ -173,6 +147,5 @@ function payoutRows(payout = {},scope) {
 
 export function buildSummaryReconciliation({orders,finance,coverage,payout,scope = {}}) {
   const report = summarizeReconciliationReports(finance || [],coverage);
-  return {coverageNote:'Источники сверяются по выбранным фильтрам. Суммы и статусы обновляются после синхронизации API и загрузки отчётов.',
-    sections:[orderRows(orders),priceRows(orders,scope.market),revenueRows(orders,report,scope),payoutRows(payout || {},scope)]};
+  return {sections:[orderRows(orders),priceRows(orders,scope.market),revenueRows(orders,report),payoutRows(payout || {},scope)]};
 }

@@ -29,16 +29,27 @@ test('finance reports exclude overlapping all-scheme and single-scheme documents
 test('panel keeps first order prices, estimated revenue and payout availability distinct',()=>{
   const orders = {totals:{orderedUnits:amount(40),orders:amount(12),netUnits:amount(20),inProgressUnits:amount(5),recentOpenUnits:amount(4),
     cancelledBeforeDispatch:amount(5),notRedeemed:amount(7),returnedAfterBuyout:amount(3),netBuyerRub:amount(109,true),
-    orderedSellerRub:amount(200),orderedBuyerRub:amount(185),marketplaceDiscountRub:amount(15)},coverage:{comparisonPartial:true}};
+    recentOpenBuyerRub:amount(19,true),inProgressBuyerRub:amount(27),
+    orderedSellerRub:amount(200),orderedBuyerRub:amount(185),marketplaceDiscountRub:amount(15)},
+    coverage:{comparisonPartial:true},honestBuyoutRate:amount(66.67)};
   const panel = buildSummaryReconciliation({orders,finance:[{market:'OZON',realization:100}],
     payout:{totals:{netBuyout:10000,expected:7000,paid:5000},notes:['Выплаты по датам перечисления.']},scope:{market:'OZON'}});
   const [funnel,prices,revenue,payout] = panel.sections;
+  assert.equal(funnel.layout,'stairs');
   assert.equal(funnel.rows[0].secondary.value,12);
-  assert.equal(funnel.rows[1].share,50);
+  assert.equal(funnel.rows[0].amount,185);
+  assert.equal(funnel.rows[2].amount,27);
   assert.equal(funnel.rows[3].share,10);
+  assert.equal(funnel.rows[3].amount,19);
+  assert.equal(funnel.rows[3].amountPartial,true);
+  assert.equal(funnel.rows[7].share,50);
+  assert.equal(funnel.rows.at(-1).actual,66.67);
   assert.equal(prices.rows[1].actual,-15);
   assert.equal(prices.rows[3].actual,109);
-  assert.equal(revenue.statusLabel,'Предварительное расхождение');
+  assert.equal(revenue.layout,'comparison');
+  assert.equal(revenue.note,undefined);
+  assert.equal(revenue.rows[0].actualPartial,true);
+  assert.equal(revenue.rows[0].deltaPartial,true);
   assert.equal(revenue.rows[0].delta,9);
   assert.equal(payout.rows.at(-1).actual,70);
   assert.equal(payout.rows.at(-1).reference,50);

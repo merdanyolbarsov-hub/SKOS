@@ -10,15 +10,36 @@ const charge = (fields = {})=>({taxRecorded:true,tax:0,expenses:0,scopedRevenue:
 const executive = (rows,metric = finance())=>buildExecutiveSummary(buildSummaryChartData({current:metric}),()=>rows).current;
 const stage = (row,id)=>row.waterfall.find(value=>value.id===id);
 
-test('manual zero tax remains zero and net profit subtracts operating expenses',()=>{
-  const row = executive([charge({expenses:35.2})]);
+test('booked tax remains zero after close and net profit subtracts operating expenses',()=>{
+  const row = executive([charge({closed:true,expenses:35.2})]);
   assert.equal(row.tax,0);
   assert.equal(row.taxReserveMonths,0);
   assert.equal(row.operatingExpenses,35.2);
   assert.equal(row.netProfit,164.8);
   assert.equal(row.netMargin,164.8/900*100);
-  assert.equal(stage(row,'operatingExpenses').to,164.8);
+  assert.equal(stage(row,'taxAndExpenses').to,164.8);
   assert.equal(stage(row,'netProfit').value,164.8);
+});
+
+test('open months with zero booked tax reserve 6 percent, while closed months report only booked tax',()=>{
+  const open = executive([charge({closed:false,tax:0})]);
+  assert.equal(open.tax,54);
+  assert.equal(open.taxReserve,54);
+  assert.equal(open.netProfit,146);
+  const closed = executive([charge({closed:true,taxRecorded:false})]);
+  assert.equal(closed.tax,0);
+  assert.equal(closed.taxReserve,0);
+  assert.equal(closed.netProfit,200);
+});
+
+test('an explicitly verified report subset remains visible under incomplete period coverage',()=>{
+  const metric = finance({}, {coverage:{available:true,missing:1,financeSubset:true}});
+  const data = buildSummaryChartData({current:metric,previous:finance()});
+  const {current,comparison} = buildExecutiveSummary(data,()=>[charge({tax:50})]);
+  assert.equal(current.partial,true);
+  assert.equal(current.netProfit,150);
+  assert.equal(current.netMargin,150/900*100);
+  assert.equal(comparison.netProfit.delta,null);
 });
 
 test('reserve uses the positive full net revenue for each organization and month',()=>{
@@ -51,7 +72,7 @@ test('cost gaps, incomplete reports and mismatched charge scope do not show a fi
   assert.equal(incompleteCost.tax,25);
   assert.equal(incompleteCost.netProfit,null);
   assert.equal(incompleteCost.netMargin,null);
-  assert.equal(stage(incompleteCost,'costAndTax').value,null);
+  assert.equal(stage(incompleteCost,'cost').value,null);
   assert.equal(executive([charge()],finance({}, {coverage:{available:true,missing:1}})).netProfit,null);
   assert.equal(executive([charge({scopedRevenue:800})]).netProfit,null);
   assert.equal(executive([]).netProfit,null);
@@ -61,17 +82,17 @@ test('waterfall reconciles revenue adjustments, signed costs, and missing commis
   const documented = finance({rev:907},{expenseDetails:{commission:190,storage:20,other:40}});
   const row = executive([charge({tax:50,expenses:12,scopedRevenue:907})],documented);
   assert.equal(stage(row,'returns').value,-100);
-  assert.equal(stage(row,'returns').share,-10);
+  assert.equal(stage(row,'returns').share,-100/907*100);
   assert.equal(stage(row,'revenueAdjustments').value,7);
   assert.equal(stage(row,'netRevenue').to,907);
   assert.equal(stage(row,'commission').value,-190);
   assert.equal(stage(row,'otherExpenses').value,-60);
-  assert.equal(stage(row,'operatingExpenses').to,145);
+  assert.equal(stage(row,'taxAndExpenses').to,145);
   assert.equal(stage(row,'netProfit').value,145);
   const legacy = executive([charge({tax:50,expenses:12})]);
   assert.equal(stage(legacy,'commission').value,null);
   assert.equal(stage(legacy,'otherExpenses').value,-250);
-  assert.equal(stage(legacy,'operatingExpenses').to,138);
+  assert.equal(stage(legacy,'taxAndExpenses').to,138);
 });
 
 test('exec charts return signed profit comparisons, per-month margins and exact distributions',()=>{

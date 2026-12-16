@@ -1,8 +1,8 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261216-funnel-index';
 import {createMarketplaceBuyoutLoader,createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261217-order-reconciliation';
+  from './marketplace-api.mjs?v=20261217-order-ladder';
 import {historyFunnelInputs,planBuyoutHistory} from './marketplace-buyout-history.mjs?v=20261216-ym-buyout';
-import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261217-order-reconciliation';
+import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261217-order-ladder';
 import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,ozonFinanceSourceVersion,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
   from './marketplace-months.mjs?v=20261216-ozon-quantities';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,ozonBalanceSourceVersion,readOzonBalanceDetails,readOzonFinanceTable}
@@ -14,7 +14,7 @@ import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexBusinessCampaigns
 import {wbFinanceTable} from './marketplace-finance-tables.mjs?v=20261211-finance';
 import {summarizeYandexPayments,yandexPaymentSellers} from './marketplace-yandex-payments.mjs?v=20261216-payment-types';
 import {yandexServicesTable} from './marketplace-yandex-services.mjs?v=20261212-ym-sellers';
-import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261216-ozon-quantities';
+import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261217-exact-finance';
 import {buildPayoutReconciliation} from './summary-reconciliation-payouts.mjs?v=20261217-ozon-balance';
 
 const {esc,fmtReportRub:rub} = window;
@@ -155,7 +155,7 @@ function updateStatus() {
     const text = queueView.compact || 'API · очередь';
     if (status.textContent!==text) status.textContent = text;
     status.title = queueView.detail || queueView.last || '';
-    status.className = 'badge badge-amber';
+    status.className = 'badge '+(window.db.tab==='dash' ? 'badge-blue' : 'badge-amber');
     return;
   }
   status.removeAttribute('title');
@@ -270,7 +270,7 @@ function marketScope(scope) {
   const orgs = window.db.orgs || [];
   const record = orgs.find(row=>row.id===scope.org || row.name===scope.org);
   const org = record?.id ?? [...names()].find(([,name])=>name===scope.org)?.[0] ?? scope.org;
-  return {...scope,scheme,org};
+  return {...scope,scheme:scope.scheme || scheme,org};
 }
 
 function readFinanceIssues() {
@@ -505,7 +505,8 @@ async function syncBuyoutHistory(scope,year,{closedOnly = false} = {}) {
       }
     };
     try {
-      window.renderDashTab();
+      if (window.db.tab==='rep') window.renderRepTab();
+      else window.renderDashTab();
       for (const task of tasks) {
         if (run.signal.aborted) break;
         if (!canManage() || window.db!==base) break;
@@ -565,7 +566,8 @@ async function syncBuyoutHistory(scope,year,{closedOnly = false} = {}) {
       buyoutNotice = error.message;
     } finally {
       buyoutRun = null;
-      if (document.querySelector('#skos-market-funnel [data-buyout-status]')) window.renderDashTab();
+      if (window.db.tab==='rep') window.renderRepTab();
+      else if (window.db.tab==='dash') window.renderDashTab();
     }
   },()=>{
     buyoutStatusScope = buyoutScopeKey(scope);
@@ -1352,6 +1354,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
       const progress = message=>setQueueView({detail:label+' · '+message});
       try {
         finance = await loadFinanceReport(config,account,month,financeToday,signal,progress);
+        if (finance?.report) finance.report.financeThrough = [financeToday,window.stockMonthEnd(month)].sort()[0];
       } catch (error) {
         signal.throwIfAborted();
         if (isClosed(month)) return;

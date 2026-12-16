@@ -2,13 +2,24 @@ import {accountKey,shiftDays,startDate} from './marketplace-operations.mjs?v=202
 
 const fields = ['orders','orderedUnits','orderedSellerRub','orderedBuyerRub','marketplaceDiscountRub',
   'cancelledBeforeDispatch','notRedeemed','returnedAfterBuyout','boughtUnits','netUnits',
-  'inProgressUnits','recentOpenUnits','netBuyerRub','netSellerRub','netDiscountRub'];
+  'inProgressUnits','recentOpenUnits','netBuyerRub','netSellerRub','netDiscountRub',
+  'cancelledBeforeDispatchBuyerRub','notRedeemedBuyerRub','returnedAfterBuyoutBuyerRub',
+  'boughtBuyerRub','inProgressBuyerRub','recentOpenBuyerRub'];
 const moneyMetrics = fields.map(field=>field.endsWith('Rub'));
-const estimateMetrics = fields.map(field=>['netBuyerRub','netSellerRub','netDiscountRub'].includes(field));
+const estimateMetrics = fields.map(field=>['netBuyerRub','netSellerRub','netDiscountRub','boughtBuyerRub',
+  'returnedAfterBuyoutBuyerRub'].includes(field));
 const validQty = (value,maximum)=>Number.isSafeInteger(value) && value>=0 && value<=maximum;
 const known = value=>Number.isSafeInteger(value);
 const difference = (first,second)=>known(first) && known(second) && Number.isSafeInteger(first-second) ? first-second : null;
-const minimumMetrics = fields.map(field=>['boughtUnits','notRedeemed','returnedAfterBuyout'].includes(field));
+const minimumMetrics = fields.map(field=>['boughtUnits','notRedeemed','returnedAfterBuyout','boughtBuyerRub',
+  'notRedeemedBuyerRub','returnedAfterBuyoutBuyerRub'].includes(field));
+const stageForMoney = {
+  orderedBuyerRub:'orderedUnits',netBuyerRub:'netUnits',netSellerRub:'netUnits',netDiscountRub:'netUnits',
+  cancelledBeforeDispatchBuyerRub:'cancelledBeforeDispatch',notRedeemedBuyerRub:'notRedeemed',
+  returnedAfterBuyoutBuyerRub:'returnedAfterBuyout',boughtBuyerRub:'boughtUnits',
+  inProgressBuyerRub:'inProgressUnits',recentOpenBuyerRub:'recentOpenUnits'
+};
+const stageIndices = fields.map(field=>fields.indexOf(stageForMoney[field]));
 
 const notes = {
   unavailable:'Часть показателей отсутствует в данных кабинетов или в ранее загруженной истории.',
@@ -31,8 +42,9 @@ function wbStates(order,fact) {
   const operations = Array.isArray(order.wbOps) ? order.wbOps : [];
   const sales = operations.filter(([id])=>id.startsWith('S'));
   const returns = operations.filter(([id])=>id.startsWith('R'));
-  const sold = sales.length>0 ? sales.length : fact?.sold;
-  const returned = returns.length>0 ? returns.length : fact?.returned;
+  const open = fact?.open===order.ordered && !sales.length && !returns.length && !fact.sold && !fact.refused;
+  const sold = sales.length>0 ? sales.length : open ? 0 : fact?.sold;
+  const returned = returns.length>0 ? returns.length : open ? 0 : fact?.returned;
   const refundKnown = validQty(returned,sold);
   const bought = validQty(sold,order.ordered) && (!refundableConflict(fact,sales,returns)) ? sold : null;
   const netUnits = bought!=null && refundKnown ? bought-returned : null;
@@ -43,15 +55,26 @@ function wbStates(order,fact) {
     return sales.reduce((total,row)=>total+row[index],0)-returns.reduce((total,row)=>total+row[index],0);
   };
   const readOutcome = value=>validQty(value,order.ordered) ? value : null;
+  const operationsAmount = (lines,count)=>count===0 ? 0 : lines.length===count && lines.every(row=>known(row[5])) ?
+    lines.reduce((total,row)=>total+row[5],0) : null;
   return {boughtUnits:bought,returnedAfterBuyout:refundKnown ? returned : null,netUnits,
-    notRedeemed:bought>0 ? 0 : readOutcome(fact?.refused),
-    cancelledBeforeDispatch:bought>0 || fact?.refused===1 ? 0 : readOutcome(fact?.preDispatch),
+    notRedeemed:bought>0 || open ? 0 : readOutcome(fact?.refused),
+    cancelledBeforeDispatch:bought>0 || open || fact?.refused===1 ? 0 : readOutcome(fact?.preDispatch),
     inProgressUnits:bought>0 || fact?.sold===0 ? 0 : readOutcome(fact?.open),
+    boughtBuyerRub:operationsAmount(sales,bought),returnedAfterBuyoutBuyerRub:operationsAmount(returns,refundKnown ? returned : null),
     netSellerRub:netAmount(4),netBuyerRub:netAmount(5)};
 }
 
 function refundableConflict(fact,sales,returns) {
   return fact?.sold===0 && sales.length>0 || fact?.returned===0 && returns.length>0;
+}
+
+function amountAtOrderPrice(amount,count,quantity,allowSplit) {
+  if (!validQty(count,quantity)) return null;
+  if (count===0) return 0;
+  if (!known(amount)) return null;
+  if (count===quantity) return amount;
+  return allowSplit && amount%quantity===0 ? amount/quantity*count : null;
 }
 
 function ozonStates(order) {
@@ -63,39 +86,38 @@ function ozonStates(order) {
   const returned = sameLine && validQty(evidence.refunded,qty) ? evidence.refunded : null;
   const refused = sameLine && validQty(evidence.refused,qty) ? evidence.refused : null;
   const confirmedRefused = sameLine && validQty(evidence.confirmedRefused,qty) ? evidence.confirmedRefused : null;
-  const preDispatch = recon?.preDispatch ?? null;
   const delivered = recon?.status==='delivered' || order.sold===qty;
-  const bought = delivered && partial!=null ? qty-partial :
-    preDispatch===qty || refused===qty ? 0 : null;
+  const open = !delivered && recon?.open===qty && !refused && !confirmedRefused && !returned && !order.sold;
+  const preDispatch = recon?.preDispatch ?? (delivered || open || refused===qty ? 0 : null);
+  const bought = delivered && partial!=null ? qty-partial : open || preDispatch===qty || refused===qty ? 0 : null;
   const refundKnown = validQty(returned,bought) ? returned : bought===0 ? 0 : null;
   const netUnits = bought!=null && refundKnown!=null ? bought-refundKnown : null;
-  const netPrice = price=>{
-    if (netUnits===0 && !recon?.open) return 0;
-    if (!(netUnits>0) || !known(price) || price%qty!==0) return null;
-    const value = price/qty*netUnits;
-    return known(value) ? value : null;
-  };
-  const inactive = preDispatch===qty || refused===qty;
-  return {estimated:netUnits>0,boughtUnits:bought,returnedAfterBuyout:refundKnown,netUnits,
-    cancelledBeforeDispatch:preDispatch ?? (refused===qty ? 0 : null),
-    notRedeemed:inactive && preDispatch===qty ? 0 : refused ?? confirmedRefused,
+  const buyerPrice = count=>amountAtOrderPrice(recon?.buyer,count,qty,true);
+  return {estimated:true,boughtUnits:bought,returnedAfterBuyout:refundKnown,netUnits,
+    cancelledBeforeDispatch:preDispatch,
+    notRedeemed:open || preDispatch===qty ? 0 : refused ?? confirmedRefused,
     statusesPartial:confirmedRefused!=null && refused==null,
-    inProgressUnits:recon?.open ?? (delivered ? 0 : null),
-    netSellerRub:netPrice(recon?.seller),netBuyerRub:netPrice(recon?.buyer)};
+    inProgressUnits:open ? qty : delivered || recon?.open===0 ? 0 : null,
+    boughtBuyerRub:buyerPrice(bought),returnedAfterBuyoutBuyerRub:buyerPrice(refundKnown),
+    netSellerRub:amountAtOrderPrice(recon?.seller,netUnits,qty,true),netBuyerRub:buyerPrice(netUnits)};
 }
 
 function ymStates(order) {
   const recon = order.recon;
-  const bought = recon?.bought ?? order.sold;
-  const returned = recon?.returned ?? order.returned;
-  const final = !recon?.statusPartial;
-  const netUnits = final && validQty(bought,order.ordered) && validQty(returned,bought) ? bought-returned : null;
+  const qty = order.ordered;
+  const open = recon?.open===qty && !recon.bought && !recon.returned && !recon.refused;
+  const bought = open ? 0 : recon?.bought ?? order.sold;
+  const returned = open ? 0 : recon?.returned ?? order.returned;
+  const settled = open || !recon?.statusPartial;
+  const buyerPrice = count=>amountAtOrderPrice(recon?.buyer,count,qty,false);
+  const netUnits = settled && validQty(bought,qty) && validQty(returned,bought) ? bought-returned : null;
   return {boughtUnits:bought,returnedAfterBuyout:returned,netUnits,
-    cancelledBeforeDispatch:recon?.preDispatch ?? null,
-    notRedeemed:recon?.preDispatch===order.ordered ? 0 : recon?.refused ?? order.refused,
+    cancelledBeforeDispatch:open ? 0 : recon?.preDispatch ?? null,
+    notRedeemed:open || recon?.preDispatch===qty ? 0 : recon?.refused ?? order.refused,
     inProgressUnits:recon?.open ?? null,netSellerRub:netUnits===0 ? 0 : null,
-    netBuyerRub:recon?.netBuyer ?? (netUnits===0 ? 0 : null), estimated:false,
-    statusesPartial:recon?.statusPartial};
+    netBuyerRub:recon?.netBuyer ?? buyerPrice(netUnits),
+    boughtBuyerRub:buyerPrice(bought),returnedAfterBuyoutBuyerRub:buyerPrice(returned),
+    statusesPartial:!open && recon?.statusPartial};
 }
 
 function sourceFacts(account,order,fact,freshFrom) {
@@ -103,9 +125,13 @@ function sourceFacts(account,order,fact,freshFrom) {
   const stages = account.market==='WB' ? wbStates(order,fact) : account.market==='OZON' ? ozonStates(order) : ymStates(order);
   const orderedSellerRub = account.market==='OZON' && recon?.buyer==null ? null : recon?.seller ?? null;
   const orderedBuyerRub = recon?.buyer ?? null;
+  const recentOpenUnits = order.date<freshFrom ? 0 : stages.inProgressUnits;
+  const buyerPrice = count=>amountAtOrderPrice(orderedBuyerRub,count,order.ordered,account.market==='OZON');
   return {...stages,orderedUnits:order.ordered,orderedSellerRub,orderedBuyerRub,
     marketplaceDiscountRub:difference(orderedSellerRub,orderedBuyerRub),
-    recentOpenUnits:order.date<freshFrom ? 0 : stages.inProgressUnits,
+    recentOpenUnits,inProgressBuyerRub:buyerPrice(stages.inProgressUnits),recentOpenBuyerRub:buyerPrice(recentOpenUnits),
+    cancelledBeforeDispatchBuyerRub:buyerPrice(stages.cancelledBeforeDispatch),
+    notRedeemedBuyerRub:buyerPrice(stages.notRedeemed),
     netDiscountRub:difference(stages.netSellerRub,stages.netBuyerRub),
     orderId:recon?.orderId || (account.market==='YM' ? order.id : '')};
 }
@@ -122,10 +148,21 @@ function record(target,facts) {
       continue;
     }
     target.sums[i] = (target.sums[i] ?? 0)+value;
-    if (facts.estimated && estimateMetrics[i] || facts.statusesPartial && minimumMetrics[i]) {
+    if (facts.estimated && value!==0 && estimateMetrics[i] || facts.statusesPartial && minimumMetrics[i]) {
       target.incomplete[i] = true;
     }
   }
+}
+
+export function calculateHonestBuyout(totals,verifiedPeriod = true) {
+  const {orderedUnits,cancelledBeforeDispatch,inProgressUnits,netUnits} = totals;
+  const facts = [orderedUnits,cancelledBeforeDispatch,inProgressUnits,netUnits];
+  if (!verifiedPeriod || facts.some(fact=>!known(fact?.value) || fact.value<0 || fact.partial)) {
+    return {value:null,partial:true};
+  }
+  const eligible = orderedUnits.value-cancelledBeforeDispatch.value-inProgressUnits.value;
+  if (eligible<netUnits.value) return {value:null,partial:true};
+  return {value:eligible>0 ? netUnits.value/eligible*100 : null,partial:false};
 }
 
 function putOrder(target,id) {
@@ -138,8 +175,10 @@ function metrics(target,periodIncomplete,knownZero,schemesIncomplete = false) {
   const count = target.ids.size || (target.incomplete[0] ? null : fallback);
   return Object.fromEntries(fields.map((field,i)=>{
     const value = i===0 ? count : target.sums[i] ?? fallback;
-    return [field,{value:known(value) ? moneyMetrics[i] ? value/100 : value : null,
-      partial:periodIncomplete || schemesIncomplete || Boolean(target.incomplete[i])}];
+    const partial = periodIncomplete || schemesIncomplete || Boolean(target.incomplete[i]);
+    const stageIndex = stageIndices[i];
+    const noConfirmedMoney = value===0 && partial && stageIndex>=0 && target.sums[stageIndex]!==0;
+    return [field,{value:known(value) && !noConfirmedMoney ? moneyMetrics[i] ? value/100 : value : null,partial}];
   }));
 }
 
@@ -188,7 +227,7 @@ export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {}) {
         record(group,facts);
         putOrder(group,orderId);
       }
-      usedEstimates ||= facts.estimated && known(facts.netBuyerRub);
+      usedEstimates ||= facts.estimated && facts.netBuyerRub!==0 && known(facts.netBuyerRub);
       count++;
     }
   }
@@ -213,5 +252,6 @@ export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {}) {
     ...(usedEstimates ? [notes.amounts] : []),
     ...(selected.some(account=>account.market==='YM') ? [notes.discount] : [])
   ].join(' ');
-  return {from:period.from,through:period.through,basis:'order-date',rows,totals,coverage,priceNote};
+  const honestBuyoutRate = calculateHonestBuyout(totals,total>0);
+  return {from:period.from,through:period.through,basis:'order-date',rows,totals,coverage,priceNote,honestBuyoutRate};
 }

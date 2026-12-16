@@ -13,10 +13,10 @@
   <link rel="stylesheet" href="style.css?v=20261217-summary" />
   <link rel="stylesheet" href="themes.css?v=20261214-fbo-panels" />
   <link rel="stylesheet" href="summary-charts.css?v=20261217-summary" />
-  <link rel="stylesheet" href="summary-executive.css?v=20261217-executive" />
-  <link rel="stylesheet" href="summary-executive-trend.css?v=20261217-executive" />
-  <link rel="stylesheet" href="summary-executive-breakdowns.css?v=20261217-executive" />
-  <link rel="stylesheet" href="summary-reconciliation.css?v=20261217-executive" />
+  <link rel="stylesheet" href="summary-executive.css?v=20261217-exact-finance" />
+  <link rel="stylesheet" href="summary-executive-trend.css?v=20261217-exact-finance" />
+  <link rel="stylesheet" href="summary-executive-breakdowns.css?v=20261217-exact-finance" />
+  <link rel="stylesheet" href="summary-reconciliation.css?v=20261217-exact-finance" />
   <script src="themes.js?v=20261209-tables"></script>
 </head>
 <body>
@@ -151,89 +151,74 @@
             <div><label for="f-mp">МАРКЕТПЛЕЙС</label><div class="summary-marketplace"><span id="summary-marketplace-icon" aria-hidden="true"></span><select id="f-mp" class="filter-select" onchange="render()"><option value="ALL">Все площадки</option><option value="WB">Wildberries</option><option value="OZON">Ozon</option><option value="YM">Яндекс Маркет</option></select></div></div>
           <div><label for="market-scheme">СХЕМА МП</label><select class="filter-select" id="market-scheme"><option value="ALL">Все схемы</option><option value="FBO">FBO</option><option value="FBS">FBS</option></select></div>
         </div>
-        <p id="market-accounting-scope" class="section-hint" hidden></p>
-        <div class="kpi-grid">
-          <div class="kpi-card summary-revenue">
-            <div id="k-revenue-finance">
-              <div class="summary-revenue-total">
-                <div class="kpi-heading">Чистая выручка</div>
-                <div class="kpi-val"><span id="k-rev">—</span> <small class="kpi-share" id="k-rev-share" title="Выкуп по выручке: чистая выручка после возвратов и корректировок / продажи до возвратов" hidden></small></div>
-              </div>
-              <dl class="kpi-breakdown kpi-sub" id="k-rev-breakdown"></dl>
-              <span id="k-return-badge" class="badge badge-red" hidden></span>
-            </div>
-            <div id="summary-all-schemes" hidden>
-              <div class="kpi-heading">Финансовые итоги · все схемы</div>
-              <dl class="kpi-breakdown kpi-sub" id="summary-all-schemes-totals"></dl>
-            </div>
+        <div class="kpi-grid executive-kpis" aria-label="Основные показатели">
+          <div class="kpi-card executive-kpi">
+            <div class="executive-kpi-label">Чистая выручка</div>
+            <div class="kpi-val executive-kpi-value" id="k-rev">—</div>
+            <div class="executive-kpi-ratios"><span class="badge" id="k-rev-share" title="Чистый выкуп от заказов за вычетом отмен до отправки и открытых заказов">Выкуп —</span></div>
             <div class="executive-kpi-spark" id="k-revenue-spark"></div>
           </div>
-          <div class="kpi-card summary-expenses">
-            <div class="kpi-heading">Расходы маркетплейсов</div>
-            <div class="kpi-val"><span id="k-expenses-total">—</span> <small class="kpi-share" id="k-fee-share" title="Доля от чистой выручки" hidden></small></div>
-            <dl class="kpi-breakdown kpi-sub">
-              <div><dt>Реклама и выкупы</dt><dd><span id="k-ads">—</span> <small class="kpi-share" id="k-ads-share" title="Доля от чистой выручки" hidden></small></dd></div>
-              <div><dt>Услуги и удержания</dt><dd><span id="k-fee">—</span> <small class="kpi-share" id="k-services-share" title="Доля от чистой выручки" hidden></small></dd></div>
-            </dl>
-            <dl class="kpi-breakdown kpi-sub" id="k-fee-breakdown"></dl>
-            <div class="kpi-sub" id="k-fee-note" hidden></div>
-            <div class="summary-kpi-percentages">
-              <span class="badge badge-amber" id="k-drr" title="Доля рекламных расходов от чистой выручки">ДРР —</span>
-              <span class="badge badge-blue" id="k-commission-badge" hidden></span>
-            </div>
+          <div class="kpi-card executive-kpi">
+            <div class="executive-kpi-label">Расходы маркетплейсов</div>
+            <div class="kpi-val executive-kpi-value" id="k-expenses-total">—</div>
+            <div class="executive-kpi-ratios"><span class="badge" id="k-fee-share">— от выручки</span><span class="badge" id="k-drr">ДРР —</span></div>
             <div class="executive-kpi-spark" id="k-expenses-spark"></div>
           </div>
-          <div class="kpi-card highlight">
-            <div class="kpi-heading" id="k-profit-title">Чистая прибыль после себестоимости и налога</div>
-            <div class="kpi-val" id="k-prof">—</div><span class="badge badge-green" id="k-mar">Маржинальность —</span>
-            <dl class="kpi-breakdown kpi-sub" id="k-profit-breakdown"></dl><div class="kpi-sub" id="k-cmp">К прошл. периоду —</div>
-            <div id="k-profit-review" class="kpi-sub profit-review"><strong class="badge"></strong><span></span><button type="button" class="btn" hidden>К проверке отчётов</button></div>
-            <button type="button" class="btn executive-cost-link" id="k-missing-cost" hidden></button>
+          <div class="kpi-card executive-kpi">
+            <div class="executive-kpi-label" title="После себестоимости, налогов и расходов юрлица">Чистая прибыль</div>
+            <div class="kpi-val executive-kpi-value" id="k-prof">—</div>
+            <div class="executive-kpi-ratios"><span class="badge" id="k-mar">Чистая маржа —</span></div>
             <div class="executive-kpi-spark" id="k-profit-spark"></div>
           </div>
-          <div class="kpi-card"><div class="kpi-heading" id="k-stock-heading">Запасы компании</div><div class="kpi-val"><span id="k-frz">—</span> <small class="kpi-share" id="k-stock-share" title="Доля в сумме показанных запасов"></small></div><div class="kpi-sub" id="k-stock-date"></div><dl class="kpi-breakdown kpi-sub" id="k-stock-breakdown" aria-label="Состав и доли от общей стоимости запасов"></dl><div class="executive-kpi-spark" id="k-stock-spark"></div></div>
+          <div class="kpi-card executive-kpi">
+            <div class="executive-kpi-label">Запасы склада и МП</div>
+            <div class="kpi-val executive-kpi-value" id="k-frz">—</div>
+            <div class="executive-kpi-ratios"><span class="badge" id="k-stock-share">Готовая продукция —</span></div>
+            <div class="executive-kpi-spark" id="k-stock-spark"></div>
+          </div>
         </div>
 
         <section id="summary-charts" aria-label="Графики сводки"></section>
         <section id="summary-breakdown-charts" aria-label="Площадки и структура расходов"></section>
+        <section class="card" id="summary-reconciliation" aria-label="Воронка заказов API и сверка с отчётами"></section>
+
         <details class="executive-summary-details">
-          <summary>Подробные таблицы и проверка отчётов</summary>
-        <section class="card" id="skos-market-funnel" aria-label="Воронка продаж по схемам"></section>
-        <section class="card summary-monthly-sales" aria-labelledby="summary-monthly-title">
-          <div class="card-header"><h2 class="card-title" id="summary-monthly-title">Продажи по месяцам и юрлицам</h2></div>
-          <div class="director-table summary-monthly-table" tabindex="0" role="region" aria-labelledby="summary-monthly-title">
-            <table aria-labelledby="summary-monthly-title">
-              <thead><tr><th scope="col">Месяц</th><th scope="col">Юрлицо</th>
-                <th scope="col" class="num">Заказано, шт.</th><th scope="col" class="num">Выкуплено, шт. / %</th>
-                <th scope="col" class="num">Отказы, шт.</th><th scope="col" class="num">Продажи до возвратов</th>
-                <th scope="col" class="num">Возвраты</th><th scope="col" class="num">Корректировки</th>
-                <th scope="col" class="num">Чистая выручка</th></tr></thead>
-              <tbody id="summary-monthly-rows"></tbody>
-            </table>
+          <summary>Показать детальные таблицы</summary>
+          <section class="card summary-monthly-sales" aria-labelledby="summary-monthly-title">
+            <div class="card-header"><h2 class="card-title" id="summary-monthly-title">Продажи по месяцам и юрлицам</h2></div>
+            <div class="director-table summary-monthly-table" tabindex="0" role="region" aria-labelledby="summary-monthly-title">
+              <table aria-labelledby="summary-monthly-title">
+                <thead><tr><th scope="col">Месяц</th><th scope="col">Юрлицо</th>
+                  <th scope="col" class="num">Заказано, шт.</th><th scope="col" class="num">Выкуплено, шт. / %</th>
+                  <th scope="col" class="num">Отказы, шт.</th><th scope="col" class="num">Продажи до возвратов</th>
+                  <th scope="col" class="num">Возвраты</th><th scope="col" class="num">Чистая выручка</th></tr></thead>
+                <tbody id="summary-monthly-rows"></tbody>
+              </table>
+            </div>
+            <div class="row-actions summary-monthly-pager" id="summary-monthly-pager" hidden>
+              <output aria-live="polite"></output>
+              <button class="btn" type="button" aria-label="Предыдущая страница">←</button>
+              <button class="btn" type="button" aria-label="Следующая страница">→</button>
+            </div>
+          </section>
+          <div class="card" id="director-comparison"></div>
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">Разрез по юрлицам</h2></div>
+            <div class="director-table" tabindex="0"><table><thead><tr>
+              <th>Юрлицо</th><th class="num">Продажи до возвратов</th><th class="num">Возвраты</th>
+              <th class="num">Чистая выручка</th><th class="num">Расходы МП</th><th class="num">Себестоимость</th>
+              <th class="num">Налоги</th><th class="num">Расходы юрлица</th><th class="num">Чистая прибыль</th></tr></thead>
+              <tbody id="tb-orgs"></tbody></table></div>
           </div>
-          <div class="row-actions summary-monthly-pager" id="summary-monthly-pager" hidden>
-            <output aria-live="polite"></output>
-            <button class="btn" type="button" aria-label="Предыдущая страница">←</button>
-            <button class="btn" type="button" aria-label="Следующая страница">→</button>
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">Разрез по маркетплейсам</h2></div>
+            <div class="director-table" tabindex="0"><table><thead><tr>
+              <th>Площадка</th><th class="num">Продажи до возвратов</th><th class="num">Возвраты</th>
+              <th class="num">Чистая выручка</th><th class="num">Расходы МП</th><th class="num">Себестоимость</th>
+              <th class="num">Чистая прибыль</th><th class="num">Чистая маржа</th></tr></thead>
+              <tbody id="tb-mps"></tbody></table></div>
           </div>
-          <p class="section-hint">Заказы по дате оформления. * Данные загружены частично.</p>
-        </section>
-        <div class="card" id="director-comparison"></div>
-        <details class="card director-checks" id="director-checks"></details>
-
-        <div class="card">
-          <div class="card-header"><div class="card-title">Разрез по юрлицам</div></div>
-          <p class="section-hint" id="summary-org-cost-note" hidden>Налоги и расходы показаны по каждому юрлицу за выбранный период. Прибыль рассчитана по отчётам площадки.</p>
-          <div style="overflow-x:auto"><table><thead><tr><th>Юрлицо (ИП / ООО)</th><th class="num">Продажи до возвратов</th><th class="num">Возвраты</th><th class="num">Корректировки</th><th class="num">Чистая выручка</th><th class="num">Услуги и рекл. МП</th><th class="num">Себестоимость</th><th class="num">Налоги (1/3 кв.)</th><th class="num">Расходы юрлица</th><th id="market-profit-heading" class="num">Маржинальная прибыль</th></tr></thead><tbody id="tb-orgs"></tbody></table></div>
-        </div>
-
-        <div class="card">
-          <div class="card-header"><div class="card-title">🛒 Разрез по маркетплейсам (WB / Ozon / Яндекс Маркет)</div></div>
-          <div style="overflow-x:auto"><table><thead><tr><th>Площадка</th><th class="num">Заказано</th><th class="num">Выкуплено</th><th class="num">Невыкуп</th><th class="num">Возвраты по заказам</th><th class="num">Продажи до возвратов</th><th class="num">Возвраты по отчётам</th><th class="num">Корректировки</th><th class="num">Чистая выручка</th><th class="num">Реклама / ДРР</th><th class="num" title="В составе комиссии и услуг">Прочие расходы</th><th class="num">Логистика</th><th class="num">Комиссия и усл.</th><th class="num">Себестоимость</th><th class="num">Выкуп %</th><th class="num">Прибыль МП</th></tr></thead><tbody id="tb-mps"></tbody></table></div>
-          <p class="kpi-sub" data-summary-footnote>Прочерк — нет отдельной суммы. * Сумма по отчётам с детализацией.</p>
-        </div>
         </details>
-        <section class="card" id="summary-reconciliation" aria-label="Честная сверка API и финансовых отчётов"></section>
       </section>
 
       <section id="tab-sold" class="hidden"></section>
@@ -314,6 +299,12 @@
       <section id="tab-fbo" class="hidden" aria-label="Остатки на МП"></section>
 
       <section id="tab-rep" class="hidden">
+        <details class="card director-checks" id="director-checks"></details>
+        <details class="card" id="report-order-history">
+          <summary>История заказов API</summary>
+          <section id="skos-market-funnel" aria-label="Воронка продаж по схемам"></section>
+          <section id="report-reconciliation-details" aria-label="Сверка источников и выплат"></section>
+        </details>
         <div class="card">
           <div class="card-header">
             <div class="card-title">Реестр загруженных отчётов</div>
@@ -662,16 +653,17 @@
   <script src="browser-compat.js?v=20261130-4"></script>
   <script src="abc-xyz.js?v=20261216-readable-groups"></script>
   <script src="marketplace-colors.js?v=20261216-color-aliases"></script>
-  <script src="app.js?v=20261217-executive"></script>
-  <script type="module" src="summary-dashboard.mjs?v=20261217-executive"></script>
-  <script type="module" src="marketplace-workspace.mjs?v=20261217-executive"></script>
+  <script src="marketplace-finance-period.js?v=20261217-finance-period"></script>
+  <script src="app.js?v=20261217-exact-finance"></script>
+  <script type="module" src="summary-dashboard.mjs?v=20261217-exact-finance"></script>
+  <script type="module" src="marketplace-workspace.mjs?v=20261217-exact-finance"></script>
   <script src="unit.js?v=20261216-ozon-quantities"></script>
   <script src="directory-folders.js?v=20261215-size-order"></script>
   <script src="production-batches.js?v=20261209-stock-flow"></script>
   <script src="production-lots.js?v=20261214-finished-stock"></script>
   <script src="inventory-workbook.js?v=20261209-production"></script>
   <script src="contractor-reconciliation.js?v=20261201-reader1"></script>
-  <script src="financial-reports.js?v=20261217-summary"></script>
+  <script src="financial-reports.js?v=20261217-exact-finance"></script>
   <script src="journal-folders.js?v=20261214-fbo-panels"></script>
   <script src="monthly-reconciliation.js?v=20261216-source-revenue"></script>
   <script src="dds-journal.js?v=20261209-tables"></script>
@@ -679,7 +671,7 @@
   <script src="finished-stock-report.js?v=20261215-size-order-transit"></script>
   <script src="bank-import.js?v=20261204-accounting-checks"></script>
   <script src="internal-trade.js?v=20261209-stock-flow"></script>
-  <script src="sheets-transfer-2026.js?v=20261204-summary-cloud"></script>
+  <script src="sheets-transfer-2026.js?v=20261217-exact-finance"></script>
   <template id="skos-month-picker-template">
     <dialog class="card month-picker" id="skos-month-picker" aria-labelledby="month-picker-title">
       <h2 id="month-picker-title">Выберите месяц</h2>
@@ -694,11 +686,11 @@
       </form>
     </dialog>
   </template>
-  <script src="guide.js?v=20261217-executive" defer></script>
+  <script src="guide.js?v=20261217-exact-finance" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261207-cloud-parts" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>
-  <script src="cloud-sync.js?v=20261216-ozon-quantities" defer></script>
+  <script src="cloud-sync.js?v=20261217-exact-finance" defer></script>
 </body>
 </html>
 

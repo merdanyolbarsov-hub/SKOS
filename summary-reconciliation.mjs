@@ -46,9 +46,54 @@ function singleTrack(share) {
 }
 
 function secondaryValue(secondary) {
+  if (secondary && typeof secondary==='object' && !present(secondary.value)) return '';
   const context = typeof secondary==='string' ? secondary : secondary &&
     [secondary.label,format(secondary.value,secondary.unit)].filter(Boolean).join(' ');
   return context ? `<small class="summary-reconcile-context">${escape(context)}</small>` : '';
+}
+
+function partialMark(value,partial) {
+  return present(value) && partial ?
+    '<sup class="summary-reconcile-partial" title="По доступным данным"><span aria-hidden="true">*</span><span class="summary-reconcile-sr"> по доступным данным</span></sup>' : '';
+}
+
+function stairsTable(rows) {
+  const stages = rows.filter(row=>row.unit!=='percent');
+  const rates = rows.filter(row=>row.unit==='percent');
+  return `<table class="summary-reconcile-stairs" aria-label="Воронка заказов">
+    <colgroup><col><col class="summary-stairs-qty"><col class="summary-stairs-rub"><col class="summary-stairs-rate"></colgroup>
+    <thead><tr><th scope="col">Этап</th><th scope="col">Шт.</th><th scope="col">Сумма, ₽</th><th scope="col">Доля</th></tr></thead>
+    <tbody>${stages.map(row=>{
+      const track = present(row.share) ? `<span class="summary-reconcile-stair-track" aria-hidden="true" style="--reconcile-width:${Math.min(100,Math.max(0,row.share))}%"></span>` : '';
+      return `<tr${row.detail ? ' class="summary-reconcile-detail"' : ''}>
+        <th scope="row"><span>${escape(row.label)}</span>${secondaryValue(row.secondary)}${track}</th>
+        <td>${format(row.actual,'number')}${partialMark(row.actual,row.status==='partial')}</td>
+        <td${row.amountLabel ? ` title="${escape(row.amountLabel)}"` : ''}>${format(row.amount,'number')}${partialMark(row.amount,row.amountPartial)}</td>
+        <td>${format(row.share,'percent')}</td></tr>`;
+    }).join('')}</tbody>
+    ${rates.length ? `<tfoot>${rates.map(row=>`<tr><th scope="row" colspan="3">${escape(row.label)}
+      ${row.note ? `<small class="summary-reconcile-context">${escape(row.note)}</small>` : ''}</th>
+      <td>${format(row.actual,'percent')}${partialMark(row.actual,row.status==='partial')}</td></tr>`).join('')}</tfoot>` : ''}
+    </table>`;
+}
+
+function comparisonList(rows,section) {
+  return `<ul class="summary-reconcile-rows summary-reconcile-comparisons">${rows.map(row=>{
+    const unit = row.unit || 'rub';
+    if (!has(row,'reference')) {
+      return `<li class="summary-reconcile-extra"><span>${escape(row.label)}</span><strong>
+        ${format(row.actual,unit)}${partialMark(row.actual,row.status==='partial')}</strong></li>`;
+    }
+    const actualLabel = row.actualLabel || section.actualLabel || 'По API';
+    const referenceLabel = row.referenceLabel || section.referenceLabel || 'По отчётам';
+    const deltaLabel = row.deltaLabel || 'Разница';
+    return `<li><dl class="summary-reconcile-compare-grid">
+      <div><dt>${escape(actualLabel)}</dt><dd>${format(row.actual,unit)}${partialMark(row.actual,row.actualPartial)}</dd></div>
+      <div><dt>${escape(referenceLabel)}</dt><dd>${format(row.reference,unit)}${partialMark(row.reference,row.referencePartial)}</dd></div>
+      <div><dt>${escape(deltaLabel)}, ₽</dt><dd>${present(row.delta) ? signed(row.delta,row.deltaUnit || unit) : '—'}${partialMark(row.delta,row.deltaPartial)}</dd></div>
+      <div><dt>${escape(deltaLabel)}, %</dt><dd>${present(row.deltaPercent) ? signed(row.deltaPercent,'percent') : '—'}${partialMark(row.deltaPercent,row.deltaPartial)}</dd></div>
+    </dl></li>`;
+  }).join('')}</ul>`;
 }
 
 function reconciliationRow(row,section,threshold) {
@@ -80,19 +125,22 @@ export function renderSummaryReconciliation(container,{sections=[],coverageNote,
   if (!container) return;
   const tolerance = present(threshold) && threshold>=0 ? threshold : 1;
   container.classList.add('summary-reconciliation');
-  container.innerHTML = `<header class="summary-reconciliation-heading">
-    <h2>Честная сверка API и отчётов</h2><p>Аналитика заказов, реализация и выплаты</p></header>
+  const title = sections.some(section=>section.id==='orders') ? 'Воронка заказов (API) и сверка с отчётами' : 'Сверка источников';
+  container.innerHTML = `<header class="summary-reconciliation-heading"><h2>${title}</h2></header>
     <div class="summary-reconciliation-grid">${sections.map((section,index)=>{
       const rows = section.rows || [];
       const action = typeof section.action?.onClick==='function' && section.action.label ? section.action : null;
-      return `<article class="card summary-reconcile-card" data-section="${escape(section.id || index+1)}">
+      const compact = section.layout==='stairs' || section.layout==='comparison';
+      const content = section.layout==='stairs' ? stairsTable(rows) : section.layout==='comparison' ? comparisonList(rows,section) :
+        `<ul class="summary-reconcile-rows">${rows.map(row=>reconciliationRow(row,section,tolerance)).join('')}</ul>`;
+      return `<article class="card summary-reconcile-card" data-section="${escape(section.id || index+1)}"${compact ? ` data-layout="${section.layout}"` : ''}>
         <div class="summary-reconcile-heading"><h3>${escape(section.title || titles[index] || 'Сверка')}</h3>
-          <div class="summary-reconcile-meta">${badge(section.status,section.statusLabel)}${action ?
+          <div class="summary-reconcile-meta">${compact ? '' : badge(section.status,section.statusLabel)}${action ?
             `<button class="btn summary-reconcile-action" type="button" data-reconcile-action="${index}"${action.disabled ? ' disabled' : ''}>${escape(action.label)}</button>` : ''}</div></div>
         ${section.description ? `<p class="summary-reconcile-note">${escape(section.description)}</p>` : ''}
-        ${rows.length ? `<ul class="summary-reconcile-rows">${rows.map(row=>reconciliationRow(row,section,tolerance)).join('')}</ul>` :
+        ${rows.length ? content :
           '<p class="summary-reconcile-note">Нет данных для выбранных фильтров.</p>'}
-        ${section.note ? `<p class="summary-reconcile-note summary-reconcile-card-note">${escape(section.note)}</p>` : ''}
+        ${section.note && !compact ? `<p class="summary-reconcile-note summary-reconcile-card-note">${escape(section.note)}</p>` : ''}
       </article>`;
     }).join('')}</div>
     ${coverageNote ? `<p class="summary-reconcile-note summary-reconcile-coverage">${escape(coverageNote)}</p>` : ''}`;

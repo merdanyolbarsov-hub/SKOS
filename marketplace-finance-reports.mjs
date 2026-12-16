@@ -1,4 +1,7 @@
 import {accountKey} from './marketplace-operations.mjs?v=20261211-wb-status';
+import './marketplace-finance-period.js?v=20261217-finance-period';
+
+const reportPeriod = globalThis.marketplaceFinanceReportPeriod;
 
 export function makeFinanceReport(account,org,month,files) {
   const shop = accountKey(account);
@@ -23,8 +26,7 @@ const itemReportId = row => row.repId || row.rId || row.reportId;
 function financeReportScope(data,market,org,month,shop) {
   const id = financeId(shop,month);
   const reports = (data.reports || []).filter(row=>row.org===org && row.mp===market &&
-    (row.per || String(row.yr)+'-'+String(row.mo).padStart(2,'0'))===month &&
-    (!row.marketplaceShop || row.marketplaceShop===shop));
+    reportPeriod(row)===month && (!row.marketplaceShop || row.marketplaceShop===shop));
   const linked = new Set((data.itemSales || []).filter(row=>row.lotCosts?.length).map(itemReportId));
   const conflicts = reports.filter(row=>row.id!==id);
   const api = reports.find(row=>row.id===id);
@@ -111,8 +113,10 @@ function losesOzonQuantities(report, items, previous, previousItems) {
 export function applyFinanceReport(data,patch) {
   if (!patch) return;
   const {report,items,replaces = []} = patch;
-  if (data.locked?.[report.per]) throw reportConflict('Месяц '+report.per+' закрыт для изменений.');
-  const {conflicts,linked,frozen,api} = financeReportScope(data,report.mp,report.org,report.per,report.marketplaceShop);
+  const month = reportPeriod(report);
+  if (!month) throw reportConflict('В финансовом отчёте указан некорректный месяц.');
+  if (data.locked?.[month]) throw reportConflict('Месяц '+month+' закрыт для изменений.');
+  const {conflicts,linked,frozen,api} = financeReportScope(data,report.mp,report.org,month,report.marketplaceShop);
   const expected = new Map(replaces.map(row=>[row.id,row.fingerprint]));
   const scoped = new Set(conflicts);
   const moved = (data.reports || []).some(row=>expected.has(row.id) && !scoped.has(row));

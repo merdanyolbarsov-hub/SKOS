@@ -22,10 +22,9 @@ const monthName = (row,index)=>row?.fullLabel || row?.label || row?.period || `�
 function metricValue(row,metric) {
   const value = row?.[metric.id];
   if (!known(value)) return '—';
-  if (metric.rate) return rateValue(value)+(row.partial ? ' *' : '');
-  const rate = metric.id==='grossSales' ? (value>0 ? 100 : null) : metric.id==='netRevenue' ? row.netShare :
-    metric.id==='netProfit' ? row.netMargin : row.returnRate;
-  return moneyValue(value)+(known(rate) ? ' · '+rateValue(rate) : '')+(row.partial ? ' *' : '');
+  if (metric.rate) return rateValue(value);
+  const rate = metric.id==='grossSales' ? (value>0 ? 100 : null) : row.netRevenue>0 ? value/row.netRevenue*100 : null;
+  return moneyValue(value)+(known(rate) ? ' · '+rateValue(rate) : '');
 }
 
 function trendDetail(row,prior,index) {
@@ -35,10 +34,8 @@ function trendDetail(row,prior,index) {
   const oldProfit = prior?.netProfit;
   const difference = profitChange ? profitChange.delta : known(oldProfit) && known(row?.netProfit) && !row.partial && !prior?.partial ?
     row.netProfit-oldProfit : null;
-  const compare = known(oldProfit) ? `<p class="executive-trend-detail-note">${escape(monthName(prior,index))} · Прибыль ${moneyValue(oldProfit)}${prior.partial ? ' *' : ''} · Изменение ${signed(difference,moneyValue)}</p>` : '';
-  return `<strong class="executive-trend-month">${escape(monthName(row,index))}</strong><dl>${entries}</dl>${compare}
-    ${row?.partial ? '<p class="executive-trend-detail-note">* По доступным данным.</p>' : ''}
-    ${row?.taxReserveMonths>0 ? '<p class="executive-trend-detail-note">Налог в прибыли учтён с резервом 6% за месяцы без начислений.</p>' : ''}`;
+  const compare = known(oldProfit) ? `<p class="executive-trend-detail-note">${escape(monthName(prior,index))} · Прибыль ${moneyValue(oldProfit)} · Изменение ${signed(difference,moneyValue)}</p>` : '';
+  return `<strong class="executive-trend-month">${escape(monthName(row,index))}</strong><dl>${entries}</dl>${compare}`;
 }
 
 function addGradients(svg,uid,width) {
@@ -58,10 +55,13 @@ function addGradients(svg,uid,width) {
 
 function drawTrend(panel,periods,previousPeriods,selectedMonth,current,uid) {
   const hasData = periods.some(row=>series.some(metric=>known(metric.value(row))));
-  panel.innerHTML = `<header class="executive-trend-heading"><h3 id="${uid}-title">Комплексный финансовый тренд <span>(Янв – Дек)</span></h3></header>
+  const first = periods[0]?.label, last = periods.at(-1)?.label;
+  const range = first && last ? (first===last ? first : `${first} – ${last}`) : '';
+  panel.innerHTML = `<header class="executive-trend-heading"><h3 id="${uid}-title">Комплексный финансовый тренд</h3>
+    ${range ? `<p>${escape(range)}</p>` : ''}</header>
     ${hasData ? `<ul class="executive-trend-legend" aria-label="Показатели графика">${series.map(metric=>
       `<li class="summary-series-${metric.color}"><i aria-hidden="true"></i>${metric.label}${metric.rate ? ' %' : ''}</li>`).join('')}</ul>` :
-      '<p class="executive-trend-empty">За выбранный период нет финансовых данных для графика.</p>'}`;
+      '<p class="executive-trend-empty">Нет данных за период</p>'}`;
   if (!hasData) return;
   const plot = paintPlot(periods,{areas:series.slice(0,3),lines:[series[3]]});
   const stage = document.createElement('div');
@@ -71,6 +71,7 @@ function drawTrend(panel,periods,previousPeriods,selectedMonth,current,uid) {
       style="inset-inline-start:${plot.left/plot.width*100}%;inset-inline-end:${plot.right/plot.width*100}%"></div></div></div>
     <div class="executive-trend-tooltip" aria-hidden="true" hidden></div>`;
   const view = stage.querySelector('.executive-trend-plot');
+  const scroller = stage.querySelector('.executive-trend-scroll');
   const cursor = view.querySelector('[data-summary-cursor]');
   const picker = stage.querySelector('.executive-trend-months');
   const tooltip = stage.querySelector('.executive-trend-tooltip');
@@ -118,9 +119,14 @@ function drawTrend(panel,periods,previousPeriods,selectedMonth,current,uid) {
   });
   picker.replaceChildren(...buttons);
   picker.addEventListener('pointerleave',()=>{ tooltip.hidden = true; });
-  stage.querySelector('.executive-trend-scroll').addEventListener('scroll',()=>{ tooltip.hidden = true; },{passive:true});
+  scroller.addEventListener('scroll',()=>{ tooltip.hidden = true; },{passive:true});
   panel.append(stage,detail);
   selectMonth(active);
+  requestAnimationFrame(()=>{
+    if (scroller.clientWidth && scroller.scrollWidth>scroller.clientWidth) {
+      scroller.scrollLeft = plot.x(active)/plot.width*view.clientWidth-scroller.clientWidth/2;
+    }
+  });
 }
 
 function waterfallMarkup(rows) {
@@ -153,7 +159,7 @@ function waterfallMarkup(rows) {
       return `<li class="executive-waterfall-row${row.partial ? ' is-partial' : ''}" data-waterfall-kind="${type}">
         <span class="executive-waterfall-label">${escape(row.label)}</span>
         <span class="executive-waterfall-track" aria-hidden="true">${marker}${connector(move,index)}</span>
-        <span class="executive-waterfall-value"><strong>${value}${row.partial && known(row.value) ? ' *' : ''}</strong>
+        <span class="executive-waterfall-value"><strong>${value}</strong>
           <small>${rate}${final && known(row.share) ? ' маржа' : ''}</small></span>
         ${row.note ? `<small class="executive-waterfall-note">${escape(row.note)}</small>` : ''}</li>`;
     }).join('')}</ol>`;
@@ -170,8 +176,9 @@ export function renderExecutiveTrends(container,{periods=[],previousPeriods=[],c
   waterfall.className = 'card executive-waterfall';
   waterfall.setAttribute('aria-labelledby',uid+'-waterfall');
   const rows = current?.waterfall || [];
-  waterfall.innerHTML = `<header class="executive-trend-heading"><h3 id="${uid}-waterfall">Финансовая воронка (Waterfall)</h3>
-    <p>От продаж до прибыли</p></header>${rows.length ? waterfallMarkup(rows) : '<p class="executive-trend-empty">Нет данных за выбранный период.</p>'}`;
+  const periodLabel = current?.fullLabel || current?.label;
+  waterfall.innerHTML = `<header class="executive-trend-heading"><h3 id="${uid}-waterfall">Финансовая воронка</h3>
+    ${periodLabel ? `<p>${escape(periodLabel)}</p>` : ''}</header>${rows.length ? waterfallMarkup(rows) : '<p class="executive-trend-empty">Нет данных за период</p>'}`;
   container.classList.add('executive-trends');
   container.replaceChildren(trend,waterfall);
 }

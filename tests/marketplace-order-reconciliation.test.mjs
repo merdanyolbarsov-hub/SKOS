@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createMarketplaceMonthLoader} from '../marketplace-api.mjs';
-import {reconcileMarketplaceOrders} from '../marketplace-order-reconciliation.mjs';
+import {calculateHonestBuyout,reconcileMarketplaceOrders} from '../marketplace-order-reconciliation.mjs';
 import {accountKey} from '../marketplace-operations.mjs';
 
 const today = '2026-12-17';
@@ -59,6 +59,8 @@ test('uses directly linked WB sale and return prices without substituting ordere
   assert.deepEqual(totals.netBuyerRub,{value:102,partial:false});
   assert.deepEqual(totals.netSellerRub,{value:122,partial:false});
   assert.deepEqual(totals.netDiscountRub,{value:20,partial:false});
+  assert.deepEqual(totals.boughtBuyerRub,{value:203,partial:false});
+  assert.deepEqual(totals.returnedAfterBuyoutBuyerRub,{value:101,partial:false});
 });
 
 test('loads matching Ozon FBS price pairs and counts distinct customer orders across postings',async ()=>{
@@ -90,18 +92,24 @@ test('loads matching Ozon FBS price pairs and counts distinct customer orders ac
   bought.ozonFunnel = {ordered:2,sold:2,partial:0,refunded:1,refused:0};
   const refused = data.orders.find(row=>row.id==='c-1');
   refused.ozonFunnel = {ordered:2,sold:0,partial:0,refunded:0,refused:2};
-  const {totals,coverage} = reconcileMarketplaceOrders([data],scope,today,knownCoverage);
+  const {totals,coverage,honestBuyoutRate} = reconcileMarketplaceOrders([data],scope,today,knownCoverage);
   assert.deepEqual(totals.orders,{value:5,partial:false});
   assert.deepEqual(totals.orderedUnits,{value:12,partial:false});
   assert.deepEqual(totals.orderedSellerRub,{value:1004,partial:true});
   assert.deepEqual(totals.orderedBuyerRub,{value:858,partial:true});
   assert.deepEqual(totals.marketplaceDiscountRub,{value:146,partial:true});
-  assert.deepEqual(totals.cancelledBeforeDispatch,{value:2,partial:true});
+  assert.deepEqual(totals.cancelledBeforeDispatch,{value:2,partial:false});
   assert.deepEqual(totals.notRedeemed,{value:2,partial:true});
   assert.deepEqual(totals.inProgressUnits,{value:2,partial:false});
+  assert.deepEqual(totals.inProgressBuyerRub,{value:214.5,partial:false});
+  assert.deepEqual(totals.recentOpenBuyerRub,{value:0,partial:false});
+  assert.deepEqual(totals.cancelledBeforeDispatchBuyerRub,{value:214.5,partial:false});
+  assert.deepEqual(totals.boughtBuyerRub,{value:214.5,partial:true});
+  assert.deepEqual(totals.returnedAfterBuyoutBuyerRub,{value:107.25,partial:true});
   assert.deepEqual(totals.netBuyerRub,{value:107.25,partial:true});
   assert.deepEqual(totals.netSellerRub,{value:125.50,partial:true});
   assert.equal(coverage.comparisonPartial,true);
+  assert.deepEqual(honestBuyoutRate,{value:null,partial:true});
 });
 
 test('Yandex distinguishes checkout cancellation, refused items and returned buyer value',async ()=>{
@@ -122,14 +130,27 @@ test('Yandex distinguishes checkout cancellation, refused items and returned buy
     ]});
   });
   const saved = await load({}, {account,month:'2026-12',from:'2026-12-01',through:'2026-12-01'},today);
-  const {totals} = reconcileMarketplaceOrders([saved[accountKey(account)]],scope,today,knownCoverage);
-  assert.deepEqual(totals.cancelledBeforeDispatch,{value:2,partial:true});
+  const {totals,honestBuyoutRate} = reconcileMarketplaceOrders([saved[accountKey(account)]],scope,today,knownCoverage);
+  assert.deepEqual(totals.cancelledBeforeDispatch,{value:2,partial:false});
   assert.deepEqual(totals.notRedeemed,{value:2,partial:false});
   assert.deepEqual(totals.returnedAfterBuyout,{value:1,partial:false});
   assert.deepEqual(totals.netUnits,{value:3,partial:false});
   assert.deepEqual(totals.orderedBuyerRub,{value:720,partial:false});
+  assert.deepEqual(totals.notRedeemedBuyerRub,{value:180,partial:false});
+  assert.deepEqual(totals.returnedAfterBuyoutBuyerRub,{value:null,partial:true});
   assert.deepEqual(totals.netBuyerRub,{value:180,partial:true});
   assert.deepEqual(totals.marketplaceDiscountRub,{value:null,partial:true});
+  assert.deepEqual(honestBuyoutRate,{value:50,partial:false});
+});
+
+test('the buyout denominator removes all open and pre-dispatch pieces and leaves other losses in scope',()=>{
+  const fact = value=>({value,partial:false});
+  const totals = {orderedUnits:fact(100),cancelledBeforeDispatch:fact(20),inProgressUnits:fact(30),
+    recentOpenUnits:fact(10),notRedeemed:fact(10),returnedAfterBuyout:fact(5),netUnits:fact(35)};
+  assert.deepEqual(calculateHonestBuyout(totals),{value:70,partial:false});
+  assert.deepEqual(calculateHonestBuyout(totals,false),{value:null,partial:true});
+  assert.deepEqual(calculateHonestBuyout({...totals,inProgressUnits:{value:10,partial:true}}),{value:null,partial:true});
+  assert.deepEqual(calculateHonestBuyout({...totals,inProgressUnits:fact(80),netUnits:fact(0)}),{value:null,partial:false});
 });
 
 test('preserves closed estimates and distinguishes no loaded data from confirmed zero',()=>{

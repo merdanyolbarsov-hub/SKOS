@@ -173,12 +173,13 @@
       existingSku.add(row.bc);
       counts.skus=(counts.skus || 0)+1;
     }
-    const reportKey = row => JSON.stringify([organizationKey(row.org),row.mp,period(row)]);
+    const reportMonth = globalThis.marketplaceFinanceReportPeriod;
+    const reportKey = row => JSON.stringify([organizationKey(row.org),row.mp,reportMonth(row)]);
     const occupied = new Set([...next.reports,...next.itemSales].map(reportKey));
     const usedIds = new Set();
     for (const row of data.reports || []) {
       const key = reportKey(row);
-      if (occupied.has(key) || next.locked?.[row.per]) {
+      if (occupied.has(key) || next.locked?.[reportMonth(row)]) {
         issues.push('Отчёт уже есть или период закрыт: '+row.per+' '+row.mp+' '+row.org);
         continue;
       }
