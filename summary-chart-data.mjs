@@ -55,7 +55,7 @@ function chartMetric(raw) {
   const stats = raw.stats || {}, coverage = raw.coverage || {};
   const empty = Boolean(coverage.empty);
   const available = Boolean(coverage.available ?? (empty || stats.reportCount>0));
-  const partial = Boolean(coverage.missing || coverage.partial);
+  const partial = Boolean(coverage.missing || coverage.partial || coverage.schemeUnknown);
   const read = value => available ? empty ? 0 : money(value) : null;
   const [grossSales,returns,netRevenue,marketplaceExpenses,advertising,logistics,services,reportedCost] = [
     stats.grossSales,stats.ret,stats.rev,stats.mpFee,stats.ads,stats.log,stats.com,stats.cogs

@@ -1436,8 +1436,9 @@
       const incomplete = report.partialDetails?.includes('cogs');
       const lines = items.get(String(report.id)) || [];
       const reportSales = closedReportSales(report);
+      const period = window.reportPeriod(report);
       if (sourceCost!=null && !incomplete && report.source==='sheets-2026') return sourceCost;
-      let sold = 0, returned = 0, booked = 0, unresolved = false, hasQuantityGap = false, hasUnpriced = false;
+      let sold = 0, returned = 0, booked = 0, unresolved = false, hasQuantityGap = false, repriced = false;
       for (const line of lines) {
         const returns = window.num(line.rQty ?? line.rq ?? line.retQty);
         const sales = line.sQty==null ? window.num(line.sold ?? line.q ?? line.qty)+returns : window.num(line.sQty);
@@ -1445,19 +1446,28 @@
         returned += returns;
         let cost = executiveAmount(line.cogs ?? line.cost);
         if (line.missingQuantity) hasQuantityGap = true;
-        if (sales!==returns && (cost==null || cost===0 && !line.hasCost)) {
-          hasUnpriced = true;
-          const period = window.reportPeriod(report);
-          const index = indices.get(period) || window.buildSkuIndex(period);
-          indices.set(period,index);
-          const meta = window.resolveImportedMarketplaceItem(index,line,report.mp);
-          const unit = meta?.rub ?? (meta?.usd>0 ? meta.usd*window.getAccountingRate(period) : null);
-          if (unit>0) cost = executiveAmount((sales-returns)*unit);
-          else unresolved = true;
+        if (!line.hasCost && line.lotCosts?.length || sales!==returns && (cost==null || cost===0 && !line.hasCost)) {
+          repriced = true;
+          const lots = line.lotCosts || [];
+          let lotCost = 0, remaining = sales-returns;
+          for (const {qty,unitRub,kind} of lots) {
+            const signed = kind==='return' ? -qty : qty;
+            lotCost += signed*unitRub;
+            remaining -= signed;
+          }
+          if (remaining) {
+            const index = indices.get(period) || window.buildSkuIndex(period);
+            indices.set(period,index);
+            const meta = window.resolveImportedMarketplaceItem(index,{...line,per:period},report.mp);
+            const unit = meta?.rub || (meta?.usd>0 ? meta.usd*window.getAccountingRate(period) : null);
+            if (unit>0) lotCost += remaining*unit;
+            else unresolved = true;
+          }
+          cost = executiveAmount(lotCost);
         }
         booked += cost ?? 0;
       }
-      if (sourceCost && !incomplete && !hasUnpriced) return sourceCost;
+      if (sourceCost && !incomplete && !repriced && !hasQuantityGap) return sourceCost;
       const completeDetail = !hasQuantityGap && !unresolved && (sold || returned) &&
         (report.sQty==null || sold===Number(report.sQty)) && (report.rQty==null || returned===Number(report.rQty)) &&
         !report.partialDetails?.some(field=>field==='sQty' || field==='rQty');
@@ -1534,21 +1544,26 @@
 
     const groupByAccountMonth = (reports,coverage)=>{
       const groups = new Map();
+      const group = (period,org)=>{
+        const key = JSON.stringify([period,org]);
+        if (!groups.has(key)) groups.set(key,{period,org,revenue:0,byMarket:new Map(),incomplete:false,available:false});
+        return groups.get(key);
+      };
       for (const {period,name,missing,empty,reports:groupReports} of coverage.rows) {
-        if (!groupReports.length && !empty) continue;
-        const key = JSON.stringify([period,name]);
-        const row = groups.get(key) || {period,org:name,revenue:0,incomplete:false};
+        const row = group(period,name);
         row.incomplete ||= Boolean(missing);
-        groups.set(key,row);
+        row.available ||= Boolean(empty || groupReports.length);
       }
       for (const report of reports) {
-        const period = window.reportPeriod(report), key = JSON.stringify([period,report.org]);
-        const row = groups.get(key) || {period,org:report.org,revenue:0,incomplete:false};
-        row.revenue += readSales(report).net;
-        groups.set(key,row);
+        const row = group(window.reportPeriod(report),report.org);
+        const net = readSales(report).net;
+        row.revenue += net;
+        row.byMarket.set(report.mp,(row.byMarket.get(report.mp) ?? 0)+net);
+        row.available = true;
       }
       return groups;
     };
+    const positiveRevenue = byMarket=>[...(byMarket?.values() || [])].reduce((total,net)=>total+Math.max(0,net),0);
     const totals = (year,month,market,scheme)=>{
       const key = JSON.stringify([year,month,market,scheme]);
       if (!memo.has(key)) {
@@ -1564,7 +1579,7 @@
       const fullScope = market==='ALL' && scheme==='ALL';
       const selected = totals(year,month,market,scheme);
       const all = fullScope ? selected : totals(year,month,'ALL','ALL');
-      const selection = new Set(selected.keys());
+      const selection = new Set([...selected].filter(([,group])=>group.available).map(([key])=>key));
       if (fullScope) {
         for (const [key,{period,org}] of charges) {
           if ((period<today || period===today && window.db.locked?.[period]) &&
@@ -1575,29 +1590,19 @@
       return [...selection].map(key=>{
         const selectedMonth = selected.get(key), fullMonth = all.get(key);
         const entry = charges.get(key);
+        const total = positiveRevenue(fullMonth?.byMarket);
+        const selectedWeight = positiveRevenue(selectedMonth?.byMarket);
+        const marketOrder = [...marketplaceNames.keys()];
+        const preceding = scheme==='ALL' && marketplaceNames.has(market) ?
+          marketOrder.slice(0,marketOrder.indexOf(market)).reduce((sum,id)=>sum+Math.max(0,fullMonth?.byMarket.get(id) ?? 0),0) : 0;
         return {closed:Boolean(window.db.locked?.[selectedMonth?.period || entry?.period]),
           taxRecorded:Boolean(entry?.taxRecorded),tax:entry?.tax ?? 0,expenses:entry?.expenses ?? 0,
           scopedRevenue:(selectedMonth?.revenue ?? 0)/100,totalRevenue:(fullMonth?.revenue ?? 0)/100,
-          fullScope,revenueComplete:true,totalRevenueComplete:Boolean(fullMonth && !fullMonth.incomplete)};
+          fullScope,revenueComplete:true,totalRevenueComplete:Boolean(fullMonth && !fullMonth.incomplete),
+          allocationRevenue:selectedWeight/100,allocationTotalRevenue:total/100,allocationBeforeRevenue:preceding/100,
+          allowProvisionalAllocation:Boolean(selectedMonth?.available && selectedWeight>0 && total>0)};
       });
     };
-  }
-
-  function renderExecutiveSparks(charts,periods,year,stock) {
-    const spark = (id,values,series,label)=>charts.renderSummarySparkline(document.getElementById(id),values,series,label);
-    spark('k-revenue-spark',periods.map(row=>row?.netRevenue),'revenue','Чистая выручка по месяцам');
-    spark('k-expenses-spark',periods.map(row=>row?.marketplaceExpenses),'expenses','Расходы площадок по месяцам');
-    spark('k-profit-spark',periods.map(row=>row?.netProfit),'profit','Чистая прибыль по месяцам');
-    const today = window.today().slice(0,7);
-    const stored = window.db.erp || {};
-    const stockValues = summaryMonths.map(({month})=>{
-      const period = (year==='ALL' ? today.slice(0,4) : year)+'-'+month;
-      const monthState = period===today ? stock : stored.stockMonthFacts?.[period] || stored.stockClosures?.[period];
-      if (!monthState || period>today) return null;
-      const rate = monthState.rate ?? window.getRate(period);
-      return rate>0 && Number.isFinite(monthState.totalUsd) ? monthState.totalUsd*rate : null;
-    });
-    spark('k-stock-spark',stockValues,'stock','Запасы склада и производства по зафиксированным месяцам, без FBO');
   }
 
   function summaryRow(year,month,market,scopedReports,availability,readCost,readSales,label) {
@@ -1613,31 +1618,28 @@
     return {id:market,market,period:year+'-'+month,label,stats,coverage,costIncomplete:stats.costIncomplete,expenseDetails};
   }
 
-  function renderSummaryStock(year, month) {
+  function summaryStock(charts, year, month) {
     const today = window.today();
     const requested = month === 'ALL' ? year + '-12' : year + '-' + month;
     const monthEnd = isAccountingMonth(requested) ? window.stockMonthEnd(requested) : '';
     const historical = monthEnd && monthEnd <= today;
     const date = historical ? monthEnd : today;
-    const stock = historical ? {...window.stockMonthState(requested)} :
+    const stock = historical ? window.stockMonthState(requested) :
       {...window.calcStockStats(today),rate:window.getRate(today.slice(0,7))};
-    const fbo = window.marketplaceStockAsset?.(date) ?? null;
-    stock.fboRub = fbo;
-    const total = stock.totalUsd * stock.rate + (fbo ?? 0);
-    const share = formatShare(stock.fgUsd*stock.rate+(fbo ?? 0),total);
-    const inventory = document.getElementById('k-frz');
-    inventory.textContent = formatReportAmount(total);
-    inventory.title = fbo==null ? 'Стоимость запасов склада и производства на '+date : 'Стоимость запасов склада, производства и МП на '+date;
-    document.getElementById('k-stock-share').textContent = 'Готовая продукция '+share;
-    return stock;
+    const fboIncluded = Boolean(window.db.erp?.marketplaceStockInAssets);
+    const fboRub = fboIncluded ? window.marketplaceStockAsset?.(date) ?? null : null;
+    const fboReference = fboIncluded && fboRub==null ? window.marketplaceStockAssetCoverage?.(date) : null;
+    return charts.buildSummaryStockData({date,stock,fboRub,fboIncluded,fboReference});
+  }
+
+  function executiveReconciliationReports(reports,readSales) {
+    return reports.map(report=>({period:window.reportPeriod(report),org:report.org,market:report.mp,
+      scheme:report.scheme,shop:report.marketplaceShop,realization:readSales(report).net/100}));
   }
 
   function dashboardReconciliationData(scope,reports,coverage,orders,readSales,payout) {
-    const panel = window.skosSummaryReconciliation;
-    if (!panel) return;
-    const finance = reports.map(report=>({period:window.reportPeriod(report),org:report.org,market:report.mp,
-      scheme:report.scheme,shop:report.marketplaceShop,realization:readSales(report).net/100}));
-    return panel.buildSummaryReconciliation({orders,finance,coverage,scope,payout});
+    const finance = executiveReconciliationReports(reports,readSales);
+    return window.skosSummaryReconciliation?.buildSummaryReconciliation({orders,finance,coverage,scope,payout});
   }
 
   function createExecutiveFinance({org='ALL',scheme='ALL'} = {}) {
@@ -1767,24 +1769,7 @@
     const current = data.current;
     const {coverage} = now;
     const orders = window.marketplaceOrderReconciliation?.({...orderScope,includeRows:false});
-    const stock = renderSummaryStock(yr,mo);
-    const selectedMonth = mo==='ALL' ? null : Number(mo)-1;
-    const showValue = value=>value==null ? '—' : formatReportAmount(value);
-    const ratio = value=>formatShare(value,100);
-    const put = (id,text)=>{ document.getElementById(id).textContent = text; };
     document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(marketplace);
-    put('k-rev',showValue(current.netRevenue));
-    put('k-rev-share','Выкуп '+ratio(orders?.honestBuyoutRate?.value));
-    put('k-expenses-total',showValue(current.marketplaceExpenses));
-    put('k-fee-share',ratio(current.expenseRate)+' от выручки');
-    put('k-drr','ДРР '+ratio(current.advertisingRate));
-    put('k-prof',showValue(current.netProfit));
-    document.getElementById('k-prof').classList.toggle('text-green',current.netProfit!=null && current.netProfit>=0);
-    document.getElementById('k-prof').classList.toggle('text-red',current.netProfit!=null && current.netProfit<0);
-    put('k-mar','Чистая маржа '+ratio(current.netMargin));
-    document.getElementById('k-mar').classList.toggle('badge-green',current.netMargin!=null && current.netMargin>=0);
-    document.getElementById('k-mar').classList.toggle('badge-red',current.netMargin!=null && current.netMargin<0);
-    renderExecutiveSparks(charts,data.periods,yr,stock);
     const annual = mo==='ALL' ? current : finance.read({...orderScope,month:'ALL'}).metric;
     charts.renderMonthlyGrid(document.getElementById('summary-monthly-grid'),{
       periods:data.periods,annual,year:yr,selectedMonth:mo,
@@ -1794,13 +1779,14 @@
         monthSelect.dispatchEvent(new Event('change',{bubbles:true}));
       }
     });
-    charts.renderExecutiveWaterfall(document.getElementById('summary-waterfall'),current);
-    charts.renderExecutiveBreakdowns(document.getElementById('summary-breakdown-charts'),{...data,selectedMonth});
+    charts.renderExecutiveWaterfall(document.getElementById('summary-waterfall'),current,summaryStock(charts,yr,mo));
+    const breakdown = {...data,selectedMonth:mo==='ALL' ? null : Number(mo)-1};
+    charts.renderExecutiveMarketplaces(document.getElementById('summary-marketplaces'),breakdown);
+    charts.renderExecutiveExpenses(document.getElementById('summary-expenses'),breakdown);
     const visibleReports = scopedReports(yr,mo,marketplace);
-    const reconciliation = dashboardReconciliationData(orderScope,visibleReports,coverage,orders,finance.readSales);
-    if (reconciliation) window.skosSummaryReconciliation.renderSummaryReconciliation(document.getElementById('summary-reconciliation'),{
-      sections:reconciliation.sections.filter(section=>section.id==='orders' || section.id==='revenue')
-    });
+    const reconciliation = window.skosSummaryReconciliation;
+    reconciliation.renderExecutiveOrderFunnel(document.getElementById('summary-reconciliation'),
+      reconciliation.buildExecutiveOrderFunnel({orders,coverage,finance:executiveReconciliationReports(visibleReports,finance.readSales)}));
     renderExecutiveDetailTables(orderScope,visibleReports,now,data,finance,priorPeriod);
     window.refreshSummaryMarketplace?.({...orderScope,comparison:cmp});
   };

@@ -63,7 +63,8 @@
     const getFinance = window.createExecutiveFinanceReader?.({org,scheme}) || window.getExecutiveFinanceScope;
     const read = (yr,mo,includeLegacy=false) => {
       const {metric,legacy} = getFinance?.({year:yr,month:mo,org,market,scheme},includeLegacy) || {};
-      return {metric,legacy,stats:metric && {rev:metric.netRevenue,net:metric.netProfit},reserve:Boolean(metric?.taxReserveMonths),
+      const provisional = Boolean(metric?.taxReserveMonths || metric?.allocationEstimated);
+      return {metric,legacy,stats:metric && {rev:metric.netRevenue,net:metric.netProfit},provisional,
         available:Boolean(metric?.available),partial:Boolean(metric?.partial),empty:Boolean(metric?.empty)};
     };
     const selected = read(year,month,true);
@@ -74,9 +75,9 @@
       .filter(value=>/^\d{4}$/.test(value)).sort().map(value=>[value,month,value]) :
       monthNumbers.map(value=>[year,value,labelForMonth(year+'-'+value)]);
     const data = periods.map(([yr,mo,label])=>{
-      const {stats,available,partial,reserve,empty} = read(yr,mo);
+      const {stats,available,partial,provisional,empty} = read(yr,mo);
       const inPastOrCurrent = (mo === 'ALL' ? yr+'-01' : yr+'-'+mo) <= currentPeriod;
-      return {label,stats:available ? stats : null,missing:!available && inPastOrCurrent,partial,reserve,empty,
+      return {label,stats:available ? stats : null,missing:!available && inPastOrCurrent,partial,provisional,empty,
         chosen:year !== 'ALL' && mo === month};
     });
     const annual = year === 'ALL' || month === 'ALL' ? selected : read(year,'ALL');
@@ -87,9 +88,9 @@
     const missingReport = 'Нет финансового отчёта';
     const bookedCosts = [['Амортизация',selected.legacy?.depMonth],['Списанный брак',selected.legacy?.defectRub]]
       .filter(([,value])=>Number.isFinite(value) && value!==0);
-    const rowValues = (stats,incomplete,reserve) => {
+    const rowValues = (stats,incomplete,provisional) => {
       const marker = incomplete ? ' *' : '';
-      const profitMarker = incomplete || reserve ? ' *' : '';
+      const profitMarker = incomplete || provisional ? ' *' : '';
       const margin = share(stats?.net,stats?.rev);
       return `<td class="num">${asRub(stats?.rev)}${stats?.rev==null ? '' : marker}</td>
         <td class="num ${stats?.net < 0 ? 'is-negative' : ''}">${asRub(stats?.net)}${stats?.net==null ? '' : profitMarker}</td>
@@ -112,15 +113,16 @@
           </figure>
           <div class="finance-scroll"><table class="finance-table" aria-label="Итоги ОПиУ по периодам">
             <thead><tr><th>${year === 'ALL' ? 'Год' : 'Месяц'}</th><th class="num">Чистая выручка (₽)</th><th class="num">Прибыль (₽)</th><th class="num">Рентаб. %</th></tr></thead>
-            <tbody>${data.map(({label,stats,chosen,missing,partial,reserve,empty})=>`<tr${chosen ? ' class="finance-selected"' : ''}><th scope="row">${esc(label)}${empty ? ' · без операций по API' : ''}</th>
-              ${missing ? `<td colspan="3" class="num muted">${missingReport}</td>` : rowValues(stats,partial,reserve)}</tr>`).join('')}</tbody>
-            <tfoot><tr><th scope="row">${esc(totalLabel)}${partial ? ' · по доступным отчётам' : ''}</th>${rowValues(overview,partial,annual.reserve)}</tr></tfoot></table></div>
-        </div>${data.some(row=>row.partial || row.reserve) || annual.partial || annual.reserve ?
-          '<p class="section-hint">* Итог по подтверждённым отчётам или прибыль с резервом налога 6% за открытые месяцы.</p>' : ''}`}</section>
+            <tbody>${data.map(({label,stats,chosen,missing,partial,provisional,empty})=>`<tr${chosen ? ' class="finance-selected"' : ''}><th scope="row">${esc(label)}${empty ? ' · без операций по API' : ''}</th>
+              ${missing ? `<td colspan="3" class="num muted">${missingReport}</td>` : rowValues(stats,partial,provisional)}</tr>`).join('')}</tbody>
+            <tfoot><tr><th scope="row">${esc(totalLabel)}${partial ? ' · по доступным отчётам' : ''}</th>${rowValues(overview,partial,annual.provisional)}</tr></tfoot></table></div>
+        </div>${data.some(row=>row.partial || row.provisional) || annual.partial || annual.provisional ?
+          '<p class="section-hint">* Учтены доступные отчёты, резерв налога 6% или предварительное распределение расходов юрлица.</p>' : ''}`}</section>
       <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Структура прибыли за выбранный период</h2></div>
         ${scheme==='ALL' ? window.ozonBalanceNotice?.(year,month,org,market) || '' : ''}
         ${selected.available ? `${selected.metric.partial ? '<p class="section-hint">Итог по подтверждённым финансовым отчётам.</p>' : ''}
           ${selected.metric.taxReserveMonths ? '<p class="section-hint">Резерв 6% от чистой выручки по открытым месяцам без начисленного налога.</p>' : ''}
+          ${selected.metric.allocationEstimated ? '<p class="section-hint">Налоги и расходы юрлица распределены пропорционально выручке по доступным закрытым отчётам.</p>' : ''}
           ${selected.metric.costIncomplete ? '<p class="section-hint">Для чистой прибыли нужна полная себестоимость.</p>' : ''}
           ${selected.metric.netRevenue>0 ? '<p class="section-hint">Доли продаж и возвратов от продаж до возвратов. Доли расходов и прибыли от чистой выручки.</p>' : ''}
           ${opiuCalculation(selected.metric)}` : '<p class="section-hint">За выбранный период нет подтверждённых финансовых отчётов МП.</p>'}

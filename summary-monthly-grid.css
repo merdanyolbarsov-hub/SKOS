@@ -28,10 +28,12 @@
 .summary-monthly-year small { font-size: inherit; }
 .summary-monthly-cards { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 9px; }
 .summary-monthly-cell {
-  display: grid; grid-template-rows: auto auto 1fr auto; gap: 8px; min-width: 0; padding: 10px 11px;
+  display: grid; grid-template-rows: auto auto 1fr auto; gap: 8px; min-width: 0; min-height: 155px; padding: 10px 11px;
   border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink);
   font: inherit; text-align: start; cursor: pointer;
 }
+.summary-monthly-cell.is-empty { grid-template-rows: auto 1fr; }
+.summary-monthly-missing { place-self: center; padding-bottom: 14px; color: var(--muted); font-size: 12px; }
 .summary-monthly-cell[data-loss] { border-color: color-mix(in srgb,var(--loss) 58%,var(--line)); }
 .summary-monthly-cell:hover { background: var(--hover); border-color: var(--accent); }
 .summary-monthly-cell[data-loss]:hover { border-color: var(--loss); }
@@ -46,10 +48,12 @@
 .summary-monthly-outcome span { color: var(--muted); font-size: 10px; }
 .summary-monthly-outcome[data-tone="profit"] strong { color: var(--profit); }
 .summary-monthly-outcome[data-tone="loss"] :is(strong,span) { color: var(--loss); }
+.summary-monthly-outcome.is-unknown strong { color: var(--muted); font-size: 14px; }
 .summary-monthly-metrics { display: grid; align-content: start; gap: 3px; padding-top: 6px; border-top: 1px solid var(--line); }
 .summary-monthly-metric { display: flex; flex-wrap: wrap; gap: 2px 6px; justify-content: space-between; align-items: baseline; color: var(--muted); font-size: 11px; }
 .summary-monthly-metric-values { display: inline-flex; flex-wrap: wrap; gap: 2px 4px; margin-inline-start: auto; justify-content: end; text-align: end; }
 .summary-monthly-metric b { color: var(--ink); font-size: 11px; white-space: nowrap; }
+.summary-monthly-metric b.is-unknown { color: var(--muted); font-weight: 500; }
 .summary-monthly-metric small { color: var(--muted); font-size: 10px; white-space: nowrap; }
 .summary-monthly-stack { display: flex; height: 6px; overflow: hidden; border-radius: 4px; background: var(--inside); }
 .summary-monthly-stack i { flex: 0 0 auto; }

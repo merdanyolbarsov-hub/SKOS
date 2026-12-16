@@ -57,6 +57,15 @@ test('monthly charts use each series gross denominator and suppress partial delt
   assert.equal(data.periods[1].comparison.grossSales.delta,null);
 });
 
+test('a report spanning schemes flags a selected known subset even when other sources are available',()=>{
+  const partial = finance({}, {coverage:{available:true,financeSubset:true,schemeUnknown:true}});
+  const result = buildSummaryChartData({current:partial,previous:finance(),markets:[partial]});
+  assert.equal(result.current.partial,true);
+  assert.equal(result.current.financeSubset,true);
+  assert.equal(result.current.netRevenue,900);
+  assert.equal(result.comparison.netRevenue.delta,null);
+});
+
 test('expense detail reconciles through a signed residual without double counting commission',()=>{
   const data = buildSummaryChartData({current:finance({}, {expenseDetails:{
     commission:110,storage:{total:40},penalties:20,other:90

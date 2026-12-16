@@ -145,6 +145,39 @@ function payoutRows(payout = {},scope) {
     ]};
 }
 
+function sumFunnelFacts(values,monetary = false) {
+  const known = values.filter(fact=>fact.value!=null);
+  const total = known.reduce((sum,fact)=>sum+(monetary ? reconciliationCents(fact.value) ?? NaN : fact.value),0);
+  const valid = Number.isSafeInteger(total);
+  const partial = !valid || known.length!==values.length || known.some(fact=>fact.partial);
+  return {value:valid && (total!==0 || !partial) ? total/(monetary ? 100 : 1) : null,partial};
+}
+
+export function buildExecutiveOrderFunnel({orders,finance,coverage} = {}) {
+  const totals = orders?.totals;
+  const ordered = metric(totals,'orderedUnits');
+  const stages = [
+    {id:'ordered',label:'Заказано',qty:ordered,money:metric(totals,'orderedBuyerRub')},
+    {id:'redeemed',label:'Выкуплено',qty:metric(totals,'netUnits'),money:metric(totals,'netBuyerRub'),
+      note:'Выкупленные единицы за вычетом возвратов.'},
+    {id:'open',label:'В пути / Ожидает',qty:metric(totals,'inProgressUnits'),money:metric(totals,'inProgressBuyerRub')},
+    {id:'cancelled',label:'Отмены и возвраты',
+      qty:sumFunnelFacts(['cancelledBeforeDispatch','notRedeemed','returnedAfterBuyout'].map(key=>metric(totals,key))),
+      money:sumFunnelFacts(['cancelledBeforeDispatchBuyerRub','notRedeemedBuyerRub','returnedAfterBuyoutBuyerRub']
+        .map(key=>metric(totals,key)),true),
+      note:'Отмены до отгрузки, невыкупы и возвраты после выкупа.'}
+  ];
+  const report = summarizeReconciliationReports(finance || [],coverage);
+  const api = metric(totals,'netBuyerRub');
+  api.partial ||= Boolean(orders?.coverage?.comparisonPartial);
+  const rate = metric(orders,'honestBuyoutRate');
+  return {title:'Воронка заказов и сверка',rate,
+    rows:stages.map(({qty,money,...stage})=>({...stage,qty,money,
+      share:!qty.partial && !ordered.partial && Number.isFinite(qty.value) && qty.value>=0 && qty.value<=ordered.value ?
+        share(qty.value,ordered.value) : null})),
+    report:{value:report.value,partial:report.partial},api};
+}
+
 export function buildSummaryReconciliation({orders,finance,coverage,payout,scope = {}}) {
   const report = summarizeReconciliationReports(finance || [],coverage);
   return {sections:[orderRows(orders),priceRows(orders,scope.market),revenueRows(orders,report),payoutRows(payout || {},scope)]};

@@ -3,11 +3,13 @@ const money = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',min
 const percentage = new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1});
 const signedPercentage = new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1,signDisplay:'exceptZero'});
 const known = Number.isFinite;
-const amount = value=>known(value) ? money.format(value).replace(/^-/,'−') : '—';
-const rate = (value,signed = false)=>known(value) ? (signed ? signedPercentage : percentage).format(value/100).replace(/^-/,'−') : '—';
+const amount = value=>known(value) ? money.format(value).replace(/^-/,'−') : 'Нет данных';
+const rate = (value,signed = false)=>(signed ? signedPercentage : percentage).format(value/100).replace(/^-/,'−');
 const share = (value,revenue)=>known(value) && known(revenue) && revenue>0 ? value/revenue*100 : null;
 const monthKey = index=>String(index+1).padStart(2,'0');
 const tone = value=>!known(value) || value===0 ? '' : ` data-tone="${value<0 ? 'loss' : 'profit'}"`;
+const reportNote = row=>[row?.partial ? 'По доступным финансовым отчётам.' : '',
+  row?.allocationEstimated ? 'Расходы юрлица распределены по доступным отчётам.' : ''].filter(Boolean).join(' ');
 
 function costWithCharges(row) {
   const values = [row.cost,row.tax,row.operatingExpenses];
@@ -27,6 +29,7 @@ function composition(revenue,expenses,cost,profit) {
 function monthCard(name,key,row,selected) {
   const {netRevenue:revenue,marketplaceExpenses:expenses,netProfit:profit,netMargin:margin} = row;
   const cost = costWithCharges(row);
+  const hasReport = row.available || [revenue,expenses,cost,profit,margin].some(known);
   const loss = known(profit) && profit<0;
   const outcome = loss ? 'Чистый убыток' : 'Чистая прибыль';
   const metrics = [
@@ -34,15 +37,16 @@ function monthCard(name,key,row,selected) {
     ['Расходы МП',expenses,share(expenses,revenue)],
     ['С/с + Налог',cost,share(cost,revenue),row.taxReserveMonths>0 ? ' title="Налог учтён с резервом 6 %"' : '']
   ];
-  return `<button class="summary-monthly-cell" type="button" data-month="${key}" aria-pressed="${selected}"
-    ${loss ? 'data-loss' : ''}${row.partial ? ' aria-description="По доступным финансовым отчётам"' : ''}>
-    <span class="summary-monthly-cell-head"><b>${name}</b><span class="summary-monthly-margin"${tone(margin)}
-      aria-label="Чистая маржа ${rate(margin,true)}">${rate(margin,true)}</span></span>
-    <span class="summary-monthly-outcome"${tone(profit)}>
+  const note = reportNote(row);
+  const heading = `<span class="summary-monthly-cell-head"><b>${name}</b>${known(margin) ?
+    `<span class="summary-monthly-margin"${tone(margin)} aria-label="Чистая маржа ${rate(margin,true)}">${rate(margin,true)}</span>` : ''}</span>`;
+  return `<button class="summary-monthly-cell${hasReport ? '' : ' is-empty'}" type="button" data-month="${key}" aria-pressed="${selected}"
+    ${loss ? 'data-loss' : ''}${note ? ` title="${note}" aria-description="${note}"` : ''}>
+    ${heading}${hasReport ? `<span class="summary-monthly-outcome${known(profit) ? '' : ' is-unknown'}"${tone(profit)}>
       <strong>${amount(profit)}</strong><span>${outcome}</span></span>
     <span class="summary-monthly-metrics">${metrics.map(([label,value,portion,title=''])=>`<span class="summary-monthly-metric"${title}><span>${label}</span>
-      <span class="summary-monthly-metric-values"><b>${amount(value)}</b><small>· ${rate(portion)}</small></span></span>`).join('')}</span>
-    ${composition(revenue,expenses,cost,profit)}</button>`;
+      <span class="summary-monthly-metric-values"><b${known(value) ? '' : ' class="is-unknown"'}>${amount(value)}</b>${known(portion) ? `<small>· ${rate(portion)}</small>` : ''}</span></span>`).join('')}</span>
+    ${composition(revenue,expenses,cost,profit)}` : '<span class="summary-monthly-missing">Нет отчёта</span>'}</button>`;
 }
 
 export function renderMonthlyGrid(container,{periods=[],annual,year,selectedMonth='ALL',onMonthChange}={}) {
@@ -56,12 +60,13 @@ export function renderMonthlyGrid(container,{periods=[],annual,year,selectedMont
   const panel = document.createElement('div');
   panel.className = 'summary-monthly-overview';
   const allYears = year==='ALL';
+  const annualNote = reportNote(annual);
   panel.innerHTML = `<header class="summary-monthly-heading"><div><h3>Помесячная аналитика (₽ и %)</h3>
     <p>${allYears ? 'Итоги по закрытым финансовым отчётам по календарным месяцам за все годы' :
       'Итоги по закрытым финансовым отчётам за 12 месяцев (Январь – Декабрь)'}</p></div>
-    <p class="summary-monthly-year"${annual?.partial ? ' title="По доступным финансовым отчётам"' : ''}>
+    <p class="summary-monthly-year"${annualNote ? ` title="${annualNote}"` : ''}>
       <b>${allYears ? 'Итого за все годы:' : 'Итого за год:'}</b><span>Выручка <strong>${amount(annual?.netRevenue)}</strong></span>
-      <span>Чистая прибыль <strong>${amount(annual?.netProfit)}</strong> <small>(Маржа ${rate(annual?.netMargin)})</small></span></p></header>
+      <span>Чистая прибыль <strong>${amount(annual?.netProfit)}</strong>${known(annual?.netMargin) ? ` <small>(Маржа ${rate(annual.netMargin)})</small>` : ''}</span></p></header>
     <div class="summary-monthly-cards" role="group" aria-label="Выбор месяца">${monthNames.map((name,index)=>{
       const key = monthKey(index);
       return monthCard(name,key,rows.get(key) ?? {},selectedMonth===key);

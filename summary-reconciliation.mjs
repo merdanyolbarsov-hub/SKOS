@@ -121,6 +121,33 @@ function reconciliationRow(row,section,threshold) {
     ${row.note ? `<p class="summary-reconcile-note">${escape(row.note)}</p>` : ''}</li>`;
 }
 
+export function renderExecutiveOrderFunnel(container,section) {
+  if (!container || !section) return;
+  const {title,rate,rows,report,api} = section;
+  const value = (fact,unit)=>present(fact.value) ? format(fact.value,unit)+partialMark(fact.value,fact.partial) : 'Н/Д';
+  const source = (label,fact,note)=>`<div><dt title="${note}">${label}</dt><dd>${value(fact,'rub')}</dd></div>`;
+  container.classList.add('executive-order-funnel');
+  container.innerHTML = `<header class="executive-order-funnel-heading">
+    <h2>${escape(title)}</h2>
+    <span class="executive-order-funnel-badge" title="Чистый выкуп делится на число заказанных единиц за вычетом открытых и отменённых до отгрузки">
+      Честный выкуп <strong>${value(rate,'percent')}</strong></span>
+    </header>
+    <table class="executive-order-funnel-table" aria-label="Воронка заказов по API">
+      <colgroup><col><col class="executive-order-funnel-qty"><col class="executive-order-funnel-rub"><col class="executive-order-funnel-share"></colgroup>
+      <thead><tr><th scope="col">Этап</th><th scope="col">Шт.</th><th scope="col">Сумма, ₽</th>
+        <th scope="col" title="Доля от заказанных единиц">Доля, %</th></tr></thead>
+      <tbody>${rows.map(row=>`<tr data-stage="${escape(row.id)}">
+        <th scope="row"${row.note ? ` title="${escape(row.note)}"` : ''}><span>${escape(row.label)}</span>
+          ${present(row.share) && row.share>0 ? `<i aria-hidden="true" style="--stage-width:${row.share}%"></i>` : ''}</th>
+        <td>${value(row.qty,'number')}</td><td>${value(row.money,'number')}</td>
+        <td>${present(row.share) ? format(row.share,'percent') : 'Н/Д'}</td></tr>`).join('')}</tbody>
+    </table>
+    <dl class="executive-order-funnel-sources" aria-label="Сверка выкупа">
+      ${source('Реализация по закрытым финотчётам',report,'По дате продажи или возврата')}
+      ${source('Чистый выкуп по API',api,'По дате заказа или отправления')}
+    </dl>`;
+}
+
 export function renderSummaryReconciliation(container,{sections=[],coverageNote,threshold=1}={}) {
   if (!container) return;
   const tolerance = present(threshold) && threshold>=0 ? threshold : 1;

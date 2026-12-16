@@ -64,7 +64,40 @@ test('a filtered scope allocates confirmed organizational charges using the same
   const incomplete = executive([charge({tax:130,expenses:45,fullScope:false,totalRevenue:1200,totalRevenueComplete:false})]);
   assert.equal(incomplete.tax,null);
   assert.equal(incomplete.netProfit,null);
+  assert.equal(incomplete.profitBeforeUnallocatedCharges,200);
   assert.equal(incomplete.chargeIncomplete,true);
+});
+
+test('signed sales corrections do not distort documented nonnegative allocation weights',()=>{
+  const selected = executive([charge({tax:130,expenses:45,fullScope:false,totalRevenue:800,
+    allocationRevenue:900,allocationTotalRevenue:900,closed:true})]);
+  assert.equal(selected.netProfit,25);
+  assert.equal(selected.allocationEstimated,false);
+  const refund = executive([charge({tax:130,expenses:45,fullScope:false,scopedRevenue:-100,totalRevenue:800,
+    allocationRevenue:0,allocationTotalRevenue:900,closed:true})],finance({rev:-100}));
+  assert.equal(refund.tax,0);
+  assert.equal(refund.operatingExpenses,0);
+  assert.equal(refund.netProfit,-800);
+  assert.equal(refund.netMargin,null);
+});
+
+test('cumulative allocation partitions booked charges without losing a kopeck',()=>{
+  const tax = [0,1,2].map(allocationBeforeRevenue=>executive([charge({tax:1,fullScope:false,closed:true,
+    allocationRevenue:1,allocationTotalRevenue:3,allocationBeforeRevenue})]).tax);
+  assert.deepEqual(tax,[0.33,0.34,0.33]);
+});
+
+test('only an authorized confirmed subset can estimate allocation, and estimates cannot create exact deltas',()=>{
+  const data = buildSummaryChartData({current:finance(),previous:finance({}, {period:'2026-03'})});
+  const known = charge({tax:120,expenses:40,fullScope:false,totalRevenueComplete:false,closed:true});
+  assert.equal(executive([{...known,allowProvisionalAllocation:true}]).netProfit,null);
+  const weighted = {...known,allocationRevenue:900,allocationTotalRevenue:1200};
+  assert.equal(executive([weighted]).netProfit,null);
+  const result = buildExecutiveSummary(data,row=>[row.period==='2026-04' ? {...weighted,allowProvisionalAllocation:true} : charge({closed:true})]);
+  assert.equal(result.current.netProfit,80);
+  assert.equal(result.current.allocationEstimated,true);
+  assert.match(stage(result.current,'taxAndExpenses').note,/доступным отчётам/);
+  assert.equal(result.comparison.netProfit.delta,null);
 });
 
 test('cost gaps, incomplete reports and mismatched charge scope do not show a final profit',()=>{

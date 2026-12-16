@@ -1,4 +1,4 @@
-import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261217-exact-finance';
+import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261217-profit-recalc';
 
 const TAX_RESERVE_RATE = 0.06;
 
@@ -9,11 +9,19 @@ function totalCents(values) {
 }
 
 function allocateCharge(value,record) {
-  if (value==null || value===0 || record.fullScope) return value;
-  const selected = cents(record.scopedRevenue), total = cents(record.totalRevenue);
-  if (record.revenueComplete===false || record.totalRevenueComplete===false || selected==null ||
-      total==null || total<=0 || selected<0 || selected>total) return null;
-  return cents(rubles(value)*selected/total);
+  if (value==null || value===0 || record.fullScope) return {amount:value,estimated:false};
+  const weighted = record.allocationRevenue!=null || record.allocationTotalRevenue!=null;
+  const selected = cents(weighted ? record.allocationRevenue : record.scopedRevenue);
+  const total = cents(weighted ? record.allocationTotalRevenue : record.totalRevenue);
+  const before = record.allocationBeforeRevenue==null ? 0 : cents(record.allocationBeforeRevenue);
+  const estimated = record.totalRevenueComplete===false;
+  if (record.revenueComplete===false || (estimated && !(weighted && record.allowProvisionalAllocation===true)) ||
+      selected==null || total==null || before==null || total<=0 || selected<0 || before<0 || selected>total-before) {
+    return {amount:null,estimated:false};
+  }
+  const accrued = base=>cents(rubles(value)*base/total);
+  const end = accrued(before+selected), start = accrued(before);
+  return {amount:end==null || start==null ? null : end-start,estimated};
 }
 
 function calculateCharges(record) {
@@ -21,9 +29,10 @@ function calculateCharges(record) {
   const booked = record.taxRecorded ? cents(record.tax) : record.taxRecorded===false ? 0 : null;
   const hasReserve = !record.closed && booked===0 && record.revenueComplete!==false && revenue!=null;
   const reserve = hasReserve ? cents(rubles(Math.max(0,revenue))*TAX_RESERVE_RATE) : 0;
-  const tax = hasReserve ? reserve : record.closed || booked ? allocateCharge(booked,record) : null;
+  const tax = hasReserve ? {amount:reserve,estimated:false} : allocateCharge(record.closed || booked ? booked : null,record);
   const expenses = allocateCharge(cents(record.expenses),record);
-  return {tax,reserve,hasReserve,expenses,allocated:!record.fullScope && Boolean(expenses || (booked && tax))};
+  return {tax:tax.amount,reserve,hasReserve,expenses:expenses.amount,estimated:tax.estimated || expenses.estimated,
+    allocated:!record.fullScope && Boolean(expenses.amount || (booked && tax.amount))};
 }
 
 function scopeCharges(rows,metric) {
@@ -32,9 +41,11 @@ function scopeCharges(rows,metric) {
   const tax = totalCents(charges.map(row=>row.tax));
   const expenses = totalCents(charges.map(row=>row.expenses));
   const reserveMonths = charges.filter(row=>row.hasReserve).length;
+  const revenueMatches = knownRevenue!=null && knownRevenue===cents(metric.netRevenue);
   return {tax,taxReserve:totalCents(charges.map(row=>row.reserve)),taxReserveMonths:reserveMonths,
-    expenses,allocated:charges.some(row=>row.allocated),
-    incomplete:knownRevenue==null || knownRevenue!==cents(metric.netRevenue) || tax==null || expenses==null};
+    expenses,allocated:charges.some(row=>row.allocated),estimated:charges.some(row=>row.estimated),revenueMatches,
+    knownCosts:totalCents(charges.map(row=>(row.tax ?? 0)+(row.expenses ?? 0))),
+    incomplete:!revenueMatches || tax==null || expenses==null};
 }
 
 function waterfall(row,charges) {
@@ -68,7 +79,7 @@ function waterfall(row,charges) {
     step('otherExpenses',commission==null ? 'Услуги и прочие расходы МП' : 'Прочие расходы МП','delta',subtract(other),revenue),
     step('cost','Себестоимость','delta',subtract(cost),revenue),
     step('taxAndExpenses','Налоги и расходы юрлица','delta',subtract(taxesAndExpenses),revenue,
-      charges.taxReserveMonths ? '(резерв 6%)' : ''),
+      [charges.taxReserveMonths ? 'Резерв 6%' : '',charges.estimated ? 'Распределено по доступным отчётам' : ''].filter(Boolean).join(' · ')),
     step('netProfit','Чистая прибыль','total',cents(row.netProfit),revenue)];
 }
 
@@ -78,19 +89,22 @@ function calculateRow(metric,readChargeRows) {
   const charges = scopeCharges(rows,metric);
   const finance = [cents(metric.netRevenue),cents(metric.marketplaceExpenses),cents(metric.cost)];
   const verified = !metric.partial || metric.financeSubset;
-  const netProfit = metric.available && verified && !metric.costIncomplete && !metric.future &&
-    !charges.incomplete && finance.every(amount=>amount!=null) ?
-    rubles(totalCents([finance[0],-finance[1],-finance[2],-charges.tax,-charges.expenses])) : null;
+  const base = metric.available && verified && !metric.costIncomplete && !metric.future && finance.every(amount=>amount!=null) ?
+    totalCents([finance[0],-finance[1],-finance[2]]) : null;
+  const netProfit = base!=null && !charges.incomplete ? rubles(totalCents([base,-charges.tax,-charges.expenses])) : null;
+  const profitBeforeUnallocatedCharges = base!=null && charges.incomplete && charges.revenueMatches &&
+    charges.knownCosts!=null ? rubles(totalCents([base,-charges.knownCosts])) : null;
   const row = {...metric,netProfit,netMargin:percent(netProfit,metric.netRevenue),tax:rubles(charges.tax),
     taxReserve:rubles(charges.taxReserve),taxReserveMonths:charges.taxReserveMonths,operatingExpenses:rubles(charges.expenses),
-    chargeIncomplete:charges.incomplete,expensesAllocated:charges.allocated};
+    chargeIncomplete:charges.incomplete,expensesAllocated:charges.allocated,allocationEstimated:charges.estimated,
+    profitBeforeUnallocatedCharges};
   return {...row,waterfall:waterfall(row,charges)};
 }
 
 function compare(current,previous,field) {
   const value = current?.[field] ?? null, prior = previous?.[field] ?? null;
   const money = field==='netProfit';
-  const delta = value==null || prior==null || current.partial || previous.partial ? null :
+  const delta = value==null || prior==null || current.partial || previous.partial || current.allocationEstimated || previous.allocationEstimated ? null :
     money ? rubles(cents(value)-cents(prior)) : value-prior;
   return {current:value,previous:prior,delta,ratio:money ? percent(delta,Math.abs(prior)) : null,knownPrior:prior!=null};
 }
@@ -100,10 +114,12 @@ function profitComparisons(current,previous) {
 }
 
 function marketProfitDonut(marketplaces,current,company) {
-  const parts = marketplaces.map(row=>({id:row.id,market:row.market,label:row.label,value:row.netProfit,partial:row.partial}));
+  const parts = marketplaces.map(row=>({id:row.id,market:row.market,label:row.label,value:row.netProfit,
+    partial:row.partial || row.allocationEstimated}));
   const sum = totalCents(parts.map(row=>cents(row.value)));
   const oneMarket = company && current?.market && current.market!=='ALL';
-  const reason = oneMarket || sum==null ? 'incomplete' : sum<=0 ? 'nonpositive' : parts.some(row=>row.value<0) ? 'negative' : '';
+  const reason = oneMarket || sum==null || parts.some(row=>row.partial) ? 'incomplete' :
+    sum<=0 ? 'nonpositive' : parts.some(row=>row.value<0) ? 'negative' : '';
   return {drawable:!reason,reason,total:rubles(sum),parts:parts.map(part=>({...part,
     share:reason ? null : percent(part.value,rubles(sum))}))};
 }
@@ -122,8 +138,9 @@ export function buildExecutiveSummary(chartData,readChargeRows = ()=>[]) {
   const previousByMarket = new Map(previousMarketplaces.map(row=>[row.market,row]));
   const marketplaces = chartData.marketplaces.map(metric=>{
     const row = calculate(metric);
-    return {...row,displayProfit:row.netProfit,displayMargin:row.netMargin,profitBasis:'Чистая прибыль',
-      profitShare:percent(row.netProfit,company?.netProfit),
+    return {...row,displayProfit:row.netProfit,displayMargin:row.netMargin,
+      profitBasis:row.allocationEstimated ? 'По доступным отчётам и пропорциональному распределению' : 'Чистая прибыль',
+      profitShare:row.allocationEstimated ? null : percent(row.netProfit,company?.netProfit),
       comparison:{...row.comparison,...profitComparisons(row,previousByMarket.get(row.market))}};
   });
   return {...chartData,current,previous,periods,previousPeriods,company,marketplaces,previousMarketplaces,markets:marketplaces,
