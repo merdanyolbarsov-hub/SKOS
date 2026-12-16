@@ -42,7 +42,7 @@ function salesOf(row) {
   return {sold,returned,net:sold-returned};
 }
 
-function ozonFunnelLine(order) {
+export function ozonFunnelLine(order) {
   const facts = order.ozonFunnel;
   if (!facts || facts.ordered!==order.ordered || facts.sold!==order.sold) return order;
   const money = count => count===0 ? 0 : count==null || !order.ordered || order.orderedRub==null ?
@@ -137,6 +137,29 @@ export function funnel(accounts, scope, official) {
   const refusalShare = refused==null && orders>0 && linkedRefusals>0
     ? {value:linkedRefusals/orders,partial:true,minimum:true}
     : share('refused','ordered');
+  const known = get => {
+    let total = null;
+    for (const line of lines) {
+      const value = get(line);
+      if (Number.isFinite(value)) total = (total ?? 0)+value;
+    }
+    return total;
+  };
+  const knownField = field => known(row=>row[field] ?? row.available?.[field]);
+  const netUnits = row=>row.sold==null || row.returned==null ? null : row.sold-row.returned;
+  const netAmount = row=>row.soldRub==null || row.returnedRub==null ? null : row.soldRub-row.returnedRub;
+  const available = [
+    [known(row=>row.placed ?? row.ordered),known(row=>row.placed==null || row.placed===row.ordered ?
+      row.orderedRub ?? row.available?.orderedRub : row.placedRub ?? row.available?.placedRub)],
+    [knownField('sold'),knownField('soldRub')],
+    [null,known(row=>refusalRub(row) ?? row.available?.refusedRub)],
+    [knownField('returned'),knownField('returnedRub')],
+    [known(netUnits),known(netAmount)]
+  ];
+  const separateOrderCount = lines.some(row=>row.placed!=null && row.placed!==row.ordered);
+  const placedQty = separateOrderCount ? available[0][0] : orders;
+  const placedRub = separateOrderCount && lines.some(row=>row.placed!==row.ordered && row.placed!=null && row.placedRub==null)
+    ? null : separateOrderCount ? available[0][1] : orderedRub;
   let costs = [];
   if (official) {
     const metrics = [['Маржа',official.profit],['Себестоимость',official.cost],['Реклама / ДРР',official.ads],
@@ -144,14 +167,13 @@ export function funnel(accounts, scope, official) {
     costs = metrics.map(([name,value])=>({name,value,share:ratio(value,official.rev)}));
   }
   return {
-    count:lines.length, costs, confirmedRefusals, schemeIncomplete,
+    count:lines.length, costs, confirmedRefusals, schemeIncomplete, available,
     stages:[
-      ['Заказано',orders,orderedRub,share('ordered','ordered'),share('orderedRub','orderedRub')],
+      ['Заказано',placedQty,placedRub,share('ordered','ordered'),share('orderedRub','orderedRub')],
       ['Выкуплено до возвратов',sold,soldRub,share('sold','ordered'),share('soldRub','orderedRub')],
       [scope.market==='OZON' ? 'Невыкуп при вручении' : 'Невыкуп',refused,refusedRub,refusalShare,share(refusalRub,'orderedRub')],
       ['Возвраты после выкупа',returned,returnedRub,share('returned','sold'),share('returnedRub','soldRub')],
-      ['Чистые продажи',net,netRub,share(row=>row.sold==null || row.returned==null ? null : row.sold-row.returned,'ordered'),
-        share(row=>row.soldRub==null || row.returnedRub==null ? null : row.soldRub-row.returnedRub,'orderedRub')]
+      ['Чистые продажи',net,netRub,share(netUnits,'ordered'),share(netAmount,'orderedRub')]
     ]
   };
 }

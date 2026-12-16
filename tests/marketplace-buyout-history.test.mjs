@@ -10,12 +10,40 @@ const yandex = {org:'b',market:'YM',store:'88',syncFrom:'2026-01',syncTo:'2026-0
 const scope = {org:'ALL',market:'ALL',year:'2026',month:'01',scheme:'ALL'};
 
 test('buyout plans missing months for all three marketplaces and skips covered months',()=>{
-  const cached = {[accountKey(ozon)]:{syncedMonths:{'2026-01':{from:'2026-01-01',through:'2026-01-31'}}}};
+  const cached = {[accountKey(ozon)]:{
+    syncedMonths:{'2026-01':{from:'2026-01-01',through:'2026-01-31'}},
+    ozonReturnMonths:{'2026-01':{checked:'2026-03-15'}}
+  }};
   const plan = planBuyoutHistory([wb,ozon,yandex],cached,{},'2026','2026-03-15');
   assert.deepEqual(plan.map(({account,month,through})=>[account.market,month,through]),[
     ['WB','2026-01','2026-01-31'],['YM','2026-01','2026-01-31'],['WB','2026-02','2026-02-28'],
     ['OZON','2026-02','2026-02-28'],['YM','2026-02','2026-02-28'],['WB','2026-03','2026-03-15'],['OZON','2026-03','2026-03-15']
   ]);
+});
+
+test('a selected Ozon period fills missing return data with cached postings',async ()=>{
+  const orders = [
+    {id:'delivered',scheme:'FBO',date:'2026-01-10',ordered:5,sold:5,orderedRub:500,soldRub:500},
+    {id:'refused',scheme:'FBS',date:'2026-01-09',ordered:3,sold:0,orderedRub:300,soldRub:0}
+  ];
+  const key = accountKey(ozon);
+  const cached = {[key]:{...ozon,orders,syncedMonths:{'2026-01':{from:'2026-01-01',through:'2026-01-31'}}}};
+  const [task,...other] = planBuyoutHistory([ozon],cached,{},'2026','2026-03-15','01');
+  assert.deepEqual(other,[]);
+  assert.equal(task.cached,cached[key]);
+  const load = createMarketplaceBuyoutLoader({},{
+    fetcher:()=>assert.fail('Complete postings should be reused'),
+    ozonHistoryReturns:async ({orders})=>orders.map(order=>({...order,ozonFunnel:{
+      ordered:order.ordered,sold:order.sold,refused:order.sold ? 0 : 3,refunded:order.sold ? 2 : 0
+    }}))
+  });
+  const archive = await load(task);
+  assert.equal(archive.fulfillment,true);
+  const result = historyFunnelInputs(cached,{[key]:{...ozon,months:{'2026-01':archive}}},
+    {...scope,org:ozon.org,market:ozon.market},true);
+  const {stages} = funnel(Object.values(result),scope);
+  assert.deepEqual(stages.map(row=>row[1]),[8,5,3,2,3]);
+  assert.deepEqual(stages.map(row=>row[2]),[800,500,300,200,300]);
 });
 
 test('a buyout archive fills an incomplete month once and respects cabinet and scheme filters',()=>{

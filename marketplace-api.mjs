@@ -1,4 +1,4 @@
-import {accountKey, mergeAccount, number, shiftDays, startDate, sum} from './marketplace-operations.mjs?v=20261211-wb-sales';
+import {accountKey, mergeAccount, number, ozonFunnelLine, shiftDays, startDate, sum} from './marketplace-operations.mjs?v=20261216-fulfillment';
 import {reconcileFbsReturns} from './marketplace-fbs-fifo.mjs?v=20261212-api-recovery';
 import './marketplace-colors.js?v=20261209-guide-colors';
 import {coverageBounds,marketplaceMonthInPeriod,recentStart,syncedMonthRanges,yandexOrderSourceVersion}
@@ -750,7 +750,7 @@ export function createMarketplaceBuyoutLoader(config,dependencies) {
     }
     return campaigns.get(key);
   }
-  return async ({account,from,through},onProgress = ()=>{}) => {
+  return async ({account,from,through,cached},onProgress = ()=>{}) => {
     if (account.market==='WB') {
       const limit = 1000, cards = new Set();
       const row = {scheme:'',ordered:0,sold:0,orderedRub:0,soldRub:0};
@@ -775,31 +775,66 @@ export function createMarketplaceBuyoutLoader(config,dependencies) {
         if (offset>=1000000) throw new Error('Слишком много страниц отчёта WB.');
       }
     }
-    const result = await connectors[account.market]({account,request,from,through,yandexCampaign,onProgress,
-      signal:dependencies?.signal,wait:dependencies?.wait,now:dependencies?.now});
+    const result = Array.isArray(cached?.orders) ? {orders:cached.orders.filter(row=>row.date>=from && row.date<=through)} :
+      await connectors[account.market]({account,request,from,through,yandexCampaign,onProgress,
+        signal:dependencies?.signal,wait:dependencies?.wait,now:dependencies?.now});
     const totals = new Map();
     const seen = new Set();
     let partial = Boolean(result.postingIssues?.length);
-    for (const order of result.orders) {
+    let fulfillment = account.market==='YM' || !result.orders.length && !partial;
+    let returnsIssue;
+    let orders = result.orders;
+    if (account.market==='OZON' && orders.length && dependencies?.ozonHistoryReturns) {
+      try {
+        orders = (await dependencies.ozonHistoryReturns({account,from,through,orders,partial})).map(ozonFunnelLine);
+        fulfillment = true;
+      } catch (error) {
+        dependencies.signal?.throwIfAborted();
+        returnsIssue = error.message;
+      }
+    }
+    const record = (row,field,value) => {
+      if (Number.isFinite(value)) row[field] = (row[field] ?? 0)+value;
+      else row.unavailable.add(field);
+    };
+    for (const order of orders) {
       const id = JSON.stringify([order.scheme,order.id,order.line,order.sku]);
       if (seen.has(id)) throw new Error('В отчёте о заказах есть повторяющиеся строки.');
       seen.add(id);
       if (!Number.isSafeInteger(order.ordered) || order.ordered<0) throw new Error('В отчёте нет количества заказа.');
-      const row = totals.get(order.scheme) || {scheme:order.scheme,ordered:0,sold:0,orderedRub:0,soldRub:0,comparable:0,placed:0};
+      const row = totals.get(order.scheme) || {scheme:order.scheme,ordered:0,sold:0,comparable:0,placed:0,
+        unavailable:new Set()};
       row.placed += order.ordered;
+      record(row,'placedRub',order.orderedRub);
+      if (fulfillment) {
+        record(row,'refused',order.refused);
+        record(row,'refusedRub',order.refusedRub ?? (order.refused===0 ? 0 :
+          order.refused===order.ordered ? order.orderedRub : null));
+        record(row,'returned',order.returned);
+        record(row,'returnedRub',order.returnedRub);
+        row.confirmedRefused = (row.confirmedRefused || 0)+(order.refused ?? order.confirmedRefused ?? 0);
+      }
       if (Number.isSafeInteger(order.sold) && order.sold>=0 && order.sold<=order.ordered) {
         row.ordered += order.ordered;
         row.sold += order.sold;
         row.comparable++;
         for (const field of ['orderedRub','soldRub']) {
-          row[field] = row[field]!=null && Number.isFinite(order[field]) ? row[field]+order[field] : null;
+          record(row,field,order[field]);
         }
       } else partial = true;
       totals.set(order.scheme,row);
     }
     const rows = [...totals.values()].filter(row=>row.comparable || row.placed)
-      .map(({comparable,placed,...row})=>({...row,placed,...(!comparable && {sold:null,soldRub:null})}));
-    return {from,through,rows,partial};
+      .map(({comparable,unavailable,...row})=>{
+        const available = {};
+        for (const field of unavailable) {
+          if (Number.isFinite(row[field])) available[field] = row[field];
+          row[field] = null;
+        }
+        return {...row,...(!comparable && {sold:null,soldRub:null}),...(
+          Object.keys(available).length && {available})};
+      });
+    return {from,through,rows,partial,fulfillment,...(returnsIssue && {returnsIssue})};
   };
 }
 

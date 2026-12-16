@@ -1,7 +1,7 @@
-import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261212-funnel-shares';
+import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261216-fulfillment';
 import {createMarketplaceBuyoutLoader,createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261215-buyout-history';
-import {historyFunnelInputs,planBuyoutHistory} from './marketplace-buyout-history.mjs?v=20261215-buyout-history';
+  from './marketplace-api.mjs?v=20261216-fulfillment';
+import {historyFunnelInputs,planBuyoutHistory} from './marketplace-buyout-history.mjs?v=20261216-fulfillment';
 import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
   from './marketplace-months.mjs?v=20261214-closed-months';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails,readOzonFinanceTable}
@@ -310,17 +310,19 @@ window.marketplaceFinanceConnections = () => {
 const refusalStage = 2;
 const refusalText = confirmed => confirmed>0 ? integer(confirmed)+' подтверждено' : 'Нет данных API';
 const coverageDisplay = (value,format,partial) => value==null ? '—' : format(value)+(partial ? ' *' : '');
+const stageDisplay = (report,index,field,value,format,partial) =>
+  coverageDisplay(value ?? report.available[index][field], format,partial || value==null);
 const shownShare = (share,incomplete)=>{
   if (!share) return null;
   const value = share.minimum ? Math.floor(share.value*1000+Number.EPSILON)/1000 : share.value;
   return (share.minimum ? '≥ ' : '')+fraction(value)+(incomplete || share.partial ? ' *' : '');
 };
 const summarizeOrderStages = report => report.stages.slice(0,4).map(([,value,rub,share,rubShare],index)=>{
-  const partial = index<=1 ? report.buyoutPeriodIncomplete ?? report.incompletePeriod : report.incompletePeriod;
+  const partial = index<=1 ? report.orderPeriodIncomplete : report.outcomePeriodIncomplete;
   return {
     value:index===refusalStage && value==null && (report.count || report.confirmedRefusals) ?
-      refusalText(report.confirmedRefusals) : coverageDisplay(value,integer,partial),
-    share:shownShare(share,partial),rub:coverageDisplay(rub,amount,partial),rubShare:shownShare(rubShare,partial)
+      refusalText(report.confirmedRefusals) : stageDisplay(report,index,0,value,integer,partial),
+    share:shownShare(share,partial),rub:stageDisplay(report,index,1,rub,amount,partial),rubShare:shownShare(rubShare,partial)
   };
 });
 function scopedFunnel(scope,official,showWbTransactions = false) {
@@ -334,13 +336,28 @@ function scopedFunnel(scope,official,showWbTransactions = false) {
   if (!result.count && !result.confirmedRefusals && coverage.total && !incompletePeriod && !wb?.unlinked && !wb?.unspecified) {
     result.stages = result.stages.map(([label])=>[label,0,0,null,null]);
   }
-  const history = !isDemo() && historyFunnelInputs(cached,window.db.erp?.marketplaceBuyoutHistory || {},scope);
-  if (!history) return {...result,coverage,wb,incompletePeriod};
-  const historical = funnel(Object.values(history),scope);
-  const buyoutCoverage = marketplaceOrderCoverage(connections,history,scope,today);
-  return {...result,coverage,wb,incompletePeriod,buyoutCoverage,
-    buyoutPeriodIncomplete:Boolean(buyoutCoverage.missing || historical.schemeIncomplete),
-    stages:[...historical.stages.slice(0,2),...result.stages.slice(2)]};
+  const archives = !isDemo() && window.db.erp?.marketplaceBuyoutHistory;
+  const history = archives && historyFunnelInputs(cached,archives,scope);
+  const outcomes = history && historyFunnelInputs(cached,archives,scope,true);
+  const inspect = inputs => {
+    if (!inputs) return {result,coverage,incomplete:incompletePeriod};
+    const history = funnel(Object.values(inputs),scope);
+    const historyCoverage = marketplaceOrderCoverage(connections,inputs,scope,today);
+    const incomplete = Boolean(historyCoverage.missing || history.schemeIncomplete);
+    if (!history.count && !history.confirmedRefusals && historyCoverage.total && !incomplete && !wb?.unlinked && !wb?.unspecified) {
+      history.stages = history.stages.map(([label])=>[label,0,0,null,null]);
+    }
+    return {result:history,coverage:historyCoverage,incomplete};
+  };
+  const orders = inspect(history);
+  const fulfillment = inspect(outcomes);
+  return {...result,coverage:orders.coverage,wb,count:Math.max(orders.result.count,fulfillment.result.count),
+    usesHistory:Boolean(history), fulfillmentCoverage:fulfillment.coverage,
+    orderPeriodIncomplete:orders.incomplete, outcomePeriodIncomplete:fulfillment.incomplete,
+    schemeIncomplete:orders.result.schemeIncomplete || fulfillment.result.schemeIncomplete,
+    confirmedRefusals:fulfillment.result.confirmedRefusals,
+    stages:[...orders.result.stages.slice(0,2),...fulfillment.result.stages.slice(2)],
+    available:[...orders.result.available.slice(0,2),...fulfillment.result.available.slice(2)]};
 }
 
 window.marketplaceOrderSummary = scope => summarizeOrderStages(scopedFunnel(marketScope(scope)));
@@ -353,7 +370,7 @@ function paintBuyoutHistory() {
   }
 }
 
-async function syncBuyoutHistory(year) {
+async function syncBuyoutHistory(scope,year) {
   if (buyoutRun || !canManage()) return;
   await withMarketplaceQueue(async ()=>{
     if (buyoutRun || !canManage()) return;
@@ -361,15 +378,25 @@ async function syncBuyoutHistory(year) {
     const history = base.erp?.marketplaceBuyoutHistory || {};
     const boundaries = new Map(window.marketplaceFinanceConnections().map(row=>[row.key,row.end]));
     const accounts = managedConnections(settings).flatMap(account=>{
+      if ((scope.org!=='ALL' && account.org!==scope.org) ||
+          (scope.market!=='ALL' && account.market!==scope.market)) return [];
       const end = account.syncTo || boundaries.get(accountKey(account));
       return account.archived && !end ? [] : [{...account,...(end && {syncTo:end})}];
     });
-    const tasks = planBuyoutHistory(accounts,live().accounts || {},history,year,today);
+    const tasks = planBuyoutHistory(accounts,live().accounts || {},history,year,today,scope.month);
     const run = buyoutRun = new AbortController();
-    const load = createMarketplaceBuyoutLoader(settings,{signal:run.signal,timing:requestTiming,rateScope:'buyout-history'});
+    const dependencies = {signal:run.signal,timing:requestTiming,rateScope:'buyout-history'};
+    const load = createMarketplaceBuyoutLoader(settings,{...dependencies,
+      ozonHistoryReturns:async ({account,from,through,orders,partial}) => {
+        const period = from.slice(0,7);
+        const cached = {orders,syncedMonths:{[period]:{from,through,postingPartial:partial}}};
+        const result = await loadOzonOrderReturns(settings,account,period,today,cached,{...dependencies,retries:0});
+        return result.facts;
+      }});
     const skipped = new Set();
     buyoutIssues = [];
     const updated = {...history};
+    const changes = {};
     let saved = 0, partial = 0, persisted = 0;
     const save = () => {
       if (canManage() && window.db===base && saved>persisted) {
@@ -392,7 +419,7 @@ async function syncBuyoutHistory(year) {
           buyoutIssues.push(label+' · нужен API-ключ кабинета и настроенный Worker.');
           continue;
         }
-        buyoutNotice = 'История выкупа · '+label;
+        buyoutNotice = 'История заказов · сохранено '+integer(saved)+' из '+integer(tasks.length)+' · '+label;
         paintBuyoutHistory();
         try {
           const entry = await load({...task,account:{...account,token}});
@@ -400,11 +427,14 @@ async function syncBuyoutHistory(year) {
           const {org,market,store,syncFrom,syncTo} = account;
           updated[key] = {org,market,store:store || '',syncFrom:syncFrom || '',syncTo:syncTo || '',
             months:{...updated[key]?.months,[month]:entry}};
+          const {months,...cabinet} = updated[key];
+          changes[key] = {...cabinet,months:{...changes[key]?.months,[month]:entry}};
           saved++;
           if (entry.partial) {
             partial++;
             buyoutIssues.push(label+' · площадка вернула неполные данные заказов или выкупов.');
           }
+          if (entry.returnsIssue) buyoutIssues.push(label+' · Возвраты Ozon · '+entry.returnsIssue);
           if (saved-persisted>=5) save();
         } catch (error) {
           if (run.signal.aborted) break;
@@ -414,10 +444,16 @@ async function syncBuyoutHistory(year) {
       }
       if (!canManage() || window.db!==base) throw new Error('Рабочая база обновилась. Продолжите загрузку из текущей версии.');
       save();
+      let publication = '';
+      if (saved) {
+        let reason = '';
+        const published = await window.syncCloud?.({marketplaceHistory:changes,reportFailure:error=>{reason=error.message;}});
+        publication = published ? ' История сохранена в облаке.' : ' История сохранена в браузере.'+(reason ? ' '+reason : '');
+      }
       buyoutNotice = (run.signal.aborted ? 'Загрузка остановлена. ' : '')+(tasks.length ?
         'История выкупа · сохранено периодов '+integer(saved)+(partial ? ', из них частично '+integer(partial) : '')+
-        '. Осталось '+integer(tasks.length-saved)+'.'+(saved ? ' Нажмите «Облако», чтобы опубликовать.' : '') :
-        'За выбранный год нет доступных периодов для дозагрузки.');
+        '. Осталось '+integer(tasks.length-saved)+'.'+publication :
+        'По выбранным фильтрам нет доступных периодов для дозагрузки.');
     } catch (error) {
       save();
       buyoutNotice = error.message;
@@ -474,16 +510,17 @@ window.renderMarketplaceFunnel = (scope, stats, financePartial = false, financeA
   const official = scheme==='ALL' && stats.rev>0 && !isDemo() ?
     {rev:stats.rev,profit:stats.mpProf,cost:stats.cogs,ads:stats.ads,log:stats.log,com:stats.com} : null;
   const report = scopedFunnel(current,official,true);
-  const {stages,costs,count,coverage,wb,incompletePeriod,schemeIncomplete,buyoutCoverage,buyoutPeriodIncomplete} = report;
+  const {stages,costs,count,coverage,wb,orderPeriodIncomplete,outcomePeriodIncomplete,schemeIncomplete,usesHistory,fulfillmentCoverage} = report;
+  const incompletePeriod = orderPeriodIncomplete || outcomePeriodIncomplete;
   const historyYear = current.year==='ALL' ? window.today().slice(0,4) : current.year;
   const partialRefusals = (count || report.confirmedRefusals) && stages[refusalStage][1]==null;
   const hasMinimum = stages[refusalStage][3]?.minimum;
   const incomplete = count && stages.some(([,units,value])=>units==null || value==null);
   const markedShares = stages.some(([, , ,units,rub])=>units?.partial || rub?.partial);
-  const shareCell = (value,partial,historyStage)=>{
+  const shareCell = (value,partial)=>{
     const label = shownShare(value,partial) || '—';
     const note = value?.minimum ? 'Подтверждённые невыкупы по загруженным заказам' :
-      value?.partial && !historyStage ? 'Строк с обеими величинами: '+integer(value.comparable)+' из '+integer(count) : '';
+      value?.partial ? 'Расчёт по строкам с обеими величинами' : '';
     return note ? '<span title="'+esc(note)+'">'+esc(label)+'</span>' : esc(label);
   };
   const status = isDemo() ? '<span class="badge badge-amber">Тестовый набор</span>' :
@@ -495,29 +532,29 @@ window.renderMarketplaceFunnel = (scope, stats, financePartial = false, financeA
     incomplete || schemeIncomplete ? '<span class="badge badge-amber">Данные API неполные</span>' : '<span class="badge badge-blue">Данные API</span>';
   host.innerHTML = `<div class="card-header"><h2 class="card-title">Воронка продаж</h2><div class="row-actions">${status}
     ${canManage() && !isDemo() ? `<button type="button" class="btn" data-buyout-history>${buyoutRun ?
-      'Остановить загрузку истории' : 'Загрузить историю выкупа · '+esc(historyYear)}</button>` : ''}</div></div>
+      'Остановить загрузку истории' : 'Загрузить историю заказов · '+esc(historyYear+(current.month==='ALL' ? '' : '-'+current.month))}</button>` : ''}</div></div>
     <p class="kpi-sub" data-buyout-status role="status" ${buyoutNotice ? '' : 'hidden'}>${esc(buyoutNotice)}</p>
     ${buyoutIssues.length ? `<details><summary>Периоды и кабинеты с замечаниями (${buyoutIssues.length})</summary>
       <ul class="section-hint">${buyoutIssues.map(issue=>'<li>'+esc(issue)+'</li>').join('')}</ul></details>` : ''}
     <div class="market-table-scroll"><table><thead><tr><th>Этап</th><th class="num">Штуки</th><th class="num">₽</th>
       <th class="num">Доля, шт.</th><th class="num">Доля, ₽</th></tr></thead>
       <tbody>${stages.map(([label,units,value,unitsPct,rubPct],index)=>{
-        const historyStage = index<=1 && Boolean(buyoutCoverage);
-        const partial = historyStage ? buyoutPeriodIncomplete : incompletePeriod;
+        const partial = index<=1 ? orderPeriodIncomplete : outcomePeriodIncomplete;
         const stageLabel = index===refusalStage ? (scope.market==='OZON' ? 'Отказы при вручении' : 'Отказы до выкупа') : label;
         return `<tr><th scope="row">${stageLabel}</th><td class="num">${index===refusalStage && partialRefusals ?
-          refusalText(report.confirmedRefusals) : coverageDisplay(units,integer,partial)}</td>
-          <td class="num">${coverageDisplay(value,amount,partial)}</td>
-          <td class="num">${shareCell(unitsPct,partial,historyStage)}</td>
-          <td class="num">${shareCell(rubPct,partial,historyStage)}</td></tr>`;
-      }).join('')}</tbody><tfoot class="market-finance-total"><tr><th scope="row">Чистая выручка по отчётам</th>
-        <td></td><td class="num">${coverageDisplay(financeAvailable ? stats.rev : null,amount,financePartial)}</td>
-        <td colspan="2"></td></tr></tfoot></table></div>
-    ${buyoutCoverage ? `<p class="section-hint">Заказы и выкупы включают историю. Полных периодов по кабинетам ${integer(buyoutCoverage.total-buyoutCoverage.missing)} из ${integer(buyoutCoverage.total)}.</p>` : ''}
+          refusalText(report.confirmedRefusals) : stageDisplay(report,index,0,units,integer,partial)}</td>
+          <td class="num">${stageDisplay(report,index,1,value,amount,partial)}</td>
+          <td class="num">${shareCell(unitsPct,partial)}</td>
+          <td class="num">${shareCell(rubPct,partial)}</td></tr>`;
+      }).join('')}</tbody><tfoot class="market-finance-total">${[
+        ['Продажи до возвратов по отчётам',stats.grossSales],['Возвраты по отчётам',stats.ret],['Чистая выручка по отчётам',stats.rev]
+      ].map(([label,value])=>`<tr><th scope="row">${label}</th><td></td>
+        <td class="num">${coverageDisplay(financeAvailable ? value : null,amount,financePartial)}</td><td colspan="2"></td></tr>`).join('')}</tfoot></table></div>
+    ${usesHistory && fulfillmentCoverage.missing>coverage.missing ? `<p class="section-hint">По заказам загружено ${integer(coverage.total-coverage.missing)} из ${integer(coverage.total)} периодов. История отказов и возвратов загружена частично.</p>` : ''}
     ${count || incompletePeriod || partialRefusals ? `<p class="section-hint">По дате заказа. Доля возвратов — от выкупов.${coverage.missing ?
       ' По кабинетам полностью загружено '+integer(coverage.total-coverage.missing)+' из '+integer(coverage.total)+' месяцев.' : ''}${
       schemeIncomplete ? ' У части заказов схема неизвестна.' : ''}${
-      incompletePeriod || markedShares ? ' * Доли по загруженным строкам с обеими величинами.' : ''}${
+      incompletePeriod || markedShares || incomplete ? ' * По доступным данным. Доли рассчитаны по строкам с обеими величинами.' : ''}${
       hasMinimum ? ' Знак ≥ показывает подтверждённый минимум среди загруженных заказов.' : ''}</p>` : ''}
     ${costs.length ? `<div class="market-cost-shares" aria-label="Доли от чистой выручки">${costs.map(({name,share})=>
       `<div><span>${name}</span><strong>${coverageDisplay(share,fraction,financePartial)}</strong></div>`).join('')}</div>` : ''}
@@ -534,7 +571,7 @@ window.renderMarketplaceFunnel = (scope, stats, financePartial = false, financeA
   const historyAction = host.querySelector('[data-buyout-history]');
   if (historyAction) historyAction.onclick = () => {
     if (buyoutRun) buyoutRun.abort();
-    else syncBuyoutHistory(historyYear);
+    else syncBuyoutHistory(current,historyYear);
   };
   label.hidden = scheme==='ALL';
   label.textContent = 'Финансовые суммы · все схемы';

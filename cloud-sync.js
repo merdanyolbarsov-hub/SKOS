@@ -622,14 +622,19 @@
 
   window.syncCloud = async (options = {}) => {
     const apiPatch = options.marketplaceApi;
+    const historyPatch = options.marketplaceHistory;
+    const scopedPatch = apiPatch || historyPatch;
     const fail = (message,retryable = false) => {
       options.reportFailure?.({message,retryable});
       return false;
     };
-    if (role !== 'owner' || (!apiPatch && cloud.hidden) || window.__skosReadOnly || !ownerCloudReady) {
+    if (role !== 'owner' || (!scopedPatch && cloud.hidden) || window.__skosReadOnly || !ownerCloudReady) {
       return fail('Для отправки в облако требуется вход владельца.');
     }
     if (publishing || updating) return fail('Облако занято обновлением базы.',true);
+    if (historyPatch && (openedArchive || !ownerLatest?.snapshot)) {
+      return fail('Для публикации истории откройте текущую облачную базу.');
+    }
     if (apiPatch && (openedArchive || !ownerLatest?.snapshot || publishedApiRevision()!==options.marketplaceBaseRevision ||
       apiRevision(window.db)!==apiPatch.revision)) {
       return fail('Облачная база изменилась. Откройте актуальную версию через «Управление → Версии и восстановление».');
@@ -650,11 +655,18 @@
     let notice, snapshot;
     try {
       window.flushLocalSave();
-      snapshot = window.skosClone(apiPatch ? previousVersion.snapshot : capture());
+      snapshot = window.skosClone(scopedPatch ? previousVersion.snapshot : capture());
       if (apiPatch) {
         await applyMarketplaceFinance(snapshot.data,options.finance);
         snapshot.data.erp = {...snapshot.data.erp,marketplaceApi:apiPatch};
         window.registerMarketplaceColors(snapshot.data,apiPatch);
+      }
+      if (historyPatch) {
+        const history = {...snapshot.data.erp?.marketplaceBuyoutHistory};
+        for (const [key,account] of Object.entries(historyPatch)) {
+          history[key] = {...account,months:{...history[key]?.months,...account.months}};
+        }
+        snapshot.data.erp = {...snapshot.data.erp,marketplaceBuyoutHistory:history};
       }
       const publishRevision = workingRevision;
       const [baseline, latest] = await Promise.all([signature(snapshot),request('/latest')]);
@@ -663,9 +675,9 @@
         throw Object.assign(new Error('В другом браузере уже опубликована новая версия. Черновик остался в этом браузере. Откройте «Управление → Версии и восстановление».'), {status:409});
       }
       if (previousVersion && baseline === baselineSignature()) {
-        if (workingRevision === publishRevision) persistWorkingDraft(null);
+        if (!scopedPatch && workingRevision === publishRevision) persistWorkingDraft(null);
         notice = 'Облако актуально · ' + format(previousVersion.date) + '. Изменений для публикации нет.';
-        return;
+        return Boolean(historyPatch);
       }
       if (openedArchive && previousVersion && !confirm('Вы открыли другую версию базы. Публикация заменит всю текущую базу, включая данные других месяцев. Чтобы оставить текущую версию, нажмите «Отмена». Заменить текущую базу?')) {
         notice = 'Публикация отменена. Открытая копия осталась в этом браузере.';
@@ -689,7 +701,7 @@
       ownerLatest = {...result,snapshot};
       draftBaseVersion = result.id;
       openedArchive = false;
-      if (!apiPatch) updatePublishedRateDrafts(snapshot.data);
+      if (!scopedPatch) updatePublishedRateDrafts(snapshot.data);
       published = true;
       notice = 'База опубликована ' + format(result.date) + ' · ' + countsText(snapshot);
       const revision = workingRevision;
@@ -727,7 +739,7 @@
         if (window.hasMarketplaceDraft?.()) notice += ' Файлы из черновика отчётов попадут в облако после «Сохранить в учёт» и публикации.';
         tell(notice);
         window.showToastProgress(notice, 4500);
-        if (published && !apiPatch) window.openSkosVersions(previousVersion);
+        if (published && !scopedPatch) window.openSkosVersions(previousVersion);
       }
     }
     return published;

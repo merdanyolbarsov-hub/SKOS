@@ -12,6 +12,7 @@ test('funnel percentages use matched quantities and prices when part of a period
   ];
   const result = funnel([{market:'YM',orders}],scope);
   assert.equal(result.stages[1][1],null);
+  assert.deepEqual(result.available,[[30,3000],[8,800],[null,200],[2,200],[6,600]]);
   assert.deepEqual(result.stages[1][3],{value:0.8,comparable:1,partial:true});
   assert.deepEqual(result.stages[1][4],{value:0.8,comparable:1,partial:true});
   assert.deepEqual(result.stages[2][3],{value:2/30,partial:true,minimum:true});
