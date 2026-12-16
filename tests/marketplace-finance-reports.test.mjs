@@ -142,6 +142,16 @@ test('a new Ozon month accepts accrual amounts while quantities are unavailable'
   assert.deepEqual(data,{reports:[report],itemSales:items});
 });
 
+test('known Ozon quantities survive a refresh with only some postings confirmed',()=>{
+  const previous = makeFinanceReport(ozon,org,period,[{rev:200,ret:50,expectedPayout:170,sQty:5,rQty:1,cogs:90}]);
+  const item = {repId:previous.id,sQty:5,rQty:1,cogs:90};
+  const data = {reports:[previous],itemSales:[item]};
+  const report = {...previous,sQty:3,cogs:40,partialDetails:['sQty','cogs']};
+  const items = [{...item,sQty:3,cogs:40}];
+  assert.throws(()=>applyFinanceReport(data,{report,items}),{financeConflict:true});
+  assert.deepEqual(data,{reports:[previous],itemSales:[item]});
+});
+
 test('matching amounts and incomplete amounts leave a single old report',()=>{
   const manual = {id:'manual',mp:'YM',org,per:period,expectedPayout:95};
   const report = makeFinanceReport(ym,org,period,[{rev:100,expectedPayout:95.01}]);

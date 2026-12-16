@@ -154,6 +154,8 @@
     const expenses = l+cm+ad;
     const incompleteCost = detailed ? detailOverview.missingCost : totalMissingCost;
     const availableCost = incompleteCost && cN===0 ? null : cN;
+    const marginTitle = incompleteCost ? onUnit ? 'Остаток до полной себестоимости на 1 шт.' : 'Остаток до полной себестоимости' :
+      onUnit ? 'Маржа на 1 шт.' : 'Маржинальная прибыль';
     const display = amount=>rub(!rows.length ? null : onUnit ? unitAmount(amount,qN) : amount);
     const cards = [
       [onUnit ? 'Выручка на 1 шт.' : 'Чистая выручка', rN, '', onUnit ? decimal.format(qN)+' чистых продаж' : ''],
@@ -161,8 +163,8 @@
         incompleteCost ? (availableCost==null ? 'Нет данных о себестоимости' : 'По доступной себестоимости') : onUnit ? 'Всего '+rub(cN) : ''],
       [onUnit ? 'Расходы МП на 1 шт.' : 'Расходы МП', expenses, share(expenses,rN),
         rows.length ? 'Логистика '+display(l)+' · комиссия '+display(cm)+' · реклама '+display(ad) : ''],
-      [onUnit ? 'Маржа на 1 шт.' : 'Маржинальная прибыль', m, incompleteCost ? '' : share(m,rN),
-        incompleteCost ? 'До учёта недостающей себестоимости' : onUnit ? 'Всего '+rub(m) : '']
+      [marginTitle, m, incompleteCost ? '' : share(m,rN),
+        incompleteCost ? 'Маржа появится после учёта всей себестоимости.' : onUnit ? 'Всего '+rub(m) : '']
     ];
     const scope = onUnit ? 'На одну чистую продажу' : 'За выбранный период';
     const note = detailed ? 'Карточки и структура цены рассчитаны по отчётам с количеством. Итоги за весь выбранный период — в таблице.' :
@@ -287,7 +289,7 @@
     if (st.org !== 'ALL' && !orgs.some(row=>row.name===st.org)) st.org = 'ALL';
     const active = window.directoryModels(period).filter(row=>!row.arch);
     if (st.model !== 'ALL' && !active.some(row=>[row.art,row.name,row.dirLabel].includes(st.model))) st.model = 'ALL';
-    const { rows, articles, reportCount, summaryOnly, unreconciledSummary, detailOverview } = window.buildUnitRows(st.sub);
+    const { rows, articles, reportCount, summaryOnly, unreconciledSummary, detailOverview, costsFromItems, costsFromDirectory, partialReportCost } = window.buildUnitRows(st.sub);
     const visibleArticles = new Set(articles);
     const models = active.filter(row=>visibleArticles.has(row.art)).map(row=>({...row,name:row.art,
       dirLabel:window.directoryModelCaption(row)}));
@@ -306,7 +308,7 @@
     const tot = rows.reduce((a, r) => { a.qS += r.qS; a.qR += r.qR; a.qN += r.netQty; a.rN += r.netRev; a.cN += r.cNet; a.l += r.log; a.cm += r.comm; a.ad += r.ads || 0; a.m += r.margin; return a; }, { qS: 0, qR: 0, qN: 0, rN: 0, cN: 0, l: 0, cm: 0, ad: 0, m: 0 });
     const tRet = tot.qS>0 ? tot.qR/tot.qS*100 : 0;
     const tRent = tot.rN>0 ? tot.m/tot.rN*100 : 0;
-    const totalMissingCost = rows.some(row=>row.missingCost) || Boolean(summaryOnly && tot.rN && !tot.cN);
+    const totalMissingCost = partialReportCost || rows.some(row=>row.missingCost) || Boolean(summaryOnly && tot.rN && !tot.cN);
 
     const quantity = (show,value) => show ? decimal.format(value) : '—';
     const percentOfUnits = (available,value) => available ? percent.format(value/100) : '—';
@@ -331,13 +333,19 @@
       <td class="num bold ${marginColor}">${each(r.margin,r.netQty,hasEach && !r.missingCost)}</td>
       <td class="num">${r.missingCost ? '—' : `<span class="badge ${r.rentPct>=25 ? 'badge-green' : r.rentPct>=10 ? 'badge-amber' : 'badge-red'}">${share(r.margin,r.netRev)}</span>`}</td>`;
     };
+    const directoryLabels = new Map();
+    const labelAt = (directory,value,period) => {
+      const key = JSON.stringify([directory,value,period]);
+      if (!directoryLabels.has(key)) directoryLabels.set(key,window.directoryName(directory,value,period));
+      return directoryLabels.get(key);
+    };
     const rowHtml = r => {
       const kind = rowKind(r);
       const label = kind==='model' ? window.directoryModelCaption({articleCode:r.articleCode,dirLabel:r.title}) :
         kind==='unmatched' ? 'Товары без сопоставления' : 'Общие суммы отчёта';
       return `<tr>
-        <td>${window.esc(window.directoryName('orgs',r.org,r.per))}</td><td>${window.esc(r.per)}</td><td class="bold">${window.esc(label)}</td>
-        ${byVariant ? `<td>${window.esc(window.directoryName('dictColors',r.color,r.per) || '—')}</td><td>${window.esc(window.directoryName('dictSizes',r.size,r.per) || '—')}</td>` : ''}
+        <td>${window.esc(labelAt('orgs',r.org,r.per))}</td><td>${window.esc(r.per)}</td><td class="bold">${window.esc(label)}</td>
+        ${byVariant ? `<td>${window.esc(labelAt('dictColors',r.color,r.per) || '—')}</td><td>${window.esc(labelAt('dictSizes',r.size,r.per) || '—')}</td>` : ''}
         ${cells(r,!r.missingQuantity && (r.qS>0 || r.qR>0),!r.missingQuantity && r.netQty>0)}</tr>`;
     };
     const total = {qS:tot.qS,qR:tot.qR,netQty:tot.qN,netRev:tot.rN,cNet:tot.cN,log:tot.l,comm:tot.cm,ads:tot.ad,margin:tot.m,
@@ -355,6 +363,9 @@
         </select></div>
       </div>
       ${unitOverview(tot,rows,showTotalEach,detailOverview,totalMissingCost)}
+      ${totalMissingCost ? '<p class="section-hint">* Себестоимость отсутствует для части продаж. Прибыль в таблице показана до учёта этих затрат.</p>' : ''}
+      ${costsFromDirectory ? '<p class="section-hint">Там, где в отчёте отсутствует себестоимость, она рассчитана по подтверждённым штукам и цене из справочника за месяц.</p>' :
+        costsFromItems ? '<p class="section-hint">Для отчётов без итога себестоимости учтены сохранённые стоимости товарных строк.</p>' : ''}
       ${otherRows.length ? '<p class="section-hint">Итоги включают товары без сопоставления и общие суммы отчёта, если они есть в выбранном периоде.</p>' : ''}
       ${unreconciledSummary ? '<p role="status" class="kpi-sub">Суммы детализации расходятся со сводом. Разница показана в общих суммах без привязки к товару.</p>' : ''}
       <div class="unit-table-scroll" tabindex="0" role="region" aria-label="Таблица юнит-экономики">

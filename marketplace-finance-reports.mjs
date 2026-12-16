@@ -96,6 +96,11 @@ function losesOzonQuantities(report, items, previous, previousItems) {
     previous.some(hasQuantity) && !incoming.some(hasQuantity);
   const returned = Number(report.ret ?? 0);
   const gross = Number(report.rev ?? 0) + returned;
+  const partial = report.partialDetails || [];
+  if ((gross > 0 && partial.includes('sQty') && previous.some(row=>!row.partialDetails?.includes('sQty')) &&
+      [...previous,...previousItems].some(hasSales)) ||
+      (returned > 0 && partial.includes('rQty') && previous.some(row=>!row.partialDetails?.includes('rQty')) &&
+      [...previous,...previousItems].some(hasReturns))) return true;
   if ((gross > 0 && losesQuantity(hasSales)) || (returned > 0 && losesQuantity(hasReturns))) return true;
   const hasBookedCost = row => Boolean(Number(row.cogs));
   return (gross > 0 || returned > 0) &&

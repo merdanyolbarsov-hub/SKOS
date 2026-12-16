@@ -285,21 +285,147 @@ export async function readOzonAccrualMonth(settings,account,period,today,{onProg
     accruals:rows.size,...summarizeAccruals(rows,daily),daily:[...daily.values()]}};
 }
 
-export async function readOzonFinanceTable(settings,account,period,today,dependencies) {
+export async function readOzonFinanceTable(settings,account,period,today,dependencies,cached) {
   const {rows} = await readOzonAccrualMonth(settings,account,period,today,dependencies);
   if (!rows.length) return null;
   const request = makeRequester(settings,dependencies);
   const types = (await request(account,'ozon-accrual-types',{},{}))?.accrual_types;
   if (!Array.isArray(types)) throw new Error('Ozon не вернул справочник типов начислений.');
-  return ozonAccrualTable(rows,types);
+  const sales = [];
+  const table = ozonAccrualTable(rows,types,cached,sales);
+  await fillOzonPostingQuantities(makeRequester(settings,{...dependencies,retries:0}),account,sales,types,dependencies);
+  return table;
 }
 
 const optionalAmount = money=>money==null ? 0 : amountCents(money);
 const accrualRub = cents=>(cents/100).toFixed(2)+' ₽';
 
-export function ozonAccrualTable(rows,types) {
+function knownAccrualAmount(money) {
+  try { return amountCents(money); }
+  catch { return null; }
+}
+
+function accrualProductKey(posting,sku,date) {
+  const id = rowId(sku);
+  const day = /^\d{4}-\d{2}-\d{2}(?=$|T|\s)/.exec(code(date))?.[0];
+  return posting && id && day ? JSON.stringify([posting,id,day]) : '';
+}
+
+function quantityAccrualTypes(types) {
+  const categories = new Map([
+    ['выручка','sale'],['сумма реализации','sale'],['возврат выручки','refund'],['возврат суммы реализации','refund'],
+    ['salecommission','commission']
+  ]);
+  const known = new Map();
+  for (const {id,name,description} of types) {
+    const normalize = label=>code(label).toLocaleLowerCase('ru').replace(/\s+/g,' ');
+    const fromName = categories.get(normalize(name));
+    const fromDescription = categories.get(normalize(description));
+    const kind = fromName && fromDescription && fromName!==fromDescription ? '' : fromName || fromDescription || '';
+    const key = rowId(id);
+    if (key) known.set(key,known.has(key) && known.get(key)!==kind ? '' : kind);
+  }
+  return known;
+}
+
+function postingQuantityMatches(sale,{kind,quantity,amount,price}) {
+  if (quantity<0 && sale.amount>0) return false;
+  if (kind!=='commission') return kind===(sale.amount>0 ? 'sale' : 'refund') && amount===sale.amount;
+  return sale.commission!=null && amount===sale.commission && amount*Math.sign(sale.amount)<=0 &&
+    price>0 && Math.abs(quantity)*price===Math.abs(sale.amount) && (sale.price==null || price===sale.price);
+}
+
+async function fillOzonPostingQuantities(request,account,sales,types,{signal,onProgress} = {}) {
+  const byType = quantityAccrualTypes(types);
+  const postings = [...new Set(sales.map(row=>row.posting))];
+  const maxPostings = 200;
+  const candidates = new Map();
+  for (let index=0; index<postings.length; index+=maxPostings) {
+    signal?.throwIfAborted();
+    const batch = postings.slice(index,index+maxPostings);
+    onProgress?.('Сверяем количество по отправлениям Ozon '+(index+1)+'–'+(index+batch.length));
+    let records;
+    try {
+      const response = await request(account,'ozon-accrual-postings',{},{posting_numbers:batch});
+      records = response?.posting_accruals;
+    } catch {
+      signal?.throwIfAborted();
+      break;
+    }
+    if (!Array.isArray(records)) break;
+    const unique = new Map();
+    const requested = new Set(batch);
+    for (const record of records) {
+      const posting = code(record?.posting_number);
+      if (!requested.has(posting)) continue;
+      unique.set(posting,unique.has(posting) ? null : record.accruals);
+    }
+    for (const [posting,accruals] of unique) {
+      if (!Array.isArray(accruals)) continue;
+      for (const row of accruals) {
+        const key = accrualProductKey(posting,row?.sku,row?.accrual_date);
+        const kind = byType.get(rowId(row?.type_id));
+        const rawQuantity = code(row?.quantity);
+        const quantity = /^-?\d+$/.test(rawQuantity) ? Number(rawQuantity) : NaN;
+        if (!key || !kind || !Number.isSafeInteger(quantity) || !quantity) continue;
+        const amount = knownAccrualAmount(row.accrued);
+        if (amount==null) continue;
+        const list = candidates.get(key) || [];
+        list.push({kind,quantity,amount,price:knownAccrualAmount(row.seller_price)});
+        candidates.set(key,list);
+      }
+    }
+  }
+  signal?.throwIfAborted();
+  const useCount = new Map(), matches = [];
+  for (const sale of sales) {
+    const found = (candidates.get(sale.key) || []).filter(candidate=>postingQuantityMatches(sale,candidate));
+    for (const candidate of found) useCount.set(candidate,(useCount.get(candidate) || 0)+1);
+    if (found.length===1) matches.push([sale.line,found[0]]);
+  }
+  for (const [line,candidate] of matches) {
+    if (useCount.get(candidate)===1) line[3] = String(Math.abs(candidate.quantity));
+  }
+}
+
+function accrualCatalog(cached) {
+  const bySku = new Map(), byPosting = new Map();
+  const skuKey = value => {
+    const sku = rowId(value);
+    return sku && Number.isSafeInteger(Number(sku)) ? sku : '';
+  };
+  const remember = (index,key,article,title) => {
+    if (!index.has(key)) index.set(key,new Map());
+    const offers = index.get(key);
+    if (!offers.has(article)) offers.set(article,new Set());
+    if (title) offers.get(article).add(title);
+  };
+  for (const [rows,orders] of [[cached?.orders,true],[cached?.stock,false]]) {
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows) {
+      const sku = skuKey(row?.sku), article = code(row?.art);
+      if (!sku || !article || /^[-–—]+$/.test(article) || (orders && sku===article)) continue;
+      const title = code(row.title), posting = orders && code(row.id);
+      remember(bySku,sku,article,title);
+      if (posting) remember(byPosting,JSON.stringify([posting,sku]),article,title);
+    }
+  }
+  if (!bySku.size) return null;
+  return (value,posting) => {
+    const sku = skuKey(value);
+    const exact = posting && byPosting.get(JSON.stringify([posting,sku]));
+    const matches = exact || bySku.get(sku);
+    if (matches?.size!==1) return ['', ''];
+    const [article,titles] = matches.entries().next().value;
+    return [article,titles.size===1 ? titles.values().next().value : ''];
+  };
+}
+
+export function ozonAccrualTable(rows,types,cached,sales) {
   const labels = new Map(types.map(row=>[code(row.id),code(row.description || row.name)]));
   const table = [['группа услуг','тип начисления','сумма итого','количество','sku','идентификатор начисления','дата начисления','номер отправления']];
+  const catalog = accrualCatalog(cached);
+  if (catalog) table[0].push('артикул из кабинета','название из кабинета');
   const mismatches = [];
   for (const row of rows) {
     const expected = amountCents(row.total_amount);
@@ -307,7 +433,11 @@ export function ozonAccrualTable(rows,types) {
     const post = (group,kind,cents,sku = '') => {
       if (!cents) return;
       sum += cents;
-      table.push([group,kind,(cents/100).toFixed(2),'0',code(sku),code(row.accrual_id),code(row.date),code(row.unit_number)]);
+      const posting = code(row.unit_number);
+      const line = [group,kind,(cents/100).toFixed(2),'0',code(sku),code(row.accrual_id),code(row.date),posting];
+      if (catalog) line.push(...catalog(sku,row.accrued_category==='POSTING' ? posting : ''));
+      table.push(line);
+      return line;
     };
     const fee = (entry,sku,group = 'Услуги') => {
       const amount = amountCents(entry?.accrued);
@@ -332,7 +462,13 @@ export function ozonAccrualTable(rows,types) {
           const charge = product.commission;
           if (charge) {
             const sale = optionalAmount(charge.sale_amount);
-            post(sale<0 ? 'Возвраты' : 'Продажи',sale<0 ? 'Возврат суммы реализации' : 'Сумма реализации',sale,product.sku);
+            const line = post(sale<0 ? 'Возвраты' : 'Продажи',sale<0 ? 'Возврат суммы реализации' : 'Сумма реализации',sale,product.sku);
+            if (line && sales) {
+              const posting = code(row.unit_number), key = accrualProductKey(posting,product.sku,row.date);
+              if (key) sales.push({key,line,posting,amount:sale,
+                commission:knownAccrualAmount(charge.sale_commission ?? charge.commission),
+                price:knownAccrualAmount(charge.seller_price)});
+            }
             post('Услуги','Вознаграждение Ozon',optionalAmount(charge.commission ?? charge.sale_commission),product.sku);
             const bonus = optionalAmount(charge.bonus), funding = optionalAmount(charge.coinvestment);
             if (bonus) bonuses.push({group:'Продажи',kind:'Баллы за скидки',cents:bonus,sku:product.sku});

@@ -1,11 +1,11 @@
-import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261216-fulfillment';
+import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261216-funnel-index';
 import {createMarketplaceBuyoutLoader,createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
   from './marketplace-api.mjs?v=20261216-ym-buyout';
 import {historyFunnelInputs,planBuyoutHistory} from './marketplace-buyout-history.mjs?v=20261216-ym-buyout';
-import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
-  from './marketplace-months.mjs?v=20261216-ym-buyout';
+import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,ozonFinanceSourceVersion,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
+  from './marketplace-months.mjs?v=20261216-ozon-quantities';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails,readOzonFinanceTable}
-  from './marketplace-ozon-finance.mjs?v=20261212-ozon-connect';
+  from './marketplace-ozon-finance.mjs?v=20261216-ozon-quantities';
 import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from './marketplace-wb-status.mjs?v=20261212-funnel-shares';
 
 import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexBusinessCampaigns,readYandexFinanceStatus,readYandexReportIdentity,readYandexReportOrderStores,requestYandexFinanceMonth}
@@ -13,7 +13,7 @@ import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexBusinessCampaigns
 import {wbFinanceTable} from './marketplace-finance-tables.mjs?v=20261211-finance';
 import {summarizeYandexPayments,yandexPaymentSellers} from './marketplace-yandex-payments.mjs?v=20261216-payment-types';
 import {yandexServicesTable} from './marketplace-yandex-services.mjs?v=20261212-ym-sellers';
-import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261216-protect-quantities';
+import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261216-ozon-quantities';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -32,7 +32,7 @@ let queue = null, queueView = {}, refreshQueueDialog = () => {};
 const temporaryRetryDelay = 300000;
 const marketplaceQueueLock = 'skos-marketplace-sync';
 const autoSyncEnabledKey = 'skos_marketplace_auto_sync';
-const autoSyncScheduleKey = 'skos_marketplace_auto_schedule';
+const autoSyncScheduleKey = 'skos_marketplace_auto_schedule_v2';
 const autoSyncRetryDelay = 15*60*1000;
 let autoStarting = false, marketplaceSettingsBusy = ()=>false;
 let buyoutRun = null, buyoutNotice = '', buyoutIssues = [], buyoutStatusScope = '';
@@ -370,18 +370,32 @@ const summarizeOrderStages = report => report.stages.slice(0,4).map(([,value,rub
     share:shownShare(share,partial),rub:stageDisplay(report,index,1,rub,amount,partial),rubShare:shownShare(rubShare,partial)
   };
 });
+
+let funnelSnapshot, funnelScopes = new Map();
+
 function scopedFunnel(scope,showWbTransactions = false) {
-  const result = funnel(data(),scope);
-  const today = window.today(), cached = live().accounts || {};
-  const connections = isDemo() ? [] : marketplaceQueueAccounts(managedConnections(getSettings()),today);
-  const coverage = isDemo() ? {total:0,missing:0} : marketplaceOrderCoverage(connections,cached,scope,today);
-  const wb = !isDemo() && scope.market==='WB' && (showWbTransactions || !result.count) ?
-    wbTransactionSummary(data(),scope) : null;
+  const accounts = data(), test = isDemo(), today = window.today();
+  const cached = live().accounts || {};
+  const connections = test ? [] : marketplaceQueueAccounts(managedConnections(getSettings()),today);
+  const archives = !test && window.db.erp?.marketplaceBuyoutHistory;
+  const connectionPeriods = JSON.stringify(connections.map(account=>[accountKey(account),account.syncFrom,account.syncTo,account.archived]));
+  const snapshot = [today,test,archives,connectionPeriods,...accounts.flatMap(account=>[
+    account,account.orders,account.orders?.length,account.syncedMonths,account.ozonReturnMonths,
+    account.wbStatusMonths,...Object.values(account.wbStatusMonths || {}).flatMap(month=>[month.facts,month.facts?.length])
+  ])];
+  if (!funnelSnapshot || funnelSnapshot.length!==snapshot.length || snapshot.some((item,index)=>item!==funnelSnapshot[index])) {
+    funnelSnapshot = snapshot;
+    funnelScopes = new Map();
+  }
+  const key = JSON.stringify([scope.year,scope.month,scope.org,scope.market,scope.scheme,showWbTransactions]);
+  if (funnelScopes.has(key)) return funnelScopes.get(key);
+  const result = funnel(accounts,scope);
+  const coverage = test ? {total:0,missing:0} : marketplaceOrderCoverage(connections,cached,scope,today);
+  const wb = !test && scope.market==='WB' && (showWbTransactions || !result.count) ? wbTransactionSummary(accounts,scope) : null;
   const incompletePeriod = Boolean(coverage.missing || result.schemeIncomplete);
   if (!result.count && !result.confirmedRefusals && coverage.total && !incompletePeriod && !wb?.unlinked && !wb?.unspecified) {
     result.stages = result.stages.map(([label])=>[label,0,0,null,null]);
   }
-  const archives = !isDemo() && window.db.erp?.marketplaceBuyoutHistory;
   const history = archives && historyFunnelInputs(cached,archives,scope);
   const outcomes = history && historyFunnelInputs(cached,archives,scope,true);
   const inspect = inputs => {
@@ -396,13 +410,16 @@ function scopedFunnel(scope,showWbTransactions = false) {
   };
   const orders = inspect(history);
   const fulfillment = inspect(outcomes);
-  return {...result,coverage:orders.coverage,wb,count:Math.max(orders.result.count,fulfillment.result.count),
+  const summary = {...result,coverage:orders.coverage,wb,count:Math.max(orders.result.count,fulfillment.result.count),
     usesHistory:Boolean(history), fulfillmentCoverage:fulfillment.coverage,
     orderPeriodIncomplete:orders.incomplete, outcomePeriodIncomplete:fulfillment.incomplete,
     schemeIncomplete:orders.result.schemeIncomplete || fulfillment.result.schemeIncomplete,
     confirmedRefusals:fulfillment.result.confirmedRefusals,
     stages:[...orders.result.stages.slice(0,2),...fulfillment.result.stages.slice(2)],
     available:[...orders.result.available.slice(0,2),...fulfillment.result.available.slice(2)]};
+  if (funnelScopes.size>=96) funnelScopes.delete(funnelScopes.keys().next().value);
+  funnelScopes.set(key,summary);
+  return summary;
 }
 
 window.marketplaceOrderSummary = scope => summarizeOrderStages(scopedFunnel(marketScope(scope)));
@@ -1081,7 +1098,8 @@ async function loadFinanceReport(config,account,month,today,signal,onProgress) {
     return rows.length ? window.parseMarketplaceFinanceReport(account,month,[wbFinanceTable(rows)]) : null;
   }
   if (account.market==='OZON') {
-    const table = await readOzonFinanceTable(config,account,month,today,dependencies);
+    const cached = live().accounts?.[accountKey(account)];
+    const table = await readOzonFinanceTable(config,account,month,today,dependencies,cached);
     return table ? window.parseMarketplaceFinanceReport(account,month,[table]) : null;
   }
   const bytes = await loadYandexFinanceFile(config,account,month,today,dependencies,'orders');
@@ -1352,6 +1370,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
       const financeChecks = {...baseline.financeChecks,[key]:{...baseline.financeChecks?.[key],
         [month]:{checked:sourceIssue && (!finance || !payments) ? '' : financeToday,empty,state,
           ...(account.market==='YM' && {sourceVersion:yandexFinanceSourceVersion}),
+          ...(account.market==='OZON' && {sourceVersion:ozonFinanceSourceVersion}),
           ...(retryOn && {retryOn}),
           ...(payments && {payments}),...(reconciled.payout && {payout:reconciled.payout})}}};
       const patch = {...baseline,financeChecks,revision:crypto.randomUUID()};
