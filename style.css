@@ -130,25 +130,14 @@ tbody tr:hover > td { background-color: #f6f9fd; }
 }
 .summary-revenue #k-rev-breakdown > div:nth-child(2) dd { color: var(--loss); }
 .summary-revenue-total { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line); }
-.summary-buyout { margin-top: 0; }
-#k-revenue-finance:not([hidden]) ~ .summary-buyout { margin-top: auto; padding-top: 9px; }
-#summary-all-schemes:not([hidden]) + .summary-buyout { padding-top: 9px; }
 #k-rev-share { white-space: normal; }
-.summary-buyout .kpi-heading { color: var(--ink); }
-.summary-buyout .kpi-sub { margin-top: 4px; }
 .summary-expenses #k-expenses-total { color: var(--loss); }
 .summary-expenses > .kpi-breakdown:first-of-type dt { color: var(--ink); }
-.summary-advertising { margin: 5px 0; }
-.summary-advertising > summary { cursor: pointer; }
+#tab-dash #k-mar { align-self: flex-start; margin: 3px 0 5px; padding: 4px 8px; font-size: 13px; }
 .summary-kpi-percentages { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 8px; }
 .summary-kpi-percentages:has(> :only-child[hidden]) { display: none; }
 #k-cmp { margin-bottom: 8px; }
 .profit-review { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; margin-bottom: 8px; }
-.summary-payout-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(180px,100%),1fr)); gap: 8px 20px; }
-.summary-payout-grid > div { display: grid; gap: 3px; }
-.summary-payout-grid dd { margin-inline-start: 0; }
-.summary-payouts .section-hint { margin-bottom: 0; }
-.summary-monthly-title { margin: 14px 0 8px; }
 .summary-monthly-table td { font-variant-numeric: tabular-nums; }
 .summary-monthly-table td:first-child, .summary-monthly-table td.num { white-space: nowrap; }
 .summary-monthly-table th.num { white-space: normal; }
@@ -158,25 +147,6 @@ tbody tr:hover > td { background-color: #f6f9fd; }
 .payout-details { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 9px; }
 .payout-details > summary { color: var(--ink); font-weight: 650; }
 .payout-details .director-table { margin-top: 8px; }
-.payout-detail-table { font-variant-numeric: tabular-nums; }
-.payout-detail-table td.num { white-space: nowrap; }
-.payout-detail-table tfoot { font-weight: 700; border-top: 1px solid var(--line); }
-.summary-cash .card-header { flex-wrap: wrap; }
-.summary-cash .section-hint { margin: 0; }
-.summary-cash-groups { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(270px,100%),1fr)); gap: 14px 24px; align-items:start; }
-.summary-cash-groups h3 { margin: 0 0 4px; font-size: 13px; }
-.summary-cash-groups .kpi-breakdown > div { padding: 4px 0; }
-.summary-cash-groups dd { white-space: nowrap; }
-.summary-cash-groups small { color: var(--muted); }
-.summary-cash-unregistered { margin-top:12px; }
-.summary-cash-unregistered h4 { font-size:12px; color:var(--muted); }
-.summary-cash-totals { border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:var(--inside); }
-.summary-cash-totals .kpi-breakdown > div { display:grid; grid-template-columns:minmax(0,1fr) max-content; }
-.summary-cash-totals dd { text-align:end; }
-.summary-cash-totals dd small { display:block; font-weight:500; }
-.summary-cash-totals .kpi-breakdown > .summary-cash-grand { border-top:1px solid var(--line); padding-top:9px; }
-.summary-cash-grand { font-weight:750; }
-.summary-cash-grand dd { color:var(--profit); }
 
 
 .btn, .nav-btn, .input, .select, .filter-select, summary {
@@ -194,23 +164,6 @@ details[open] > summary { color: #1d4a9a; }
 .sku-folder-arrow::before { content: '▸'; }
 details[open] > summary .sku-folder-arrow::before { content: '▾'; }
 #skos-cloud-button:disabled:not([hidden]) { opacity: .76; }
-
-.company-assets:not([hidden]) {
-  margin-top: 14px;
-  padding: 12px 14px;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px 18px;
-  background: #e5f6f3;
-  border: 1px solid #a4d8cf;
-  border-radius: 9px;
-  color: #12463d;
-}
-.company-assets h2 { font-size: 14px; }
-.company-assets dl { display: flex; flex: 1 1 510px; flex-wrap: wrap; gap: 8px 18px; }
-.company-assets dl > div { display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 12px; }
-.company-assets dd { font-weight: 750; font-variant-numeric: tabular-nums; }
 
 @media (max-width: 700px) {
   .sidebar { width: 145px; }
@@ -1151,7 +1104,7 @@ table tbody tr.journal-collapsed { display: none !important; }
 [data-account-mark="company"] { --account-accent:#f59e0b; }
 [data-account-mark="rub"] { --account-accent:#06b6d4; }
 [data-account-mark="usd"] { --account-accent:#10b981; }
-#dds-kpis .cash-account-card,.summary-cash-groups .kpi-breakdown > .cash-summary-row {
+#dds-kpis .cash-account-card {
   border-inline-start:3px solid var(--account-accent,#64748b);
 }
 .cash-account-card .kpi-val { font-size:clamp(16px,1.3vw,19px); }
@@ -1161,13 +1114,6 @@ table tbody tr.journal-collapsed { display: none !important; }
   background:color-mix(in srgb,var(--account-accent,#64748b) 14%,var(--surface,#fff));
   border:1px solid color-mix(in srgb,var(--account-accent,#64748b) 45%,var(--line,#e2e8f0));
 }
-.summary-cash-groups .kpi-breakdown > .cash-summary-row {
-  display:grid; grid-template-columns:auto minmax(8px,1fr) max-content; column-gap:6px; align-items:baseline;
-  padding:3px 4px 3px 7px; border-radius:3px; max-width:455px;
-}
-.cash-summary-row::before { content:""; grid-column:2; grid-row:1; border-block-end:1px dotted var(--line); }
-.cash-summary-row dt { grid-column:1; grid-row:1; overflow-wrap:anywhere; }
-.cash-summary-row dd { grid-column:3; grid-row:1; }
 #tab-dds .cash-transfer-button,#m-trf .cash-transfer-button {
   background:linear-gradient(112deg,#105e56,#087467); color:#fff; border:1px solid #269181;
   border-radius:9px; font-size:14px; font-weight:750; padding:10px 15px; min-height:40px;

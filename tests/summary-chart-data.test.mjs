@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {buildSummaryChartData} from '../summary-chart-data.mjs';
+
+function finance(stats = {}, scope = {}) {
+  return {
+    stats:{grossSales:1000,ret:100,rev:900,mpFee:400,ads:50,log:120,com:230,cogs:300,...stats},
+    coverage:{available:true},...scope
+  };
+}
+
+test('financial ratios and marginal profit follow the selected report amounts',()=>{
+  const {current,comparison} = buildSummaryChartData({
+    current:finance(),previous:finance({rev:850,mpFee:360,cogs:320})
+  });
+  assert.equal(current.netShare,90);
+  assert.equal(current.returnRate,10);
+  assert.equal(current.expenseRate,400/900*100);
+  assert.equal(current.advertisingRate,50/900*100);
+  assert.equal(current.costRate,300/900*100);
+  assert.equal(current.marginalProfit,200);
+  assert.equal(current.margin,200/900*100);
+  assert.deepEqual(comparison.marginalProfit,{current:200,previous:170,delta:30,ratio:30/170*100,knownPrior:true});
+});
+
+test('no report, an empty report and missing cost have distinct financial metrics',()=>{
+  const noReport = finance({}, {coverage:{available:false,missing:1}});
+  const empty = finance({}, {coverage:{available:true,empty:true}});
+  const incomplete = finance({cogs:0}, {costIncomplete:true});
+  const {periods,comparison} = buildSummaryChartData({periods:[noReport,empty,incomplete],current:incomplete,previous:empty});
+  assert.equal(periods[0].netRevenue,null);
+  assert.equal(periods[0].marginalProfit,null);
+  assert.equal(periods[1].netRevenue,0);
+  assert.equal(periods[1].marginalProfit,0);
+  assert.equal(periods[1].margin,null);
+  assert.equal(periods[2].cost,null);
+  assert.equal(periods[2].costRate,null);
+  assert.equal(periods[2].netRevenue,900);
+  assert.equal(periods[2].marginalProfit,null);
+  assert.deepEqual(comparison.marginalProfit,{current:null,previous:0,delta:null,ratio:null,knownPrior:true});
+});
+
+test('monthly charts use each series gross denominator and suppress partial deltas',()=>{
+  const periods = [finance({}, {period:'2026-01',fullLabel:'Январь 2026',selected:true}),
+    finance({grossSales:3000}, {coverage:{available:true,missing:1}}),
+    finance({}, {future:true,coverage:{available:false}})];
+  const previousPeriods = [finance({grossSales:2000}),finance({grossSales:2000}),null];
+  const data = buildSummaryChartData({periods,previousPeriods});
+  assert.deepEqual(data.periods.map(row=>row.grossShare),[25,75,null]);
+  assert.deepEqual(data.previousPeriods.map(row=>row?.grossShare ?? null),[50,50,null]);
+  assert.equal(data.periods[0].grossSharePartial,true);
+  assert.equal(data.periods[0].selected,true);
+  assert.equal(data.periods[0].fullLabel,'Январь 2026');
+  assert.equal(data.periods[0].year,'2026');
+  assert.equal(data.periods[0].month,'01');
+  assert.equal(data.periods[0].comparison.grossSales.delta,-1000);
+  assert.equal(data.periods[1].comparison.grossSales.delta,null);
+});
+
+test('expense detail reconciles through a signed residual without double counting commission',()=>{
+  const data = buildSummaryChartData({current:finance({}, {expenseDetails:{
+    commission:110,storage:{total:40},penalties:20,other:90
+  }})});
+  const {total,parts,donut} = data.expenses;
+  assert.equal(total,400);
+  assert.deepEqual(parts.map(part=>[part.id,part.value]),[
+    ['advertising',50],['logistics',120],['commission',110],['storage',40],['penalties',20],['other',90],['adjustment',-30]
+  ]);
+  assert.equal(parts.reduce((sum,part)=>sum+part.value,0),total);
+  assert.equal(donut.drawable,false);
+  assert.equal(donut.reason,'negative');
+  assert.equal(donut.parts.at(-1).share,-30/900*100);
+  assert.equal(donut.parts.at(-1).expenseShare,null);
+});
+
+test('unavailable expense detail uses the published services subtotal and keeps confirmed zero amounts',()=>{
+  const {expenses} = buildSummaryChartData({current:finance({mpFee:230,ads:0,log:0})});
+  assert.deepEqual(expenses.parts.map(part=>[part.id,part.value,part.share,part.expenseShare]),[
+    ['advertising',0,0,0],['logistics',0,0,0],['commission',230,230/900*100,100],['other',0,0,0]
+  ]);
+  assert.equal(expenses.donut.drawable,true);
+  const partial = buildSummaryChartData({current:finance({}, {expenseDetails:{commission:{total:110,partial:true}}})});
+  assert.equal(partial.expenses.donut.drawable,false);
+  assert.equal(partial.expenses.donut.reason,'incomplete');
+});
+
+test('a selected marketplace preserves company shares without drawing other marketplaces as zero',()=>{
+  const company = finance({grossSales:2000,rev:1800,mpFee:800,cogs:600});
+  const current = finance({}, {market:'WB',label:'Wildberries'});
+  const previous = finance({rev:850,mpFee:360,cogs:320}, {market:'WB'});
+  const {marketplaces,marketDonuts} = buildSummaryChartData({company,markets:[current],
+    previousMarkets:[finance({}, {market:'OZON'}),previous]});
+  assert.equal(marketplaces[0].revenueShare,50);
+  assert.equal(marketplaces[0].profitShare,50);
+  assert.equal(marketplaces[0].previousProfit,170);
+  assert.equal(marketplaces[0].profitDelta,30);
+  assert.equal(marketDonuts.netRevenue.drawable,false);
+  assert.equal(marketDonuts.netRevenue.reason,'incomplete');
+  assert.equal(buildSummaryChartData({company:current,markets:[current]}).marketDonuts.netRevenue.drawable,false);
+});
+
+test('market charts keep losses visible and draw only complete nonnegative compositions',()=>{
+  const wb = finance({rev:800,mpFee:500,cogs:500}, {market:'WB'});
+  const ozon = finance({rev:800,mpFee:100,cogs:100}, {market:'OZON'});
+  const empty = finance({}, {market:'YM',coverage:{available:true,empty:true}});
+  const data = buildSummaryChartData({markets:[wb,ozon,empty]});
+  assert.deepEqual(data.marketplaces.map(row=>row.profit),[-200,600,0]);
+  assert.deepEqual(data.marketDonuts.netRevenue.parts.map(part=>part.share),[50,50,0]);
+  assert.equal(data.marketDonuts.marginalProfit.drawable,false);
+  assert.equal(data.marketDonuts.marginalProfit.reason,'negative');
+  assert.equal(buildSummaryChartData({markets:[wb,empty]}).marketDonuts.marginalProfit.reason,'nonpositive');
+  const gap = finance({}, {market:'OZON',coverage:{available:false,missing:1}});
+  assert.equal(buildSummaryChartData({markets:[wb,gap,empty]}).marketDonuts.netRevenue.reason,'incomplete');
+  const negative = buildSummaryChartData({current:finance({rev:-100})});
+  assert.equal(negative.current.marginalProfit,-800);
+  assert.equal(negative.current.margin,null);
+  assert.equal(negative.current.expenseRate,null);
+  assert.ok(negative.expenses.parts.every(part=>part.share==null));
+});
