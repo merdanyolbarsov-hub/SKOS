@@ -221,28 +221,41 @@ function balanceDetailCents(amounts) {
   }
 }
 
+export const ozonBalanceSourceVersion = 2;
+
+export function summarizeOzonBalancePages(pages) {
+  const cashflow = (side,field)=>balanceDetailCents(pages.map(page=>page?.cashflows?.[side]?.[field]));
+  const sales = cashflow('sales','amount'), returns = cashflow('returns','amount');
+  const details = [
+    ['Продажи',sales], ['Возвраты',returns],
+    ['Комиссия с продаж',cashflow('sales','fee')],
+    ['Комиссия по возвратам',cashflow('returns','fee')]
+  ];
+  const services = pages.map(page=>page?.cashflows?.services);
+  const knownServices = services.every(Array.isArray);
+  const serviceRows = knownServices ? services.flat() : [];
+  const groups = new Map();
+  for (const service of serviceRows) {
+    const name = code(service?.name);
+    if (!name) continue;
+    if (!groups.has(name)) groups.set(name,[]);
+    groups.get(name).push(service.amount);
+  }
+  for (const [name,amounts] of groups) details.push([name,balanceDetailCents(amounts)]);
+
+  const payments = pages.map(page=>page?.total?.payments);
+  // Ozon documents total.payments as the transfers paid during the requested dates.
+  const paid = payments.every(Array.isArray) ? balanceDetailCents(payments.flat()) : null;
+  const servicesNet = knownServices ? balanceDetailCents(serviceRows.map(row=>row?.amount)) : null;
+  const netBuyout = Number.isSafeInteger(sales) && Number.isSafeInteger(returns) && Number.isSafeInteger(sales+returns)
+    ? sales+returns : null;
+  return {sourceVersion:ozonBalanceSourceVersion,accrued:balanceAccrued(pages),netBuyout,servicesNet,paid,details};
+}
+
 export async function readOzonBalanceDetails(settings,account,period,today,dependencies) {
   const {from,through} = ozonPeriod(account,period,today);
   const pages = await fetchOzonBalance(makeRequester(settings,{...dependencies,retries:0}),account,from,through);
-  const read = (side,field)=>balanceDetailCents(pages.map(page=>page?.cashflows?.[side]?.[field]));
-  const details = [
-    ['Продажи',read('sales','amount')],
-    ['Возвраты',read('returns','amount')],
-    ['Комиссия с продаж',read('sales','fee')],
-    ['Комиссия по возвратам',read('returns','fee')]
-  ];
-  const services = pages.map(page=>page?.cashflows?.services);
-  if (services.every(Array.isArray)) {
-    const groups = new Map();
-    for (const service of services.flat()) {
-      const name = code(service?.name);
-      if (!name) continue;
-      if (!groups.has(name)) groups.set(name,[]);
-      groups.get(name).push(service.amount);
-    }
-    for (const [name,amounts] of groups) details.push([name,balanceDetailCents(amounts)]);
-  }
-  return {accrued:balanceAccrued(pages),details};
+  return {...summarizeOzonBalancePages(pages),from,through};
 }
 
 export async function loadOzonOrderReturns(settings,account,period,today,cached,dependencies) {

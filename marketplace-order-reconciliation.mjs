@@ -1,0 +1,217 @@
+import {accountKey,shiftDays,startDate} from './marketplace-operations.mjs?v=20261216-fulfillment';
+
+const fields = ['orders','orderedUnits','orderedSellerRub','orderedBuyerRub','marketplaceDiscountRub',
+  'cancelledBeforeDispatch','notRedeemed','returnedAfterBuyout','boughtUnits','netUnits',
+  'inProgressUnits','recentOpenUnits','netBuyerRub','netSellerRub','netDiscountRub'];
+const moneyMetrics = fields.map(field=>field.endsWith('Rub'));
+const estimateMetrics = fields.map(field=>['netBuyerRub','netSellerRub','netDiscountRub'].includes(field));
+const validQty = (value,maximum)=>Number.isSafeInteger(value) && value>=0 && value<=maximum;
+const known = value=>Number.isSafeInteger(value);
+const difference = (first,second)=>known(first) && known(second) && Number.isSafeInteger(first-second) ? first-second : null;
+const minimumMetrics = fields.map(field=>['boughtUnits','notRedeemed','returnedAfterBuyout'].includes(field));
+
+const notes = {
+  unavailable:'Часть показателей отсутствует в данных кабинетов или в ранее загруженной истории.',
+  incomplete:'Загружены данные за часть выбранных месяцев по кабинетам.',
+  period:'Заказы сгруппированы по датам в API заказа или отправления. Период финансового отчёта определяется по дате операции.',
+  ozon:'В Ozon дата строки означает начало обработки отправления. Цена покупателя доступна в данных FBS, а перечень FBO её не содержит.',
+  amounts:'Выкуп по ценам заказов Ozon рассчитан для подтверждённых выкупленных единиц за вычетом сопоставленных возвратов. Это оценка по ценам заказа.',
+  schemes:'У части заказов нет схемы поставки, поэтому их невозможно отнести к выбранной схеме.',
+  dedup:'Считаются заказы покупателей. Несколько товарных строк или отправлений одного заказа учитываются один раз.',
+  wb:'Цена покупателя WB до выкупа учитывает скидки без скидки WB Кошелька. Цена при выкупе взята из операций продаж и возвратов.',
+  discount:'Скидка площадки рассчитана по позициям, где API передал обе цены в рублях. В данных Яндекс Маркета нет отдельной суммы такой скидки.',
+};
+
+function inPeriod(date,{year,month,from,through}) {
+  return date>=from && date<=through && (year==='ALL' || date.slice(0,4)===year) &&
+    (month==='ALL' || date.slice(5,7)===month);
+}
+
+function wbStates(order,fact) {
+  const operations = Array.isArray(order.wbOps) ? order.wbOps : [];
+  const sales = operations.filter(([id])=>id.startsWith('S'));
+  const returns = operations.filter(([id])=>id.startsWith('R'));
+  const sold = sales.length>0 ? sales.length : fact?.sold;
+  const returned = returns.length>0 ? returns.length : fact?.returned;
+  const refundKnown = validQty(returned,sold);
+  const bought = validQty(sold,order.ordered) && (!refundableConflict(fact,sales,returns)) ? sold : null;
+  const netUnits = bought!=null && refundKnown ? bought-returned : null;
+  const netAmount = index=>{
+    if (!netUnits) return netUnits===0 ? 0 : null;
+    if (sales.length!==bought || returns.length!==returned ||
+        !operations.every(row=>known(row[index]))) return null;
+    return sales.reduce((total,row)=>total+row[index],0)-returns.reduce((total,row)=>total+row[index],0);
+  };
+  const readOutcome = value=>validQty(value,order.ordered) ? value : null;
+  return {boughtUnits:bought,returnedAfterBuyout:refundKnown ? returned : null,netUnits,
+    notRedeemed:bought>0 ? 0 : readOutcome(fact?.refused),
+    cancelledBeforeDispatch:bought>0 || fact?.refused===1 ? 0 : readOutcome(fact?.preDispatch),
+    inProgressUnits:bought>0 || fact?.sold===0 ? 0 : readOutcome(fact?.open),
+    netSellerRub:netAmount(4),netBuyerRub:netAmount(5)};
+}
+
+function refundableConflict(fact,sales,returns) {
+  return fact?.sold===0 && sales.length>0 || fact?.returned===0 && returns.length>0;
+}
+
+function ozonStates(order) {
+  const evidence = order.ozonFunnel;
+  const recon = order.recon;
+  const qty = order.ordered;
+  const sameLine = evidence?.ordered===qty && evidence.sold===order.sold;
+  const partial = sameLine && validQty(evidence.partial,qty) ? evidence.partial : null;
+  const returned = sameLine && validQty(evidence.refunded,qty) ? evidence.refunded : null;
+  const refused = sameLine && validQty(evidence.refused,qty) ? evidence.refused : null;
+  const confirmedRefused = sameLine && validQty(evidence.confirmedRefused,qty) ? evidence.confirmedRefused : null;
+  const preDispatch = recon?.preDispatch ?? null;
+  const delivered = recon?.status==='delivered' || order.sold===qty;
+  const bought = delivered && partial!=null ? qty-partial :
+    preDispatch===qty || refused===qty ? 0 : null;
+  const refundKnown = validQty(returned,bought) ? returned : bought===0 ? 0 : null;
+  const netUnits = bought!=null && refundKnown!=null ? bought-refundKnown : null;
+  const netPrice = price=>{
+    if (netUnits===0 && !recon?.open) return 0;
+    if (!(netUnits>0) || !known(price) || price%qty!==0) return null;
+    const value = price/qty*netUnits;
+    return known(value) ? value : null;
+  };
+  const inactive = preDispatch===qty || refused===qty;
+  return {estimated:netUnits>0,boughtUnits:bought,returnedAfterBuyout:refundKnown,netUnits,
+    cancelledBeforeDispatch:preDispatch ?? (refused===qty ? 0 : null),
+    notRedeemed:inactive && preDispatch===qty ? 0 : refused ?? confirmedRefused,
+    statusesPartial:confirmedRefused!=null && refused==null,
+    inProgressUnits:recon?.open ?? (delivered ? 0 : null),
+    netSellerRub:netPrice(recon?.seller),netBuyerRub:netPrice(recon?.buyer)};
+}
+
+function ymStates(order) {
+  const recon = order.recon;
+  const bought = recon?.bought ?? order.sold;
+  const returned = recon?.returned ?? order.returned;
+  const final = !recon?.statusPartial;
+  const netUnits = final && validQty(bought,order.ordered) && validQty(returned,bought) ? bought-returned : null;
+  return {boughtUnits:bought,returnedAfterBuyout:returned,netUnits,
+    cancelledBeforeDispatch:recon?.preDispatch ?? null,
+    notRedeemed:recon?.preDispatch===order.ordered ? 0 : recon?.refused ?? order.refused,
+    inProgressUnits:recon?.open ?? null,netSellerRub:netUnits===0 ? 0 : null,
+    netBuyerRub:recon?.netBuyer ?? (netUnits===0 ? 0 : null), estimated:false,
+    statusesPartial:recon?.statusPartial};
+}
+
+function sourceFacts(account,order,fact,freshFrom) {
+  const recon = order.recon;
+  const stages = account.market==='WB' ? wbStates(order,fact) : account.market==='OZON' ? ozonStates(order) : ymStates(order);
+  const orderedSellerRub = account.market==='OZON' && recon?.buyer==null ? null : recon?.seller ?? null;
+  const orderedBuyerRub = recon?.buyer ?? null;
+  return {...stages,orderedUnits:order.ordered,orderedSellerRub,orderedBuyerRub,
+    marketplaceDiscountRub:difference(orderedSellerRub,orderedBuyerRub),
+    recentOpenUnits:order.date<freshFrom ? 0 : stages.inProgressUnits,
+    netDiscountRub:difference(stages.netSellerRub,stages.netBuyerRub),
+    orderId:recon?.orderId || (account.market==='YM' ? order.id : '')};
+}
+
+function bucket() {
+  return {sums:new Array(fields.length),incomplete:new Array(fields.length),ids:new Set()};
+}
+
+function record(target,facts) {
+  for (let i=1;i<fields.length;i++) {
+    const value = facts[fields[i]];
+    if (!known(value)) {
+      target.incomplete[i] = true;
+      continue;
+    }
+    target.sums[i] = (target.sums[i] ?? 0)+value;
+    if (facts.estimated && estimateMetrics[i] || facts.statusesPartial && minimumMetrics[i]) {
+      target.incomplete[i] = true;
+    }
+  }
+}
+
+function putOrder(target,id) {
+  if (id) target.ids.add(id);
+  else target.incomplete[0] = true;
+}
+
+function metrics(target,periodIncomplete,knownZero,schemesIncomplete = false) {
+  const fallback = knownZero ? 0 : null;
+  const count = target.ids.size || (target.incomplete[0] ? null : fallback);
+  return Object.fromEntries(fields.map((field,i)=>{
+    const value = i===0 ? count : target.sums[i] ?? fallback;
+    return [field,{value:known(value) ? moneyMetrics[i] ? value/100 : value : null,
+      partial:periodIncomplete || schemesIncomplete || Boolean(target.incomplete[i])}];
+  }));
+}
+
+function selectedBounds(scope,today) {
+  const selectedYear = scope.year && scope.year!=='ALL' ? String(scope.year) : 'ALL';
+  const selectedMonth = scope.month && scope.month!=='ALL' ? String(scope.month).padStart(2,'0') : 'ALL';
+  const first = selectedYear==='ALL' ? startDate : selectedYear+'-'+(selectedMonth==='ALL' ? '01' : selectedMonth)+'-01';
+  const last = selectedYear==='ALL' ? today :
+    new Date(Date.UTC(Number(selectedYear),selectedMonth==='ALL' ? 12 : Number(selectedMonth),0)).toISOString().slice(0,10);
+  return {...scope,year:selectedYear,month:selectedMonth,from:scope.from>first ? scope.from : first,
+    through:[today,last,scope.through || today].sort()[0]};
+}
+
+export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {}) {
+  const period = selectedBounds(scope,today);
+  const freshFrom = shiftDays(today,-13);
+  const across = bucket(), groups = new Map();
+  const market = scope.market || 'ALL', org = scope.org || 'ALL', scheme = scope.scheme || 'ALL';
+  const selected = accounts.filter(account=>(org==='ALL' || org===account.org) && (market==='ALL' || market===account.market));
+  let count = 0, schemesIncomplete = false, usedEstimates = false;
+  for (const account of selected) {
+    const scoped = (account.orders || []).filter(order=>validQty(order.ordered,Number.MAX_SAFE_INTEGER) && order.ordered>0 &&
+      order.recon?.status!=='cancelled_from_split_pending' && inPeriod(order.date,period));
+    if (scheme!=='ALL' && scoped.some(order=>!order.scheme)) schemesIncomplete = true;
+    const key = accountKey(account);
+    const wbFacts = account.market==='WB' ? new Map(Object.values(account.wbStatusMonths || {})
+      .flatMap(month=>month.facts || []).map(fact=>[fact.id,fact])) : null;
+    const wbIds = new Map();
+    if (wbFacts?.size) {
+      for (const row of scoped) wbIds.set(row.id,(wbIds.get(row.id) || 0)+1);
+    }
+    for (const order of scoped) {
+      if (scheme!=='ALL' && scheme!==order.scheme) continue;
+      const fact = wbFacts?.get(order.id);
+      const matched = fact && !fact.conflict && wbIds.get(order.id)===1 && fact.date===order.date &&
+        (!fact.scheme || !order.scheme || fact.scheme===order.scheme) ? fact : null;
+      const facts = sourceFacts(account,order,matched,freshFrom);
+      record(across,facts);
+      const orderId = facts.orderId && JSON.stringify([key,facts.orderId]);
+      putOrder(across,orderId);
+      if (scope.includeRows!==false) {
+        const date = order.date, groupKey = JSON.stringify([date,key]);
+        if (!groups.has(groupKey)) groups.set(groupKey,{date,market:account.market,org:account.org,store:account.store,
+          values:bucket()});
+        const group = groups.get(groupKey).values;
+        record(group,facts);
+        putOrder(group,orderId);
+      }
+      usedEstimates ||= facts.estimated && known(facts.netBuyerRub);
+      count++;
+    }
+  }
+  const total = ranges.total ?? 0, missing = ranges.missing ?? 0;
+  const incomplete = missing>0;
+  const knownZero = count===0 && total>0 && !incomplete && !schemesIncomplete;
+  const totals = metrics(across,incomplete,knownZero,schemesIncomplete);
+  const coverage = {total,missing,estimated:usedEstimates,complete:total>0 && !incomplete && !schemesIncomplete &&
+    Object.values(totals).every(value=>value.value!=null && !value.partial),
+    comparisonPartial:usedEstimates || incomplete || totals.netBuyerRub.value==null || totals.netBuyerRub.partial,
+    notes:[notes.period,notes.dedup,
+      ...(selected.some(account=>account.market==='OZON') ? [notes.ozon] : []),
+      ...(selected.some(account=>account.market==='WB') ? [notes.wb] : []),
+      ...(selected.some(account=>account.market==='YM') ? [notes.discount] : []),...(usedEstimates ? [notes.amounts] : []),
+      ...(incomplete ? [notes.incomplete] : []),...(schemesIncomplete ? [notes.schemes] : []),
+      ...(!total || Object.values(totals).some(value=>value.value==null || value.partial) ? [notes.unavailable] : [])]};
+  const rows = [...groups.values()].sort((a,b)=>a.date.localeCompare(b.date))
+    .map(({values,...row})=>({...row,totals:metrics(values,false,false)}));
+  const priceNote = [
+    ...(selected.some(account=>account.market==='WB') ? [notes.wb] : []),
+    ...(selected.some(account=>account.market==='OZON') ? [notes.ozon] : []),
+    ...(usedEstimates ? [notes.amounts] : []),
+    ...(selected.some(account=>account.market==='YM') ? [notes.discount] : [])
+  ].join(' ');
+  return {from:period.from,through:period.through,basis:'order-date',rows,totals,coverage,priceNote};
+}

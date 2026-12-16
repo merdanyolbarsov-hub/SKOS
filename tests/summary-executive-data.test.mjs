@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {buildSummaryChartData} from '../summary-chart-data.mjs';
+import {buildExecutiveSummary} from '../summary-executive-data.mjs';
+
+const finance = (stats = {},options = {})=>({period:'2026-04',
+  stats:{grossSales:1000,ret:100,rev:900,mpFee:400,ads:50,log:100,com:250,cogs:300,...stats},
+  coverage:{available:true},...options});
+const charge = (fields = {})=>({taxRecorded:true,tax:0,expenses:0,scopedRevenue:900,totalRevenue:900,fullScope:true,...fields});
+const executive = (rows,metric = finance())=>buildExecutiveSummary(buildSummaryChartData({current:metric}),()=>rows).current;
+const stage = (row,id)=>row.waterfall.find(value=>value.id===id);
+
+test('manual zero tax remains zero and net profit subtracts operating expenses',()=>{
+  const row = executive([charge({expenses:35.2})]);
+  assert.equal(row.tax,0);
+  assert.equal(row.taxReserveMonths,0);
+  assert.equal(row.operatingExpenses,35.2);
+  assert.equal(row.netProfit,164.8);
+  assert.equal(row.netMargin,164.8/900*100);
+  assert.equal(stage(row,'operatingExpenses').to,164.8);
+  assert.equal(stage(row,'netProfit').value,164.8);
+});
+
+test('reserve uses the positive full net revenue for each organization and month',()=>{
+  const row = executive([
+    charge({taxRecorded:false,expenses:50,scopedRevenue:700}),
+    charge({taxRecorded:true,tax:34.15,expenses:11,scopedRevenue:250}),
+    charge({taxRecorded:false,scopedRevenue:-50})
+  ]);
+  assert.equal(row.taxReserve,42);
+  assert.equal(row.taxReserveMonths,2);
+  assert.equal(row.tax,76.15);
+  assert.equal(row.operatingExpenses,61);
+  assert.equal(row.netProfit,62.85);
+});
+
+test('a filtered scope allocates confirmed organizational charges using the same month total',()=>{
+  const row = executive([charge({tax:130,expenses:45,fullScope:false,totalRevenue:1200})]);
+  assert.equal(row.tax,97.50);
+  assert.equal(row.operatingExpenses,33.75);
+  assert.equal(row.netProfit,68.75);
+  assert.equal(row.expensesAllocated,true);
+  const incomplete = executive([charge({tax:130,expenses:45,fullScope:false,totalRevenue:1200,totalRevenueComplete:false})]);
+  assert.equal(incomplete.tax,null);
+  assert.equal(incomplete.netProfit,null);
+  assert.equal(incomplete.chargeIncomplete,true);
+});
+
+test('cost gaps, incomplete reports and mismatched charge scope do not show a final profit',()=>{
+  const incompleteCost = executive([charge({tax:25})],finance({cogs:0},{costIncomplete:true}));
+  assert.equal(incompleteCost.tax,25);
+  assert.equal(incompleteCost.netProfit,null);
+  assert.equal(incompleteCost.netMargin,null);
+  assert.equal(stage(incompleteCost,'costAndTax').value,null);
+  assert.equal(executive([charge()],finance({}, {coverage:{available:true,missing:1}})).netProfit,null);
+  assert.equal(executive([charge({scopedRevenue:800})]).netProfit,null);
+  assert.equal(executive([]).netProfit,null);
+});
+
+test('waterfall reconciles revenue adjustments, signed costs, and missing commission breakdown',()=>{
+  const documented = finance({rev:907},{expenseDetails:{commission:190,storage:20,other:40}});
+  const row = executive([charge({tax:50,expenses:12,scopedRevenue:907})],documented);
+  assert.equal(stage(row,'returns').value,-100);
+  assert.equal(stage(row,'returns').share,-10);
+  assert.equal(stage(row,'revenueAdjustments').value,7);
+  assert.equal(stage(row,'netRevenue').to,907);
+  assert.equal(stage(row,'commission').value,-190);
+  assert.equal(stage(row,'otherExpenses').value,-60);
+  assert.equal(stage(row,'operatingExpenses').to,145);
+  assert.equal(stage(row,'netProfit').value,145);
+  const legacy = executive([charge({tax:50,expenses:12})]);
+  assert.equal(stage(legacy,'commission').value,null);
+  assert.equal(stage(legacy,'otherExpenses').value,-250);
+  assert.equal(stage(legacy,'operatingExpenses').to,138);
+});
+
+test('exec charts return signed profit comparisons, per-month margins and exact distributions',()=>{
+  const wb = finance({}, {market:'WB'}), ozon = finance({}, {market:'OZON'});
+  const previous = finance({rev:700},{period:'2026-03'});
+  const company = finance({grossSales:2000,ret:200,rev:1800,mpFee:800,ads:100,log:200,com:500,cogs:600},{market:'ALL'});
+  const chart = buildSummaryChartData({current:company,company,previous,periods:[company],previousPeriods:[previous],
+    markets:[wb,ozon],previousMarkets:[{...previous,market:'WB'}]});
+  const result = buildExecutiveSummary(chart,row=>[charge({tax:row.period==='2026-03' ? 30 : 10,
+    scopedRevenue:row.netRevenue})]);
+  assert.equal(result.current.netProfit,390);
+  assert.equal(result.previous.netProfit,-30);
+  assert.equal(result.comparison.netProfit.delta,420);
+  assert.equal(result.comparison.netProfit.ratio,1400);
+  assert.equal(result.periods[0].comparison.netProfit.delta,420);
+  assert.equal(result.marketplaces[0].displayProfit,190);
+  assert.equal(result.marketplaces[0].comparison.netProfit.delta,220);
+  assert.equal(result.marketDonuts.netProfit.drawable,true);
+  assert.deepEqual(result.marketDonuts.netProfit.parts.map(part=>part.share),[50,50]);
+});

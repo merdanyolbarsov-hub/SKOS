@@ -13,7 +13,10 @@
   <link rel="stylesheet" href="style.css?v=20261217-summary" />
   <link rel="stylesheet" href="themes.css?v=20261214-fbo-panels" />
   <link rel="stylesheet" href="summary-charts.css?v=20261217-summary" />
-  <link rel="stylesheet" href="summary-market-charts.css?v=20261217-summary-market-shares" />
+  <link rel="stylesheet" href="summary-executive.css?v=20261217-executive" />
+  <link rel="stylesheet" href="summary-executive-trend.css?v=20261217-executive" />
+  <link rel="stylesheet" href="summary-executive-breakdowns.css?v=20261217-executive" />
+  <link rel="stylesheet" href="summary-reconciliation.css?v=20261217-executive" />
   <script src="themes.js?v=20261209-tables"></script>
 </head>
 <body>
@@ -152,16 +155,18 @@
         <div class="kpi-grid">
           <div class="kpi-card summary-revenue">
             <div id="k-revenue-finance">
-              <dl class="kpi-breakdown kpi-sub" id="k-rev-breakdown"></dl>
               <div class="summary-revenue-total">
                 <div class="kpi-heading">Чистая выручка</div>
                 <div class="kpi-val"><span id="k-rev">—</span> <small class="kpi-share" id="k-rev-share" title="Выкуп по выручке: чистая выручка после возвратов и корректировок / продажи до возвратов" hidden></small></div>
               </div>
+              <dl class="kpi-breakdown kpi-sub" id="k-rev-breakdown"></dl>
+              <span id="k-return-badge" class="badge badge-red" hidden></span>
             </div>
             <div id="summary-all-schemes" hidden>
               <div class="kpi-heading">Финансовые итоги · все схемы</div>
               <dl class="kpi-breakdown kpi-sub" id="summary-all-schemes-totals"></dl>
             </div>
+            <div class="executive-kpi-spark" id="k-revenue-spark"></div>
           </div>
           <div class="kpi-card summary-expenses">
             <div class="kpi-heading">Расходы маркетплейсов</div>
@@ -174,18 +179,25 @@
             <div class="kpi-sub" id="k-fee-note" hidden></div>
             <div class="summary-kpi-percentages">
               <span class="badge badge-amber" id="k-drr" title="Доля рекламных расходов от чистой выручки">ДРР —</span>
+              <span class="badge badge-blue" id="k-commission-badge" hidden></span>
             </div>
+            <div class="executive-kpi-spark" id="k-expenses-spark"></div>
           </div>
           <div class="kpi-card highlight">
-            <div class="kpi-heading" id="k-profit-title">Маржинальная прибыль</div>
+            <div class="kpi-heading" id="k-profit-title">Чистая прибыль после себестоимости и налога</div>
             <div class="kpi-val" id="k-prof">—</div><span class="badge badge-green" id="k-mar">Маржинальность —</span>
             <dl class="kpi-breakdown kpi-sub" id="k-profit-breakdown"></dl><div class="kpi-sub" id="k-cmp">К прошл. периоду —</div>
             <div id="k-profit-review" class="kpi-sub profit-review"><strong class="badge"></strong><span></span><button type="button" class="btn" hidden>К проверке отчётов</button></div>
+            <button type="button" class="btn executive-cost-link" id="k-missing-cost" hidden></button>
+            <div class="executive-kpi-spark" id="k-profit-spark"></div>
           </div>
-          <div class="kpi-card"><div class="kpi-heading" id="k-stock-heading">Запасы компании</div><div class="kpi-val"><span id="k-frz">—</span> <small class="kpi-share" id="k-stock-share" title="Доля в сумме показанных запасов"></small></div><div class="kpi-sub" id="k-stock-date"></div><dl class="kpi-breakdown kpi-sub" id="k-stock-breakdown" aria-label="Состав и доли от общей стоимости запасов"></dl></div>
+          <div class="kpi-card"><div class="kpi-heading" id="k-stock-heading">Запасы компании</div><div class="kpi-val"><span id="k-frz">—</span> <small class="kpi-share" id="k-stock-share" title="Доля в сумме показанных запасов"></small></div><div class="kpi-sub" id="k-stock-date"></div><dl class="kpi-breakdown kpi-sub" id="k-stock-breakdown" aria-label="Состав и доли от общей стоимости запасов"></dl><div class="executive-kpi-spark" id="k-stock-spark"></div></div>
         </div>
 
         <section id="summary-charts" aria-label="Графики сводки"></section>
+        <section id="summary-breakdown-charts" aria-label="Площадки и структура расходов"></section>
+        <details class="executive-summary-details">
+          <summary>Подробные таблицы и проверка отчётов</summary>
         <section class="card" id="skos-market-funnel" aria-label="Воронка продаж по схемам"></section>
         <section class="card summary-monthly-sales" aria-labelledby="summary-monthly-title">
           <div class="card-header"><h2 class="card-title" id="summary-monthly-title">Продажи по месяцам и юрлицам</h2></div>
@@ -220,7 +232,8 @@
           <div style="overflow-x:auto"><table><thead><tr><th>Площадка</th><th class="num">Заказано</th><th class="num">Выкуплено</th><th class="num">Невыкуп</th><th class="num">Возвраты по заказам</th><th class="num">Продажи до возвратов</th><th class="num">Возвраты по отчётам</th><th class="num">Корректировки</th><th class="num">Чистая выручка</th><th class="num">Реклама / ДРР</th><th class="num" title="В составе комиссии и услуг">Прочие расходы</th><th class="num">Логистика</th><th class="num">Комиссия и усл.</th><th class="num">Себестоимость</th><th class="num">Выкуп %</th><th class="num">Прибыль МП</th></tr></thead><tbody id="tb-mps"></tbody></table></div>
           <p class="kpi-sub" data-summary-footnote>Прочерк — нет отдельной суммы. * Сумма по отчётам с детализацией.</p>
         </div>
-
+        </details>
+        <section class="card" id="summary-reconciliation" aria-label="Честная сверка API и финансовых отчётов"></section>
       </section>
 
       <section id="tab-sold" class="hidden"></section>
@@ -649,9 +662,9 @@
   <script src="browser-compat.js?v=20261130-4"></script>
   <script src="abc-xyz.js?v=20261216-readable-groups"></script>
   <script src="marketplace-colors.js?v=20261216-color-aliases"></script>
-  <script src="app.js?v=20261217-summary"></script>
-  <script type="module" src="summary-dashboard.mjs?v=20261217-summary-shares"></script>
-  <script type="module" src="marketplace-workspace.mjs?v=20261216-ozon-quantities"></script>
+  <script src="app.js?v=20261217-executive"></script>
+  <script type="module" src="summary-dashboard.mjs?v=20261217-executive"></script>
+  <script type="module" src="marketplace-workspace.mjs?v=20261217-executive"></script>
   <script src="unit.js?v=20261216-ozon-quantities"></script>
   <script src="directory-folders.js?v=20261215-size-order"></script>
   <script src="production-batches.js?v=20261209-stock-flow"></script>
@@ -681,7 +694,7 @@
       </form>
     </dialog>
   </template>
-  <script src="guide.js?v=20261217-summary" defer></script>
+  <script src="guide.js?v=20261217-executive" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261207-cloud-parts" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>

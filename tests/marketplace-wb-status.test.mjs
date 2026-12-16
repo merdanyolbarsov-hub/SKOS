@@ -52,6 +52,47 @@ test('WB pins every feed request to the first snapshot and compares equivalent t
   assert.equal(result.months[task.month].facts.length,1001);
 });
 
+test('WB keeps open orders and distinguishes certified pre-dispatch cancellations from refusals',async ()=>{
+  const date = '2026-12-05';
+  const feed = (srid,status,cancelType,isMp = false)=>({srid,status,cancelType,isMp,createdAt:date});
+  const fbs = new Map([
+    ['fbs-active','ready_for_pickup'],
+    ['fbs-before-assembly','declined_by_client'],
+    ['fbs-generic-cancel','canceled'],
+    ['fbs-status-conflict','declined_by_client'],
+    ['fbs-sale-conflict','sold']
+  ]);
+  const tasks = [...fbs.keys()].map((rid,index)=>({id:index+1,rid,createdAt:date,deliveryType:'fbs'}));
+  const loader = fromRelay(({operation,body})=>{
+    if (operation==='wb-order-feed') return {data:{orders:[
+      feed('fbo-active','created'),
+      feed('fbo-before-receipt','cancel','app'),
+      feed('fbo-expired','cancel','expire'),
+      feed('fbs-before-assembly','cancel','app',true),
+      feed('fbs-status-conflict','created',null,true),
+      feed('fbs-sale-conflict','created',null,true),
+      feed('unknown','other')
+    ]}};
+    if (operation==='wb-fbs-orders') return {orders:tasks,next:0};
+    assert.equal(operation,'wb-fbs-status');
+    return {orders:body.orders.map(id=>({id,wbStatus:fbs.get(tasks[id-1].rid)}))};
+  });
+  const result = await loader.load(account,task,today);
+  assert.deepEqual(result.issues,[]);
+  const facts = Object.fromEntries(result.months[task.month].facts.map(({id,open,preDispatch,refused,sold,returned})=>
+    [id,[open,preDispatch,refused,sold,returned]]));
+  assert.deepEqual(facts,{
+    'fbs-active':[1,0,null,null,null],
+    'fbs-before-assembly':[0,1,0,0,0],
+    'fbs-generic-cancel':[0,null,null,null,null],
+    'fbs-status-conflict':[null,null,0,0,0],
+    'fbs-sale-conflict':[null,null,0,1,null],
+    'fbo-active':[1,0,null,null,null],
+    'fbo-before-receipt':[0,null,0,0,0],
+    'fbo-expired':[0,0,1,0,0]
+  });
+});
+
 test('the WB Worker round-trips an archive cursor larger than the safe integer range',async t=>{
   const cursor = '91007199254740993';
   t.mock.method(globalThis,'fetch',async url=>{

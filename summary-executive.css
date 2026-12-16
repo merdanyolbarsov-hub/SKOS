@@ -1,0 +1,19 @@
+#tab-dash .kpi-grid .kpi-card { display:flex; flex-direction:column; }
+#tab-dash .executive-kpi-spark {
+  align-self:end;
+  margin-top:auto;
+  margin-left:auto;
+  width:min(48%,176px);
+  min-height:0;
+}
+#tab-dash .executive-kpi-spark:empty { display:none; }
+.executive-kpi-spark svg { display:block; width:100%; height:auto; overflow:visible; }
+.executive-kpi-spark .executive-spark-path { fill:none; stroke-width:2.5; stroke-linecap:round; stroke-linejoin:round; vector-effect:non-scaling-stroke; }
+.executive-kpi-spark .executive-spark-area { opacity:.13; }
+.executive-kpi-spark .executive-spark-point { stroke:var(--card); stroke-width:1.5; }
+#tab-dash .summary-revenue-total { padding-top:0; margin-bottom:5px; border-top:0; }
+#tab-dash #k-return-badge:not([hidden]) { margin-top:7px; }
+#tab-dash .executive-cost-link { align-self:start; margin-top:9px; color:var(--amber); text-align:start; white-space:normal; }
+#tab-dash .executive-stock-share { padding:2px 5px; border-radius:5px; background:var(--inside); color:var(--ink); }
+.executive-summary-details { margin-bottom:12px; }
+.executive-summary-details > summary { cursor:pointer; padding:8px 4px; color:var(--muted); font-size:.86rem; }

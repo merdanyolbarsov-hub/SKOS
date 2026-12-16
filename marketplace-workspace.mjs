@@ -1,12 +1,13 @@
 import {accountKey, funnel, marketNames, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary} from './marketplace-operations.mjs?v=20261216-funnel-index';
 import {createMarketplaceBuyoutLoader,createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261216-ym-buyout';
+  from './marketplace-api.mjs?v=20261217-order-reconciliation';
 import {historyFunnelInputs,planBuyoutHistory} from './marketplace-buyout-history.mjs?v=20261216-ym-buyout';
+import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261217-order-reconciliation';
 import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,ozonFinanceSourceVersion,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
   from './marketplace-months.mjs?v=20261216-ozon-quantities';
-import {auditOzonFinanceMonth,loadOzonOrderReturns,readOzonBalanceDetails,readOzonFinanceTable}
-  from './marketplace-ozon-finance.mjs?v=20261216-ozon-quantities';
-import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from './marketplace-wb-status.mjs?v=20261212-funnel-shares';
+import {auditOzonFinanceMonth,loadOzonOrderReturns,ozonBalanceSourceVersion,readOzonBalanceDetails,readOzonFinanceTable}
+  from './marketplace-ozon-finance.mjs?v=20261217-ozon-balance';
+import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from './marketplace-wb-status.mjs?v=20261217-order-reconciliation';
 
 import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexBusinessCampaigns,readYandexFinanceStatus,readYandexReportIdentity,readYandexReportOrderStores,requestYandexFinanceMonth}
   from './marketplace-finance-sources.mjs?v=20261212-ym-sellers';
@@ -14,6 +15,7 @@ import {wbFinanceTable} from './marketplace-finance-tables.mjs?v=20261211-financ
 import {summarizeYandexPayments,yandexPaymentSellers} from './marketplace-yandex-payments.mjs?v=20261216-payment-types';
 import {yandexServicesTable} from './marketplace-yandex-services.mjs?v=20261212-ym-sellers';
 import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261216-ozon-quantities';
+import {buildPayoutReconciliation} from './summary-reconciliation-payouts.mjs?v=20261217-ozon-balance';
 
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
@@ -36,6 +38,7 @@ const autoSyncScheduleKey = 'skos_marketplace_auto_schedule_v2';
 const autoSyncRetryDelay = 15*60*1000;
 let autoStarting = false, marketplaceSettingsBusy = ()=>false;
 let buyoutRun = null, buyoutNotice = '', buyoutIssues = [], buyoutStatusScope = '';
+const summaryClosedOzonBalances = new Map();
 const buyoutScopeKey = ({year,month,org,market}) => JSON.stringify([year,month,org,market]);
 
 function automaticSyncEnabled() {
@@ -347,7 +350,7 @@ window.marketplaceFinanceConnections = () => {
     const checks = api.financeChecks?.[key] || {};
     const lastKnown = [lastReports.get(key),api.accounts?.[key]?.through?.slice(0,7),...Object.keys(checks)]
       .filter(isMarketplaceMonth).sort().at(-1);
-    return [{key,org,market:account.market,start,end:end || (account.archived ? lastKnown : inactiveCabinetMonth(account,window.today())),
+    return [{key,org,label:account.name || org,market:account.market,start,end:end || (account.archived ? lastKnown : inactiveCabinetMonth(account,window.today())),
       archived:Boolean(account.archived),checks}];
   });
 };
@@ -424,6 +427,36 @@ function scopedFunnel(scope,showWbTransactions = false) {
 
 window.marketplaceOrderSummary = scope => summarizeOrderStages(scopedFunnel(marketScope(scope)));
 
+let reconciliationSnapshot, orderReconciliationScopes = new Map();
+
+window.marketplaceOrderReconciliation = scope => {
+  const today = window.today(), cached = live().accounts || {};
+  const accounts = Object.values(cached);
+  const connections = marketplaceQueueAccounts(managedConnections(getSettings()),today);
+  const periods = connections.map(account=>[accountKey(account),account.syncFrom,account.syncTo,account.archived]);
+  const resolved = marketScope(scope);
+  const requested = {...resolved,year:String(scope.year || 'ALL'),
+    month:scope.month && scope.month!=='ALL' ? String(scope.month).padStart(2,'0') : 'ALL',
+    org:resolved.org || 'ALL',market:scope.market || 'ALL',scheme:scope.scheme || scheme};
+  const snapshot = [today,JSON.stringify(periods),...accounts.flatMap(account=>[
+    account,account.orders,account.orders?.length,account.syncedMonths,account.ozonReturnMonths,account.wbStatusMonths
+  ])];
+  if (!reconciliationSnapshot || snapshot.length!==reconciliationSnapshot.length ||
+      snapshot.some((value,index)=>value!==reconciliationSnapshot[index])) {
+    reconciliationSnapshot = snapshot;
+    orderReconciliationScopes = new Map();
+  }
+  const key = JSON.stringify([requested.year,requested.month,requested.org,requested.market,requested.scheme,
+    requested.from,requested.through,requested.includeRows!==false]);
+  if (!orderReconciliationScopes.has(key)) {
+    const coverage = marketplaceOrderCoverage(connections,cached,requested,today);
+    const result = reconcileMarketplaceOrders(accounts,requested,today,coverage);
+    if (orderReconciliationScopes.size>=12) orderReconciliationScopes.delete(orderReconciliationScopes.keys().next().value);
+    orderReconciliationScopes.set(key,result);
+  }
+  return orderReconciliationScopes.get(key);
+};
+
 function paintBuyoutHistory() {
   const host = document.querySelector('#skos-market-funnel [data-buyout-status]');
   if (host?.dataset.buyoutStatus===buyoutStatusScope) {
@@ -432,7 +465,7 @@ function paintBuyoutHistory() {
   }
 }
 
-async function syncBuyoutHistory(scope,year) {
+async function syncBuyoutHistory(scope,year,{closedOnly = false} = {}) {
   if (buyoutRun || !canManage()) return;
   await withMarketplaceQueue(async ()=>{
     if (buyoutRun || !canManage()) return;
@@ -445,7 +478,9 @@ async function syncBuyoutHistory(scope,year) {
       const end = account.syncTo || boundaries.get(accountKey(account));
       return account.archived && !end ? [] : [{...account,...(end && {syncTo:end})}];
     });
-    const tasks = planBuyoutHistory(accounts,live().accounts || {},history,year,today,scope.month);
+    const tasks = planBuyoutHistory(accounts,live().accounts || {},history,year,today,scope.month)
+      .filter(task=>!closedOnly || window.db.locked?.[task.month]);
+    if (!tasks.length && closedOnly) return;
     buyoutStatusScope = buyoutScopeKey(scope);
     buyoutNotice = '';
     const run = buyoutRun = new AbortController();
@@ -551,6 +586,28 @@ function savedOzonAccrual(account,period,connections) {
     String(row.expectedPayout).trim() && !row.partialDetails?.includes('expectedPayout')) ?
     sum(reports,row=>window.reportCents(window.num(row.expectedPayout))) : null;
 }
+
+window.marketplacePayoutReconciliation = scope => {
+  if (isDemo()) return;
+  const selected = marketScope(scope);
+  const org = window.db.orgs.find(row=>row.id===selected.org)?.name || scope.org;
+  const accounts = {...live().accounts};
+  for (const [key,snapshots] of summaryClosedOzonBalances) {
+    const account = accounts[key] || {};
+    accounts[key] = {...account,ozonBalanceMonths:{...account.ozonBalanceMonths,...snapshots}};
+  }
+  const connections = window.marketplaceFinanceConnections();
+  const registered = new Set(connections.map(row=>row.key));
+  for (const [key,account] of Object.entries(accounts)) {
+    const periods = Object.keys(account.ozonBalanceMonths || {}).filter(isMarketplaceMonth).sort();
+    const name = window.db.orgs.find(row=>row.id===account.org)?.name;
+    if (account.market==='OZON' && name && periods.length && !registered.has(key)) {
+      connections.push({key,market:'OZON',org:name,label:account.name || name,start:periods[0],end:periods.at(-1),archived:true});
+    }
+  }
+  return buildPayoutReconciliation({scope:{...selected,org,scheme:scope.scheme || selected.scheme},
+    reports:window.db.reports,connections,accounts,today:window.today(),reportPeriod:window.reportPeriod});
+};
 
 window.ozonBalanceNotice = (year,month,org,market) => {
   if (market!=='OZON' || !isMarketplaceMonth(year+'-'+month) || isDemo()) return '';
@@ -1045,7 +1102,7 @@ function monthlyApiPatch(baseline, accounts, settings, connections, task, today)
   return {...baseline,accounts,stockValueMonths,revision:crypto.randomUUID()};
 }
 
-function ozonMonthWork(task,cached,today) {
+function ozonMonthWork(task,cached,today,forceBalance = false) {
   if (task.account.market!=='OZON') return {};
   const {month,through} = task;
   const returns = cached?.ozonReturnMonths?.[month], balance = cached?.ozonBalanceMonths?.[month];
@@ -1053,7 +1110,8 @@ function ozonMonthWork(task,cached,today) {
   const recent = month>=recentStart(today).slice(0,7);
   return {
     returns:!window.db.locked?.[month] && (!returns || postingsRecovered || (recent && returns.checked!==today)),
-    balance:!balance || balance.through<through || (recent && balance.checked!==today)
+    balance:!balance || balance.through<through || (recent && balance.checked!==today) ||
+      (forceBalance && balance.sourceVersion!==ozonBalanceSourceVersion)
   };
 }
 
@@ -1135,8 +1193,10 @@ async function loadYandexPayments(config,account,month,today,signal,onProgress) 
   return summarizeYandexPayments(sheets,account,month+'-01',today<end ? today : end,identity);
 }
 
-async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,onlyAccount} = {}) {
-  const selected = account=>!onlyAccount || accountKey(account)===onlyAccount;
+async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,onlyAccount,summaryScope} = {}) {
+  const selected = account=>(!onlyAccount || accountKey(account)===onlyAccount) && (!summaryScope ||
+    (summaryScope.org==='ALL' || account.org===summaryScope.org) && (summaryScope.market==='ALL' || account.market===summaryScope.market));
+  const selectedPeriod = month=>!summaryScope || summaryScope.includes(month);
   const connections = managedConnections(settings).filter(account=>!account.archived && selected(account));
   const readyAccounts = activeAccounts(settings).filter(account=>!connectionReadiness(settings,account));
   const accounts = readyAccounts.filter(selected);
@@ -1178,9 +1238,9 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
         const key = accountKey(task.account)+'/'+task.month;
         if (task.account.market==='WB') return isWbStatusNeeded(task,cached,today,key) || isWbStockNeeded(task,cached,today,key);
         if (attemptedSupplements.has(key)) return false;
-        const work = ozonMonthWork(task,cached,today);
+        const work = ozonMonthWork(task,cached,today,Boolean(selectedMonth));
         return work.returns || work.balance;
-      },{month:selectedMonth,refreshed,isClosed,prioritizeCurrent:!selectedMonth});
+      },{month:selectedMonth,refreshed,isClosed,prioritizeCurrent:!selectedMonth}).filter(task=>selectedPeriod(task.month));
     const considered = new Set();
     let next;
     for (const task of tasks) {
@@ -1248,7 +1308,8 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
     signal.throwIfAborted();
     if (prepared) await persist(prepared);
     const financeToday = syncDay;
-    const financeTasks = planMarketplaceFinanceMonths(accounts,live().financeChecks || {},financeToday,selectedMonth,{automatic,isClosed});
+    const financeTasks = planMarketplaceFinanceMonths(accounts,live().financeChecks || {},financeToday,selectedMonth,{automatic,isClosed})
+      .filter(task=>selectedPeriod(task.month));
     const financeAttempts = new Set(), financeBlocked = new Set(), financeRetries = new Map();
     function nextFinancePlan() {
       let next;
@@ -1367,11 +1428,20 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
           ', по API '+amount(reconciled.payout.api/100)+' · требуется сверка связанных документов или партий';
       }
       if (state==='unverified' || state==='review') extraIssues.set(attempt+'/finance',label+descriptions[state]);
+      const report = finance?.report;
+      const realizationConfirmed = !report?.partialDetails?.some(field=>['rev','ret','realizationNet'].includes(field));
+      const reconciliation = account.market==='OZON' && state==='matched' && hasCompletePayout &&
+        realizationConfirmed && Number.isFinite(report?.realizationNet) && {
+          expectedCents:window.reportCents(expected),realization:report.realizationNet,
+          ...(Number.isFinite(report.reverseLogistics) && !report.partialDetails?.includes('reverseLogistics') &&
+            {reverseLogistics:report.reverseLogistics})
+        };
       const financeChecks = {...baseline.financeChecks,[key]:{...baseline.financeChecks?.[key],
         [month]:{checked:sourceIssue && (!finance || !payments) ? '' : financeToday,empty,state,
           ...(account.market==='YM' && {sourceVersion:yandexFinanceSourceVersion}),
           ...(account.market==='OZON' && {sourceVersion:ozonFinanceSourceVersion}),
           ...(retryOn && {retryOn}),
+          ...(reconciliation && {reconciliation}),
           ...(payments && {payments}),...(reconciled.payout && {payout:reconciled.payout})}}};
       const patch = {...baseline,financeChecks,revision:crypto.randomUUID()};
       let checkpoint;
@@ -1460,7 +1530,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
         const pending = [...retrying.values()].at(-1);
         setQueueView({error:pending ? 'Отложено до повтора · '+pending.note : ''});
       }
-      const work = ozonMonthWork(task,next[key],today);
+      const work = ozonMonthWork(task,next[key],today,Boolean(selectedMonth));
       const synced = next[key].syncedMonths?.[task.month];
       if (!task.onlySupplement && task.account.market==='OZON') {
         if (synced?.postingIssues?.length) {
@@ -1607,7 +1677,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
       }
       localStorage.setItem(syncResultsKey,JSON.stringify(results));
     } catch {}
-    if ((!selectedMonth || signal.aborted) && canManage()) rememberAutomaticSync(signal.aborted ? 0 : retryAt,syncDay);
+    if (!summaryScope && (!selectedMonth || signal.aborted) && canManage()) rememberAutomaticSync(signal.aborted ? 0 : retryAt,syncDay);
     syncing = false;
     queue = null;
     setQueueView({compact:'',until:0,nextMonth:''});
@@ -1632,6 +1702,81 @@ async function checkAutomaticSync() {
     autoStarting = false;
   }
 }
+
+const automaticSummaryAttempts = new Map();
+let summaryRefreshTimer, pendingSummaryRefresh;
+
+function scheduleSummaryRefresh(delay) {
+  clearTimeout(summaryRefreshTimer);
+  summaryRefreshTimer = setTimeout(runSummaryRefresh,delay);
+}
+
+async function runSummaryRefresh() {
+  const pending = pendingSummaryRefresh;
+  if (!pending || window.db.tab!=='dash' || !canManage() || isDemo() || !automaticSyncEnabled() || navigator.onLine===false) return;
+  if (syncing || buyoutRun || autoStarting || marketplaceSettingsBusy()) return scheduleSummaryRefresh(2000);
+  const {scope,key} = pending;
+  if (automaticSummaryAttempts.has(key)) return;
+  const settings = getSettings();
+  const connected = activeAccounts(settings).some(account=>
+    (scope.org==='ALL' || account.org===scope.org) && (scope.market==='ALL' || account.market===scope.market) &&
+    !connectionReadiness(settings,account));
+  if (!connected) return;
+  let started = false;
+  try {
+    await withMarketplaceQueue(async()=>{
+      started = true;
+      if (automaticSummaryAttempts.size>=80) automaticSummaryAttempts.delete(automaticSummaryAttempts.keys().next().value);
+      automaticSummaryAttempts.set(key,true);
+      await syncMarketplaceMonths(settings,undefined,{automatic:true,summaryScope:scope});
+      const period = scope.year+'-'+scope.month;
+      if (pendingSummaryRefresh?.key===key && window.db.tab==='dash' && isMarketplaceMonth(period) &&
+          window.db.locked?.[period] && scope.market!=='WB' && scope.market!=='YM') {
+        const through = window.stockMonthEnd(period);
+        for (const account of activeAccounts(settings)) {
+          if (account.market!=='OZON' || (scope.org!=='ALL' && scope.org!==account.org) ||
+              connectionReadiness(settings,account) || !marketplaceMonthInPeriod(account,period)) continue;
+          const id = accountKey(account), state = live().accounts?.[id];
+          const saved = summaryClosedOzonBalances.get(id)?.[period] || state?.ozonBalanceMonths?.[period];
+          if ((saved?.paid!=null && saved.through>=through) || !canManage() || window.db.tab!=='dash' ||
+              pendingSummaryRefresh?.key!==key) continue;
+          try {
+            const day = window.today();
+            const result = await readOzonBalanceDetails(settings,account,period,day,{timing:requestTiming,signal:AbortSignal.timeout(30000)});
+            if (canManage() && live().accounts?.[id]===state && result.paid!=null) {
+              summaryClosedOzonBalances.set(id,{...summaryClosedOzonBalances.get(id),[period]:{...result,checked:day}});
+            }
+          } catch (error) {
+            setQueueView({error:error.message});
+          }
+        }
+        if (window.db.tab==='dash') window.renderDashTab?.();
+      }
+    });
+    if (started && pendingSummaryRefresh?.key===key && window.db.tab==='dash' && scope.year!=='ALL') {
+      await syncBuyoutHistory(scope,scope.year,{closedOnly:true});
+    }
+  } catch (error) {
+    setQueueView({error:error.message});
+  }
+  if (!started && pendingSummaryRefresh?.key===key) scheduleSummaryRefresh(2000);
+}
+
+window.refreshSummaryMarketplace = request=>{
+  if (!canManage() || isDemo() || !automaticSyncEnabled()) return;
+  const {year,month,org,market} = marketScope(request);
+  const today = window.today();
+  const annual = month==='ALL';
+  const exact = year!=='ALL' && !annual ? year+'-'+month : '';
+  const previous = exact ? (request.comparison==='YOY' ? String(Number(year)-1)+'-'+month : shiftDays(exact+'-01',-1).slice(0,7)) : '';
+  const previousYear = year!=='ALL' && annual ? String(Number(year)-1) : '';
+  const includes = period=>previous===period || previousYear && period.startsWith(previousYear+'-') ||
+    (year==='ALL' || period.startsWith(year+'-')) && (annual || period.endsWith('-'+month));
+  const key = JSON.stringify([today,year,month,org,market,previous]);
+  if (pendingSummaryRefresh?.key===key) return;
+  pendingSummaryRefresh = {scope:{year,month,org,market,includes},key};
+  if (!automaticSummaryAttempts.has(key)) scheduleSummaryRefresh(350);
+};
 
 function openSettings(startSync = false) {
   if (!canManage() || document.getElementById('skos-api-dialog')) return;
@@ -2084,7 +2229,8 @@ function openSettings(startSync = false) {
         return check();
       }) : await check();
       if (checkBalance) {
-        const heading = 'Ozon · '+orgName(account.org)+' · '+period+' · Начислено по отчёту «Баланс» '+amount(result.accrued/100)+'.';
+        const heading = 'Ozon · '+orgName(account.org)+' · '+period+' · Начислено по отчёту «Баланс» '+amount(result.accrued/100)+
+          '. Выплачено за период '+(result.paid==null ? '—' : amount(result.paid/100))+'.';
         const lines = result.details.map(([label,value])=>label+' · '+(value==null ? '—' : amount(value/100)));
         tell(heading+' '+lines.slice(0,4).join(' · ')+'.');
         offerAuditCopy('Скопировать детализацию баланса',[heading,...lines].join('\n'),'Ozon-'+period+'-баланс.txt');

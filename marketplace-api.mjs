@@ -9,6 +9,8 @@ const transientStatuses = new Set([408,429,500,...gatewayStatuses]);
 const retryDelays = [10000,30000,60000];
 const wbStatistics = new Set(['wb-orders','wb-sales']);
 const ozonPostingOperations = [['FBO','ozon-fbo'],['FBS','ozon-fbs']];
+const ozonOpenStatuses = new Set(['acceptance_in_progress','arbitration','awaiting_approve','awaiting_deliver',
+  'awaiting_packaging','awaiting_registration','awaiting_verification','client_arbitration','delivering','driver_pickup']);
 const ozonPostingChecks = new Set(['ozon-roles','ozon-fbo','ozon-fbs','ozon-stock']);
 const ozonFinanceReads = new Set(['ozon-accruals','ozon-returns','ozon-accrual-types','ozon-accrual-postings','ozon-balance']);
 const yandexReports = new Set(['ym-netting','ym-services','ym-finance-orders']);
@@ -452,7 +454,8 @@ async function fetchWb({account,request,from,through,onProgress}) {
     orders.set(key,{id,sku:barcode,bc:barcode,title:code(row.subject),
       art:code(row.supplierArticle),size:code(row.techSize),scheme,date:day(row.date),...colorFields(row),
       ...(scheme==='FBS' ? {fbsReturnQty:cancelled ? 1 : 0, fbsReturnAt:cancelled ? code(row.cancelDate) : ''} : {}),
-      ordered:1,orderedRub:number(row.finishedPrice)>0 ? number(row.finishedPrice) : null,wbOps:[]});
+      ordered:1,orderedRub:number(row.finishedPrice)>0 ? number(row.finishedPrice) : null,wbOps:[],
+      recon:{orderId:code(row.gNumber),seller:kopecks(row.priceWithDisc),buyer:kopecks(row.finishedPrice)}});
   }
   const unique = new Map(sales.filter(row=>row.saleID && row.srid && row.barcode).map(row=>[row.saleID,row]));
   for (const row of unique.values()) {
@@ -464,16 +467,47 @@ async function fetchWb({account,request,from,through,onProgress}) {
       title:code(row.subject),size:code(row.techSize),scheme:wbScheme(row.warehouseType),date:day(row.date),wbOps:[]};
     if (!line.color) Object.assign(line,colorFields(row));
     const price = number(row.finishedPrice);
-    line.wbOps.push([code(row.saleID),day(row.date),price ? Math.abs(price) : null,code(row.date)]);
+    line.wbOps.push([code(row.saleID),day(row.date),price ? Math.abs(price) : null,code(row.date),
+      kopecks(row.priceWithDisc,true),kopecks(row.finishedPrice,true)]);
     if (line.date) orders.set(key,line);
   }
   return {orders:[...orders.values()],empty:!orderRows.length && !sales.length};
 }
 
-function ozonPostingRequest(since,to,limit,cursor = '') {
+function kopecks(value,signed = false) {
+  if (typeof value!=='number' && !(typeof value==='string' && /^-?\d+(?:\.\d+)?$/.test(value.trim()))) return null;
+  const amount = signed ? Math.abs(Number(value)) : Number(value);
+  const cents = Math.round(amount*100);
+  return amount>=0 && Number.isSafeInteger(cents) && Math.abs(amount*100-cents)<0.000001 ? cents : null;
+}
+
+const rubles = currency=>currency==='RUB' || currency==='RUR';
+
+function unitTotal(price,quantity) {
+  return price!=null && Number.isSafeInteger(price*quantity) ? price*quantity : null;
+}
+
+function ozonOrderFacts(order,product,scheme,quantity,financial) {
+  const status = order.status;
+  const cancelled = status==='cancelled';
+  const open = ozonOpenStatuses.has(status);
+  const sellerCurrency = financial?.currency_code ?? product.price?.currency ?? product.currency_code;
+  const seller = financial && rubles(sellerCurrency) ? kopecks(financial.price) : null;
+  const buyerPrice = financial?.customer_price;
+  const buyer = scheme==='FBS' && rubles(buyerPrice?.currency) ? kopecks(buyerPrice.amount) : null;
+  const reliableId = Number.isSafeInteger(order.order_id) && order.order_id>0 ||
+    typeof order.order_id==='string' && /^[1-9]\d*$/.test(order.order_id);
+  const orderId = reliableId ? code(order.order_id) : code(order.order_number);
+  return {orderId,status:code(status),seller:unitTotal(seller,quantity),buyer:unitTotal(buyer,quantity),
+    open:open ? quantity : cancelled || status==='delivered' ? 0 : null,
+    preDispatch:cancelled ? (order.cancellation?.cancelled_after_ship===false && !order.delivering_date ? quantity : null)
+      : status==='delivered' ? 0 : null};
+}
+
+function ozonPostingRequest(since,to,limit,cursor = '',financialData = false) {
   return {
     sort_dir:'ASC',limit,...(cursor && {cursor}),filter:{since,to},
-    with:{analytics_data:false,financial_data:false}
+    with:{analytics_data:false,financial_data:financialData}
   };
 }
 
@@ -495,9 +529,20 @@ async function fetchOzon({account,request,from,through,liveStock,onProgress,wait
   const latest = new Date(Math.floor(now()/1000)*1000).toISOString().replace('.000Z','Z');
   let empty = true;
   const readers = ozonPostingOperations.map(([scheme,operation])=>{
+    let withPrices = true;
     const postings = (since,to,limit) => since>latest ? [] : tokenPages(async cursor=>{
       if (cursor) await wait(300,signal);
-      return request(account,operation,{},ozonPostingRequest(since,to<latest ? to : latest,limit,cursor));
+      const end = to<latest ? to : latest;
+      const readPage = financialData=>request(account,operation,{},ozonPostingRequest(since,end,limit,cursor,financialData));
+      if (!withPrices) return readPage(false);
+      try {
+        return await readPage(true);
+      } catch (error) {
+        if (cursor || !ozonSourceDenied(error) || error.status===404) throw error;
+        const page = await readPage(false);
+        withPrices = false;
+        return page;
+      }
     },payload=>ozonPostingPage(payload,operation));
     const read = dateWindowReader(
       (since,to,limit)=>postings(since+'T00:00:00Z',to+'T23:59:59Z',limit), onProgress,
@@ -534,7 +579,18 @@ async function fetchOzon({account,request,from,through,liveStock,onProgress,wait
       for (const order of rows) {
         const placed = day(order.in_process_at || order.created_at);
         if (!order.posting_number || !placed || placed<since || placed>to) continue;
-        for (const product of check(order.products,'товары Ozon')) {
+        const products = check(order.products,'товары Ozon');
+        const finance = new Map();
+        const skuCounts = new Map();
+        for (const product of products) {
+          const sku = code(product.sku);
+          if (sku) skuCounts.set(sku,(skuCounts.get(sku) || 0)+1);
+        }
+        for (const line of Array.isArray(order.financial_data?.products) ? order.financial_data.products : []) {
+          const sku = code(line?.product_id);
+          if (sku && skuCounts.get(sku)===1) finance.set(sku,finance.has(sku) ? null : line);
+        }
+        for (const product of products) {
           const sku = code(product.sku || product.offer_id);
           if (!sku || !product.quantity) continue;
           const ordered = positive(product.quantity);
@@ -543,10 +599,14 @@ async function fetchOzon({account,request,from,through,liveStock,onProgress,wait
           const currency = product.price?.currency || product.currency_code;
           const price = currency && !['RUB','RUR'].includes(currency) ? null : number(product.price?.amount ?? product.price);
           const orderedRub = multiply(price,ordered);
+          const detail = finance.get(code(product.sku));
+          const financial = detail && ((scheme==='FBO' && detail.quantity==null) || Number(detail.quantity)===ordered) ?
+            detail : null;
           orders.push({id:code(order.posting_number),sku,art:code(product.offer_id),title:code(product.name),date:placed,
             ...colorFields(product),
             ...(scheme==='FBS' ? {fbsReturnQty:unredeemed ? ordered : 0} : {}),
-            scheme,ordered,orderedRub,sold:delivered ? ordered : 0,soldRub:delivered ? orderedRub : 0});
+            scheme,ordered,orderedRub,sold:delivered ? ordered : 0,soldRub:delivered ? orderedRub : 0,
+            recon:ozonOrderFacts(order,product,scheme,ordered,financial)});
         }
       }
     }
@@ -588,6 +648,30 @@ function wholeYmLineAmount(quantity,total,amount) {
 const ymUnpurchasedItemStatuses = new Set(['CANCELLED','LOST','REJECTED']);
 const ymFinalItemStatuses = new Set([...ymUnpurchasedItemStatuses,'DELIVERED_TO_BUYER','RETURNED']);
 const ymItemStatuses = new Set([...ymFinalItemStatuses,'CREATED','SHIPPED']);
+const ymOpenStatuses = new Set(['PLACING','RESERVED','UNPAID','PROCESSING','DELIVERY','PICKUP','PENDING']);
+const ymClosedStatuses = new Set(['CANCELLED','DELIVERED','PARTIALLY_RETURNED','RETURNED']);
+const ymBeforeDispatch = new Set(['RESERVATION_EXPIRED','USER_NOT_PAID','PAYMENT_ATTEMPT_REPLACED']);
+
+function ymOrderFacts(order,states) {
+  const {quantity,units,validCounts,reported,complete,cancelled,sold,returned,prices} = states;
+  const open = ymOpenStatuses.has(order.status);
+  const reportedOpen = units('CREATED')+units('SHIPPED');
+  const knownOpen = validCounts && reported===quantity && open ? reportedOpen : null;
+  const preDispatch = cancelled && ymBeforeDispatch.has(order.substatus) && !units('SHIPPED') && !units('REJECTED');
+  const explicitlyFinished = complete || cancelled;
+  const payment = rubles(prices?.payment?.currencyId) ? kopecks(prices.payment.value) : null;
+  const points = prices?.cashback==null ? 0 : rubles(prices.cashback.currencyId) ? kopecks(prices.cashback.value) : null;
+  const buyer = payment!=null && points!=null && Number.isSafeInteger(payment+points) ? payment+points : null;
+  const net = sold!=null && returned!=null ? sold-returned : null;
+  return {status:code(order.status),buyer,orderId:code(order.orderId),
+    open:knownOpen ?? (open && reported===0 ? quantity : explicitlyFinished || ymClosedStatuses.has(order.status) ? 0 : null),
+    preDispatch:preDispatch ? quantity : sold===quantity ? 0 : null,
+    bought:validCounts && sold!=null ? sold : validCounts && units('DELIVERED_TO_BUYER')+units('RETURNED') || null,
+    returned:returned ?? (validCounts && units('RETURNED') || null),
+    refused:complete ? units('REJECTED') : validCounts && units('REJECTED') || null,
+    statusPartial:!explicitlyFinished,
+    netBuyer:net===0 ? 0 : net===quantity ? buyer : null};
+}
 
 async function fetchYandex({account,request,from,through,liveStock,recent,activeNow,cached,yandexCampaign,onProgress}) {
   const campaign = await yandexCampaign(account);
@@ -629,7 +713,8 @@ async function fetchYandex({account,request,from,through,liveStock,recent,active
           ordered:quantity,orderedRub:orderAmount,sold,soldRub:wholeYmLineAmount(sold,quantity,orderAmount),
           refused,returned,returnedRub:wholeYmLineAmount(returned,quantity,orderAmount),
           ...(order.programType==='FBS' && complete ? {fbsReturnQty:refused,fbsReturnAt:code(order.updateDate)} : {}),
-          shippedAt:order.programType==='FBS' ? shipped : ''});
+          shippedAt:order.programType==='FBS' ? shipped : '',
+          recon:ymOrderFacts(order,{quantity,units,validCounts,reported,complete,cancelled,sold,returned,prices:item.prices})});
       }
     }
   }

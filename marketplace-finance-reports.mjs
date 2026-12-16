@@ -6,7 +6,7 @@ export function makeFinanceReport(account,org,month,files) {
   const [yr,mo] = month.split('-');
   const report = {id,per:month,yr,mo,org,mp:account.market,marketplaceShop:shop,source:'marketplace-api'};
   const fields = ['rev','ret','ads','log','com','cogs','sQty','rQty','storage','penalties','advertising',
-    'otherExpenses','commission','marketplacePoints','expectedPayout'];
+    'otherExpenses','commission','marketplacePoints','expectedPayout','realizationNet','reverseLogistics'];
   for (const field of fields) {
     const values = files.map(file=>file[field]).filter(value=>value!=null);
     if (values.some(value=>!Number.isFinite(value))) throw new Error('Некорректная сумма финансового отчёта.');

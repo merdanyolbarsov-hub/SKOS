@@ -18,6 +18,8 @@ function percent(value,total) {
   return Number.isFinite(ratio) ? ratio : null;
 }
 
+export {cents,rubles,percent};
+
 function expensePart(id,label,value,partial = false) {
   return {id,label,value,partial:Boolean(partial)};
 }
@@ -125,7 +127,8 @@ export function buildSummaryChartData({periods = [],previousPeriods = [],current
     comparison:comparePeriods(row,priorMetrics[index])});
 
   const marketMetrics = markets.map(chartMetric).filter(Boolean);
-  const priorByMarket = new Map(previousMarkets.map(chartMetric).filter(Boolean).map(row=>[row.market,row]));
+  const previousMarketplaces = previousMarkets.map(chartMetric).filter(Boolean);
+  const priorByMarket = new Map(previousMarketplaces.map(row=>[row.market,row]));
   const companyMetric = chartMetric(company);
   const marketGross = marketplaceTotal(marketMetrics,'grossSales',companyMetric);
   const marketRevenue = marketplaceTotal(marketMetrics,'netRevenue',companyMetric);
@@ -142,7 +145,7 @@ export function buildSummaryChartData({periods = [],previousPeriods = [],current
   const expenseDonut = makeDonut(parts,total,total!=null && !currentMetric.partial && parts.length>0);
   return {periods:monthly,previousPeriods:priorMetrics,current:currentMetric,previous:previousMetric,
     comparison:comparePeriods(currentMetric,previousMetric),expenses:{total,parts,donut:expenseDonut},
-    markets:marketplaces,marketplaces,company:companyMetric,
+    markets:marketplaces,marketplaces,previousMarketplaces,company:companyMetric,
     marketDonuts:{netRevenue:marketplaceDonut(marketplaces,'netRevenue',marketRevenue,oneMarketSelected),
       marginalProfit:marketplaceDonut(marketplaces,'marginalProfit',marketProfit,oneMarketSelected)}};
 }

@@ -1,7 +1,7 @@
 import {makeWbStatusRequester} from './marketplace-api.mjs?v=20261212-funnel-shares';
 import {accountKey,shiftDays} from './marketplace-operations.mjs?v=20261211-wb-status';
 
-export const wbStatusSourceVersion = 2;
+export const wbStatusSourceVersion = 3;
 const pageSize = 1000;
 const unavailable = error => [400,401,402,403,404].includes(error.status);
 const localDay = value => {
@@ -37,22 +37,30 @@ export function wbFbsArchiveBoundary(today) {
   return new Date(Date.UTC(year,month-4,Math.min(day,last))).toISOString().slice(0,10);
 }
 
-function evidence(refused = null,sold = null,returned = null) {
-  return {refused,sold,returned};
+function evidence(refused = null,sold = null,returned = null,open = null,preDispatch = null) {
+  return {refused,sold,returned,open,preDispatch};
 }
 
 function feedEvidence({status,cancelType}) {
-  if (status==='buyout') return evidence(0,1,null);
-  if (status==='return' || status==='returnDefective') return evidence(0,1,1);
-  if (status==='cancel' && ['receipt','expire'].includes(cancelType)) return evidence(1,0,0);
-  if (status==='cancel' && cancelType==='app') return evidence(0,0,0);
+  if (status==='created') return evidence(null,null,null,1,0);
+  if (status==='buyout') return evidence(0,1,null,0,0);
+  if (status==='return' || status==='returnDefective') return evidence(0,1,1,0,0);
+  if (status==='cancel' && ['receipt','expire'].includes(cancelType)) return evidence(1,0,0,0,0);
+  // Cancellation in the app is before receipt, which does not establish whether it shipped.
+  if (status==='cancel' && cancelType==='app') return evidence(0,0,0,0);
+  if (status==='cancel') return evidence(null,null,null,0);
   return evidence();
 }
 
+const openFbsStatuses = new Set(['waiting','sorted','ready_for_pickup','accepted_by_carrier','sent_to_carrier']);
+
 function fbsEvidence(status) {
-  if (status==='canceled_by_client') return evidence(1,0,0);
-  if (status==='declined_by_client') return evidence(0,0,0);
-  if (status==='sold') return evidence(0,1,null);
+  if (status==='canceled_by_client') return evidence(1,0,0,0,0);
+  // This FBS cancellation is available to the buyer only before assembly.
+  if (status==='declined_by_client') return evidence(0,0,0,0,1);
+  if (status==='sold') return evidence(0,1,null,0,0);
+  if (openFbsStatuses.has(status)) return evidence(null,null,null,1,0);
+  if (status==='canceled' || status==='defect') return evidence(null,null,null,0);
   return evidence();
 }
 
@@ -164,11 +172,14 @@ async function orderFeed(request, account, from, through, today, onProgress) {
 
 function combine(left,right) {
   if (!left) return right;
+  const differs = field=>left[field]!=null && right[field]!=null && left[field]!==right[field];
   const conflict = left.conflict || left.date!==right.date || (left.scheme && right.scheme && left.scheme!==right.scheme) ||
-    ['refused','sold','returned'].some(field=>left[field]!=null && right[field]!=null && left[field]!==right[field]);
+    ['refused','sold','returned'].some(differs);
   if (conflict) return {...right,scheme:'',...evidence(),conflict:true};
+  const stateConflict = differs('open') || differs('preDispatch');
   return {...right,scheme:right.scheme || left.scheme,
-    ...evidence(right.refused ?? left.refused,right.sold ?? left.sold,right.returned ?? left.returned)};
+    ...evidence(right.refused ?? left.refused,right.sold ?? left.sold,right.returned ?? left.returned,
+      stateConflict ? null : right.open ?? left.open,stateConflict ? null : right.preDispatch ?? left.preDispatch)};
 }
 
 export function createWbStatusLoader(config,dependencies) {
@@ -222,7 +233,7 @@ export function createWbStatusLoader(config,dependencies) {
     }
     const saved = new Map((previous[month]?.facts || []).map(row=>[row.id,row]));
     for (const [id,row] of rows) {
-      if (row.refused==null && row.sold==null && row.returned==null) saved.delete(id);
+      if (['refused','sold','returned','open','preDispatch'].every(field=>row[field]==null)) saved.delete(id);
       else saved.set(id,row);
     }
     months[month] = {checked:today,sourceVersion:wbStatusSourceVersion,facts:[...saved.values()],sources:Object.keys(groups)};

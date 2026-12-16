@@ -87,7 +87,7 @@ function shortMonth(row,index) {
   return (monthNames[number-1] || row?.label || index+1)+(row?.partial ? '*' : '');
 }
 
-function paintPlot(rows,definition) {
+export function paintPlot(rows,definition) {
   const {areas=[],bars=[],stacks=[],lines=[],total} = definition;
   const signed = row => stacks.reduce(([negative,positive],series)=>{
     const value = series.value(row);

@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {createMarketplaceMonthLoader} from '../marketplace-api.mjs';
+import {reconcileMarketplaceOrders} from '../marketplace-order-reconciliation.mjs';
+import {accountKey} from '../marketplace-operations.mjs';
+
+const today = '2026-12-17';
+const scope = {year:'2026',month:'ALL',org:'ORG',market:'ALL',scheme:'ALL'};
+const knownCoverage = {total:12,missing:0};
+const monthLoader = (account,fetcher)=>createMarketplaceMonthLoader(
+  {proxy:'https://relay.example',relayKey:'test',accounts:[account]},
+  {fetcher,now:()=>Date.parse(today+'T12:00:00Z'),wait:async()=>{},retries:0});
+const line = data=>({id:'1',sku:'item',date:'2026-12-01',ordered:1,scheme:'FBS',...data});
+
+test('keeps purchases in the chosen calendar scope and counts recent and stale open orders',()=>{
+  const wb = {market:'WB',org:'ORG',store:'wb',orders:[
+    line({date:'2026-11-30',recon:{orderId:'checkout-1',seller:13000,buyer:10000}}),
+    line({id:'2',sku:'item2',date:'2026-11-30',recon:{orderId:'checkout-1',seller:15000,buyer:12000}}),
+    line({id:'3',date:'2026-12-13',recon:{orderId:'checkout-2',seller:12500,buyer:11000}}),
+    line({id:'4',date:'2026-12-15'})
+  ],wbStatusMonths:{november:{facts:[
+    {id:'1',date:'2026-11-30',scheme:'FBS',open:1,preDispatch:0},
+    {id:'2',date:'2026-11-30',scheme:'FBS',open:0,preDispatch:1,sold:0,refused:0,returned:0}
+  ]},december:{facts:[
+    {id:'3',date:'2026-12-13',scheme:'FBS',open:1}
+  ]}}};
+  const {coverage,totals,rows,from,through} = reconcileMarketplaceOrders([wb],scope,today,knownCoverage);
+  assert.equal(from,'2026-01-01');
+  assert.equal(through,today);
+  assert.equal(coverage.complete,false);
+  assert.deepEqual(totals.orders,{value:2,partial:true});
+  assert.deepEqual(totals.orderedUnits,{value:4,partial:false});
+  assert.deepEqual(totals.orderedSellerRub,{value:405,partial:true});
+  assert.deepEqual(totals.marketplaceDiscountRub,{value:75,partial:true});
+  assert.deepEqual(totals.cancelledBeforeDispatch,{value:1,partial:true});
+  assert.deepEqual(totals.inProgressUnits,{value:2,partial:true});
+  assert.deepEqual(totals.recentOpenUnits,{value:1,partial:true});
+  assert.equal(rows[0].totals.orders.value,1);
+  const totalsOnly = reconcileMarketplaceOrders([wb],{...scope,includeRows:false},today,knownCoverage);
+  assert.deepEqual(totalsOnly.totals,totals);
+  assert.deepEqual(totalsOnly.coverage,coverage);
+  assert.deepEqual(totalsOnly.rows,[]);
+  const november = reconcileMarketplaceOrders([wb],{...scope,month:'11'},today,{total:1,missing:0});
+  assert.equal(november.through,'2026-11-30');
+  assert.deepEqual(november.totals.orders,{value:1,partial:false});
+  assert.deepEqual(november.totals.recentOpenUnits,{value:0,partial:false});
+});
+
+test('uses directly linked WB sale and return prices without substituting ordered prices',()=>{
+  const wb = {market:'WB',org:'ORG',orders:[
+    line({ordered:2,recon:{orderId:'order-1',buyer:20000,seller:24000},
+      wbOps:[['S1','2026-12-01',100,'',12100,10100],['S2','2026-12-02',102,'',12200,10200],
+        ['R1','2026-12-06',100,'',12100,10100]]})
+  ]};
+  const {totals} = reconcileMarketplaceOrders([wb],scope,today,knownCoverage);
+  assert.deepEqual(totals.boughtUnits,{value:2,partial:false});
+  assert.deepEqual(totals.returnedAfterBuyout,{value:1,partial:false});
+  assert.deepEqual(totals.netUnits,{value:1,partial:false});
+  assert.deepEqual(totals.netBuyerRub,{value:102,partial:false});
+  assert.deepEqual(totals.netSellerRub,{value:122,partial:false});
+  assert.deepEqual(totals.netDiscountRub,{value:20,partial:false});
+});
+
+test('loads matching Ozon FBS price pairs and counts distinct customer orders across postings',async ()=>{
+  const account = {market:'OZON',org:'ORG',store:'7',token:'test',syncFrom:'2026-01'};
+  const posting = data=>({order_id:981,posting_number:'a-1',in_process_at:'2026-12-01T12:00:00Z',
+    status:'delivered',products:[{sku:10,quantity:2,price:{amount:'120',currency:'RUB'}}],
+    financial_data:{products:[{product_id:10,quantity:2,price:125.50,customer_price:{amount:'107.25',currency:'RUB'}}]},
+    ...data});
+  const calls = [];
+  const load = monthLoader(account,async (_,options)=>{
+    const {operation,body} = JSON.parse(options.body);
+    if (operation==='ozon-stock') return Response.json({result:{rows:[]}});
+    calls.push([operation,body]);
+    const postings = operation==='ozon-fbs' ? [
+      posting({}),posting({posting_number:'a-2',status:'delivering'}),
+      posting({posting_number:'p-3',status:'cancelled_from_split_pending'}),
+      posting({order_id:982,posting_number:'b-1',status:'cancelled',cancellation:{cancelled_after_ship:false}}),
+      posting({order_id:983,posting_number:'c-1',status:'cancelled',cancellation:{cancelled_after_ship:true}}),
+      posting({order_id:984,posting_number:'d-1',status:'delivered',
+        financial_data:{products:[{product_id:10,quantity:1,price:125.50,customer_price:{amount:'107.25',currency:'RUB'}}]}})
+    ] : [posting({order_id:985,posting_number:'e-1',financial_data:{products:[{product_id:10,price:122}]}})];
+    return Response.json({postings,has_next:false});
+  });
+  const saved = await load({}, {account,month:'2026-12',from:'2026-12-01',through:'2026-12-01'},today);
+  const data = saved[accountKey(account)];
+  assert.ok(calls.every(([,body])=>body.with.financial_data));
+  assert.equal(data.orders.length,7);
+  const bought = data.orders.find(row=>row.id==='a-1');
+  bought.ozonFunnel = {ordered:2,sold:2,partial:0,refunded:1,refused:0};
+  const refused = data.orders.find(row=>row.id==='c-1');
+  refused.ozonFunnel = {ordered:2,sold:0,partial:0,refunded:0,refused:2};
+  const {totals,coverage} = reconcileMarketplaceOrders([data],scope,today,knownCoverage);
+  assert.deepEqual(totals.orders,{value:5,partial:false});
+  assert.deepEqual(totals.orderedUnits,{value:12,partial:false});
+  assert.deepEqual(totals.orderedSellerRub,{value:1004,partial:true});
+  assert.deepEqual(totals.orderedBuyerRub,{value:858,partial:true});
+  assert.deepEqual(totals.marketplaceDiscountRub,{value:146,partial:true});
+  assert.deepEqual(totals.cancelledBeforeDispatch,{value:2,partial:true});
+  assert.deepEqual(totals.notRedeemed,{value:2,partial:true});
+  assert.deepEqual(totals.inProgressUnits,{value:2,partial:false});
+  assert.deepEqual(totals.netBuyerRub,{value:107.25,partial:true});
+  assert.deepEqual(totals.netSellerRub,{value:125.50,partial:true});
+  assert.equal(coverage.comparisonPartial,true);
+});
+
+test('Yandex distinguishes checkout cancellation, refused items and returned buyer value',async ()=>{
+  const account = {market:'YM',org:'ORG',store:'12',business:'21',token:'test',syncFrom:'2026-01'};
+  const order = (orderId,status,itemStatuses,extra)=>({orderId,status,creationDate:'2026-12-01',campaignId:12,
+    programType:'FBY',items:[{offerId:'sku',count:2,itemStatuses,prices:{payment:{value:150,currencyId:'RUB'},
+      cashback:{value:30,currencyId:'RUB'},subsidy:{value:25,currencyId:'RUB'}}}],...extra});
+  const load = monthLoader(account,async (_,options)=>{
+    const {operation} = JSON.parse(options.body);
+    if (operation==='ym-campaigns') return Response.json({campaigns:[{id:12,business:{id:21},placementType:'FBY'}]});
+    if (operation==='ym-stock') return Response.json({result:{warehouses:[]}});
+    assert.equal(operation,'ym-orders');
+    return Response.json({orders:[
+      order(1,'CANCELLED',[],{substatus:'USER_NOT_PAID'}),
+      order(2,'PARTIALLY_RETURNED',[{status:'DELIVERED_TO_BUYER',count:1},{status:'RETURNED',count:1}]),
+      order(3,'CANCELLED',[{status:'REJECTED',count:2}]),
+      order(4,'DELIVERED',[{status:'DELIVERED_TO_BUYER',count:2}])
+    ]});
+  });
+  const saved = await load({}, {account,month:'2026-12',from:'2026-12-01',through:'2026-12-01'},today);
+  const {totals} = reconcileMarketplaceOrders([saved[accountKey(account)]],scope,today,knownCoverage);
+  assert.deepEqual(totals.cancelledBeforeDispatch,{value:2,partial:true});
+  assert.deepEqual(totals.notRedeemed,{value:2,partial:false});
+  assert.deepEqual(totals.returnedAfterBuyout,{value:1,partial:false});
+  assert.deepEqual(totals.netUnits,{value:3,partial:false});
+  assert.deepEqual(totals.orderedBuyerRub,{value:720,partial:false});
+  assert.deepEqual(totals.netBuyerRub,{value:180,partial:true});
+  assert.deepEqual(totals.marketplaceDiscountRub,{value:null,partial:true});
+});
+
+test('preserves closed estimates and distinguishes no loaded data from confirmed zero',()=>{
+  const all = reconcileMarketplaceOrders([],scope,today,{total:12,missing:12});
+  assert.deepEqual(all.totals.orderedUnits,{value:null,partial:true});
+  assert.equal(all.coverage.complete,false);
+  const empty = reconcileMarketplaceOrders([],scope,today,{total:12,missing:0});
+  assert.deepEqual(empty.totals.orderedUnits,{value:0,partial:false});
+  assert.equal(empty.coverage.complete,true);
+  const selected = reconcileMarketplaceOrders([{market:'WB',org:'ORG',orders:[line({scheme:''})]}],
+    {...scope,scheme:'FBS'},today,knownCoverage);
+  assert.deepEqual(selected.totals.orderedUnits,{value:null,partial:true});
+});
