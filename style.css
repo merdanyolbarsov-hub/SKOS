@@ -130,8 +130,10 @@ tbody tr:hover > td { background-color: #f6f9fd; }
 }
 .summary-revenue #k-rev-breakdown > div:nth-child(2) dd { color: var(--loss); }
 .summary-revenue-total { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line); }
-.summary-buyout { margin-top: auto; }
-#k-revenue-finance:not([hidden]) + .summary-buyout { padding-top: 9px; }
+.summary-buyout { margin-top: 0; }
+#k-revenue-finance:not([hidden]) ~ .summary-buyout { margin-top: auto; padding-top: 9px; }
+#summary-all-schemes:not([hidden]) + .summary-buyout { padding-top: 9px; }
+#k-rev-share { white-space: normal; }
 .summary-buyout .kpi-heading { color: var(--ink); }
 .summary-buyout .kpi-sub { margin-top: 4px; }
 .summary-expenses #k-expenses-total { color: var(--loss); }

@@ -692,7 +692,7 @@
     const transfer = verificationCents(wbAdvertisingTransfer(report));
     const ads = cents('ads') + transfer, log = cents('log'), com = cents('com') - withheld - transfer;
     const cogs = cents('cogs'), fees = ads + log + com;
-    const recorded = hasReportPayout(report) && !report.partialDetails?.includes('expectedPayout');
+    const recorded = hasReportPayout(report);
     const points = cents('marketplacePoints');
     const excludedOzonPoints = report.mp === 'OZON' && recorded && sourceRevenue-fees-cents('expectedPayout') === points;
     const discounts = withheld + (report.mp === 'YM' || excludedOzonPoints ? points : 0);
@@ -965,7 +965,7 @@
       month.expected += known ? verificationCents(window.num(report.expectedPayout)) : 0;
       month.reports++;
       month.hasPayout ||= known;
-      month.missing ||= !known || Boolean(report.partialDetails?.includes('expectedPayout'));
+      month.missing ||= !known;
       month.selected ||= selected.has(report);
     }
     for (const {org,mp,period,amount} of receipts) {
@@ -1037,7 +1037,7 @@
     const rows = new Map();
     const rowFor = (period,org) => {
       const key = JSON.stringify([period,normalizePayoutText(org)]);
-      if (!rows.has(key)) rows.set(key,{period,org,gross:0,returned:0,net:0,expected:0,paid:0,remaining:0,
+      if (!rows.has(key)) rows.set(key,{period,org,gross:0,returned:0,net:0,expected:0,paid:0,incoming:0,remaining:0,
         salesKnown:false,salesPartial:false,payoutKnown:false,payoutPartial:false});
       return rows.get(key);
     };
@@ -1057,7 +1057,7 @@
       row.net += amounts.net;
       row.salesKnown = true;
       if (scheme!=='ALL') {
-        if (hasReportPayout(report) && !report.partialDetails?.includes('expectedPayout')) {
+        if (hasReportPayout(report)) {
           row.expected += verificationCents(window.num(report.expectedPayout));
           row.payoutKnown = true;
         } else row.payoutPartial = true;
@@ -1065,6 +1065,7 @@
     }
     for (const period of periods) {
       const row = rowFor(period.period,period.org);
+      row.incoming += period.incoming;
       row.payoutPartial ||= period.missing || period.settlementPartial;
       if (!period.hasPayout) continue;
       row.expected += period.expected;
@@ -1092,8 +1093,10 @@
           <td class="num">${sales(row.gross)}</td><td class="num text-red">${sales(row.returned)}</td>
           <td class="num">${sales(row.net-row.gross+row.returned)}</td>
           <td class="num bold">${sales(row.net)}</td><td class="num">${payout(row.expected)}</td>
-          <td class="num">${scheme==='ALL' ? payout(row.paid) : '—'}</td><td class="num bold">${scheme==='ALL' ? payout(row.remaining) : '—'}</td></tr>`;
-      }).join('') || '<tr><td colspan="12">За выбранный период нет отчётов и поступлений.</td></tr>';
+          <td class="num">${scheme==='ALL' ? payout(row.paid) : '—'}</td>
+          <td class="num">${scheme==='ALL' ? cell(row.incoming,row.incoming>0,false,payoutFormat.format) : '—'}</td>
+          <td class="num bold">${scheme==='ALL' ? payout(row.remaining) : '—'}</td></tr>`;
+      }).join('') || '<tr><td colspan="13">За выбранный период нет отчётов и поступлений.</td></tr>';
       pager.hidden = sorted.length<=pageSize;
       count.textContent = sorted.length ? `${offset+1}–${Math.min(offset+pageSize,sorted.length)} из ${sorted.length}` : '';
       previous.disabled = offset===0;
@@ -1165,7 +1168,8 @@
     return {cents,signature};
   }
 
-  const hasReportPayout = report => report.expectedPayout != null && String(report.expectedPayout).trim() !== '';
+  const hasReportPayout = report => report.expectedPayout != null && String(report.expectedPayout).trim() !== '' &&
+    !report.partialDetails?.includes('expectedPayout');
 
   function automatedMarketplaceCheck(report, ymChecks) {
     if (report.mp === 'YM') {
@@ -1333,7 +1337,7 @@
       const missing = rows.reduce((total,row)=>total+row.missing,0);
       const empty = !visible.length && rows.length>0 && rows.every(row=>row.empty);
       return {rows,missing,empty,available:visible.length>0 || empty,
-        payoutPartial:missing>0 || visible.some(report=>!hasReportPayout(report) || report.partialDetails?.includes('expectedPayout'))};
+        payoutPartial:missing>0 || visible.some(report=>!hasReportPayout(report))};
     };
   };
 
@@ -1355,7 +1359,7 @@
         {...group,status:'empty',notes:'API подтвердил отсутствие финансовых операций за период.'} :
         {...group,status:'missing',notes:group.schemeUnknown ? 'Финансовый отчёт без разбивки по схемам.' : 'Финансовый отчёт за период отсутствует.'};
       const problems = [];
-      const missingPayouts = group.reports.filter(report => !hasReportPayout(report) || report.partialDetails?.includes('expectedPayout'));
+      const missingPayouts = group.reports.filter(report => !hasReportPayout(report));
       const missingCosts = group.reports.flatMap(report => withoutCost.get(String(report.id)) || []);
       if (group.missing) problems.push('Кабинетов без финансового отчёта: '+group.missing);
       if (missingPayouts.length) problems.push('Не указана сумма к выплате');
@@ -1616,6 +1620,26 @@
     const payoutRows = [];
     const shareOfRevenue = (value,partial) => formatShare(value,stats.rev,partial || Boolean(coverage.missing));
     const balance = scheme==='ALL' ? marketplacePayoutBalance(window.db.reports || [],reports,receipts,today,inPayoutScope) : null;
+    const bank = receipts.filter(row=>inPayoutScope(row.org,row.mp,row.period));
+    const received = bank.length ? bank.reduce((sum,row)=>sum+row.amount,0)/100 : null;
+    const reference = document.getElementById('summary-all-schemes');
+    const referenceReports = scheme!=='ALL' && !coverage.available ?
+      filterMarketplaceReports(window.db.reports || [],year,month,org,marketplace) : [];
+    reference.hidden = !referenceReports.length;
+    if (referenceReports.length) {
+      const totals = window.calcPeriodStats(year,month,org,marketplace);
+      const source = window.marketplaceReportAvailability()(year,month,org,marketplace,referenceReports);
+      const accrual = summarizeReportAmount(referenceReports,report=>hasReportPayout(report) ? report.expectedPayout : null,payoutFormat.format);
+      const settlement = accrual.total==null ? null : marketplacePayoutBalance(window.db.reports || [],referenceReports,receipts,today);
+      const reportAmount = value=>withPartialMarker({text:formatReportAmount(value),partial:Boolean(source.missing)});
+      accrual.partial ||= accrual.total!=null && source.payoutPartial;
+      write('summary-all-schemes-totals',[
+        ['Продажи до возвратов',reportAmount(totals.grossSales)],['Возвраты',reportAmount(totals.ret)],
+        ['Чистая выручка',reportAmount(totals.rev)],['Расходы маркетплейсов',reportAmount(totals.mpFee)],
+        ['Начислено к выплате',withPartialMarker(accrual)],['Поступило в банк (ДДС)',received==null ? '—' : payoutFormat.format(received)],
+        ['Ожидаем к оплате',settlement ? withPartialMarker({text:payoutFormat.format(settlement.remaining/100),partial:accrual.partial || settlement.partial}) : '—']
+      ]);
+    }
     let payoutBalance = null;
     if (scheme!=='ALL') {
       payoutRows.push(['Начислено к выплате',withPartialMarker(payout),null,shareOfRevenue(payout.total,payout.partial)],
@@ -1629,8 +1653,6 @@
         ['Ожидаем к оплате', withPartialMarker({text:payoutFormat.format(balance.remaining / 100), partial}), null, shareOfRevenue(balance.remaining/100,partial)]
       );
     } else {
-      const bank = receipts.filter(row=>inPayoutScope(row.org,row.mp,row.period));
-      const received = bank.length ? bank.reduce((sum,row)=>sum+row.amount,0)/100 : null;
       payoutRows.push(['Начислено к выплате','—'],received==null ? ['Оплачено по отчётам (ДДС)','—'] :
         ['Поступило в банк (ДДС)',payoutFormat.format(received),null,shareOfRevenue(received)],['Ожидаем к оплате','—']);
     }
@@ -1638,7 +1660,8 @@
     const reportMoney = amount => coverage.available ? formatReportAmount(amount)+(coverage.missing ? ' *' : '') : '—';
     write('k-rev-breakdown', revenueRows(stats).map(([label, amount])=>
       [label, reportMoney(amount), null, formatShare(amount,gross,Boolean(coverage.missing))]));
-    writeShare('k-rev-share', formatShare(coverage.available ? stats.rev : null,gross,Boolean(coverage.missing)));
+    const revenueShare = formatShare(coverage.available ? stats.rev : null,gross,Boolean(coverage.missing));
+    writeShare('k-rev-share',revenueShare==='—' ? revenueShare : revenueShare+' от продаж до возвратов');
     write('k-payout-breakdown', payoutRows);
     document.getElementById('k-payout-breakdown').lastElementChild.title = scheme==='ALL' ?
       'Остаток по финансовым отчётам выбранного периода после зачёта поступлений в ДДС по '+today+'.' :
@@ -1650,9 +1673,11 @@
     if (payoutStatus) {
       const messages = [];
       if (scheme!=='ALL') {
-        messages.push('<p class="section-hint">Оплачено и остаток к оплате по ДДС доступны при выборе всех схем.</p>');
+        messages.push(`<p class="section-hint">${referenceReports.length ? 'Доступные банковские суммы показаны в блоке «Финансовые итоги · все схемы».' : 'Сверка банковских поступлений доступна при выборе всех схем.'}</p>`);
       } else if (!payoutBalance) {
-        messages.push('<p class="section-hint">Остаток к оплате появится после подтверждения суммы начислений в реестре.</p>');
+        messages.push('<p class="section-hint">Для начисления и остатка к оплате нужна сумма «К перечислению» из финансового отчёта площадки.</p>');
+        if (reports.length) messages.push('<p class="section-hint">Выручка за вычетом расходов площадки по доступным отчётам — <strong>'+
+          window.esc(payoutFormat.format(stats.afterMp))+'</strong>.</p>');
       }
       if (payoutBalance?.partial) {
         messages.push('<p class="section-hint">* Выплаты рассчитаны по доступным финансовым отчётам.</p>');
@@ -1665,8 +1690,9 @@
             ': начисления '+money(payments.accrued)+', удержания '+money(payments.withheld)+
             ', возвраты '+money(payments.refunded)+', '+(payments.partial ? 'итог подтверждённых транзакций' : 'итог транзакций')+
             ' <strong>'+money(payments.net)+'</strong>.'+(payments.partial ?
-              ' Вне итога платёжные строки без даты ('+window.esc(payments.partial.undated)+') или без ID ('+
-              window.esc(payments.partial.withoutId)+').' : '') : '')+'</li>';
+              ' Вне итога строки отчёта: '+[
+                [payments.partial.undated,'без даты'],[payments.partial.withoutId,'без ID'],[payments.partial.unknownType,'с неизвестным типом']
+              ].filter(([count])=>count>0).map(([count,label])=>label+' — '+window.esc(count)).join(', ')+'.' : '') : '')+'</li>';
         }).join('')+'</ul>';
         messages.push(year==='ALL' || month==='ALL' ? '<details class="payout-details"><summary>Проверка выплат ('+statuses.length+
           ')</summary>'+list+'</details>' : list);
@@ -1755,10 +1781,14 @@
     feeNote.hidden = !reports.length || !feeNote.textContent;
 
     const stockTotal = stock.totalUsd * stock.rate + (stock.fboRub ?? 0);
+    const fbo = stock.fboReference;
+    const fboReferenceLabel = fbo?.date ? 'Остатки на МП (FBO) · '+fbo.date.split('-').reverse().join('.')+
+      (fbo.partial ? ', частично' : '') : '';
+    const fboMissing = fbo?.snapshotQuantity>0 ? 'Нет себестоимости' : 'Нет снимка остатков';
     write('k-stock-breakdown', [
       ...[['Сырьё', stock.rawUsd], ['В производстве', stock.wipUsd], ['Готовая продукция', stock.fgUsd]]
         .map(([label, usd]) => [label, fmtR(usd * stock.rate), null, formatShare(usd * stock.rate, stockTotal)]),
-      ...(stock.fboRub==null ? [['Остатки на МП (FBO)','—']] :
+      ...(stock.fboRub==null ? [fbo?.value!=null ? [fboReferenceLabel,fmtR(fbo.value)] : ['Остатки на МП (FBO)',fboMissing]] :
         stock.fboRub ? [['Остатки на МП (FBO)',fmtR(stock.fboRub),null,formatShare(stock.fboRub,stockTotal)]] : []),
       ['Склад и производство, USD', fmtU(stock.totalUsd)]
     ]);
@@ -1775,13 +1805,14 @@
       {...window.calcStockStats(today),rate:window.getRate(today.slice(0,7))};
     const fbo = window.marketplaceStockAsset ? window.marketplaceStockAsset(date) : 0;
     stock.fboRub = fbo;
+    stock.fboReference = fbo==null ? window.marketplaceStockAssetCoverage?.(date) : null;
     const stockHeading = document.getElementById('k-stock-heading');
     stockHeading.textContent = fbo==null ? 'Запасы склада и производства' : 'Запасы компании';
     document.getElementById('k-frz').textContent = window.fmtR(stock.totalUsd * stock.rate + (fbo ?? 0));
     document.getElementById('k-stock-breakdown').setAttribute('aria-label',fbo==null ?
       'Доли в стоимости запасов склада и производства' : 'Доли в общей стоимости запасов');
     document.getElementById('k-stock-date').textContent = 'На ' + date.split('-').reverse().join('.') +
-      (fbo==null ? ' · оценка FBO недоступна' : stock.source==='stock-sheet' ? ' · по складской сверке' :
+      (fbo==null ? ' · без полной оценки FBO' : stock.source==='stock-sheet' ? ' · по складской сверке' :
         stock.closedAt ? ' · зафиксировано' : ' · по данным учёта');
     return stock;
   }
@@ -1848,7 +1879,8 @@
     const schemeStatus = document.getElementById('market-accounting-scope');
     schemeStatus.hidden = scheme==='ALL';
     schemeStatus.textContent = scheme==='ALL' ? '' : coverage.schemeUnknown ?
-      'Финансы '+scheme+' · отчёты без разбивки по схемам исключены.' : 'Финансы и выкуп · '+scheme;
+      'Схема '+scheme+' · '+(coverage.available ? 'часть отчётов не содержит разбивки.' : 'финансовые итоги доступны по всем схемам вместе.') :
+      'Финансы и выкуп · '+scheme;
     const chargesAvailable = orgCharges?.hasTaxAccruals || orgCharges?.hasOperatingExpenses;
     document.getElementById('k-revenue-finance').hidden = !coverage.available;
     document.getElementById('k-expenses-total').closest('.kpi-card').hidden = !coverage.available;
@@ -1896,10 +1928,12 @@
       };
     } else if (reportNotice) reportNotice.hidden = true;
     const buyout = funnel?.stages[1]?.share;
+    document.getElementById('k-bo-label').textContent = scheme==='ALL' ? 'Выкуп заказов' : 'Выкуп заказов · '+scheme;
     const buyoutBadge = document.getElementById('k-bo');
     buyoutBadge.textContent = buyout ?? '—';
     const buyoutStatus = document.getElementById('k-bo-status');
-    buyoutStatus.textContent = funnel?.buyoutNote || '';
+    buyoutStatus.textContent = buyout ? 'Выкуплено от заказанного количества, в штуках.' + (funnel.buyoutNote ? ' '+funnel.buyoutNote : '') :
+      funnel?.buyoutNote || '';
     buyoutStatus.hidden = !buyoutStatus.textContent;
     const kp = document.getElementById('k-prof');
     kp.textContent = money(st.net,coverage,profitPartial);

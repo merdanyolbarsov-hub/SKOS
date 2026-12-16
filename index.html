@@ -10,7 +10,7 @@
     #skos-startup progress:not([hidden]){display:block;margin:14px auto 0;width:190px;height:7px;accent-color:#46647e}
   </style>
   <link rel="icon" type="image/svg+xml" href="assets/skos-finance.svg" />
-  <link rel="stylesheet" href="style.css?v=20261216-order-coverage" />
+  <link rel="stylesheet" href="style.css?v=20261216-payout-context" />
   <link rel="stylesheet" href="themes.css?v=20261214-fbo-panels" />
   <script src="themes.js?v=20261209-tables"></script>
 </head>
@@ -156,8 +156,12 @@
                 <div class="kpi-val"><span id="k-rev">—</span> <small class="kpi-share" id="k-rev-share" title="Доля от продаж до возвратов" hidden></small></div>
               </div>
             </div>
+            <div id="summary-all-schemes" hidden>
+              <div class="kpi-heading">Финансовые итоги · все схемы</div>
+              <dl class="kpi-breakdown kpi-sub" id="summary-all-schemes-totals"></dl>
+            </div>
             <div class="summary-buyout">
-              <div class="kpi-heading"><span>Выкуп заказов</span><span class="badge badge-blue" id="k-bo" title="Выкуплено до возвратов от заказанного количества">—</span></div>
+              <div class="kpi-heading"><span id="k-bo-label">Выкуп заказов</span><span class="badge badge-blue" id="k-bo" title="Выкуплено до возвратов от заказанного количества">—</span></div>
               <div class="kpi-sub" id="k-bo-status" hidden></div>
             </div>
           </div>
@@ -205,7 +209,7 @@
                 <th scope="col" class="num">Возвраты</th><th scope="col" class="num">Корректировки</th>
                 <th scope="col" class="num">Чистая выручка</th>
                 <th scope="col" class="num">Начислено к выплате</th><th scope="col" class="num">Оплачено по отчётам</th>
-                <th scope="col" class="num">Ожидаем к оплате</th></tr></thead>
+                <th scope="col" class="num">Поступило в банк (ДДС)</th><th scope="col" class="num">Ожидаем к оплате</th></tr></thead>
               <tbody id="summary-monthly-rows"></tbody>
             </table>
           </div>
@@ -214,7 +218,7 @@
             <button class="btn" type="button" aria-label="Предыдущая страница">←</button>
             <button class="btn" type="button" aria-label="Следующая страница">→</button>
           </div>
-          <p class="section-hint">Штуки по дате заказа, суммы по финансовым отчётам. * Данные загружены частично. Прочерк означает, что данных нет.</p>
+          <p class="section-hint">Заказы по дате оформления, поступления по дате банка. * Данные загружены частично. Прочерк означает, что данных нет.</p>
           <details id="payout-details" class="payout-details">
             <summary>Сверка поступлений по площадкам</summary>
             <div id="payout-details-content"></div>
@@ -678,8 +682,8 @@
   <script src="browser-compat.js?v=20261130-4"></script>
   <script src="abc-xyz.js?v=20261216-readable-groups"></script>
   <script src="marketplace-colors.js?v=20261216-color-aliases"></script>
-  <script src="app.js?v=20261216-order-coverage"></script>
-  <script type="module" src="marketplace-workspace.mjs?v=20261216-order-coverage"></script>
+  <script src="app.js?v=20261216-payout-context"></script>
+  <script type="module" src="marketplace-workspace.mjs?v=20261216-payout-context"></script>
   <script src="unit.js?v=20261216-model-matching"></script>
   <script src="directory-folders.js?v=20261215-size-order"></script>
   <script src="production-batches.js?v=20261209-stock-flow"></script>
@@ -709,7 +713,7 @@
       </form>
     </dialog>
   </template>
-  <script src="guide.js?v=20261216-order-coverage" defer></script>
+  <script src="guide.js?v=20261216-payout-context" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261207-cloud-parts" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>

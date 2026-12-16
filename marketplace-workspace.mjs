@@ -11,7 +11,7 @@ import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from '.
 import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexBusinessCampaigns,readYandexFinanceStatus,readYandexReportIdentity,readYandexReportOrderStores,requestYandexFinanceMonth}
   from './marketplace-finance-sources.mjs?v=20261212-ym-sellers';
 import {wbFinanceTable} from './marketplace-finance-tables.mjs?v=20261211-finance';
-import {summarizeYandexPayments,yandexPaymentSellers} from './marketplace-yandex-payments.mjs?v=20261212-ym-sellers';
+import {summarizeYandexPayments,yandexPaymentSellers} from './marketplace-yandex-payments.mjs?v=20261216-payment-types';
 import {yandexServicesTable} from './marketplace-yandex-services.mjs?v=20261212-ym-sellers';
 import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261216-protect-quantities';
 
@@ -213,6 +213,44 @@ window.marketplaceStockAssetHistory = date => {
   const saved = live().stockValueMonths?.[date];
   if (Number.isFinite(saved)) return saved;
   return fboStockValue(fboAccountsFor(date),date);
+};
+
+function sameDayFboCoverage(date) {
+  const accounts = fboAccountsFor(date);
+  const snapshots = accounts.filter(account=>account?.stockDay===date && Array.isArray(account.stock));
+  const index = snapshots.length ? window.buildSkuIndex(date.slice(0,7)) : null;
+  let value = 0, pricedQuantity = 0, snapshotQuantity = 0;
+  for (const account of snapshots) {
+    for (const item of account.stock) {
+      const quantity = Number(item.qty);
+      if (!(quantity>0) || !Number.isFinite(quantity)) continue;
+      snapshotQuantity += quantity;
+      const {cost} = displayStockCost(item,account,date,index);
+      if (!(cost>0) || !Number.isFinite(cost)) continue;
+      pricedQuantity += quantity;
+      value += quantity*cost;
+    }
+  }
+  const partial = snapshots.length!==accounts.length || pricedQuantity!==snapshotQuantity;
+  return {value:snapshots.length && (!partial || pricedQuantity) && Number.isFinite(value) ? value : null,
+    date,partial,snapshotAccounts:snapshots.length,totalAccounts:accounts.length,pricedQuantity,snapshotQuantity};
+}
+
+window.marketplaceStockAssetCoverage = date => {
+  if (!window.db.erp?.marketplaceStockInAssets) return null;
+  const saved = live().stockValueMonths || {};
+  const days = new Set([date,...Object.keys(saved),
+    ...Object.values(live().accounts || {}).map(account=>account.stockDay)]);
+  const requested = sameDayFboCoverage(date);
+  for (const day of [...days].filter(day=>/^\d{4}-\d{2}-\d{2}$/.test(day) && day<=date).sort().reverse()) {
+    if (Number.isFinite(saved[day])) {
+      return {value:saved[day],date:day,partial:false,snapshotAccounts:null,totalAccounts:null,
+        pricedQuantity:null,snapshotQuantity:null};
+    }
+    const coverage = day===date ? requested : sameDayFboCoverage(day);
+    if (coverage.value!=null) return coverage;
+  }
+  return requested;
 };
 
 async function exportExcel(rows,name) {
@@ -1267,8 +1305,9 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
             payments = {...result,checked:financeToday};
           }
           if (result?.partial) {
-            const note = 'Отчёт о платежах частичный. Строк без даты: '+result.partial.undated+
-              ', без ID транзакции: '+result.partial.withoutId+'.';
+            const excluded = [[result.partial.undated,'без даты'],[result.partial.withoutId,'без ID транзакции'],
+              [result.partial.unknownType,'с неизвестным типом']].filter(([count])=>count>0);
+            const note = 'Отчёт о платежах частичный. Исключены строки '+excluded.map(([count,label])=>label+' — '+count).join(', ')+'.';
             sourceIssue = [sourceIssue,note].filter(Boolean).join(' · ');
             rememberFinanceIssue(key,month,sourceIssue);
             extraIssues.set(attempt+'/finance',label+' · '+sourceIssue);

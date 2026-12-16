@@ -88,15 +88,25 @@ export function summarizeYandexPayments(sheets,account,from,through,identity) {
     throw new Error('В платежах одного магазина есть несколько ИНН. Проверьте «Сверить магазины и ИНН».');
   }
   const seen = new Map();
+  const transactionTypes = new Map();
   const totals = {accrued:0,withheld:0,refunded:0};
-  let undated = 0, withoutId = 0;
+  let undated = 0, withoutId = 0, unknownType = 0;
   for (const row of relevant) {
     if (row.business && row.business!==String(account.business)) throw new Error('Отчёт по платежам содержит другой кабинет.');
+    const hasId = !missing(row.transaction);
+    if (hasId && row.date && row.type) {
+      const previous = transactionTypes.get(row.transaction);
+      if (previous && previous!==row.type) throw new Error('Маркет передал разные типы по одному ID транзакции.');
+      transactionTypes.set(row.transaction,row.type);
+    }
     const type = types.get(row.type);
-    if (!type) throw new Error('Маркет вернул неизвестный тип платёжной транзакции.');
+    if (!type) {
+      unknownType++;
+      continue;
+    }
     if (!row.date) undated++;
-    if (missing(row.transaction)) withoutId++;
-    if (!row.date || missing(row.transaction)) continue;
+    if (!hasId) withoutId++;
+    if (!row.date || !hasId) continue;
     const cents = yandexMoneyCents(row.value);
     if (type==='accrued' && cents<0) throw new Error('Маркет вернул начисление с отрицательным знаком.');
     const amount = Math.abs(cents);
@@ -110,7 +120,10 @@ export function summarizeYandexPayments(sheets,account,from,through,identity) {
   }
   const net = totals.accrued-totals.withheld-totals.refunded;
   if (![net,...Object.values(totals)].every(Number.isSafeInteger)) throw new Error('Итог отчёта Маркета превышает точность расчёта.');
-  if (!seen.size) throw new Error('В платёжных строках выбранного магазина не подтверждены дата или ID транзакции.');
+  if (!seen.size) {
+    throw new Error(unknownType ? 'У выбранного магазина нет подтверждённых платёжных транзакций. Строк с неизвестным типом: '+unknownType+'.' :
+      'В платёжных строках выбранного магазина не подтверждены дата или ID транзакции.');
+  }
   return {from,through,net,...totals,transactions:seen.size,
-    ...((undated || withoutId) && {partial:{undated,withoutId}})};
+    ...((undated || withoutId || unknownType) && {partial:{undated,withoutId,...(unknownType && {unknownType})}})};
 }

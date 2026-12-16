@@ -49,6 +49,26 @@ test('localized dates and Excel serials are accepted while incomplete rows stay 
   assert.throws(()=>read([row('—','25.11.2026','400','Начисление')]),/не подтверждены дата или ID/);
 });
 
+test('unknown Yandex payment types leave verified transactions available as a partial total',()=>{
+  const accrual = row('a','2026-11-25','120','Начисление');
+  const result = read([
+    accrual,accrual,row('b','2026-11-26','-20','Удержание'),row('c','2026-11-27','10','Возврат'),
+    row('d','2026-11-27','500','Неизвестная операция'),row('e','2026-11-28','нет суммы','Неизвестная операция'),
+    row('f','2026-12-01','200','Неизвестная операция'),
+    row('g','2026-11-28','300','Неизвестная операция','992','Соседний магазин')
+  ]);
+  assert.deepEqual(result,{from:'2026-11-01',through:'2026-11-30',net:9000,
+    accrued:12000,withheld:2000,refunded:1000,transactions:3,partial:{undated:0,withoutId:0,unknownType:2}});
+});
+
+test('unknown types cannot produce a complete payment total or share the ID of a verified transaction',()=>{
+  const unknown = row('a','2026-11-25','20','Неизвестная операция');
+  assert.throws(()=>read([unknown]),/нет подтверждённых платёжных транзакций.*неизвестным типом: 1/);
+  assert.throws(()=>read([unknown,row('a','2026-11-25','20','Начисление')]),/разные типы по одному ID/);
+  assert.throws(()=>read([unknown,row('b','2026-11-25','20','Начисление','')]),/не подтвердил магазин/);
+  assert.throws(()=>read([unknown,row('b','2026-11-25','-20','Начисление')]),/отрицательным знаком/);
+});
+
 test('seller diagnostics distinguish two tax IDs sharing the same report store and protect its financial total',()=>{
   const first = [...row('t1','2026-05-05','120','Начисление'), '123456789012','001/26'];
   const second = [...row('t2','2026-05-19','240','Начисление'), '2234567890','002/26'];
