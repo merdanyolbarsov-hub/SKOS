@@ -315,7 +315,7 @@ export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {},orde
   const incomplete = missing>0;
   const knownZero = count===0 && total>0 && !incomplete && !schemesIncomplete;
   const totals = metrics(across,incomplete,knownZero,schemesIncomplete);
-  const coverage = {total,missing,estimated:usedEstimates,complete:total>0 && !incomplete && !schemesIncomplete &&
+  const coverage = {total,missing,schemeIncomplete:schemesIncomplete,estimated:usedEstimates,complete:total>0 && !incomplete && !schemesIncomplete &&
     Object.values(totals).every(value=>value.value!=null && !value.partial),
     comparisonPartial:usedEstimates || incomplete || totals.netBuyerRub.value==null || totals.netBuyerRub.partial,
     notes:[notes.period,notes.dedup,

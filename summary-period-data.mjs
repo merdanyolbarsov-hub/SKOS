@@ -26,11 +26,10 @@ export function presetSummaryDates(year,month,today) {
   return {from:from>today ? today.slice(0,7)+'-01' : from,through:end>today ? today : end};
 }
 
-export function fullSummaryMonths(range) {
+export function summaryOverlappingMonths(range) {
   if (!range || !summaryDateRange(range,range.through)) return [];
   const [startYear,startMonth] = range.from.split('-');
   const [endYear,endMonth] = range.through.split('-');
-  if (range.from.slice(-2)!=='01' || range.through!==monthEnd(endYear,endMonth)) return [];
   const periods = [];
   for (let year=Number(startYear), month=Number(startMonth); ; ) {
     periods.push({year:String(year),month:String(month).padStart(2,'0')});
@@ -40,9 +39,15 @@ export function fullSummaryMonths(range) {
   }
 }
 
+export function fullSummaryMonths(range) {
+  const months = summaryOverlappingMonths(range);
+  const last = months.at(-1);
+  return last && range.from.slice(-2)==='01' && range.through===monthEnd(last.year,last.month) ? months : [];
+}
+
 const metricFields = ['netRevenue','grossSales','returns','marketplaceExpenses','logistics','advertising',
   'cost','tax','taxReserve','operatingExpenses','netProfit','commission','storage','penalties',
-  'otherExpenses','feeAdjustments','expectedPayout'];
+  'otherExpenses','feeAdjustments','marketplaceServiceGroup','expectedPayout'];
 const sourceExpenses = ['logistics','advertising'];
 
 function finite(value) {
@@ -66,24 +71,36 @@ function sumUnits(values) {
   return values.length ? total : null;
 }
 
+function knownSubtotal(values,sum,sourcePartial=false) {
+  const known = values.filter(Number.isFinite);
+  const value = sum(known);
+  const partial = sourcePartial || known.length!==values.length || value==null;
+  return {value:partial && value===0 ? null : value,partial};
+}
+
 export function summaryFinancials(metric,coverage,payout) {
   const expense = (id,label)=>metric?.parts?.find(part=>part.id===id &&
     (!label || part.label===label) && !(part.sourcePartial ?? part.partial))?.value;
   const sourceParts = sourceExpenses.map(id=>metric?.parts?.find(part=>part.id===id));
   const expensePartial = Object.fromEntries(sourceExpenses.map((id,index)=>
     [id,Boolean(sourceParts[index]?.sourcePartial)]));
+  const payoutPartial = Boolean(payout?.partial);
+  const payoutValue = payout && typeof payout==='object' ? payout.value : payout;
   const values = {...metric,commission:expense('commission','Комиссия'),storage:expense('storage'),
-    penalties:expense('penalties'),otherExpenses:expense('other'),feeAdjustments:expense('adjustment'),expectedPayout:payout};
+    penalties:expense('penalties'),otherExpenses:expense('other'),feeAdjustments:expense('adjustment'),
+    marketplaceServiceGroup:expense('commission','Комиссия и услуги'),expectedPayout:payoutPartial && payoutValue===0 ? null : payoutValue};
   for (const [index,id] of sourceExpenses.entries()) {
     if (expensePartial[id]) values[id] = sourceParts[index]?.value || null;
   }
   const coverageMissing = Boolean(metric?.partial || coverage?.missing || coverage?.schemeUnknown);
   const financePending = Boolean(coverage?.financePending);
+  const schemeUnknown = Boolean(coverage?.schemeUnknown);
+  const fieldPartial = {...expensePartial,expectedPayout:payoutPartial,marketplaceExpenses:Boolean(metric?.feesIncomplete)};
   return {
     ...Object.fromEntries(metricFields.map(key=>[key,finite(values[key])])),
     available:Boolean(metric?.available),
     provisional:coverageMissing || financePending,
-    coverageMissing,financePending,expensePartial,reportedNetUnits:null,
+    coverageMissing,financePending,schemeUnknown,expensePartial,fieldPartial,reportedNetUnits:null,reportedNetUnitsPartial:false,
     feesIncomplete:Boolean(metric?.feesIncomplete),
     profitProvisional:Boolean(metric?.costIncomplete || metric?.allocationEstimated || metric?.taxReserveMonths),
     costIncomplete:Boolean(metric?.costIncomplete),
@@ -94,42 +111,70 @@ export function summaryFinancials(metric,coverage,payout) {
 }
 
 export function combineSummaryFinancials(months) {
-  if (!months.length || months.some(month=>!month.available || month.provisional)) return summaryFinancials();
+  const available = months.filter(month=>month.available);
+  const coverageMissing = months.some(month=>!month.available || month.coverageMissing || month.schemeUnknown ||
+    (month.provisional && !month.financePending));
+  const financePending = months.some(month=>month.financePending);
+  const schemeUnknown = months.some(month=>month.schemeUnknown);
+  const provisional = coverageMissing || financePending || schemeUnknown;
+  const sum = key=>{
+    const sourcePartial = available.some(month=>month.fieldPartial?.[key] || month.expensePartial?.[key]);
+    return knownSubtotal(available.map(month=>month[key]),sumMoney,sourcePartial);
+  };
+  const amounts = Object.fromEntries(metricFields.map(key=>[key,sum(key)]));
+  const fieldPartial = Object.fromEntries(metricFields.map(key=>[key,amounts[key].partial]));
+  const totals = Object.fromEntries(metricFields.map(key=>
+    [key,provisional && amounts[key].value===0 ? null : amounts[key].value]));
+  const reported = knownSubtotal(available.map(month=>month.reportedNetUnits),sumUnits,
+    provisional || available.some(month=>month.reportedNetUnitsPartial));
+  const feesIncomplete = available.some(month=>month.feesIncomplete);
+  const costIncomplete = available.some(month=>month.costIncomplete);
+  if (provisional || feesIncomplete || costIncomplete || fieldPartial.netProfit) totals.netProfit = null;
   return {
-    ...Object.fromEntries(metricFields.map(key=>[key,sumMoney(months.map(month=>month[key]))])),
-    available:true,provisional:false,
-    coverageMissing:false,financePending:false,
-    reportedNetUnits:sumUnits(months.map(month=>month.reportedNetUnits)),
-    expensePartial:Object.fromEntries(sourceExpenses.map(id=>[id,months.some(month=>month.expensePartial?.[id])])),
-    feesIncomplete:months.some(month=>month.feesIncomplete),
-    profitProvisional:months.some(month=>month.profitProvisional),
-    costIncomplete:months.some(month=>month.costIncomplete),
-    expensesAllocated:months.some(month=>month.expensesAllocated),
-    allocationEstimated:months.some(month=>month.allocationEstimated),
-    taxReserveMonths:months.reduce((sum,month)=>sum+(month.taxReserveMonths ?? 0),0)
+    ...totals,available:available.length>0,provisional,coverageMissing,financePending,schemeUnknown,
+    reportedNetUnits:reported.value,reportedNetUnitsPartial:reported.partial,fieldPartial,
+    expensePartial:Object.fromEntries(sourceExpenses.map(id=>[id,fieldPartial[id]])),
+    feesIncomplete,costIncomplete,
+    profitProvisional:available.some(month=>month.profitProvisional),
+    expensesAllocated:available.some(month=>month.expensesAllocated),
+    allocationEstimated:available.some(month=>month.allocationEstimated),
+    taxReserveMonths:available.reduce((sum,month)=>sum+(month.taxReserveMonths ?? 0),0)
   };
 }
 
+function reportPayout(report) {
+  const raw = report?.expectedPayout;
+  if (raw==null || String(raw).trim()==='' || report.partialDetails?.includes('expectedPayout')) return null;
+  return finite(Number(raw));
+}
+
 export function summaryPayout(reports) {
-  return sumMoney(reports.map(report=>{
-    const raw = report.expectedPayout;
-    if (raw==null || String(raw).trim()==='' || report.partialDetails?.includes('expectedPayout')) return null;
-    return finite(Number(raw));
-  }));
+  return sumMoney(reports.map(reportPayout));
+}
+
+export function summaryPayoutSubtotal(reports=[]) {
+  return knownSubtotal((reports ?? []).map(reportPayout),sumMoney);
+}
+
+function reportNetUnits(report) {
+  const readNumber = raw=>typeof raw==='number' || typeof raw==='string' && raw.trim() ? finite(Number(raw)) : null;
+  const sold = readNumber(report?.sQty), returned = readNumber(report?.rQty);
+  if (!Number.isSafeInteger(sold) || sold<0 || !Number.isSafeInteger(returned) || returned<0 ||
+      report.partialDetails?.some(key=>key==='sQty' || key==='rQty')) return null;
+  if (returned===0 && [report.ret,report.realizationReturns].some(amount=>amount!=null &&
+    String(amount).trim()!=='' && readNumber(amount)!==0)) return null;
+  return sold-returned;
+}
+
+export function summaryReportedSalesSubtotal(reports=[],coverage) {
+  if (coverage?.empty) return {value:0,partial:false};
+  const coveragePartial = Boolean(coverage?.missing || coverage?.financePending || coverage?.schemeUnknown);
+  return knownSubtotal((reports ?? []).map(reportNetUnits),sumUnits,coveragePartial);
 }
 
 export function summaryReportedNetUnits(reports,coverage) {
-  if (coverage?.empty) return 0;
-  if (!reports?.length || coverage?.missing || coverage?.financePending || coverage?.schemeUnknown) return null;
-  const readNumber = raw=>typeof raw==='number' || typeof raw==='string' && raw.trim() ? finite(Number(raw)) : null;
-  return sumUnits(reports.map(report=>{
-    const sold = readNumber(report.sQty), returned = readNumber(report.rQty);
-    if (!Number.isSafeInteger(sold) || sold<0 || !Number.isSafeInteger(returned) || returned<0 ||
-        report.partialDetails?.some(key=>key==='sQty' || key==='rQty')) return null;
-    if (returned===0 && [report.ret,report.realizationReturns].some(amount=>amount!=null &&
-      String(amount).trim()!=='' && readNumber(amount)!==0)) return null;
-    return sold-returned;
-  }));
+  const {value,partial} = summaryReportedSalesSubtotal(reports,coverage);
+  return partial ? null : value;
 }
 
 const number = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
@@ -141,9 +186,14 @@ const percentage = (label,value,partial)=>line(label,value,'rate',partial);
 
 export function summaryMetricCards(finance,orders,financeNote) {
   const facts = orders?.totals ?? {};
-  const profitUnavailable = finance.costIncomplete || finance.provisional || finance.feesIncomplete || !Number.isFinite(finance.netProfit);
+  const fieldGap = key=>Boolean(finance.fieldPartial?.[key] || finance.expensePartial?.[key]);
+  const fieldProvisional = key=>finance.provisional || fieldGap(key);
+  const profitUnavailable = finance.costIncomplete || finance.provisional || finance.feesIncomplete ||
+    fieldGap('netProfit') || !Number.isFinite(finance.netProfit);
   const shownAmount = key=>(key==='cost' && finance.costIncomplete) || (key==='netProfit' && profitUnavailable) ?
     null : finance[key];
+  const financeRate = (key,base,label,partial=fieldProvisional(key))=>
+    percentage(label,fieldGap(key) || fieldGap(base) ? null : percent(shownAmount(key),finance[base]),partial || fieldProvisional(base));
   const financialStatus = key=>{
     if (key==='cost' && finance.costIncomplete) return 'Себестоимость не подтверждена';
     if (key==='netProfit' && finance.feesIncomplete) return 'Не все расходы МП';
@@ -152,8 +202,11 @@ export function summaryMetricCards(finance,orders,financeNote) {
     if (key==='tax' && finance.taxReserveMonths && Number.isFinite(finance.tax)) {
       return cents(finance.tax)===cents(finance.taxReserve) ? 'Налоговый резерв' : 'Налоги и резерв';
     }
+    if (key==='commission' && !Number.isFinite(finance.commission) && Number.isFinite(finance.marketplaceServiceGroup)) {
+      return 'Комиссия входит в услуги';
+    }
     if (!Number.isFinite(shownAmount(key))) return 'Нет данных в отчётах';
-    if (finance.coverageMissing || finance.expensePartial?.[key]) return 'Часть отчётов';
+    if (finance.coverageMissing || fieldGap(key)) return 'Часть отчётов';
     if (finance.financePending || key==='netProfit' && finance.profitProvisional) return 'Предварительный расчёт';
     if (key==='tax' && finance.expensesAllocated && finance.tax!==0) return 'Распределено по выручке';
     if (key==='tax') return finance.tax===0 ? 'Начислений в учёте нет' : 'По учёту юрлица';
@@ -167,24 +220,26 @@ export function summaryMetricCards(finance,orders,financeNote) {
       meta:[useMoney && Number.isFinite(quantity?.value) ? number.format(quantity.value)+' шт.'+(quantity.partial?'*':'') : '',extra]
         .filter(Boolean).join(' · '),rows,note:orders?.coverage?.notes?.join(' ') || 'Нет заказов по этому фильтру в загруженной истории.'};
   };
-  const moneyMetric = (id,label,key,headlineCaption,rate,rows,extraNote='',partial=finance.provisional) => ({
+  const moneyMetric = (id,label,key,headlineCaption,rate,rows,extraNote='',partial=fieldProvisional(key)) => ({
     id,label,...measure(shownAmount(key),'rub',partial),
     headline:measure(shownAmount(key),'rub',partial),headlineCaption,rate,status:financialStatus(key),
     meta:labelRate(key==='expectedPayout' ? null : rate.value,
       key==='netProfit' ? ' маржа' : key==='returns' ? ' от продаж' : ' от выручки'),rows,
     note:[financeNote,extraNote].filter(Boolean).join(' ')
   });
-  const taxPartial = Boolean(finance.provisional || finance.allocationEstimated || finance.taxReserveMonths);
-  const financeValue = (label,key)=>line(label,shownAmount(key),'rub',finance.provisional || finance.expensePartial?.[key] ||
+  const taxPartial = Boolean(fieldProvisional('tax') || finance.allocationEstimated || finance.taxReserveMonths);
+  const financeValue = (label,key)=>line(label,shownAmount(key),'rub',fieldProvisional(key) ||
     (key==='cost' && finance.costIncomplete) || (key==='netProfit' && finance.profitProvisional) ||
     (key==='marketplaceExpenses' && finance.feesIncomplete) || (key==='tax' && taxPartial));
   const revenue = financeValue('Выручка по финотчётам','netRevenue');
   const knownCost = finance.costIncomplete && Number.isFinite(finance.cost) && finance.cost!==0 ?
     [line('Учтённая себестоимость',finance.cost,'rub',true)] : [];
-  const byRevenue = (id,label,key,headlineCaption,extraNote='',partial=finance.provisional || finance.expensePartial?.[key]) => {
-    const rate = percentage(key==='advertising' ? 'ДРР от чистой выручки' : 'Доля от чистой выручки',
-      percent(shownAmount(key),finance.netRevenue),partial);
+  const byRevenue = (id,label,key,headlineCaption,extraNote='',partial=fieldProvisional(key)) => {
+    const rate = financeRate(key,'netRevenue',key==='advertising' ? 'ДРР от чистой выручки' : 'Доля от чистой выручки',partial);
     const rows = key==='cost' && finance.costIncomplete ? knownCost : [financeValue(headlineCaption,key)];
+    if (key==='commission' && Number.isFinite(finance.marketplaceServiceGroup)) {
+      rows.push(financeValue('Комиссия и услуги','marketplaceServiceGroup'));
+    }
     const note = finance.expensePartial?.[key] ? 'Учтены только отчёты с доступной суммой по этой статье.' : extraNote;
     return moneyMetric(id,label,key,headlineCaption,rate,
       [...rows,revenue,rate],note,partial);
@@ -214,29 +269,32 @@ export function summaryMetricCards(finance,orders,financeNote) {
     cancelled?.value>=0 && cancelled.value<=orderUnits?.value ? percent(cancelled.value,orderUnits.value) : null,
     cancelled?.partial || orderUnits?.partial);
   const buyoutRate = factLine('Доля выкупа',buyout,'rate');
-  const profitPartial = finance.provisional || finance.profitProvisional || finance.costIncomplete || finance.feesIncomplete;
-  const margin = percentage('Маржа',percent(shownAmount('netProfit'),finance.netRevenue),profitPartial);
-  const returnRate = percentage('Доля возвратов',percent(finance.returns,finance.grossSales),finance.provisional);
-  const taxRate = percentage('Доля налогов от чистой выручки',percent(finance.tax,finance.netRevenue),taxPartial);
-  const payoutRate = percentage('Доля начислений от чистой выручки',percent(finance.expectedPayout,finance.netRevenue),finance.provisional);
+  const profitPartial = fieldProvisional('netProfit') || finance.profitProvisional || finance.costIncomplete || finance.feesIncomplete;
+  const margin = financeRate('netProfit','netRevenue','Маржа',profitPartial);
+  const returnRate = financeRate('returns','grossSales','Доля возвратов');
+  const taxRate = financeRate('tax','netRevenue','Доля налогов от чистой выручки',taxPartial);
+  const payoutRate = financeRate('expectedPayout','netRevenue','Доля начислений от чистой выручки');
   const bookedTax = cents(finance.tax), reserve = cents(finance.taxReserve);
   const taxCaption = finance.taxReserveMonths ? bookedTax===reserve ? 'Расчётный налоговый резерв' :
     'Начисленные налоги и резерв' : 'Налоги юрлица';
-  const taxBreakdown = finance.taxReserveMonths && bookedTax!=null && reserve!=null ?
-    [line('Начисленные налоги',rubles(bookedTax-reserve),'rub',finance.provisional || finance.allocationEstimated),
-      line('Налоговый резерв 6%',finance.taxReserve,'rub',true)] : [];
+  const taxBreakdown = finance.taxReserveMonths && reserve!=null ? [
+    ...(bookedTax!=null && !fieldGap('tax') && !fieldGap('taxReserve') ?
+      [line('Начисленные налоги',rubles(bookedTax-reserve),'rub',finance.provisional || finance.allocationEstimated)] : []),
+    line('Налоговый резерв 6%',finance.taxReserve,'rub',true)
+  ] : [];
   const taxNote = [
     finance.taxReserveMonths ? 'Резерв 6% начисляется от положительной чистой выручки юрлица за открытые месяцы без начисленного налога.' : '',
     finance.allocationEstimated ? 'Налоги распределены пропорционально выручке по доступным отчётам.' :
       finance.expensesAllocated ? 'Налоги и расходы юрлица распределяются пропорционально выручке.' : ''
   ].filter(Boolean).join(' ');
-  const expenseBreakdown = [['Комиссия МП','commission'],['Логистика','logistics'],['Реклама и продвижение','advertising'],
+  const expenseBreakdown = [['Комиссия МП','commission'],['Комиссия и услуги','marketplaceServiceGroup'],
+    ['Логистика','logistics'],['Реклама и продвижение','advertising'],
     ['Хранение','storage'],['Штрафы','penalties'],['Прочие услуги и удержания','otherExpenses'],
     ['Корректировки расходов','feeAdjustments']]
     .filter(([,key])=>Number.isFinite(finance[key])).map(([label,key])=>financeValue(label,key));
   const expenseTotal = cents(finance.marketplaceExpenses);
   const listedExpenses = expenseBreakdown.reduce((sum,row)=>sum+cents(row.value),0);
-  if (!finance.feesIncomplete && expenseTotal!=null && expenseTotal!==listedExpenses) {
+  if (!finance.feesIncomplete && !fieldGap('marketplaceExpenses') && expenseTotal!=null && expenseTotal!==listedExpenses) {
     expenseBreakdown.push(line('Расходы без разбивки',rubles(expenseTotal-listedExpenses),'rub',finance.provisional));
   }
   const profitNote = [
@@ -270,7 +328,7 @@ export function summaryMetricCards(finance,orders,financeNote) {
       Number.isFinite(finance.commission) ? '' : 'В финотчётах может отсутствовать отдельная сумма комиссии.'),
     byRevenue('logistics','Логистика','logistics','Логистика по финотчётам'),
     byRevenue('cost','Себестоимость','cost','Себестоимость чистых продаж',finance.costIncomplete ? 'Полная себестоимость по отчётам недоступна.' : '',
-      finance.provisional || finance.costIncomplete),
+      fieldProvisional('cost') || finance.costIncomplete),
     byRevenue('advertising','Реклама','advertising','Расходы на продвижение'),
     moneyMetric('tax','Налоги','tax',taxCaption,taxRate,
       [financeValue(taxCaption,'tax'),...taxBreakdown,revenue,taxRate],taxNote,taxPartial),
@@ -294,14 +352,14 @@ export function summaryOrderDays(orders) {
     if (!byDate.has(row.date)) byDate.set(row.date,[]);
     byDate.get(row.date).push(row.totals);
   }
-  const partialHistory = Boolean(orders?.coverage?.missing);
+  const partialHistory = Boolean(orders?.coverage?.missing || orders?.coverage?.schemeIncomplete);
   const total = (rows,field)=>{
     const facts = rows.map(row=>row[field]);
     const known = facts.filter(fact=>Number.isFinite(fact?.value));
     const amounts = known.map(fact=>fact.value);
     const value = field.endsWith('Rub') ? sumMoney(amounts) : amounts.length ? amounts.reduce((sum,amount)=>sum+amount,0) : null;
-    return {value,partial:partialHistory || Boolean(orders?.totals?.[field]?.partial) ||
-      known.length!==facts.length || known.some(fact=>fact.partial)};
+    const partial = partialHistory || known.length!==facts.length || known.some(fact=>fact.partial);
+    return {value:partial && value===0 ? null : value,partial};
   };
   return [...byDate].sort(([a],[b])=>b.localeCompare(a))
     .map(([date,rows])=>({date,...Object.fromEntries(Object.entries(fields).map(([key,field])=>[key,total(rows,field)]))}));

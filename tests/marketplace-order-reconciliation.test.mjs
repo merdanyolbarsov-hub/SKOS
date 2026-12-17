@@ -377,3 +377,38 @@ test('canonical snapshots win overlapping months and keep nonoverlapping legacy 
   assert.equal(legacy.orders.length,4);
   assert.equal(canonical.orders.length,1);
 });
+
+test('Summary can recover separate saved date slices in one cabinet and month without double counting',()=>{
+  const month = '2026-10', oldOrg = 'ООО «Скос»';
+  const resolve = marketplaceOrgResolver([{id:'ORG',name:oldOrg}]);
+  const canonical = {org:'ORG',market:'OZON',store:'101',orders:[line({date:'2026-10-03',ordered:2})],
+    syncedMonths:{[month]:{from:'2026-10-01',through:'2026-10-14'}}};
+  const legacy = {org:oldOrg,market:'Ozon',store:'101',
+    orders:[line({date:'2026-10-18',ordered:20}),line({id:'2',date:'2026-10-16',ordered:3}),
+      line({id:'2',date:'2026-10-16',ordered:3}),line({id:'outside',date:'2026-10-08',ordered:90})],
+    syncedMonths:{[month]:{from:'2026-10-15',through:'2026-10-31'}}};
+  const key = accountKey(canonical), oldKey = accountKey(legacy);
+  const cache = {[key]:canonical,[oldKey]:legacy};
+  const source = JSON.stringify(cache);
+  const read = () => normalizeMarketplaceOrderCache(cache,resolve,{recoverSeparateDates:true});
+  assert.deepEqual(normalizeMarketplaceOrderCache(cache,resolve)[key].orders,canonical.orders);
+  const merged = read();
+  const filter = {...scope,month:'10'};
+  const report = source=>reconcileMarketplaceOrders(Object.values(source),filter,today,
+    marketplaceOrderCoverage([],source,filter,today));
+  assert.deepEqual(report(merged).totals.orderedUnits,{value:5,partial:false});
+  assert.deepEqual(merged[key].orders.map(order=>order.id),['1','2']);
+  assert.equal(merged[key].separateOrderRanges[month].length,2);
+  assert.equal(JSON.stringify(cache),source);
+
+  legacy.syncedMonths[month] = {from:'2026-10-16',through:'2026-10-31'};
+  const gap = read();
+  assert.deepEqual(report(gap).totals.orderedUnits,{value:5,partial:true});
+  assert.equal(gap[key].syncedMonths[month].through,'2026-10-14');
+  assert.equal(gap[key].separateOrderRanges[month][1].from,'2026-10-16');
+
+  legacy.syncedMonths[month] = {from:'2026-10-14',through:'2026-10-31'};
+  assert.deepEqual(read()[key],canonical);
+  legacy.syncedMonths[month] = {from:'2026-10-15',through:'2026-10-31',postingPartial:true};
+  assert.deepEqual(read()[key],canonical);
+});

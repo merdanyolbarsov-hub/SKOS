@@ -1800,33 +1800,42 @@
     const comparison = filter('f-cmp'), market = filter('f-mp'), scheme = filter('market-scheme');
     const scope = {year,month,org,market,scheme};
     const finance = createExecutiveFinance(scope);
-    const reportsFor = selection=>finance.scopedReports(selection.year,selection.month,market);
+    const reportsFor = selection=>finance.scopedReports(selection.year,selection.month,selection.market,selection.org,selection.scheme);
     const financials = selection=>{
       const {metric,coverage} = finance.read(selection);
       const reports = reportsFor(selection);
-      const payout = coverage.empty ? 0 : period.summaryPayout(reports);
-      const reportedNetUnits = period.summaryReportedNetUnits(reports,coverage);
+      const payout = coverage.empty ? 0 : period.summaryPayoutSubtotal(reports);
+      const reportedSales = period.summaryReportedSalesSubtotal(reports,coverage);
       const feesIncomplete = reports.some(report=>{
         const total = executiveAmount(reportDocumentAmounts(report).fees);
         if (report.partialDetails?.some(field=>field==='fees' || field==='mpFee')) return true;
         if (total!=null) return total!==finance.readSales(report).fees;
         return ['com','log','ads'].some(field=>executiveAmount(report[field])==null || report.partialDetails?.includes(field));
       });
-      return {...period.summaryFinancials({...metric,feesIncomplete},coverage,payout),reportedNetUnits};
+      return {...period.summaryFinancials({...metric,feesIncomplete},coverage,payout),
+        reportedNetUnits:reportedSales.value,reportedNetUnitsPartial:reportedSales.partial};
     };
-    const ordersFor = (selection,includeRows)=>window.marketplaceOrderReconciliation?.({...selection,includeRows,summaryRead:Boolean(selection.from)});
+    const ordersFor = (selection,includeRows)=>window.marketplaceOrderReconciliation?.({...selection,includeRows,
+      summaryHistory:true,summaryRead:Boolean(selection.from)});
+    const ordersToday = ()=>{
+      const today = window.today();
+      return ordersFor({...scope,year:'ALL',month:'ALL',from:today,through:today},false);
+    };
     document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(market);
 
     const range = period.view.range;
     if (range) {
       const selection = {...scope,year:'ALL',month:'ALL',...range};
-      const months = period.fullSummaryMonths(range).map(({year,month})=>({year,month,finance:financials({...scope,year,month})}));
+      const months = period.summaryOverlappingMonths(range).map(({year,month})=>({year,month,finance:financials({...scope,year,month})}));
       const metrics = period.combineSummaryFinancials(months.map(row=>row.finance));
-      const financeNote = !months.length ? 'Финотчёты содержат суммы за полный месяц. За выбранные даты доступны заказы и выкуп, если загружена история.' :
-        metrics.available ? '' : 'За выбранный период пока не хватает полных финансовых отчётов.';
+      const first = months[0], last = months.at(-1);
+      const financeBasis = first && last ? {from:first.year+'-'+first.month+'-01',through:window.stockMonthEnd(last.year+'-'+last.month)} : null;
+      const financeNote = metrics.available ? '' : 'Финансовые отчёты по выбранным фильтрам пока недоступны.';
       const orderHistory = window.refreshSummaryOrderHistory?.(selection);
-      const fullMonth = !months.length && range.from.slice(0,7)===range.through.slice(0,7) ? range.from.slice(0,7) : '';
-      period.view.paint({finance:metrics,orders:ordersFor(selection,true),scope:selection,financeNote,orderHistory,fullMonth,
+      const fullMonth = months.length===1 && (range.from!==financeBasis.from || range.through!==financeBasis.through) ?
+        first.year+'-'+first.month : '';
+      period.view.paint({finance:metrics,orders:ordersFor(selection,false),todayOrders:ordersToday(),scope:selection,
+        financeNote,orderHistory,fullMonth,financeBasis,
         readMonths:()=>months});
       return;
     }
@@ -1842,7 +1851,7 @@
         return {year,month,finance:financials({...scope,year,month})};
       });
     };
-    period.view.paint({finance:financials(scope),orders:ordersFor(scope,true),scope,readMonths,
+    period.view.paint({finance:financials(scope),orders:ordersFor(scope,false),todayOrders:ordersToday(),scope,readMonths,
       prior:prior && {finance:financials(prior),orders:ordersFor(prior,false),scope:prior}});
     window.refreshSummaryMarketplace?.({...scope,comparison});
   };

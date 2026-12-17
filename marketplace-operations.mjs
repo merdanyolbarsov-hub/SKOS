@@ -64,22 +64,55 @@ function cacheOrderRanges(account) {
   return ranges;
 }
 
-function mergeLegacyOrderMonths(current,legacy) {
+function verifiedOrderRange(range,month) {
+  const valid = date=>cacheOrderMonth(date)===month && Number.isFinite(Date.parse(date)) &&
+    new Date(date+'T00:00:00Z').toISOString().slice(0,10)===date;
+  return range && !range.postingPartial && valid(range.from) && valid(range.through) && range.from<=range.through;
+}
+
+function mergeLegacyOrderMonths(current,legacy,recoverSeparateDates) {
   const orders = current.orders || [], primary = cacheOrderRanges(current);
   const months = new Set([...Object.keys(primary),...orders.map(order=>cacheOrderMonth(order.date))]);
   const accepted = month=>Boolean(month) && !months.has(month);
   const oldRanges = Object.entries(cacheOrderRanges(legacy)).filter(([month])=>accepted(month));
-  const oldOrders = (legacy.orders || []).filter(order=>accepted(cacheOrderMonth(order.date)));
-  if (!oldRanges.length && !oldOrders.length) return current;
+  const separate = new Map(), separateOrderRanges = {...current.separateOrderRanges};
+  const combined = {};
+  if (recoverSeparateDates) for (const [month,range] of Object.entries(legacy.syncedMonths || {})) {
+    const existing = separateOrderRanges[month] || [current.syncedMonths?.[month]];
+    if (!verifiedOrderRange(range,month) || existing.some(saved=>!verifiedOrderRange(saved,month) ||
+      (saved.from<=range.through && range.from<=saved.through))) continue;
+    const parts = [...existing,range].sort((a,b)=>a.from.localeCompare(b.from));
+    separate.set(month,range);
+    separateOrderRanges[month] = parts;
+    if (parts.every((part,index)=>part.sourceVersion===parts[0].sourceVersion &&
+        (!index || part.from===shiftDays(parts[index-1].through,1)))) {
+      const checked = parts.map(part=>part.checked || '').sort()[0];
+      const orderScheme = parts.every(part=>part.orderScheme===parts[0].orderScheme) ? parts[0].orderScheme : undefined;
+      combined[month] = {...primary[month],from:parts[0].from,through:parts.at(-1).through,checked,orderScheme,
+        empty:parts.every(part=>part.empty===true)};
+    }
+  }
+  const oldOrders = (legacy.orders || []).filter(order=>{
+    const month = cacheOrderMonth(order.date);
+    const range = separate.get(month);
+    return accepted(month) || (range && range.from<=order.date && order.date<=range.through);
+  });
+  if (!oldRanges.length && !oldOrders.length && !separate.size) return current;
   const knownIds = new Set(orders.map(id));
-  const mergedOrders = [...orders,...oldOrders.filter(order=>!knownIds.has(id(order)))];
+  const mergedOrders = [...orders,...oldOrders.filter(order=>{
+    const key = id(order);
+    if (knownIds.has(key)) return false;
+    if (recoverSeparateDates) knownIds.add(key);
+    return true;
+  })];
   const supplement = field=>({...Object.fromEntries(Object.entries(legacy[field] || {}).filter(([month])=>accepted(month))),
     ...current[field]});
-  return {...current,orders:mergedOrders,syncedMonths:{...Object.fromEntries(oldRanges),...primary},
+  return {...current,orders:mergedOrders,syncedMonths:{...Object.fromEntries(oldRanges),...primary,...combined},
+    ...(separate.size && {separateOrderRanges}),
     wbStatusMonths:supplement('wbStatusMonths'),ozonReturnMonths:supplement('ozonReturnMonths')};
 }
 
-export function normalizeMarketplaceOrderCache(cached,resolveOrg) {
+export function normalizeMarketplaceOrderCache(cached,resolveOrg,{recoverSeparateDates=false} = {}) {
   const normalized = new Map();
   for (const [originalKey,account] of Object.entries(cached)) {
     const org = resolveOrg(account.org), market = marketplaceMarket(account.market);
@@ -92,7 +125,8 @@ export function normalizeMarketplaceOrderCache(cached,resolveOrg) {
       group.primary = entry;
     } else group.legacy.push(entry);
   }
-  return Object.fromEntries([...normalized].map(([key,{primary,legacy}])=>[key,legacy.reduce(mergeLegacyOrderMonths,primary)]));
+  return Object.fromEntries([...normalized].map(([key,{primary,legacy}])=>[key,
+    legacy.reduce((current,entry)=>mergeLegacyOrderMonths(current,entry,recoverSeparateDates),primary)]));
 }
 
 export function marketplaceAccountInScope(account,{org = 'ALL',orgIds,market = 'ALL',shop = ''},key = accountKey(account)) {

@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="style.css?v=20261218-ledger-audit" />
   <link rel="stylesheet" href="themes.css?v=20261214-fbo-panels" />
   <link rel="stylesheet" href="summary-executive.css?v=20261218-buyout-scope" />
-  <link rel="stylesheet" href="summary-period.css?v=20261218-summary-evidence" />
+  <link rel="stylesheet" href="summary-period.css?v=20261218-summary-filters" />
   <link rel="stylesheet" href="summary-reconciliation.css?v=20261218-order-filters" />
   <script src="themes.js?v=20261209-tables"></script>
 </head>
@@ -151,29 +151,34 @@
             <div><label for="f-mp">МАРКЕТПЛЕЙС</label><div class="summary-marketplace"><span id="summary-marketplace-icon" aria-hidden="true"></span><select id="f-mp" class="filter-select" onchange="render()"><option value="ALL">Все площадки</option><option value="WB">Wildberries</option><option value="OZON">Ozon</option><option value="YM">Яндекс Маркет</option></select></div></div>
           <div><label for="market-scheme">СХЕМА МП</label><select class="filter-select" id="market-scheme"><option value="ALL">Все схемы</option><option value="FBO">FBO</option><option value="FBS">FBS</option></select></div>
         </div>
+        <div class="summary-finance-context" hidden>
+          <p id="summary-finance-period" role="status" hidden></p>
+          <div class="summary-scheme-context" hidden>
+            <span>Есть финотчёты без разбивки FBO/FBS.</span>
+            <button type="button" class="btn" id="summary-all-schemes">Показать все схемы</button>
+          </div>
+        </div>
         <section id="summary-kpis" aria-label="Ключевые показатели"></section>
+        <div class="summary-order-history" hidden>
+          <p id="summary-order-history-note" role="status" hidden></p>
+          <button type="button" class="btn" id="summary-order-history-load" hidden>Загрузить за выбранные даты</button>
+        </div>
         <section class="card" id="summary-range-report" aria-labelledby="summary-range-title" hidden>
           <div class="card-header">
-            <h2 class="card-title" id="summary-range-title">Заказы по дням</h2>
-            <div class="summary-daily-modes" role="group" aria-label="Показатели по дням">
-              <button type="button" class="btn" data-summary-daily="orders" aria-pressed="true">Заказы</button>
-              <button type="button" class="btn" data-summary-daily="sales" aria-pressed="false">Продажи</button>
-            </div>
-          </div>
-          <div class="summary-order-history" hidden>
-            <p id="summary-order-history-note" role="status" hidden></p>
-            <button type="button" class="btn" id="summary-order-history-load" hidden>Загрузить за период</button>
+            <h2 class="card-title" id="summary-range-title">Сегодня</h2>
+            <time id="summary-today-date"></time>
           </div>
           <div class="director-table" tabindex="0" role="region" aria-labelledby="summary-range-title">
-            <table><thead id="summary-range-head"></thead>
+            <table><thead><tr>
+              <th scope="col" class="num">Заказов</th>
+              <th scope="col" class="num">Заказано, шт.</th>
+              <th scope="col" class="num">Сумма заказов</th>
+              <th scope="col" class="num">Чистый выкуп, шт.</th>
+              <th scope="col" class="num">Сумма выкупа</th>
+            </tr></thead>
             <tbody id="summary-range-days"></tbody></table>
           </div>
           <p class="summary-kpi-note" id="summary-range-day-note" hidden></p>
-          <div class="row-actions summary-monthly-pager" id="summary-range-pager" hidden>
-            <output aria-live="polite"></output>
-            <button class="btn" type="button" aria-label="Предыдущая страница">←</button>
-            <button class="btn" type="button" aria-label="Следующая страница">→</button>
-          </div>
         </section>
         <dialog class="summary-period-dialog" id="summary-period-dialog" aria-labelledby="summary-period-title">
           <form class="summary-period-form">
@@ -210,11 +215,6 @@
             <table><tbody id="summary-metric-rows"></tbody></table>
           </div>
           <p class="summary-metric-note" id="summary-metric-note" hidden></p>
-          <section class="summary-metric-daily" aria-labelledby="summary-metric-days-title" hidden>
-            <h3 id="summary-metric-days-title"></h3>
-            <div class="summary-metric-table"><table><tbody id="summary-metric-days"></tbody></table></div>
-            <button type="button" class="btn" id="summary-metric-more" hidden>Ещё дни</button>
-          </section>
           <section class="summary-metric-period-breakdown" aria-labelledby="summary-metric-months-title" hidden>
             <h3 id="summary-metric-months-title">По месяцам</h3>
             <div class="summary-metric-table"><table><tbody id="summary-metric-months"></tbody></table></div>
@@ -655,9 +655,9 @@
   <script src="abc-xyz.js?v=20261216-readable-groups"></script>
   <script src="marketplace-colors.js?v=20261216-color-aliases"></script>
   <script src="marketplace-finance-period.js?v=20261218-buyout-scope"></script>
-  <script src="app.js?v=20261218-summary-evidence"></script>
-  <script type="module" src="summary-dashboard.mjs?v=20261218-summary-evidence"></script>
-  <script type="module" src="marketplace-workspace.mjs?v=20261218-summary-evidence"></script>
+  <script src="app.js?v=20261218-summary-filters"></script>
+  <script type="module" src="summary-dashboard.mjs?v=20261218-summary-filters"></script>
+  <script type="module" src="marketplace-workspace.mjs?v=20261218-summary-filters"></script>
   <script src="unit.js?v=20261216-ozon-quantities"></script>
   <script src="directory-folders.js?v=20261215-size-order"></script>
   <script src="production-batches.js?v=20261209-stock-flow"></script>
@@ -687,7 +687,7 @@
       </form>
     </dialog>
   </template>
-  <script src="guide.js?v=20261218-summary-evidence" defer></script>
+  <script src="guide.js?v=20261218-summary-filters" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261207-cloud-parts" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>
