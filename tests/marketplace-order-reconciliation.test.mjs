@@ -8,6 +8,7 @@ import {marketplaceOrderCoverage,yandexOrderSourceVersion} from '../marketplace-
 const today = '2026-12-17';
 const scope = {year:'2026',month:'ALL',org:'ORG',market:'ALL',scheme:'ALL'};
 const knownCoverage = {total:12,missing:0};
+const unavailableRate = {value:null,partial:true,eligibleUnits:null,netUnits:null};
 const monthLoader = (account,fetcher)=>createMarketplaceMonthLoader(
   {proxy:'https://relay.example',relayKey:'test',accounts:[account]},
   {fetcher,now:()=>Date.parse(today+'T12:00:00Z'),wait:async()=>{},retries:0});
@@ -110,7 +111,7 @@ test('loads matching Ozon FBS price pairs and counts distinct customer orders ac
   assert.deepEqual(totals.netBuyerRub,{value:107.25,partial:true});
   assert.deepEqual(totals.netSellerRub,{value:125.50,partial:true});
   assert.equal(coverage.comparisonPartial,true);
-  assert.deepEqual(honestBuyoutRate,{value:null,partial:true});
+  assert.deepEqual(honestBuyoutRate,unavailableRate);
 });
 
 test('Yandex distinguishes checkout cancellation, refused items and returned buyer value',async ()=>{
@@ -141,19 +142,19 @@ test('Yandex distinguishes checkout cancellation, refused items and returned buy
   assert.deepEqual(totals.returnedAfterBuyoutBuyerRub,{value:null,partial:true});
   assert.deepEqual(totals.netBuyerRub,{value:180,partial:true});
   assert.deepEqual(totals.marketplaceDiscountRub,{value:null,partial:true});
-  assert.deepEqual(honestBuyoutRate,{value:50,partial:false});
+  assert.deepEqual(honestBuyoutRate,{value:50,partial:false,eligibleUnits:6,netUnits:3});
 });
 
 test('the buyout denominator removes all open and pre-dispatch pieces and leaves other losses in scope',()=>{
   const fact = value=>({value,partial:false});
   const totals = {orderedUnits:fact(100),cancelledBeforeDispatch:fact(20),inProgressUnits:fact(30),
     recentOpenUnits:fact(10),notRedeemed:fact(10),returnedAfterBuyout:fact(5),netUnits:fact(35)};
-  assert.deepEqual(calculateHonestBuyout(totals),{value:70,partial:false});
-  assert.deepEqual(calculateHonestBuyout(totals,false),{value:null,partial:true});
-  assert.deepEqual(calculateHonestBuyout({...totals,inProgressUnits:{value:10,partial:true}}),{value:null,partial:true});
-  assert.deepEqual(calculateHonestBuyout({...totals,inProgressUnits:fact(80),netUnits:fact(0)}),{value:null,partial:true});
+  assert.deepEqual(calculateHonestBuyout(totals),{value:70,partial:false,eligibleUnits:50,netUnits:35});
+  assert.deepEqual(calculateHonestBuyout(totals,false),unavailableRate);
+  assert.deepEqual(calculateHonestBuyout({...totals,inProgressUnits:{value:10,partial:true}}),unavailableRate);
+  assert.deepEqual(calculateHonestBuyout({...totals,inProgressUnits:fact(80),netUnits:fact(0)}),unavailableRate);
   assert.deepEqual(calculateHonestBuyout({...totals,inProgressUnits:fact(80),netUnits:fact(0),
-    notRedeemed:fact(0),returnedAfterBuyout:fact(0)}),{value:null,partial:false});
+    notRedeemed:fact(0),returnedAfterBuyout:fact(0)}),{value:null,partial:false,eligibleUnits:0,netUnits:0});
 });
 
 test('the annual rate labels a complete observed cohort when calendar coverage is partial',()=>{
@@ -161,15 +162,15 @@ test('the annual rate labels a complete observed cohort when calendar coverage i
   const account = {org:'ORG',market:'YM',store:'12',orders:[left]};
   const missingMonths = {total:12,missing:7};
   const annual = reconcileMarketplaceOrders([account],scope,today,missingMonths);
-  assert.deepEqual(annual.honestBuyoutRate,{value:75,partial:true});
+  assert.deepEqual(annual.honestBuyoutRate,{value:75,partial:true,eligibleUnits:8,netUnits:6});
   assert.deepEqual(annual.totals.orderedUnits,{value:10,partial:true});
   const monthly = reconcileMarketplaceOrders([account],{...scope,month:'12'},today,{total:1,missing:1});
-  assert.deepEqual(monthly.honestBuyoutRate,{value:null,partial:true});
+  assert.deepEqual(monthly.honestBuyoutRate,unavailableRate);
   const unresolved = {...left,recon:{...left.recon,refused:null}};
   assert.deepEqual(reconcileMarketplaceOrders([{...account,orders:[unresolved]}],scope,today,missingMonths)
-    .honestBuyoutRate,{value:null,partial:true});
+    .honestBuyoutRate,unavailableRate);
   assert.deepEqual(reconcileMarketplaceOrders([{...account,orders:[left,line({scheme:''})]}],
-    {...scope,scheme:'FBS'},today,missingMonths).honestBuyoutRate,{value:null,partial:true});
+    {...scope,scheme:'FBS'},today,missingMonths).honestBuyoutRate,unavailableRate);
 });
 
 test('a contradictory order suppresses the rate even if another order offsets it in the aggregate',()=>{
@@ -179,11 +180,11 @@ test('a contradictory order suppresses the rate even if another order offsets it
     line({id:'second',ordered:2,recon:{...outcomes,bought:1,refused:0}})
   ]};
   const {totals,honestBuyoutRate} = reconcileMarketplaceOrders([account],scope,today,knownCoverage);
-  assert.deepEqual(calculateHonestBuyout(totals),{value:75,partial:false});
-  assert.deepEqual(honestBuyoutRate,{value:null,partial:true});
+  assert.deepEqual(calculateHonestBuyout(totals),{value:75,partial:false,eligibleUnits:4,netUnits:3});
+  assert.deepEqual(honestBuyoutRate,unavailableRate);
 });
 
-test('annual observed-group rate excludes unverified and contradictory orders from both counts',()=>{
+test('annual and monthly observed rates exclude unverified and contradictory orders from both counts',()=>{
   const classified = line({ordered:10,recon:{bought:6,returned:1,refused:2,preDispatch:1,open:1}});
   const incomplete = line({id:'incomplete',ordered:500,recon:{bought:400,returned:1,open:50,preDispatch:20}});
   const contradictory = line({id:'contradictory',ordered:8,recon:{bought:8,returned:0,refused:8,preDispatch:0,open:0}});
@@ -191,12 +192,78 @@ test('annual observed-group rate excludes unverified and contradictory orders fr
   const account = {org:'ORG',market:'YM',store:'12',orders:[classified,incomplete,contradictory,open]};
   const annual = reconcileMarketplaceOrders([account],scope,today,{total:12,missing:4});
   assert.deepEqual(annual.totals.orderedUnits,{value:520,partial:true});
-  assert.deepEqual(annual.honestBuyoutRate,{value:null,partial:true});
-  assert.deepEqual(annual.observedBuyoutRate,{value:62.5,partial:true,eligibleUnits:8,netUnits:5});
+  assert.deepEqual(annual.honestBuyoutRate,unavailableRate);
+  assert.deepEqual(annual.observedBuyoutRate,{value:62.5,partial:true,eligibleUnits:8,netUnits:5,
+    netBuyerRub:{value:null,partial:true}});
   const monthly = reconcileMarketplaceOrders([account],{...scope,month:'12'},today,knownCoverage);
-  assert.equal(monthly.observedBuyoutRate.value,null);
+  assert.deepEqual(monthly.honestBuyoutRate,unavailableRate);
+  assert.deepEqual(monthly.observedBuyoutRate,annual.observedBuyoutRate);
   const none = reconcileMarketplaceOrders([{...account,orders:[incomplete,contradictory,open]}],scope,today,knownCoverage);
-  assert.deepEqual(none.observedBuyoutRate,{value:null,partial:true,eligibleUnits:0,netUnits:0});
+  assert.deepEqual(none.observedBuyoutRate,{value:null,partial:true,eligibleUnits:0,netUnits:0,
+    netBuyerRub:{value:null,partial:true}});
+});
+
+test('monthly buyout pools verified units for selected marketplaces and schemes',()=>{
+  const date = '2026-12-01';
+  const wb = {org:'ORG',market:'WB',store:'7',orders:[
+    line({id:'wb',wbOps:[['S1',date,100,'',10000,10000]],recon:{orderId:'wb'}})
+  ],wbStatusMonths:{'2026-12':{facts:[{id:'wb',date,scheme:'FBS',sold:1,returned:0,refused:0,open:0,preDispatch:0}]}}};
+  const ozon = {org:'ORG',market:'OZON',store:'8',orders:[
+    line({id:'ozon',ordered:3,sold:0,recon:{status:'cancelled',open:0},ozonFunnel:{ordered:3,sold:0,partial:0,refunded:0,refused:3}})
+  ]};
+  const ym = {org:'ORG',market:'YM',store:'9',orders:[
+    line({id:'ym',ordered:6,scheme:'FBY',recon:{bought:5,returned:1,refused:1,preDispatch:0,open:0}}),
+    line({id:'ym-unknown',ordered:20,scheme:'FBY'})
+  ]};
+  const rates = selection=>reconcileMarketplaceOrders([wb,ozon,ym],{...scope,month:'12',...selection},today,{total:3,missing:1});
+  assert.deepEqual(rates({}).observedBuyoutRate,{value:50,partial:true,eligibleUnits:10,netUnits:5,
+    netBuyerRub:{value:100,partial:true}});
+  assert.deepEqual(rates({market:'Wildberries'}).observedBuyoutRate,{value:100,partial:true,eligibleUnits:1,netUnits:1,
+    netBuyerRub:{value:100,partial:false}});
+  assert.deepEqual(rates({market:'Яндекс Маркет',scheme:'FBO'}).observedBuyoutRate,
+    {value:4/6*100,partial:true,eligibleUnits:6,netUnits:4,netBuyerRub:{value:null,partial:true}});
+  assert.equal(rates({market:'YM',scheme:'FBS'}).observedBuyoutRate.value,null);
+});
+
+test('refusals alone do not show 0 percent when other buyouts or dates are unverified',()=>{
+  const refusal = line({id:'refused',ordered:3,sold:0,recon:{status:'cancelled',open:0},
+    ozonFunnel:{ordered:3,sold:0,partial:0,refunded:0,refused:3}});
+  const unverifiedRefunds = line({id:'pending-refunds',ordered:10,sold:10,recon:{status:'delivered',open:0}});
+  const account = {org:'ORG',market:'OZON',store:'8',orders:[refusal,unverifiedRefunds]};
+  const monthly = {...scope,month:'12',market:'OZON',scheme:'FBS'};
+  const incomplete = reconcileMarketplaceOrders([account],monthly,today,{total:1,missing:0});
+  assert.deepEqual(incomplete.honestBuyoutRate,unavailableRate);
+  assert.deepEqual(incomplete.observedBuyoutRate,{value:null,partial:true,eligibleUnits:3,netUnits:0,
+    netBuyerRub:{value:0,partial:false}});
+  account.orders = [refusal];
+  const undercovered = reconcileMarketplaceOrders([account],monthly,today,{total:1,missing:1});
+  assert.equal(undercovered.observedBuyoutRate.value,null);
+  const annual = reconcileMarketplaceOrders([account],{...monthly,month:'ALL'},today,{total:12,missing:1});
+  assert.equal(annual.honestBuyoutRate.value,null);
+  const full = reconcileMarketplaceOrders([account],monthly,today,{total:1,missing:0});
+  assert.deepEqual(full.honestBuyoutRate,{value:0,partial:false,eligibleUnits:3,netUnits:0});
+  assert.equal(full.observedBuyoutRate.value,0);
+});
+
+test('observed net buyer value uses the classified cohort and reports missing or estimated prices',()=>{
+  const outcome = {preDispatch:0,open:0,refused:0,returned:0};
+  const exact = line({id:'exact',ordered:3,recon:{...outcome,bought:3,buyer:60015}});
+  const unclassified = line({id:'unclassified',ordered:20,recon:{...outcome,bought:20,netBuyer:100000,statusPartial:true}});
+  const unpriced = line({id:'unpriced',ordered:2,recon:{...outcome,bought:2}});
+  const ym = {org:'ORG',market:'YM',store:'7',orders:[exact,unclassified]};
+  const ozon = {org:'ORG',market:'OZON',store:'8',orders:[
+    line({id:'estimated',ordered:2,sold:2,recon:{status:'delivered',buyer:30010,open:0},
+      ozonFunnel:{ordered:2,sold:2,partial:0,refunded:0,refused:0}})
+  ]};
+  const calculate = accounts=>reconcileMarketplaceOrders(accounts,{...scope,month:'12'},today,knownCoverage);
+  const exactCohort = calculate([ym]);
+  assert.equal(exactCohort.totals.netBuyerRub.value,1600.15);
+  assert.deepEqual(exactCohort.observedBuyoutRate,{value:100,partial:true,eligibleUnits:3,netUnits:3,
+    netBuyerRub:{value:600.15,partial:false}});
+  assert.deepEqual(calculate([{...ym,orders:[...ym.orders,unpriced]}]).observedBuyoutRate,
+    {value:100,partial:true,eligibleUnits:5,netUnits:5,netBuyerRub:{value:600.15,partial:true}});
+  assert.deepEqual(calculate([ym,ozon]).observedBuyoutRate,
+    {value:100,partial:true,eligibleUnits:5,netUnits:5,netBuyerRub:{value:900.25,partial:true}});
 });
 
 test('preserves closed estimates and distinguishes no loaded data from confirmed zero',()=>{
@@ -219,7 +286,7 @@ test('normalizes legal aliases, cabinet and market identifiers, and retains conf
     syncedMonths:{[month]:period},
     orders:[line({scheme:'',date:'2026-12-03',orderedRub:123.45})],
     wbStatusMonths:{[month]:{facts:[{id:'1',date:'2026-12-03',scheme:'FBO',open:1,sold:0}]}}};
-  const ym = {org:'ООО "Скос"',market:'Яндекс Маркет',store:'12',syncFrom:month,
+  const ym = {org:'ООО Скос',market:'Яндекс Маркет',store:'12',syncFrom:month,
     syncedMonths:{[month]:{...period,sourceVersion:yandexOrderSourceVersion}},
     orders:[line({scheme:'FBY',ordered:4,orderedRub:410})]};
   const ozon = {org:'OTHER',market:'OZON',store:'8',syncFrom:month,
@@ -236,6 +303,35 @@ test('normalizes legal aliases, cabinet and market identifiers, and retains conf
   assert.deepEqual(calculate({shop:accountKey({...ym,market:'YM',org:'ORG'}),scheme:'FBO'}).totals.orderedUnits,{value:4,partial:false});
   assert.deepEqual(calculate({org:'OTHER',scheme:'FBS'}).totals.orderedUnits,{value:8,partial:false});
   assert.deepEqual(calculate({org:'OTHER',scheme:'FBO'}).totals.orderedUnits,{value:null,partial:true});
+});
+
+test('unquoted legacy labels resolve only to an unambiguous legal entity',()=>{
+  const resolve = marketplaceOrgResolver([
+    {id:'A',name:'ООО «Скос»'},{id:'B',name:'ООО «Другой»'},{id:'C',name:'ООО "Дру гой"',aliases:['ООО Другой']}
+  ]);
+  assert.equal(resolve('ООО Скос'),'A');
+  assert.equal(resolve('ООО Другой'),'C');
+  assert.equal(resolve('ООО «Другой»'),'B');
+  const ambiguous = marketplaceOrgResolver([{id:'B',name:'ООО «Другой»'},
+    {id:'C',name:'ООО Другой',aliases:['ООО ДРУГОЙ']}]);
+  assert.equal(ambiguous('ООО Другой'),'C');
+  const conflicting = marketplaceOrgResolver([{id:'B',name:'ООО «Другой»'},{id:'C',name:'ООО "Другой"'}]);
+  assert.equal(conflicting('ООО Другой'),'ООО Другой');
+});
+
+test('month indexing across all years matches a fresh per-snapshot selection',()=>{
+  const account = {market:'YM',org:'ORG',store:'7',orders:[
+    line({id:'a',date:'2026-12-01',ordered:2}),line({id:'b',date:'2027-12-01',ordered:3}),line({id:'c',date:'2027-11-01',ordered:10})
+  ]};
+  const view = {...scope,year:'ALL',month:'12'}, today = '2027-12-17';
+  const snapshot = new WeakMap();
+  const first = reconcileMarketplaceOrders([account],view,today,knownCoverage,snapshot);
+  assert.deepEqual(first,reconcileMarketplaceOrders([account],view,today,knownCoverage));
+  assert.equal(first.totals.orderedUnits.value,5);
+  account.orders = account.orders.map(row=>row.id==='c' ? {...row,date:'2027-12-03'} : row);
+  assert.equal(reconcileMarketplaceOrders([account],view,today,knownCoverage,snapshot).totals.orderedUnits.value,15);
+  account.orders[0] = {...account.orders[0],date:'2026-11-30'};
+  assert.equal(reconcileMarketplaceOrders([account],view,today,knownCoverage).totals.orderedUnits.value,13);
 });
 
 test('a shared legal name includes linked wallet records while explicit IDs stay scoped',()=>{

@@ -30,6 +30,9 @@
 .summary-finance-row > * { min-width:0; margin:0; }
 .summary-finance-row > div { display:grid; grid-template-columns:minmax(0,1fr); }
 .summary-finance-row > div > .card { margin:0; min-width:0; }
+.summary-market-column { align-content:start; gap:12px; }
+.summary-market-column > * { min-width:0; }
+.summary-market-column .executive-breakdown { height:auto; }
 .executive-summary-details { margin-bottom:12px; }
 .executive-summary-details > summary { cursor:pointer; padding:8px 4px; color:var(--muted); font-size:.86rem; }
 #tab-dash .executive-summary-details td.num { font-size:13px; font-weight:700; }

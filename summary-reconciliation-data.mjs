@@ -153,6 +153,19 @@ function sumFunnelFacts(values,monetary = false) {
   return {value:valid && (total!==0 || !partial) ? total/(monetary ? 100 : 1) : null,partial};
 }
 
+export function buildOrderMovement(orders) {
+  const totals = orders?.totals;
+  const stage = (units,money)=>({qty:metric(totals,units),money:metric(totals,money)});
+  const ordered = stage('orderedUnits','orderedBuyerRub');
+  const cancellationStages = [stage('cancelledBeforeDispatch','cancelledBeforeDispatchBuyerRub'),
+    stage('notRedeemed','notRedeemedBuyerRub'),stage('returnedAfterBuyout','returnedAfterBuyoutBuyerRub')];
+  const qty = sumFunnelFacts(cancellationStages.map(stage=>stage.qty));
+  const money = sumFunnelFacts(cancellationStages.map(stage=>stage.money),true);
+  const cancellationShare = !ordered.qty.partial && qty.value<=ordered.qty.value ? share(qty.value,ordered.qty.value) : null;
+  return {ordered,redeemed:stage('netUnits','netBuyerRub'),open:stage('inProgressUnits','inProgressBuyerRub'),
+    cancelled:{qty,money,cancellationShare}};
+}
+
 function orderStatusDonut(ordered,stages) {
   const outcomes = stages.filter(stage=>stage.id!=='ordered');
   const statusCounts = outcomes.filter(stage=>stage.qty.value!=null);
@@ -167,28 +180,24 @@ function orderStatusDonut(ordered,stages) {
 }
 
 export function buildExecutiveOrderFunnel({orders,finance,coverage} = {}) {
-  const totals = orders?.totals;
-  const ordered = metric(totals,'orderedUnits');
+  const {ordered,redeemed,open,cancelled} = buildOrderMovement(orders);
   const stages = [
-    {id:'ordered',label:'Заказано',qty:ordered,money:metric(totals,'orderedBuyerRub')},
-    {id:'redeemed',label:'Выкуплено',qty:metric(totals,'netUnits'),money:metric(totals,'netBuyerRub'),
+    {id:'ordered',label:'Заказано',...ordered},
+    {id:'redeemed',label:'Выкуплено',...redeemed,
       note:'Выкупленные единицы за вычетом возвратов.'},
-    {id:'open',label:'В пути / Ожидает',qty:metric(totals,'inProgressUnits'),money:metric(totals,'inProgressBuyerRub')},
-    {id:'cancelled',label:'Отмены и возвраты',
-      qty:sumFunnelFacts(['cancelledBeforeDispatch','notRedeemed','returnedAfterBuyout'].map(key=>metric(totals,key))),
-      money:sumFunnelFacts(['cancelledBeforeDispatchBuyerRub','notRedeemedBuyerRub','returnedAfterBuyoutBuyerRub']
-        .map(key=>metric(totals,key)),true),
+    {id:'open',label:'В пути / Ожидает',...open},
+    {id:'cancelled',label:'Отмены и возвраты',qty:cancelled.qty,money:cancelled.money,
       note:'Отмены до отгрузки, невыкупы и возвраты после выкупа.'}
   ];
   const report = summarizeReconciliationReports(finance || [],coverage);
-  const api = metric(totals,'netBuyerRub');
+  const api = {...redeemed.money};
   api.partial ||= Boolean(orders?.coverage?.comparisonPartial);
   const rate = metric(orders,'honestBuyoutRate');
-  const donut = orderStatusDonut(ordered,stages);
+  const donut = orderStatusDonut(ordered.qty,stages);
   return {title:'Воронка заказов и сверка',rate,donut,
     rows:stages.map(({qty,money,...stage})=>({...stage,qty,money,
-      share:(stage.id==='ordered' || donut) ? share(qty.value,ordered.value) : null,
-      sharePartial:ordered.partial || qty.partial})),
+      share:(stage.id==='ordered' || donut) ? share(qty.value,ordered.qty.value) : null,
+      sharePartial:ordered.qty.partial || qty.partial})),
     report:{value:report.value,partial:report.partial},api};
 }
 

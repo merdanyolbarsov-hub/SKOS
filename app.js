@@ -1086,8 +1086,7 @@
   }
 
   const directorReportKey = (period, name, mp) => JSON.stringify([period,name,mp]);
-  window.marketplaceReportAvailability = () => {
-    const reports = window.db.reports || [];
+  window.marketplaceReportAvailability = (reports = window.db.reports || []) => {
     const today = window.today(), currentPeriod = today.slice(0,7);
     const connections = window.marketplaceFinanceConnections?.() || [];
     const registered = new Set(connections.map(source=>JSON.stringify([source.org,source.market])));
@@ -1551,7 +1550,7 @@
     return [year,String(Number(month)-1).padStart(2,'0')];
   }
 
-  function executiveChargeRows(scope,scopedReports,coverageFor,readSales) {
+  function executiveChargeRows(scope,scopedReports,coverageFor,readSales,legalEntity) {
     const charges = new Map(), memo = new Map();
     const today = window.today().slice(0,7);
     const marketOrder = [...marketplaceNames.keys()];
@@ -1563,7 +1562,7 @@
     for (const tax of window.db.taxes || []) {
       for (const [period,cents] of taxAccruals(tax)) {
         if (!isAccountingMonth(period) || !tax.org || tax.mSum==null && tax.amt==null) continue;
-        const entry = get(period,tax.org);
+        const entry = get(period,legalEntity(tax.org,period));
         entry.taxRecorded = true;
         entry.tax += cents/100;
       }
@@ -1571,7 +1570,7 @@
     for (const expense of window.db.expenses || []) {
       const period = expenseMonth(expense);
       if (!isAccountingMonth(period) || !expense.org) continue;
-      get(period,expense.org).expenses += window.num(expense.amt)*(expense.cur==='USD' ? window.getAccountingRate(period) : 1);
+      get(period,legalEntity(expense.org,period)).expenses += window.num(expense.amt)*(expense.cur==='USD' ? window.getAccountingRate(period) : 1);
     }
 
     const groupByAccountMonth = (reports,coverage)=>{
@@ -1706,7 +1705,32 @@
   }
 
   function createExecutiveFinance({org='ALL',scheme='ALL'} = {}) {
-    const allReports = window.db.reports || [];
+    const scopeValues = window.marketplaceFinanceScope;
+    const aliases = new Map(), normalized = new WeakMap();
+    const legalEntity = (value,period='')=>{
+      if (value==='ALL') return value;
+      if (!aliases.has(period)) aliases.set(period,scopeValues.legalEntities([
+        ...(window.db.orgs || []),...window.directoryRows('orgs',period)
+      ]));
+      return aliases.get(period)(value);
+    };
+    const normalizeReport = report=>{
+      if (!normalized.has(report)) {
+        const owner = legalEntity(report.org,window.reportPeriod(report));
+        const market = scopeValues.marketplace(report.mp), fulfillment = scopeValues.scheme(report.scheme);
+        const same = owner===report.org && market===report.mp && fulfillment===(report.scheme ?? '');
+        normalized.set(report,same ? report : {...report,org:owner,mp:market,scheme:fulfillment});
+      }
+      return normalized.get(report);
+    };
+    const allReports = (window.db.reports || []).filter(report=>report && typeof report==='object').map(normalizeReport);
+    const selections = ({year,month,market,org:entity=org})=>{
+      const selectedMonth = scopeValues.month(month);
+      const period = String(year)+'-'+selectedMonth;
+      return {year:String(year),month:selectedMonth,market:scopeValues.marketplace(market),
+        org:legalEntity(entity,isAccountingMonth(period) ? period : '')};
+    };
+    scheme = scopeValues.scheme(scheme);
     const windows = new Map(), rows = new Map(), today = window.today();
     const connections = window.marketplaceFinanceConnections?.() || [];
     const byShop = new Map(connections.map(connection=>[connection.key,connection]));
@@ -1735,7 +1759,7 @@
       return sales;
     };
     const readCost = executiveReportCosts();
-    const reportAvailability = window.marketplaceReportAvailability();
+    const reportAvailability = window.marketplaceReportAvailability(allReports);
     const accepted = allReports.filter(report=>{
       const month = window.reportPeriod(report);
       return isAccountingMonth(month) && month<=today.slice(0,7) && readSales(report).net!=null;
@@ -1783,6 +1807,8 @@
     const closedSet = new Set(closed);
     const aggregate = aggregateReports(scoped), closedAggregate = aggregateReports(closed);
     const scopedReports = (year,month,market,entity = org,selectedScheme = scheme,closedOnly = false) => {
+      ({year,month,market,org:entity} = selections({year,month,market,org:entity}));
+      selectedScheme = scopeValues.scheme(selectedScheme);
       const key = JSON.stringify([year,month,entity,market,selectedScheme,closedOnly]);
       if (!windows.has(key)) {
         const reports = closedOnly ? (selectedScheme==='ALL' ? closedAggregate : closed) :
@@ -1819,6 +1845,7 @@
         financePending:reports.some(report=>!closedSet.has(report))};
     };
     const raw = (year,month,market,entity=org)=>{
+      ({year,month,market,org:entity} = selections({year,month,market,org:entity}));
       const key = JSON.stringify([year,month,market,entity]);
       if (!rows.has(key)) rows.set(key,summaryRow(year,month,market,(y,m,p)=>scopedReports(y,m,p,entity,scheme),
         (y,m,p,reports)=>coverageFor(y,m,p,entity,scheme,reports),readCost,readSales,marketplaceNames.get(market)));
@@ -1826,12 +1853,14 @@
     };
     const readers = new Map();
     const chargeRows = (row,entity=org)=>{
-      if (!readers.has(entity)) readers.set(entity,executiveChargeRows({org:entity,scheme},scopedReports,coverageFor,readSales));
+      entity = legalEntity(entity,isAccountingMonth(row.period) ? row.period : '');
+      if (!readers.has(entity)) readers.set(entity,executiveChargeRows({org:entity,scheme},scopedReports,coverageFor,readSales,legalEntity));
       return readers.get(entity)(row);
     };
-    const read = ({year,month,market,org:entity=org},includeLegacy=false)=>{
+    const read = (scope,includeLegacy=false)=>{
       const charts = window.skosSummaryCharts;
       if (!charts) return null;
+      const {year,month,market,org:entity} = selections(scope);
       const input = raw(year,month,market,entity);
       const data = charts.buildSummaryChartData({current:input});
       const {current:metric} = charts.buildExecutiveSummary(data,row=>chargeRows(row,entity));
@@ -1839,7 +1868,7 @@
       return {metric,legacy,coverage:input.coverage,stats:input.stats};
     };
     const closedReports = (year,month,market)=>scopedReports(year,month,market,org,scheme,true);
-    return {raw,read,readCost,readSales,scopedReports,chargeRows,closedReports};
+    return {raw,read,readCost,readSales,scopedReports,chargeRows,closedReports,normalizeReport};
   }
 
   window.createExecutiveFinanceReader = scope=>{
@@ -1875,13 +1904,19 @@
     });
     const data = charts.buildExecutiveSummary(rawCharts,chargeRows);
     const current = data.current;
-    const orders = window.marketplaceOrderReconciliation?.({...orderScope,includeRows:false});
+    const readOrders = month=>window.marketplaceOrderReconciliation?.({...orderScope,month,includeRows:false});
+    const orders = readOrders(mo);
+    const buyoutRate = facts=>Number.isFinite(facts?.honestBuyoutRate?.value) ? facts.honestBuyoutRate : facts?.observedBuyoutRate;
     document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(marketplace);
     const annual = mo==='ALL' ? current : finance.read({...orderScope,month:'ALL'}).metric;
-    const annualOrders = mo==='ALL' ? orders : window.marketplaceOrderReconciliation?.({...orderScope,month:'ALL',includeRows:false});
-    const annualBuyout = annualOrders?.honestBuyoutRate?.value==null ? annualOrders?.observedBuyoutRate : annualOrders.honestBuyoutRate;
+    const annualBuyout = buyoutRate(mo==='ALL' ? orders : readOrders('ALL'));
+    const monthlyOrders = Object.fromEntries(summaryMonths.filter(({month})=>yr==='ALL' || `${yr}-${month}`<=todayPeriod)
+      .map(({month})=>{
+        const facts = month===mo ? orders : readOrders(month);
+        return [month,{facts,buyout:buyoutRate(facts)}];
+      }));
     charts.renderMonthlyGrid(document.getElementById('summary-monthly-grid'),{
-      periods:data.periods,selectedMonth:mo,
+      periods:data.periods,monthlyOrders,selectedMonth:mo,
       onMonthChange:next=>{
         const monthSelect = document.getElementById('f-mo');
         monthSelect.value = next;
@@ -1891,7 +1926,9 @@
     charts.renderExecutiveWaterfall(document.getElementById('summary-waterfall'),current);
     const breakdown = {...data,selectedMonth:mo==='ALL' ? null : Number(mo)-1};
     charts.renderExecutiveMarketplaces(document.getElementById('summary-marketplaces'),breakdown);
-    charts.renderAnnualCard(document.getElementById('summary-annual'),{year:yr,annual,annualBuyout});
+    charts.renderAnnualCard(document.getElementById('summary-annual'),{
+      year:yr,annual,annualBuyout,selectedMonth:mo,selectedMonthBuyout:monthlyOrders[mo]?.buyout
+    });
     charts.renderExecutiveExpenses(document.getElementById('summary-expenses'),breakdown);
     const visibleReports = scopedReports(yr,mo,marketplace);
     const closedReports = finance.closedReports(yr,mo,marketplace);
@@ -4107,8 +4144,8 @@
       const eligible = finance.scopedReports(year,month,scope.market);
       const calculated = finance.read(scope);
       renderDirectorChecks(overview,directorReportChecks(reps,year,month,scope.org,scope.market,undefined,
-        report=>finance.readCost(report).incomplete),year,month);
-      const omitted = reps.filter(report=>!eligible.includes(report));
+        report=>finance.readCost(finance.normalizeReport(report)).incomplete),year,month);
+      const omitted = reps.filter(report=>!eligible.includes(finance.normalizeReport(report)));
       const notes = [];
       const unresolved = omitted.filter(report=>!window.reportPeriod(report)).length;
       if (unresolved) notes.push('Отчётов без однозначного периода: '+unresolved+'.');
@@ -6174,7 +6211,7 @@
       outside.set(month, (outside.get(month) || 0) + 1);
       return false;
     };
-    if (columns.has('хранение') || ozon) out.storage = 0;
+    if (columns.has('хранение') || wb && columns.has('услуга по обработке товара') || ozon) out.storage = 0;
     if (columns.has(wb ? 'общая сумма штрафов' : 'штрафы') || ozon) out.penalties = 0;
     if (columns.has(wb ? 'реклама' : 'буст продаж') || ozon) out.advertising = 0;
     if (ozon || ym || (wb && ['прочие расходы','удержания','компенсация скидки по программе лояльности',
@@ -6244,7 +6281,7 @@
         refunds = sign < 0 ? -rev : 0;
         // WB deducts partner services already reflected in the product payout separately from the delivery column.
         log = amount('услуги по доставке товара');
-        storage = amount('хранение');
+        storage = amount('хранение') + amount('услуга по обработке товара');
         penalties = amount('общая сумма штрафов');
         marketplacePoints = amount('сумма баллов удержанных по программе лояльности');
         const withheld = amount('удержания');
@@ -6256,7 +6293,7 @@
           amount('стоимость участия в программе лояльности') + marketplacePoints +
           amount('разовое изменение срока перечисления денежных средств') - amount('компенсация скидки по программе лояльности');
         const productPayout = sign * Math.abs(amount('к перечислению продавцу'));
-        const serviceCosts = storage + penalties + amount('услуга по обработке товара') + otherExpenses;
+        const serviceCosts = storage + penalties + otherExpenses;
         commission = sign * (amount('вознаграждение вайлдберриз вв без ндс') + amount('ндс с вознаграждения вайлдберриз'));
         com = rev - productPayout + serviceCosts;
         payout = productPayout - serviceCosts - log - ads;
@@ -6303,7 +6340,7 @@
           if (/баллы за скидки/.test(kind)) marketplacePoints = total;
         } else if (promotion) {
           ads = advertising = -total;
-        } else if (/хранени|размещени.*(?:товар|склад)/.test(kind)) {
+        } else if (/хранени|размещени.*(?:товар|склад)|при[её]мк[а-яё]*\s+(?:товар|поставк)|обработк[а-яё]*\s+поставк/.test(kind)) {
           com = storage = -total;
         } else if (/штраф|неустойк|превышение индекса ошибок/.test(kind)) {
           com = penalties = -total;

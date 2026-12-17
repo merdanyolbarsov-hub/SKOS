@@ -10,9 +10,10 @@ export const marketplaceMarket = value=>{
   return marketAliases.get(market) || market;
 };
 const orgLabel = value=>String(value || '').normalize('NFKC').replace(/[«»„“”]/g,'"').trim().replace(/\s+/g,' ').toLowerCase();
+const unquotedOrgLabel = value=>orgLabel(value.replace(/"/g,''));
 
 export function marketplaceOrgResolver(records) {
-  const ids = new Map(), aliases = new Map(), legalNames = new Map();
+  const ids = new Map(), aliases = new Map(), unquoted = new Map(), legalNames = new Map();
   for (const record of records) {
     if (!record.id) continue;
     ids.set(String(record.id),record.id);
@@ -24,11 +25,18 @@ export function marketplaceOrgResolver(records) {
     for (const name of [record.name,record.dirLabel,...(record.aliases || [])]) {
       const label = orgLabel(name);
       if (!label) continue;
-      if (!aliases.has(label)) aliases.set(label,record.id);
-      else if (aliases.get(label)!==record.id) aliases.set(label,null);
+      for (const [index,key] of [[aliases,label],[unquoted,unquotedOrgLabel(label)]]) {
+        if (!index.has(key)) index.set(key,record.id);
+        else if (index.get(key)!==record.id) index.set(key,null);
+      }
     }
   }
-  const resolve = value=>ids.get(String(value)) ?? aliases.get(orgLabel(value)) ?? value;
+  const resolve = value=>{
+    if (ids.has(String(value))) return ids.get(String(value));
+    const label = orgLabel(value);
+    if (aliases.has(label)) return aliases.get(label) ?? value;
+    return unquoted.get(unquotedOrgLabel(label)) ?? value;
+  };
   resolve.group = value=>{
     const group = !ids.has(String(value)) && legalNames.get(orgLabel(value));
     return group?.size>1 ? [...group] : undefined;

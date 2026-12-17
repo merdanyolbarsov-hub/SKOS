@@ -6,6 +6,7 @@ import '../marketplace-finance-period.js';
 import {applyFinanceReport,makeFinanceReport,planFinanceReportImport,reconcileFinanceReport} from '../marketplace-finance-reports.mjs';
 
 const periodOf = globalThis.marketplaceFinanceReportPeriod;
+const scopeOf = globalThis.marketplaceFinanceScope;
 
 test('accounting October is selected from native and legacy report periods',()=>{
   const cases = [
@@ -31,6 +32,40 @@ test('missing, ambiguous and invalid dates stay unassigned',()=>{
   assert.equal(periodOf({per:'2026-13',yr:2026,mo:0}),'');
   assert.equal(periodOf({yr:'2026'}),'');
   assert.equal(periodOf({per:'2027-01',yr:'2026',mo:'10'}),'2027-01');
+});
+
+test('finance scopes resolve stored marketplace, scheme and month spellings',()=>{
+  assert.equal(scopeOf.month(1),'01');
+  assert.equal(scopeOf.month(' Окт. '),'10');
+  assert.equal(scopeOf.month('all'),'ALL');
+  assert.equal(scopeOf.month('13'),'13');
+  assert.equal(scopeOf.marketplace(' Wildberries '),'WB');
+  assert.equal(scopeOf.marketplace('ozon'),'OZON');
+  assert.equal(scopeOf.marketplace('Яндекс Маркет'),'YM');
+  assert.equal(scopeOf.marketplace('Неизвестная площадка'),'Неизвестная площадка');
+  assert.equal(scopeOf.scheme(' fbo '),'FBO');
+  assert.equal(scopeOf.scheme('фбс'),'FBS');
+  assert.equal(scopeOf.scheme('fby'),'FBY');
+  assert.equal(scopeOf.scheme('FBO / FBY'),'FBO');
+  assert.equal(scopeOf.scheme('FBM'),'FBM');
+  assert.equal(scopeOf.scheme(null),'');
+});
+
+test('legal-entity aliases merge wallet IDs and historical names only when unambiguous',()=>{
+  const organization = 'ООО «Скос»';
+  const resolve = scopeOf.legalEntities([
+    {id:'o7',name:organization,dirLabel:'ООО «Скос Плюс»'},
+    {id:'o8',name:organization,dirLabel:'ООО «Скос Плюс»'},
+    {id:'kerimov',name:'ИП Керимов Сахет',dirLabel:'Общий аккаунт'},
+    {id:'another',name:'ИП Другая',dirLabel:'Общий аккаунт'}
+  ].map(Object.freeze));
+  assert.equal(resolve('o7'),organization);
+  assert.equal(resolve('o8'),organization);
+  assert.equal(resolve(' ООО  СКОС '),organization);
+  assert.equal(resolve('ООО "Скос Плюс"'),organization);
+  assert.equal(resolve('ИП Керимов Сахет'),'ИП Керимов Сахет');
+  assert.equal(resolve('Общий аккаунт'),'Общий аккаунт');
+  assert.equal(resolve('Неизвестный аккаунт'),'Неизвестный аккаунт');
 });
 
 test('a legacy October report must be reconciled before API replacement and the canonical lock still applies',()=>{

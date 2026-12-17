@@ -32,4 +32,47 @@
 
   globalThis.marketplaceFinanceReportPeriod = row=>writtenMonth(row?.per) || writtenMonth(row?.period) ||
     calendarMonth(text(row?.yr ?? row?.year),text(row?.mo ?? row?.month));
+
+  const token = value=>text(value).normalize('NFKC').toUpperCase().replace(/[\s._/-]+/g,'');
+  const marketplaces = new Map([
+    ['ALL','ALL'],['WB','WB'],['ВБ','WB'],['WILDBERRIES','WB'],['ВАЙЛДБЕРРИЗ','WB'],
+    ['OZON','OZON'],['ОЗОН','OZON'],
+    ['YM','YM'],['ЯМ','YM'],['ЯНДЕКСМАРКЕТ','YM'],['YANDEXMARKET','YM']
+  ]);
+  const schemes = new Map([
+    ['ALL','ALL'],['FBO','FBO'],['ФБО','FBO'],['FBOFBY','FBO'],
+    ['FBS','FBS'],['ФБС','FBS'],['FBY','FBY'],['ФБЯ','FBY']
+  ]);
+  const legalKey = value=>text(value).normalize('NFKC').toLocaleLowerCase('ru').replace(/ё/g,'е')
+    .replace(/[«»„“”"]/g,'').replace(/\s+/g,' ').trim();
+
+  function legalEntities(rows) {
+    const names = new Set(), ids = new Map(), aliases = new Map();
+    const add = (index,key,name)=>{
+      if (!key) return;
+      if (!index.has(key)) index.set(key,new Set());
+      index.get(key).add(name);
+    };
+    for (const row of rows) {
+      const name = text(row?.name);
+      if (!name) continue;
+      names.add(name);
+      add(ids,text(row.id),name);
+      add(aliases,legalKey(name),name);
+      add(aliases,legalKey(row.dirLabel),name);
+    }
+    return value=>{
+      const name = text(value);
+      if (names.has(name)) return name;
+      const candidates = ids.get(name) ?? aliases.get(legalKey(name));
+      return candidates?.size===1 ? candidates.values().next().value : name;
+    };
+  }
+
+  globalThis.marketplaceFinanceScope = Object.freeze({
+    month:value=>token(value)==='ALL' ? 'ALL' : calendarMonth('2026',text(value)).slice(5) || text(value),
+    marketplace:value=>marketplaces.get(token(value)) ?? text(value),
+    scheme:value=>schemes.get(token(value)) ?? text(value),
+    legalEntities
+  });
 })();

@@ -1,5 +1,5 @@
 import {accountKey,marketplaceAccountInScope,marketplaceOrderScheme,shiftDays,startDate}
-  from './marketplace-operations.mjs?v=20261218-order-cohorts';
+  from './marketplace-operations.mjs?v=20261218-buyout-scope';
 
 const fields = ['orders','orderedUnits','orderedSellerRub','orderedBuyerRub','marketplaceDiscountRub',
   'cancelledBeforeDispatch','notRedeemed','returnedAfterBuyout','boughtUnits','netUnits',
@@ -43,6 +43,38 @@ const notes = {
 function inPeriod(date,{year,month,from,through}) {
   return date>=from && date<=through && (year==='ALL' || date.slice(0,4)===year) &&
     (month==='ALL' || date.slice(5,7)===month);
+}
+
+function ordersInPeriod(orders,period,orderMonths) {
+  if (!orderMonths || period.month==='ALL') return orders;
+  let index = orderMonths.get(orders);
+  if (index?.length!==orders.length) {
+    const months = new Map();
+    for (const order of orders) {
+      const month = typeof order.date==='string' ? order.date.slice(0,7) : '';
+      if (!month) continue;
+      if (!months.has(month)) months.set(month,[]);
+      months.get(month).push(order);
+    }
+    index = {length:orders.length,months};
+    orderMonths.set(orders,index);
+  }
+  if (period.year!=='ALL') return index.months.get(period.year+'-'+period.month) || [];
+  return [...index.months].flatMap(([month,rows])=>month.endsWith('-'+period.month) ? rows : []);
+}
+
+function wbFactsInPeriod(months,period) {
+  const facts = new Map();
+  const from = period.from.slice(0,7), through = period.through.slice(0,7);
+  for (const [month,record] of Object.entries(months || {})) {
+    if (/^\d{4}-\d{2}$/.test(month) && (month<from || month>through ||
+        (period.year!=='ALL' && !month.startsWith(period.year+'-')) ||
+        (period.month!=='ALL' && !month.endsWith('-'+period.month)))) continue;
+    for (const fact of record.facts || []) {
+      if (inPeriod(fact.date,period)) facts.set(fact.id,fact);
+    }
+  }
+  return facts;
 }
 
 function wbStates(order,fact) {
@@ -177,16 +209,17 @@ function outcomePartition(ordered,read) {
 }
 
 export function calculateHonestBuyout(totals,verifiedPeriod = true) {
+  const unavailable = {value:null,partial:true,eligibleUnits:null,netUnits:null};
   const {orderedUnits,cancelledBeforeDispatch,inProgressUnits,netUnits} = totals;
   const facts = [orderedUnits,cancelledBeforeDispatch,inProgressUnits,netUnits];
   if (!verifiedPeriod || facts.some(fact=>!known(fact?.value) || fact.value<0 || fact.partial)) {
-    return {value:null,partial:true};
+    return unavailable;
   }
   const partition = outcomePartition(orderedUnits.value,key=>totals[key]?.value);
-  if (partition.conflict) return {value:null,partial:true};
+  if (partition.conflict) return unavailable;
   const eligible = orderedUnits.value-cancelledBeforeDispatch.value-inProgressUnits.value;
-  if (eligible<netUnits.value) return {value:null,partial:true};
-  return {value:eligible>0 ? netUnits.value/eligible*100 : null,partial:false};
+  if (eligible<netUnits.value) return unavailable;
+  return {value:eligible>0 ? netUnits.value/eligible*100 : null,partial:false,eligibleUnits:eligible,netUnits:netUnits.value};
 }
 
 function putOrder(target,id) {
@@ -216,7 +249,7 @@ function selectedBounds(scope,today) {
     through:[today,last,scope.through || today].sort()[0]};
 }
 
-export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {}) {
+export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {},orderMonths) {
   const period = selectedBounds(scope,today);
   const freshFrom = shiftDays(today,-13);
   const across = bucket(), groups = new Map();
@@ -225,12 +258,12 @@ export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {}) {
   let count = 0, schemesIncomplete = false, usedEstimates = false;
   let conflict = false, completeObserved = true;
   let observedEligible = 0, observedNet = 0;
+  let observedBuyerCents = 0, observedBuyerPartial = false, hasObservedBuyerPrice = false;
   for (const account of selected) {
-    const scoped = (account.orders || []).filter(order=>validQty(order.ordered,Number.MAX_SAFE_INTEGER) && order.ordered>0 &&
+    const scoped = ordersInPeriod(account.orders || [],period,orderMonths).filter(order=>validQty(order.ordered,Number.MAX_SAFE_INTEGER) && order.ordered>0 &&
       order.recon?.status!=='cancelled_from_split_pending' && inPeriod(order.date,period));
     const key = accountKey(account);
-    const wbFacts = account.market==='WB' ? new Map(Object.values(account.wbStatusMonths || {})
-      .flatMap(month=>month.facts || []).map(fact=>[fact.id,fact])) : null;
+    const wbFacts = account.market==='WB' ? wbFactsInPeriod(account.wbStatusMonths,period) : null;
     const wbIds = new Map();
     if (wbFacts?.size) {
       for (const row of scoped) wbIds.set(row.id,(wbIds.get(row.id) || 0)+1);
@@ -253,9 +286,15 @@ export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {}) {
       const classified = partition.complete && !facts.statusesPartial;
       conflict ||= partition.conflict;
       completeObserved &&= classified;
-      if (classified && period.month==='ALL') {
+      if (classified) {
         observedEligible += facts.orderedUnits-facts.cancelledBeforeDispatch-facts.inProgressUnits;
         observedNet += facts.netUnits;
+        if (known(facts.netBuyerRub)) {
+          const total = observedBuyerCents+facts.netBuyerRub;
+          observedBuyerCents = known(total) ? total : NaN;
+          hasObservedBuyerPrice ||= facts.netUnits>0;
+          observedBuyerPartial ||= facts.estimated===true && facts.netBuyerRub!==0;
+        } else observedBuyerPartial = true;
       }
       record(across,facts);
       const orderId = facts.orderId && JSON.stringify([key,facts.orderId]);
@@ -296,10 +335,19 @@ export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {}) {
   const useObserved = period.month==='ALL' && incomplete && !schemesIncomplete && count>0 && completeObserved;
   const rateFacts = useObserved ? metrics(across,false,false) : totals;
   const honestBuyoutRate = calculateHonestBuyout(rateFacts,total>0 && !conflict);
-  if (useObserved) honestBuyoutRate.partial = true;
+  if (useObserved) {
+    honestBuyoutRate.partial = true;
+    if (honestBuyoutRate.value===0) honestBuyoutRate.value = null;
+  }
   const observedCountsKnown = known(observedEligible) && known(observedNet);
-  const observedBuyoutRate = {value:observedCountsKnown && observedEligible>0 ? observedNet/observedEligible*100 : null,
-    partial:true,eligibleUnits:observedCountsKnown ? observedEligible : null,netUnits:observedCountsKnown ? observedNet : null};
+  const observedMoneyKnown = observedCountsKnown && observedEligible>0 && known(observedBuyerCents) &&
+    (observedNet===0 || hasObservedBuyerPrice);
+  const verifiedZero = total>0 && !incomplete && !schemesIncomplete && completeObserved;
+  // A zero from only the fully classified rows doesn't establish zero buyouts for the whole filter.
+  const observedBuyoutRate = {value:observedCountsKnown && observedEligible>0 && (observedNet>0 || verifiedZero) ?
+    observedNet/observedEligible*100 : null,
+    partial:true,eligibleUnits:observedCountsKnown ? observedEligible : null,netUnits:observedCountsKnown ? observedNet : null,
+    netBuyerRub:{value:observedMoneyKnown ? observedBuyerCents/100 : null,partial:!observedMoneyKnown || observedBuyerPartial}};
   return {from:period.from,through:period.through,basis:'order-date',rows,totals,coverage,priceNote,
     honestBuyoutRate,observedBuyoutRate};
 }
