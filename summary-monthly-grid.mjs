@@ -1,5 +1,5 @@
 import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261218-ledger-audit';
-import {buildOrderMovement} from './summary-reconciliation-data.mjs?v=20261218-buyout-scope';
+import {buildOrderMovement} from './summary-reconciliation-data.mjs?v=20261218-funnel-labels';
 
 const monthNames = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
 const money = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',minimumFractionDigits:0,maximumFractionDigits:2});
@@ -47,12 +47,14 @@ function metricValue(id,text,missing = false) {
 
 function metricRow(id,label,values,{title='',className=''} = {}) {
   return `<span class="summary-monthly-metric${className ? ` ${className}` : ''}" data-month-row="${id}"${title ? ` title="${title}"` : ''}>
-    <span>${label}</span><span class="summary-monthly-metric-values">${values.join('')}</span></span>`;
+    <span class="summary-monthly-metric-label" title="${label}${title ? `. ${title}` : ''}">${label}</span><span class="summary-monthly-metric-values">${values.join(' ')}</span></span>`;
 }
 
 function moneyRow(id,label,value,revenue,options) {
   const share = value===0 ? 0 : percent(value,revenue);
-  return metricRow(id,label,[metricValue(id,amount(value),!known(value)),known(share) ? `<small>· ${rate(share)}</small>` : ''],options);
+  const values = [metricValue(id,amount(value),!known(value))];
+  if (known(share)) values.push(`<small>· ${rate(share)}</small>`);
+  return metricRow(id,label,values,options);
 }
 
 function metricSection(title,rows) {
@@ -60,11 +62,14 @@ function metricSection(title,rows) {
 }
 
 const orderUnits = value=>`${quantity.format(value)} шт.`;
-const hasPartialOrderData = (...facts)=>facts.some(fact=>fact.partial && known(fact.value));
-const partialOrderNote = '<small class="summary-order-coverage">По доступным данным</small>';
+const ordersBasis = 'По дате заказа или отправления, в ценах покупателя.';
+const partialHint = limited=>limited ? ' Показана подтверждённая часть данных о заказах.' : '';
+const limitedOrderData = (...facts)=>facts.some(fact=>fact.partial && known(fact.value));
 
-function orderAmount(id,fact,secondary = false) {
-  return metricValue(id,known(fact.value) ? amount(fact.value) : secondary ? '— ₽' : 'Нет данных',!known(fact.value));
+function orderValues(id,money,units,quantityMetric = '') {
+  if (!known(money) && !units) return [metricValue(id,'—',true)];
+  return [metricValue(id,known(money) ? amount(money) : '— ₽',!known(money)),
+    `<small${quantityMetric ? ` data-month-metric="${quantityMetric}"` : ''}>· ${units || '— шт.'}</small>`];
 }
 
 function orderSection({facts,buyout:buyoutRate} = {}) {
@@ -73,26 +78,24 @@ function orderSection({facts,buyout:buyoutRate} = {}) {
   const cohort = buyoutRate && facts?.observedBuyoutRate;
   const matchingMoney = buyout.available && buyout.partial && cohort && cohort.netUnits===buyoutRate.netUnits &&
     cohort.eligibleUnits===buyoutRate.eligibleUnits && cohort.netBuyerRub;
-  const netMoney = matchingMoney || (buyout.available && buyout.units && buyoutRate.netUnits!==redeemed.qty.value ?
-    {value:null,partial:true} : redeemed.money);
+  const mismatchedNet = redeemed.qty.partial || (buyout.units && buyoutRate.netUnits!==redeemed.qty.value);
+  const netMoney = matchingMoney || (mismatchedNet ? {value:null,partial:true} : redeemed.money);
   const netUnits = buyout.units || (known(redeemed.qty.value) ? orderUnits(redeemed.qty.value) : '');
-  const count = (fact,options = '')=>known(fact.value) ? `<small${options}>· ${orderUnits(fact.value)}</small>` : '';
-  const note = 'По дате заказа или отправления, в ценах покупателя.';
-  const cancellationShare = cancelled.cancellationShare;
-  const loss = {...cancelled.money,value:known(cancelled.money.value) ? -cancelled.money.value : null};
-  return metricSection('Движение заказов',[
-    metricRow('ordered','Всего заказано',[orderAmount('ordered',ordered.money,known(ordered.qty.value)),count(ordered.qty),
-      hasPartialOrderData(ordered.qty,ordered.money) ? partialOrderNote : ''],{title:note}),
-    metricRow('cancelled','Возвраты и отмены',[orderAmount('cancelled',loss,known(cancelled.qty.value)),count(cancelled.qty),
-      known(cancellationShare) ? `<small>(${cancelled.qty.partial ? '≥ ' : ''}${rate(cancellationShare)})</small>` : '',
-      hasPartialOrderData(cancelled.qty,cancelled.money) ? partialOrderNote : ''],
-      {title:'Отмены до отгрузки, невыкупы после отправки и возвраты. Доля в штуках от всего заказанного.'}),
-    metricRow('buyout','Выкуп (чистая продажа)',[
-      known(netMoney.value) || netUnits ? orderAmount('buyout-amount',netMoney,Boolean(netUnits)) : '',
-      netUnits ? `<small data-month-metric="buyout-units">· ${netUnits}</small>` : '',
-      metricValue('buyout',buyout.text,!buyout.available),
-      buyout.partial || hasPartialOrderData(netMoney) ? partialOrderNote : ''
-    ],{title:`${note} ${buyout.title}`,className:'summary-monthly-buyout'})
+  const units = fact=>known(fact.value) ? orderUnits(fact.value) : '';
+  const returned = known(cancelled.money.value) ? Math.abs(cancelled.money.value) : null;
+  const buyoutPercent = metricValue('buyout',buyout.available ? buyout.text : '—',!buyout.available);
+  const buyoutValues = known(netMoney.value) || netUnits ? [
+    ...orderValues('buyout-amount',netMoney.value,netUnits,'buyout-units'),
+    `<small class="summary-monthly-buyout-rate">(${buyoutPercent})</small>`
+  ] : [buyoutPercent];
+  return metricSection('Воронка заказов',[
+    metricRow('ordered','Заказано',orderValues('ordered',ordered.money.value,units(ordered.qty)),
+      {title:ordersBasis+partialHint(limitedOrderData(ordered.qty,ordered.money))}),
+    metricRow('cancelled','Возвраты и отмены',orderValues('cancelled',returned,units(cancelled.qty)),
+      {title:'Отмены до отгрузки, невыкупы после отправки и возвраты. Суммы в ценах покупателя.'+
+        partialHint(limitedOrderData(cancelled.qty,cancelled.money))}),
+    metricRow('buyout','Выкуплено',buyoutValues,{title:`${ordersBasis} ${buyout.title}`+
+      partialHint(buyout.partial || limitedOrderData(redeemed.qty,netMoney)),className:'summary-monthly-buyout'})
   ]);
 }
 
@@ -111,8 +114,8 @@ function financeSections(row) {
   const assigned = items.reduce((sum,[,,part])=>sum+itemCents(part),0);
   const totalCents = cents(total);
   const other = totalCents==null ? 0 : rubles(totalCents-assigned);
-  return metricSection('Расходы маркетплейсов',[
-    moneyRow('revenue','Чистая выручка',revenue,revenue),
+  return metricSection('Финансы и расходы МП',[
+    moneyRow('revenue','Выручка (по фин. отчётам)',revenue,revenue,{title:'Чистая выручка по финансовым отчётам. От неё считаются доли расходов.'}),
     ...items.map(([id,label,part])=>moneyRow(id,label,rubles(itemCents(part)),revenue,{title:part?.sourcePartial ?
       'Сумма по отчётам с этой статьёй.' : !known(part?.value) ? 'Нет отдельной суммы в доступной детализации.' : ''})),
     moneyRow('penalties','Штрафы и прочие удержания',other,revenue,{title:unassigned ? 'Включает расходы без отдельной разбивки и корректировки отчётов.' : ''}),

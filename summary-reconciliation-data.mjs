@@ -161,9 +161,8 @@ export function buildOrderMovement(orders) {
     stage('notRedeemed','notRedeemedBuyerRub'),stage('returnedAfterBuyout','returnedAfterBuyoutBuyerRub')];
   const qty = sumFunnelFacts(cancellationStages.map(stage=>stage.qty));
   const money = sumFunnelFacts(cancellationStages.map(stage=>stage.money),true);
-  const cancellationShare = !ordered.qty.partial && qty.value<=ordered.qty.value ? share(qty.value,ordered.qty.value) : null;
   return {ordered,redeemed:stage('netUnits','netBuyerRub'),open:stage('inProgressUnits','inProgressBuyerRub'),
-    cancelled:{qty,money,cancellationShare}};
+    cancelled:{qty,money}};
 }
 
 function orderStatusDonut(ordered,stages) {
