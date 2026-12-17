@@ -183,7 +183,7 @@ test('a contradictory order suppresses the rate even if another order offsets it
   assert.deepEqual(honestBuyoutRate,{value:null,partial:true});
 });
 
-test('annual observed-group rate excludes unverified and contradictory orders from both counts',()=>{
+test('observed rates exclude unverified and contradictory orders from both counts in monthly and annual scopes',()=>{
   const classified = line({ordered:10,recon:{bought:6,returned:1,refused:2,preDispatch:1,open:1}});
   const incomplete = line({id:'incomplete',ordered:500,recon:{bought:400,returned:1,open:50,preDispatch:20}});
   const contradictory = line({id:'contradictory',ordered:8,recon:{bought:8,returned:0,refused:8,preDispatch:0,open:0}});
@@ -194,9 +194,31 @@ test('annual observed-group rate excludes unverified and contradictory orders fr
   assert.deepEqual(annual.honestBuyoutRate,{value:null,partial:true});
   assert.deepEqual(annual.observedBuyoutRate,{value:62.5,partial:true,eligibleUnits:8,netUnits:5});
   const monthly = reconcileMarketplaceOrders([account],{...scope,month:'12'},today,knownCoverage);
-  assert.equal(monthly.observedBuyoutRate.value,null);
-  const none = reconcileMarketplaceOrders([{...account,orders:[incomplete,contradictory,open]}],scope,today,knownCoverage);
+  assert.deepEqual(monthly.honestBuyoutRate,{value:null,partial:true});
+  assert.deepEqual(monthly.observedBuyoutRate,annual.observedBuyoutRate);
+  const none = reconcileMarketplaceOrders([{...account,orders:[incomplete,contradictory,open]}],
+    {...scope,month:'12'},today,knownCoverage);
   assert.deepEqual(none.observedBuyoutRate,{value:null,partial:true,eligibleUnits:0,netUnits:0});
+});
+
+test('monthly marketplace rates pool verified unit counts and retain a valid zero buyout',()=>{
+  const date = '2026-12-01';
+  const wb = {org:'ORG',market:'WB',store:'7',orders:[
+    line({id:'wb',wbOps:[['S1',date,100,'',10000,10000]],recon:{orderId:'wb'}})
+  ],wbStatusMonths:{'2026-12':{facts:[{id:'wb',date,scheme:'FBS',sold:1,returned:0,refused:0,open:0,preDispatch:0}]}}};
+  const ozon = {org:'ORG',market:'OZON',store:'8',orders:[
+    line({id:'ozon',ordered:3,sold:0,recon:{status:'cancelled',open:0},ozonFunnel:{ordered:3,sold:0,partial:0,refunded:0,refused:3}})
+  ]};
+  const ym = {org:'ORG',market:'YM',store:'9',orders:[
+    line({id:'ym',ordered:6,recon:{bought:5,returned:1,refused:1,preDispatch:0,open:0}}),
+    line({id:'ym-unknown',ordered:20})
+  ]};
+  const rates = market=>reconcileMarketplaceOrders([wb,ozon,ym],{...scope,month:'12',market},today,{total:3,missing:1});
+  assert.deepEqual(rates('ALL').honestBuyoutRate,{value:null,partial:true});
+  assert.deepEqual(rates('ALL').observedBuyoutRate,{value:50,partial:true,eligibleUnits:10,netUnits:5});
+  assert.deepEqual(rates('WB').observedBuyoutRate,{value:100,partial:true,eligibleUnits:1,netUnits:1});
+  assert.deepEqual(rates('OZON').observedBuyoutRate,{value:0,partial:true,eligibleUnits:3,netUnits:0});
+  assert.deepEqual(rates('YM').observedBuyoutRate,{value:4/6*100,partial:true,eligibleUnits:6,netUnits:4});
 });
 
 test('preserves closed estimates and distinguishes no loaded data from confirmed zero',()=>{

@@ -253,7 +253,7 @@ export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {}) {
       const classified = partition.complete && !facts.statusesPartial;
       conflict ||= partition.conflict;
       completeObserved &&= classified;
-      if (classified && period.month==='ALL') {
+      if (classified) {
         observedEligible += facts.orderedUnits-facts.cancelledBeforeDispatch-facts.inProgressUnits;
         observedNet += facts.netUnits;
       }
