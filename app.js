@@ -1881,7 +1881,7 @@
     const annualOrders = mo==='ALL' ? orders : window.marketplaceOrderReconciliation?.({...orderScope,month:'ALL',includeRows:false});
     const annualBuyout = annualOrders?.honestBuyoutRate?.value==null ? annualOrders?.observedBuyoutRate : annualOrders.honestBuyoutRate;
     charts.renderMonthlyGrid(document.getElementById('summary-monthly-grid'),{
-      periods:data.periods,annual,annualBuyout,year:yr,selectedMonth:mo,
+      periods:data.periods,selectedMonth:mo,
       onMonthChange:next=>{
         const monthSelect = document.getElementById('f-mo');
         monthSelect.value = next;
@@ -1891,6 +1891,7 @@
     charts.renderExecutiveWaterfall(document.getElementById('summary-waterfall'),current);
     const breakdown = {...data,selectedMonth:mo==='ALL' ? null : Number(mo)-1};
     charts.renderExecutiveMarketplaces(document.getElementById('summary-marketplaces'),breakdown);
+    charts.renderAnnualCard(document.getElementById('summary-annual'),{year:yr,annual,annualBuyout});
     charts.renderExecutiveExpenses(document.getElementById('summary-expenses'),breakdown);
     const visibleReports = scopedReports(yr,mo,marketplace);
     const closedReports = finance.closedReports(yr,mo,marketplace);

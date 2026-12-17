@@ -71,7 +71,11 @@ function annualCard(year,annual,annualBuyout) {
     </dl></section>`;
 }
 
-export function renderMonthlyGrid(container,{periods=[],annual,annualBuyout,year,selectedMonth='ALL',onMonthChange}={}) {
+export function renderAnnualCard(container,{year,annual,annualBuyout}) {
+  if (container) container.innerHTML = annualCard(year,annual,annualBuyout);
+}
+
+export function renderMonthlyGrid(container,{periods=[],selectedMonth='ALL',onMonthChange}={}) {
   if (!container) return;
   const active = document.activeElement;
   const restore = container.contains(active) ? active.dataset.month : null;
@@ -81,12 +85,7 @@ export function renderMonthlyGrid(container,{periods=[],annual,annualBuyout,year
   }));
   const panel = document.createElement('div');
   panel.className = 'summary-monthly-overview';
-  const allYears = year==='ALL';
-  panel.innerHTML = `<header class="summary-monthly-heading"><div><h3>Помесячная аналитика (₽ и %)</h3>
-    <p>${allYears ? 'Итоги по загруженным финансовым отчётам по календарным месяцам за все годы' :
-      'Итоги по загруженным финансовым отчётам за 12 месяцев (Январь – Декабрь)'}</p></div>
-    ${annualCard(year,annual,annualBuyout)}</header>
-    <div class="summary-monthly-cards" role="group" aria-label="Выбор месяца">${monthNames.map((name,index)=>{
+  panel.innerHTML = `<div class="summary-monthly-cards" role="group" aria-label="Выбор месяца">${monthNames.map((name,index)=>{
       const key = monthKey(index);
       return monthCard(name,key,rows.get(key) ?? {},selectedMonth===key);
     }).join('')}</div>`;
