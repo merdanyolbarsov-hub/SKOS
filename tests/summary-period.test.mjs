@@ -82,29 +82,81 @@ test('payouts preserve signed corrections and require a verified value in every 
   ]) assert.equal(summaryPayout(reports),null);
 });
 
-test('financial cards use gross sales for returns and net revenue for margins and expenses', () => {
+test('ten cards use the right denominators for order outcomes and financial ratios', () => {
   const data = summaryFinancials({available:true,grossSales:1000,netRevenue:800,returns:200,netProfit:-80,
-    logistics:50,advertising:0,cost:100,costIncomplete:true,parts:[{id:'commission',label:'Комиссия',value:100}]});
-  const cards = Object.fromEntries(summaryMetricCards(data,null,'Финансовые отчёты').map(card=>[card.id,card]));
-  assert.equal(cards.returns.meta,'20% от продаж');
+    logistics:50,advertising:0,cost:100,tax:24,costIncomplete:true,parts:[{id:'commission',label:'Комиссия',value:100}]},
+    {},640);
+  const orders = {
+    totals:{orderedUnits:fact(20),orderedBuyerRub:fact(1600),cancelledBeforeDispatch:fact(3),
+      boughtUnits:fact(11),returnedAfterBuyout:fact(2),netUnits:fact(9),netBuyerRub:fact(720),
+      boughtBuyerRub:fact(880),returnedAfterBuyoutBuyerRub:fact(160)},
+    honestBuyoutRate:{...fact(75),netUnits:9,eligibleUnits:12}
+  };
+  const list = summaryMetricCards(data,orders,'Финансовые отчёты');
+  assert.deepEqual(list.map(card=>card.id),[
+    'orders','buyout','returns','commission','logistics','cost','advertising','tax','payout','profit'
+  ]);
+  assert.ok(list.every(card=>card.rate.unit==='rate'));
+  assert.deepEqual(Object.fromEntries(list.map(card=>[card.id,card.rate.value])),{
+    orders:15,buyout:75,profit:-10,returns:20,commission:12.5,logistics:6.25,cost:12.5,advertising:0,payout:80,tax:3
+  });
+  const cards = Object.fromEntries(list.map(card=>[card.id,card]));
+  assert.deepEqual(cards.orders.headline,{value:20,unit:'qty',partial:false});
+  assert.deepEqual(cards.buyout.headline,{value:9,unit:'qty',partial:false});
+  const buyoutRows = Object.fromEntries(cards.buyout.rows.map(row=>[row.label,row.value]));
+  assert.equal(buyoutRows['Выкуплено до возвратов'],11);
+  assert.equal(buyoutRows['Возвращено после выкупа'],2);
+  assert.equal(buyoutRows['Выкуп до возвратов в ценах покупателя'],880);
+  assert.equal(buyoutRows['Возвраты в ценах покупателя'],160);
+  assert.deepEqual(cards.payout.headline,{value:640,unit:'rub',partial:false});
   assert.equal(cards.returns.rows.at(-1).value,20);
-  assert.equal(cards.profit.meta,'-10% маржа');
-  assert.equal(cards.profit.partial,true);
-  assert.equal(cards.commission.meta,'12,5% от выручки');
-  assert.equal(cards.logistics.meta,'6,25% от выручки');
-  assert.equal(cards.advertising.meta,'0% от выручки');
-  assert.equal(cards.cost.partial,true);
+  assert.equal(cards.profit.rate.partial,true);
+  assert.equal(cards.cost.rate.partial,true);
+  assert.equal(cards.logistics.rate.partial,false);
+  assert.equal(cards.payout.rate.partial,false);
+  assert.equal(cards.tax.rate.partial,false);
+});
 
-  const unavailableRatios = summaryMetricCards({...data,netRevenue:0,grossSales:null},null,'');
-  for (const card of unavailableRatios.filter(card=>['profit','returns','commission'].includes(card.id))) {
-    assert.equal(card.meta,'');
+test('rates are unknown with a missing or zero denominator and retain provisional flags', () => {
+  for (const denominator of [null,0]) {
+    const data = summaryFinancials({available:true,grossSales:denominator,netRevenue:denominator,returns:3,netProfit:10,
+      logistics:10,advertising:10,cost:10,tax:6,parts:[{id:'commission',label:'Комиссия',value:10}]},{},45);
+    const orders = {totals:{orderedUnits:fact(denominator),cancelledBeforeDispatch:fact(1)}};
+    assert.ok(summaryMetricCards(data,orders,'').every(card=>card.rate.value===null));
   }
+
+  const provisionalFinance = summaryFinancials({available:true,netRevenue:100,grossSales:125,
+    returns:25,netProfit:10,logistics:10},{financePending:true},75);
+  const partialOrders = {totals:{orderedUnits:fact(10,true),cancelledBeforeDispatch:fact(2)}};
+  const cards = Object.fromEntries(summaryMetricCards(provisionalFinance,partialOrders,'').map(card=>[card.id,card]));
+  assert.equal(cards.orders.rate.value,20);
+  assert.equal(cards.orders.rate.partial,true);
+  assert.equal(cards.logistics.rate.value,10);
+  assert.equal(cards.logistics.rate.partial,true);
+  assert.equal(cards.payout.rate.value,75);
+  assert.equal(cards.payout.rate.partial,true);
+});
+
+test('a tax reserve marks tax and profit as preliminary without changing booked revenue', () => {
+  const booked = summaryFinancials({available:true,netRevenue:100,tax:6,taxReserve:0,netProfit:80});
+  const reserve = summaryFinancials({available:true,netRevenue:200,tax:12,taxReserve:12,taxReserveMonths:1,netProfit:160});
+  const finance = combineSummaryFinancials([booked,reserve]);
+  const cards = Object.fromEntries(summaryMetricCards(finance,null,'').map(card=>[card.id,card]));
+  assert.deepEqual(cards.tax.headline,{value:18,unit:'rub',partial:true});
+  assert.equal(cards.tax.rate.value,6);
+  assert.equal(cards.tax.rate.partial,true);
+  assert.equal(cards.profit.rate.value,80);
+  assert.equal(cards.profit.rate.partial,true);
+  const taxRows = Object.fromEntries(cards.tax.rows.map(({label,value,unit,partial})=>[label,{value,unit,partial}]));
+  assert.deepEqual(taxRows['Начисленные налоги'],{value:6,unit:'rub',partial:false});
+  assert.deepEqual(taxRows['Налоговый резерв 6%'],{value:12,unit:'rub',partial:true});
+  assert.deepEqual(taxRows['Выручка по финотчётам'],{value:300,unit:'rub',partial:false});
 });
 
 test('order cards retain unknowns and label an observed buyout cohort as partial', () => {
   const orders = {
     totals:{orders:fact(null,true),orderedUnits:fact(11,true),orderedBuyerRub:fact(null,true),
-      netUnits:fact(8,true),netBuyerRub:fact(null,true)},
+      netUnits:fact(8,true),netBuyerRub:fact(null,true),boughtUnits:fact(10),returnedAfterBuyout:fact(2)},
     honestBuyoutRate:fact(null,true),
     observedBuyoutRate:{...fact(62.5,true),eligibleUnits:8,netUnits:5,netBuyerRub:fact(631.13,true)},
     coverage:{notes:['Часть истории недоступна.']}
@@ -113,41 +165,51 @@ test('order cards retain unknowns and label an observed buyout cohort as partial
   assert.deepEqual([placed.value,placed.unit,placed.partial],[11,'qty',true]);
   assert.equal(placed.rows[0].value,null);
   assert.deepEqual([buyout.value,buyout.unit,buyout.partial],[631.13,'rub',true]);
+  assert.deepEqual(buyout.headline,{value:5,unit:'qty',partial:true});
+  assert.equal(buyout.rate.value,62.5);
+  assert.equal(buyout.rate.partial,true);
   assert.equal(buyout.meta,'5 шт.* · 62,5%*');
   assert.deepEqual(buyout.rows[0],{label:'Чистый выкуп',value:5,unit:'qty',partial:true});
   assert.equal(buyout.rows[2].value,8);
   assert.deepEqual(buyout.rows.at(-1),{
     label:'Доля выкупа',value:62.5,unit:'rate',partial:true
   });
+  assert.equal(buyout.rows.some(row=>row.label==='Выкуплено до возвратов'||row.label==='Возвращено после выкупа'),false);
   assert.equal(buyout.note,'Часть истории недоступна.');
 });
 
 test('buyout cards with a different partial cohort withhold unrelated money', () => {
-  const totals = {netUnits:fact(8),netBuyerRub:fact(1200)};
+  const totals = {netUnits:fact(8),netBuyerRub:fact(1200),boughtUnits:fact(11),returnedAfterBuyout:fact(3),
+    boughtBuyerRub:fact(1400),returnedAfterBuyoutBuyerRub:fact(100)};
   const observedBuyoutRate = {...fact(62.5,true),netUnits:5,eligibleUnits:8,netBuyerRub:fact(500,true)};
   const partial = {totals,observedBuyoutRate,honestBuyoutRate:{...fact(50,true),netUnits:8,eligibleUnits:16}};
   const [,partialCard] = summaryMetricCards(summaryFinancials(),partial,'');
   assert.deepEqual([partialCard.value,partialCard.unit,partialCard.partial],[8,'qty',true]);
+  assert.deepEqual(partialCard.headline,{value:8,unit:'qty',partial:true});
+  assert.equal(partialCard.rate.partial,true);
   assert.equal(partialCard.meta,'50%*');
   assert.equal(partialCard.rows[1].value,null);
 
   const exact = {...partial,honestBuyoutRate:{...fact(50),netUnits:8,eligibleUnits:16}};
   const [,exactCard] = summaryMetricCards(summaryFinancials(),exact,'');
   assert.deepEqual([exactCard.value,exactCard.unit,exactCard.partial],[1200,'rub',false]);
+  assert.deepEqual(exactCard.headline,{value:8,unit:'qty',partial:false});
   assert.equal(exactCard.meta,'8 шт. · 50%');
+  assert.ok(exactCard.rows.some(row=>row.label==='Выкуплено до возвратов'&&row.value===11));
+  assert.equal(exactCard.rows.some(row=>row.label==='Выкуп до возвратов в ценах покупателя'),false);
 });
 
 test('daily orders combine cabinets by date without replacing unknowns with zeros', () => {
   const rows = [
-    {date:'2026-12-31',totals:{orders:fact(1),orderedUnits:fact(2),orderedBuyerRub:fact(0.1),netUnits:fact(2)}},
-    {date:'2027-01-02',totals:{orders:fact(0),orderedUnits:fact(0),orderedBuyerRub:fact(0),netUnits:fact(0)}},
+    {date:'2026-12-31',totals:{orders:fact(1),orderedUnits:fact(2),orderedBuyerRub:fact(0.1),netUnits:fact(2),netBuyerRub:fact(0.05)}},
+    {date:'2027-01-02',totals:{orders:fact(0),orderedUnits:fact(0),orderedBuyerRub:fact(0),netUnits:fact(0),netBuyerRub:fact(0)}},
     {date:'2026-12-31',totals:{orders:fact(2),orderedUnits:fact(3,true),orderedBuyerRub:fact(0.2),netUnits:fact(null,true)}},
     {date:'2027-01-01',totals:{orders:fact(null,true),orderedUnits:fact(1),orderedBuyerRub:fact(null,true),netUnits:fact(null,true)}}
   ];
   const expected = [
-    {date:'2027-01-02',orders:fact(0),ordered:fact(0),buyer:fact(0),net:fact(0)},
-    {date:'2027-01-01',orders:fact(null,true),ordered:fact(1),buyer:fact(null,true),net:fact(null,true)},
-    {date:'2026-12-31',orders:fact(3),ordered:fact(5,true),buyer:fact(0.3),net:fact(2,true)}
+    {date:'2027-01-02',orders:fact(0),ordered:fact(0),buyer:fact(0),net:fact(0),netBuyer:fact(0)},
+    {date:'2027-01-01',orders:fact(null,true),ordered:fact(1),buyer:fact(null,true),net:fact(null,true),netBuyer:fact(null,true)},
+    {date:'2026-12-31',orders:fact(3),ordered:fact(5,true),buyer:fact(0.3),net:fact(2,true),netBuyer:fact(0.05,true)}
   ];
   assert.deepEqual(summaryOrderDays({rows,coverage:{missing:0}}),expected);
 
@@ -155,6 +217,12 @@ test('daily orders combine cabinets by date without replacing unknowns with zero
   assert.deepEqual(scoped,expected.map(row=>({...row,orders:{...row.orders,partial:true},buyer:{...row.buyer,partial:true}})));
 
   const incomplete = summaryOrderDays({rows,coverage:{missing:1}});
-  assert.ok(incomplete.every(row=>row.orders.partial && row.ordered.partial && row.buyer.partial && row.net.partial));
+  assert.ok(incomplete.every(row=>row.orders.partial && row.ordered.partial && row.buyer.partial && row.net.partial && row.netBuyer.partial));
   assert.deepEqual(summaryOrderDays(),[]);
+});
+
+test('daily net buyer amounts combine signed kopecks and preserve scope-level uncertainty', () => {
+  const rows = [0.1,0.2,-0.01].map(value=>({date:'2027-01-03',totals:{netBuyerRub:fact(value)}}));
+  assert.deepEqual(summaryOrderDays({rows})[0].netBuyer,fact(0.29));
+  assert.deepEqual(summaryOrderDays({rows,totals:{netBuyerRub:fact(0.29,true)}})[0].netBuyer,fact(0.29,true));
 });

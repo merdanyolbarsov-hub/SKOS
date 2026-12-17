@@ -908,61 +908,6 @@
 
   const withPartialMarker = value => value.text + (value.partial ? ' *' : '');
 
-  const summaryOrganizationKey = value => String(value || '').trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ');
-
-  function renderMonthlySales(reports, coverage, marketplace, scheme, readSales) {
-    const body = document.getElementById('summary-monthly-rows');
-    const pager = document.getElementById('summary-monthly-pager');
-    const rows = new Map();
-    const rowFor = (period,org) => {
-      const key = JSON.stringify([period,summaryOrganizationKey(org)]);
-      if (!rows.has(key)) rows.set(key,{period,org,gross:0,returned:0,net:0,known:false});
-      return rows.get(key);
-    };
-    for (const group of coverage.rows) {
-      const row = rowFor(group.period,group.name);
-      row.known ||= group.empty;
-    }
-    for (const report of reports) {
-      const period = window.reportPeriod(report);
-      if (!isAccountingMonth(period) || !report.org) continue;
-      const row = rowFor(period,report.org);
-      const amounts = readSales(report);
-      row.gross += amounts.gross;
-      row.returned += amounts.returned;
-      row.net += amounts.net;
-      row.known = true;
-    }
-    const sorted = [...rows.values()].sort((a,b)=>b.period.localeCompare(a.period) || a.org.localeCompare(b.org,'ru'));
-    const [previous,next] = pager.querySelectorAll('button');
-    const count = pager.querySelector('output');
-    const pageSize = 12;
-    let offset = 0;
-    const paint = () => {
-      body.innerHTML = sorted.slice(offset,offset+pageSize).map(row=>{
-        const year = row.period.slice(0,4), month = row.period.slice(5);
-        const name = window.directoryName('orgs',row.org,row.period);
-        const orderFacts = window.marketplaceOrderReconciliation?.({year,month,org:row.org,market:marketplace,scheme,includeRows:false});
-        const units = key=>orderFacts?.totals?.[key]?.value;
-        const cleanBuyout = orderFacts?.honestBuyoutRate?.value;
-        const buyout = cleanBuyout==null ? '' : ` <small class="kpi-share">${formatShare(cleanBuyout,100)}</small>`;
-        const order = value=>value==null ? '—' : reportAmountFormat.format(value);
-        const sales = cents=>row.known ? formatReportAmount(cents/100) : '—';
-        return `<tr><td>${monthName(row.period)} ${year}</td><th scope="row">${window.esc(name)}</th>
-          <td class="num">${order(units('orderedUnits'))}</td><td class="num">${order(units('netUnits'))}${buyout}</td>
-          <td class="num">${order(units('notRedeemed'))}</td><td class="num">${sales(row.gross)}</td>
-          <td class="num">${sales(row.returned)}</td><td class="num bold">${sales(row.net)}</td></tr>`;
-      }).join('') || '<tr><td colspan="8">—</td></tr>';
-      pager.hidden = sorted.length<=pageSize;
-      count.textContent = sorted.length ? `${offset+1}–${Math.min(offset+pageSize,sorted.length)} из ${sorted.length}` : '';
-      previous.disabled = offset===0;
-      next.disabled = offset+pageSize>=sorted.length;
-    };
-    previous.onclick = () => { offset -= pageSize; paint(); };
-    next.onclick = () => { offset += pageSize; paint(); };
-    paint();
-  }
-
   const verificationMetrics = [
     ['revenue', 'Выручка по исходному отчёту'], ['fees', 'Расходы по исходному отчёту'], ['payout', 'Сумма к выплате']
   ];
@@ -1388,27 +1333,6 @@
     };
   }
 
-  function renderDirectorComparison(element, current, previous, periodText) {
-    const margin = stats => stats?.net!=null && stats.rev>0 ? 100*stats.net/stats.rev : null;
-    const percent = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1});
-    const rows = [
-      ['Прибыль',current?.net,previous?.net,formatReportAmount,formatReportAmount,current?.partial,previous?.partial],
-      ['Маржа',margin(current),margin(previous),value=>percent.format(value)+'%',value=>percent.format(value)+' п. п.',
-        current?.partial,previous?.partial]
-    ];
-    element.innerHTML = `<div class="card-header"><div class="card-title">Что изменилось за период</div></div>
-      <div class="director-table"><table><thead><tr><th>Показатель</th><th class="num">Выбранный период</th>
-        <th class="num">${window.esc(periodText || 'Период сравнения')}</th><th class="num">Изменение</th></tr></thead>
-      <tbody>${rows.map(([label,value,prior,format,formatDiff,currentPartial,previousPartial]) => {
-        const delta = value == null || prior == null || currentPartial || previousPartial ? null : label === 'Прибыль'
-          ? (verificationCents(value) - verificationCents(prior)) / 100 : value-prior;
-        return `<tr><th scope="row">${label}</th><td class="num">${value == null ? '—' : format(value)+(currentPartial ? ' *' : '')}</td>
-          <td class="num">${prior == null ? '—' : format(prior)+(previousPartial ? ' *' : '')}</td>
-          <td class="num bold">${delta == null ? '—' : (delta>0 ? '+' : '') + formatDiff(delta)}</td></tr>`;
-      }).join('')}</tbody></table></div>
-      `;
-  }
-
   const executiveAmount = value=>value==null || String(value).trim()==='' || !Number.isFinite(Number(value)) ?
     null : verificationCents(Number(value));
 
@@ -1532,15 +1456,6 @@
       afterMp:(revenue-fees)/100,mpProf:(revenue-fees-cogs)/100,
       costIncomplete:!costsComplete,compensation:compensation/100,discounts:discounts/100,reconciliation:reconciliation/100};
   }
-
-  const summaryMonths = Array.from({length:12},(_,i)=>{
-    const date = new Date(Date.UTC(2026,i,1));
-    return {
-      month:String(i+1).padStart(2,'0'),
-      label:date.toLocaleString('ru-RU',{month:'short',timeZone:'UTC'}).replace('.', ''),
-      fullLabel:date.toLocaleString('ru-RU',{month:'long',timeZone:'UTC'})
-    };
-  });
 
   function priorSummaryPeriod(year,month,comparison) {
     if (month==='ALL' || comparison==='YOY') {
@@ -1878,116 +1793,48 @@
   window.getExecutiveFinanceScope = scope=>window.createExecutiveFinanceReader(scope)(scope,true);
 
   window.renderDashTab = function () {
-    const charts = window.skosSummaryCharts;
-    if (!charts) return;
-    const filter = id=>document.getElementById(id).value || 'ALL';
-    const yr = filter('f-yr'), mo = filter('f-mo'), org = filter('f-org');
-    const cmp = filter('f-cmp'), marketplace = filter('f-mp'), scheme = filter('market-scheme');
-    const orderScope = {year:yr,month:mo,org,market:marketplace,scheme};
-    const finance = createExecutiveFinance(orderScope);
-    const {raw,chargeRows,scopedReports} = finance;
     const period = window.skosSummaryPeriod;
-    document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(marketplace);
-    if (period?.view.range) {
-      const range = period.view.range;
-      const scope = {...orderScope,year:'ALL',month:'ALL',...range};
-      const orders = window.marketplaceOrderReconciliation?.({...scope,includeRows:true});
-      const months = period.fullSummaryMonths(range).map(({year,month})=>{
-        const {metric,coverage} = finance.read({...scope,year,month});
-        const payout = coverage.empty ? 0 : period.summaryPayout(scopedReports(year,month,marketplace));
-        return period.summaryFinancials(metric,coverage,payout);
-      });
-      const metrics = period.combineSummaryFinancials(months);
+    if (!period) return;
+    const filter = id=>document.getElementById(id).value || 'ALL';
+    const year = filter('f-yr'), month = filter('f-mo'), org = filter('f-org');
+    const comparison = filter('f-cmp'), market = filter('f-mp'), scheme = filter('market-scheme');
+    const scope = {year,month,org,market,scheme};
+    const finance = createExecutiveFinance(scope);
+    const reportsFor = selection=>finance.scopedReports(selection.year,selection.month,market);
+    const financials = selection=>{
+      const {metric,coverage} = finance.read(selection);
+      const payout = coverage.empty ? 0 : period.summaryPayout(reportsFor(selection));
+      return period.summaryFinancials(metric,coverage,payout);
+    };
+    const ordersFor = (selection,includeRows)=>window.marketplaceOrderReconciliation?.({...selection,includeRows});
+    document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(market);
+
+    const range = period.view.range;
+    if (range) {
+      const selection = {...scope,year:'ALL',month:'ALL',...range};
+      const months = period.fullSummaryMonths(range).map(({year,month})=>({year,month,finance:financials({...scope,year,month})}));
+      const metrics = period.combineSummaryFinancials(months.map(row=>row.finance));
       const financeNote = !months.length ? 'Заказы показаны по загруженной истории. Финансы рассчитываются по полным месяцам.' :
         metrics.available ? '' : 'За выбранный период пока не хватает полных финансовых отчётов.';
-      period.view.paint({finance:metrics,orders,scope,financeNote});
+      period.view.paint({finance:metrics,orders:ordersFor(selection,true),scope:selection,financeNote,
+        readMonths:()=>months});
       return;
     }
-    const now = raw(yr,mo,marketplace);
-    const priorPeriod = priorSummaryPeriod(yr,mo,cmp);
-    const previous = priorPeriod ? raw(...priorPeriod,marketplace) : null;
-    const todayPeriod = window.today().slice(0,7);
-    const monthRow = ({month,label,fullLabel}) => {
-      const row = raw(yr,month,marketplace);
-      return {...row,id:row.period,year:yr,month,label,fullLabel:fullLabel+(yr==='ALL' ? ' · все годы' : ' '+yr),
-        selected:month===mo,future:yr!=='ALL' && row.period>todayPeriod};
-    };
-    const marketKeys = marketplace==='ALL' ? [...marketplaceNames.keys()] : [marketplace];
-    const rawCharts = charts.buildSummaryChartData({
-      current:now,previous,periods:summaryMonths.map(monthRow),
-      markets:marketKeys.map(market=>raw(yr,mo,market)),
-      previousMarkets:priorPeriod ? marketKeys.map(market=>raw(...priorPeriod,market)) : [],
-      company:raw(yr,mo,'ALL')
-    });
-    const data = charts.buildExecutiveSummary(rawCharts,chargeRows);
-    const current = data.current;
-    const readOrders = (month,includeRows=false)=>window.marketplaceOrderReconciliation?.({...orderScope,month,includeRows});
-    const orders = readOrders(mo,Boolean(period));
-    const buyoutRate = facts=>Number.isFinite(facts?.honestBuyoutRate?.value) ? facts.honestBuyoutRate : facts?.observedBuyoutRate;
-    const annual = mo==='ALL' ? current : finance.read({...orderScope,month:'ALL'}).metric;
-    const annualBuyout = buyoutRate(mo==='ALL' ? orders : readOrders('ALL'));
-    const monthlyOrders = Object.fromEntries(summaryMonths.filter(({month})=>yr==='ALL' || `${yr}-${month}`<=todayPeriod)
-      .map(({month})=>{
-        const facts = month===mo ? orders : readOrders(month);
-        return [month,{facts,buyout:buyoutRate(facts)}];
-      }));
-    charts.renderMonthlyGrid(document.getElementById('summary-monthly-grid'),{
-      periods:data.periods,monthlyOrders,selectedMonth:mo,
-      onMonthChange:next=>{
-        const monthSelect = document.getElementById('f-mo');
-        monthSelect.value = next;
-        monthSelect.dispatchEvent(new Event('change',{bubbles:true}));
-      }
-    });
-    charts.renderExecutiveWaterfall(document.getElementById('summary-waterfall'),current);
-    const breakdown = {...data,selectedMonth:mo==='ALL' ? null : Number(mo)-1};
-    charts.renderExecutiveMarketplaces(document.getElementById('summary-marketplaces'),breakdown);
-    charts.renderAnnualCard(document.getElementById('summary-annual'),{
-      year:yr,annual,annualBuyout,selectedMonth:mo,selectedMonthBuyout:monthlyOrders[mo]?.buyout
-    });
-    charts.renderExecutiveExpenses(document.getElementById('summary-expenses'),breakdown);
-    const visibleReports = scopedReports(yr,mo,marketplace);
-    const closedReports = finance.closedReports(yr,mo,marketplace);
-    const {coverage} = now;
-    if (period) {
-      const payout = coverage.empty ? 0 : period.summaryPayout(visibleReports);
-      period.view.paint({finance:period.summaryFinancials(current,coverage,payout),orders,scope:orderScope});
-    }
-    const reconciliation = window.skosSummaryReconciliation;
-    reconciliation.renderExecutiveOrderFunnel(document.getElementById('summary-reconciliation'),
-      reconciliation.buildExecutiveOrderFunnel({orders,coverage:{...coverage,missing:coverage.missing || coverage.financePending},
-        finance:executiveReconciliationReports(closedReports,finance.readSales)}));
-    renderExecutiveDetailTables(orderScope,visibleReports,now,data,finance,priorPeriod);
-    window.refreshSummaryMarketplace?.({...orderScope,comparison:cmp});
-  };
 
-  function renderExecutiveDetailTables(scope,reports,now,data,finance,priorPeriod) {
-    const details = document.querySelector('#tab-dash .executive-summary-details');
-    const draw = ()=>{
-      const {year,month,market,org} = scope;
-      const money = value=>value==null ? '—' : formatReportAmount(value);
-      renderMonthlySales(reports,now.coverage,market,scope.scheme,finance.readSales);
-      const comparison = document.getElementById('director-comparison');
-      const summary = row=>row?.available ? {rev:row.netRevenue,net:row.netProfit,partial:false} : null;
-      renderDirectorComparison(comparison,summary(data.current),summary(data.previous),priorPeriod?.join(' · '));
-      const directory = window.directoryRows('orgs',year+'-'+month);
-      const accounts = org==='ALL' ? [...new Set([...directory.filter(item=>!item.arch).map(item=>item.name),...reports.map(report=>report.org)])] : [org];
-      document.getElementById('tb-orgs').innerHTML = accounts.map(name=>{
-        const value = finance.read({...scope,org:name})?.metric;
-        const caption = directory.find(item=>item.name===name)?.dirLabel || name;
-        const numbers = [value?.grossSales,value?.returns,value?.netRevenue,value?.marketplaceExpenses,
-          value?.cost,value?.tax,value?.operatingExpenses,value?.netProfit];
-        return '<tr><th scope="row">'+window.esc(caption)+'</th>'+numbers.map(amount=>'<td class="num">'+money(amount)+'</td>').join('')+'</tr>';
-      }).join('');
-      document.getElementById('tb-mps').innerHTML = data.marketplaces.map(row=>{
-        const numbers = [row.grossSales,row.returns,row.netRevenue,row.marketplaceExpenses,row.cost,row.netProfit];
-        return '<tr><th scope="row">'+marketplaceLabel(row.market)+'</th>'+numbers.map(amount=>'<td class="num">'+money(amount)+'</td>').join('')+
-          '<td class="num">'+formatShare(row.netMargin,100)+'</td></tr>';
-      }).join('');
+    const priorPeriod = priorSummaryPeriod(year,month,comparison);
+    const prior = priorPeriod && {...scope,year:priorPeriod[0],month:priorPeriod[1]};
+    const readMonths = ()=>{
+      if (month!=='ALL') return [];
+      const periods = new Set(reportsFor(scope).map(report=>window.reportPeriod(report)));
+      return [...periods].sort().map(value=>{
+        const [year,month] = value.split('-');
+        return {year,month,finance:financials({...scope,year,month})};
+      });
     };
-    details.ontoggle = ()=>{ if (details.open) draw(); };
-    if (details.open) draw();
-  }
+    period.view.paint({finance:financials(scope),orders:ordersFor(scope,true),scope,readMonths,
+      prior:prior && {finance:financials(prior),orders:ordersFor(prior,false),scope:prior}});
+    window.refreshSummaryMarketplace?.({...scope,comparison});
+  };
 
   /* === Часть 7А: Индексный поиск товаров (Map) и фильтры Двойного ABC === */
   window.resolveMetaFast = function (idx, bcRaw, artRaw, nameRaw, period) {
