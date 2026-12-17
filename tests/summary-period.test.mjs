@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
   combineSummaryFinancials, fullSummaryMonths, presetSummaryDates, summaryDateRange,
-  summaryFinancials, summaryMetricCards, summaryOrderDays, summaryPayout
+  summaryFinancials, summaryMetricCards, summaryOrderDays, summaryPayout, summaryReportedNetUnits
 } from '../summary-period-data.mjs';
 
 const fact = (value, partial = false) => ({value, partial});
@@ -82,9 +82,29 @@ test('payouts preserve signed corrections and require a verified value in every 
   ]) assert.equal(summaryPayout(reports),null);
 });
 
+test('reported monthly sales require confirmed sold and returned quantities in every report', () => {
+  const completed = [{sQty:'50',rQty:9,ret:100},{sQty:0,rQty:2,ret:25}];
+  assert.equal(summaryReportedNetUnits(completed,{}),39);
+  assert.equal(summaryReportedNetUnits([], {empty:true}),0);
+  assert.equal(summaryReportedNetUnits([{sQty:0,rQty:0}],{}),0);
+  for (const report of [
+    {sQty:50,ret:100}, {sQty:50,rQty:0,ret:100}, {sQty:50,rQty:0,realizationReturns:100},
+    {sQty:50,rQty:9,partialDetails:['rQty']}, {sQty:50,rQty:'  '}, {sQty:true,rQty:0}, {sQty:1.2,rQty:0}
+  ]) assert.equal(summaryReportedNetUnits([completed[0],report],{}),null);
+  for (const coverage of [{missing:1},{financePending:true},{schemeUnknown:true}]) {
+    assert.equal(summaryReportedNetUnits(completed,coverage),null);
+  }
+
+  const finance = summaryFinancials({available:true});
+  const november = {...finance,reportedNetUnits:39};
+  const december = {...finance,reportedNetUnits:-2};
+  assert.equal(combineSummaryFinancials([november,december]).reportedNetUnits,37);
+  assert.equal(combineSummaryFinancials([november,finance]).reportedNetUnits,null);
+});
+
 test('ten cards use the right denominators for order outcomes and financial ratios', () => {
   const data = summaryFinancials({available:true,grossSales:1000,netRevenue:800,returns:200,netProfit:-80,
-    logistics:50,advertising:0,cost:100,tax:24,costIncomplete:true,parts:[{id:'commission',label:'Комиссия',value:100}]},
+    logistics:50,advertising:0,cost:100,tax:24,parts:[{id:'commission',label:'Комиссия',value:100}]},
     {},640);
   const orders = {
     totals:{orderedUnits:fact(20),orderedBuyerRub:fact(1600),cancelledBeforeDispatch:fact(3),
@@ -110,8 +130,8 @@ test('ten cards use the right denominators for order outcomes and financial rati
   assert.equal(buyoutRows['Возвраты в ценах покупателя'],160);
   assert.deepEqual(cards.payout.headline,{value:640,unit:'rub',partial:false});
   assert.equal(cards.returns.rows.at(-1).value,20);
-  assert.equal(cards.profit.rate.partial,true);
-  assert.equal(cards.cost.rate.partial,true);
+  assert.equal(cards.profit.rate.partial,false);
+  assert.equal(cards.cost.rate.partial,false);
   assert.equal(cards.logistics.rate.partial,false);
   assert.equal(cards.payout.rate.partial,false);
   assert.equal(cards.tax.rate.partial,false);
@@ -145,12 +165,56 @@ test('a tax reserve marks tax and profit as preliminary without changing booked 
   assert.deepEqual(cards.tax.headline,{value:18,unit:'rub',partial:true});
   assert.equal(cards.tax.rate.value,6);
   assert.equal(cards.tax.rate.partial,true);
+  assert.equal(cards.tax.status,'Налоги и резерв');
+  assert.equal(summaryMetricCards(reserve,null,'').find(card=>card.id==='tax').status,'Налоговый резерв');
   assert.equal(cards.profit.rate.value,80);
   assert.equal(cards.profit.rate.partial,true);
   const taxRows = Object.fromEntries(cards.tax.rows.map(({label,value,unit,partial})=>[label,{value,unit,partial}]));
   assert.deepEqual(taxRows['Начисленные налоги'],{value:6,unit:'rub',partial:false});
   assert.deepEqual(taxRows['Налоговый резерв 6%'],{value:12,unit:'rub',partial:true});
   assert.deepEqual(taxRows['Выручка по финотчётам'],{value:300,unit:'rub',partial:false});
+});
+
+test('incomplete cost suppresses the cost and profit headlines and leaves any booked cost in details', () => {
+  for (const knownCost of [0,57.32]) {
+    const finance = summaryFinancials({available:true,netRevenue:1000,cost:knownCost,costIncomplete:true,netProfit:400});
+    assert.equal(finance.cost,knownCost);
+    assert.equal(finance.netProfit,400);
+    const cards = Object.fromEntries(summaryMetricCards(finance,null,'').map(card=>[card.id,card]));
+    assert.equal(cards.cost.status,'Себестоимость не подтверждена');
+    assert.equal(cards.profit.status,'Прибыль не подтверждена');
+    for (const card of [cards.cost,cards.profit]) {
+      assert.equal(card.value,null);
+      assert.equal(card.headline.value,null);
+      assert.equal(card.rate.value,null);
+      const detail = card.rows.find(row=>row.label==='Учтённая себестоимость');
+      if (knownCost===0) assert.equal(detail,undefined);
+      else assert.deepEqual(detail,{label:'Учтённая себестоимость',value:knownCost,unit:'rub',partial:true});
+    }
+    assert.ok(!cards.profit.rows.some(row=>row.label==='Чистая прибыль' && Number.isFinite(row.value)));
+  }
+});
+
+test('profit stays unavailable without full financial reports even when a subtotal exists', () => {
+  const withoutReports = summaryFinancials();
+  const incompleteReports = summaryFinancials({available:true,netRevenue:1000,cost:230,netProfit:400},{missing:1});
+  for (const finance of [withoutReports,incompleteReports]) {
+    const cards = Object.fromEntries(summaryMetricCards(finance,null,'').map(card=>[card.id,card]));
+    assert.equal(cards.profit.value,null);
+    assert.equal(cards.profit.headline.value,null);
+    assert.equal(cards.profit.rate.value,null);
+    assert.ok(!cards.profit.rows.some(row=>row.label==='Чистая прибыль' && Number.isFinite(row.value)));
+  }
+});
+
+test('incomplete marketplace expenses suppress profit even when cost is known', () => {
+  const finance = summaryFinancials({available:true,netRevenue:1000,netProfit:400,cost:230,feesIncomplete:true},{},550);
+  const cards = Object.fromEntries(summaryMetricCards(finance,null,'').map(card=>[card.id,card]));
+  assert.equal(cards.profit.status,'Не все расходы МП');
+  assert.equal(cards.profit.headline.value,null);
+  assert.equal(cards.profit.rate.value,null);
+  assert.equal(cards.cost.headline.value,230);
+  assert.equal(cards.payout.headline.value,550);
 });
 
 test('order cards retain unknowns and label an observed buyout cohort as partial', () => {

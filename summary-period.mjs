@@ -1,5 +1,5 @@
 import {firstSummaryDate,summaryDateRange,presetSummaryDates,summaryMetricCards,summaryOrderDays}
-  from './summary-period-data.mjs?v=20261218-summary-redesign';
+  from './summary-period-data.mjs?v=20261218-summary-evidence';
 import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261218-ledger-audit';
 
 const exact = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
@@ -22,14 +22,12 @@ const dailyColumns = {
   sales:[['net','Продано после возвратов, шт.','number'],['netBuyer','Чистый выкуп по цене покупателя','rub']]
 };
 
-function amount(value,unit,abbreviated=false) {
+function amount(value,unit) {
   if (!Number.isFinite(value)) return '—';
-  if (unit==='rub' && abbreviated && Math.abs(value)>=1000000) return exact.format(value/1000000)+' млн ₽';
-  if (unit==='rub' && abbreviated && Math.abs(value)>=100000) return exact.format(value/1000)+' тыс. ₽';
   return exact.format(value)+({rub:' ₽',qty:' шт.',rate:'%'}[unit] || '');
 }
 
-const display = (item,abbreviated=false)=>amount(item.value,item.unit,abbreviated)+
+const display = item=>amount(item.value,item.unit)+
   (item.partial && Number.isFinite(item.value) ? '*' : '');
 const signed = (value,unit)=>(value>0 ? '+' : '')+amount(value,unit);
 const detailRow = (label,value)=>'<tr><th scope="row">'+escape(label)+'</th><td class="num">'+escape(value)+'</td></tr>';
@@ -56,6 +54,12 @@ function showText(node,text) {
   node.hidden = !text;
 }
 
+function last90Days(today) {
+  const start = new Date(today+'T00:00:00Z');
+  start.setUTCDate(start.getUTCDate()-89);
+  return {from:start.toISOString().slice(0,10),through:today};
+}
+
 export function createSummaryPeriodView() {
   const key = 'summary-date-range';
   const element = id=>document.getElementById(id);
@@ -75,16 +79,21 @@ export function createSummaryPeriodView() {
   const dailyReport = element('summary-range-report');
   const dailyBody = element('summary-range-days');
   const dayNote = element('summary-range-day-note');
+  const historyNote = element('summary-order-history-note');
+  const historyLoad = element('summary-order-history-load');
+  const historyControls = historyLoad.parentElement;
   const dailyModes = [...dailyReport.querySelectorAll('[data-summary-daily]')];
   const pager = element('summary-range-pager');
   const [previous,next] = pager.querySelectorAll('button');
   const count = pager.querySelector('output');
   const pageSize = 14;
   const detailPageSize = 7;
-  let range = summaryDateRange(window.loadViewFilter(key,null),window.today());
+  const saved = window.loadViewFilter(key,null);
+  let range = saved?.days===90 ? saved : summaryDateRange(saved,window.today());
+  const selectedDates = ()=>range?.days===90 ? last90Days(window.today()) : range;
   let cards = [], days = [], heading = '', previousHeading = '', changes = new Map();
   let offset = 0, dailyScope = '', activeMetric = '', activeMode = 'orders', detailDayLimit = detailPageSize;
-  let monthlyCards, readMonths;
+  let monthlyCards, readMonths, historyScope, monthShortcut, dayEmptyText, reportedNetUnits;
 
   const writeRange = (value,update=true)=>{
     range = value;
@@ -100,7 +109,7 @@ export function createSummaryPeriodView() {
   }
   periodButton.onclick = ()=>{
     const today = window.today();
-    const draft = range || presetSummaryDates(filter('f-yr'),filter('f-mo'),today);
+    const draft = selectedDates() || presetSummaryDates(filter('f-yr'),filter('f-mo'),today);
     from.min = through.min = firstSummaryDate;
     from.max = through.max = today;
     from.value = draft.from;
@@ -122,6 +131,10 @@ export function createSummaryPeriodView() {
     writeRange(picked);
   };
   form.querySelector('[data-close]').onclick = ()=>periodDialog.close();
+  form.querySelector('[data-last-90]').onclick = ()=>{
+    periodDialog.close();
+    writeRange({days:90});
+  };
   form.querySelector('[data-reset]').onclick = ()=>{
     periodDialog.close();
     if (range) writeRange(null);
@@ -158,6 +171,7 @@ export function createSummaryPeriodView() {
     metricDialog.dataset.tone = cardTone(card);
     element('summary-metric-title').textContent = card.label;
     element('summary-metric-period').textContent = heading;
+    showText(element('summary-metric-source'),card.status);
     element('summary-metric-value').textContent = display(card.headline);
     showText(element('summary-metric-caption'),card.headlineCaption);
     showText(element('summary-metric-rate'),Number.isFinite(card.rate.value) ? display(card.rate)+' · '+card.rate.label : '');
@@ -165,9 +179,14 @@ export function createSummaryPeriodView() {
     changeNode.dataset.tone = change?.tone || 'neutral';
     showText(changeNode,change ? `${signed(change.delta,change.unit)} к периоду «${previousHeading}»` : '');
     const rows = card.rows.map(row=>detailRow(row.label,display(row)));
+    if (card.id==='buyout' && Number.isFinite(reportedNetUnits)) {
+      rows.push(detailRow('Продажи после возвратов по финотчётам',amount(reportedNetUnits,'qty')));
+    }
     if (change) rows.push(detailRow('В периоде сравнения',display(change.previous)));
     element('summary-metric-rows').innerHTML = rows.join('');
-    showText(element('summary-metric-note'),[card.detailNote,card.note].filter(Boolean).join(' '));
+    const financeBasis = card.id==='buyout' && Number.isFinite(reportedNetUnits) ?
+      'Продажи из финотчётов сгруппированы по периоду операции. Доля выкупа считается по истории заказов.' : '';
+    showText(element('summary-metric-note'),[card.detailNote,card.note,financeBasis].filter(Boolean).join(' '));
     paintMetricDays(card.id);
     paintMetricMonths(card.id);
   }
@@ -196,13 +215,13 @@ export function createSummaryPeriodView() {
       '<th scope="col" class="num">'+label+'</th>').join('')+'</tr>';
     dailyBody.innerHTML = days.slice(offset,end).map(row=>'<tr><th scope="row">'+dateLabel(row.date)+
       '</th>'+columns.map(([field,,unit])=>'<td class="num">'+withUnit(row[field],unit)+'</td>').join('')+'</tr>').join('') ||
-      '<tr><td colspan="'+(columns.length+1)+'">В загруженной истории нет строк за этот период.</td></tr>';
+      '<tr><td colspan="'+(columns.length+1)+'">'+escape(dayEmptyText)+'</td></tr>';
     pager.hidden = days.length<=pageSize;
     count.textContent = days.length ? (offset+1)+'–'+end+' из '+days.length : '';
     previous.disabled = offset===0;
     next.disabled = end>=days.length;
     const partial = days.some(row=>columns.some(([field])=>row[field]?.partial));
-    showText(dayNote,[activeMode==='sales' ? 'Выкуп сгруппирован по дате заказа.' : '',
+    showText(dayNote,[activeMode==='sales' ? 'Выкуп сгруппирован по датам заказов или отправлений из API.' : '',
       partial ? '* Показана доступная часть данных.' : ''].filter(Boolean).join(' '));
   }
 
@@ -215,22 +234,48 @@ export function createSummaryPeriodView() {
   previous.onclick = ()=>{offset = Math.max(0,offset-pageSize);paintDays();};
   next.onclick = ()=>{if (offset+pageSize<days.length) offset += pageSize;paintDays();};
 
-  function paint({finance,orders,scope,financeNote='',prior,readMonths:monthReader}) {
-    const dateMode = Boolean(range);
+  historyLoad.onclick = ()=>{
+    if (historyScope) window.refreshSummaryOrderHistory?.({...historyScope,force:true});
+    render();
+  };
+
+  function paint({finance,orders,scope,financeNote='',prior,readMonths:monthReader,orderHistory='',fullMonth=''}) {
+    const dates = selectedDates();
+    const dateMode = Boolean(dates);
     element('summary-comparison-filter').hidden = dateMode;
     dailyReport.hidden = false;
-    periodButton.textContent = range ? periodLabel(range) : 'По датам';
+    periodButton.textContent = dates ? periodLabel(dates) : 'По датам';
+    periodButton.title = range?.days===90 ? 'Последние 90 дней' : '';
     periodButton.classList.toggle('summary-period-active',dateMode);
     const {year,month,org,market,scheme} = scope;
-    heading = range ? periodLabel(range) : calendarLabel(scope);
+    heading = dates ? periodLabel(dates) : calendarLabel(scope);
     previousHeading = prior ? calendarLabel(prior.scope) : '';
     cards = summaryMetricCards(finance,orders,financeNote);
+    reportedNetUnits = finance.reportedNetUnits;
+    for (const card of cards.filter(card=>activityIds.has(card.id))) {
+      const missingStatus = card.id==='buyout' && Number.isFinite(orders?.totals?.orderedUnits?.value) ?
+        'В API пока нет итогов выкупа' : 'Нет данных в истории заказов';
+      card.status = !Number.isFinite(card.value) ? missingStatus :
+        card.partial || card.headline.partial || orders?.coverage?.missing ? 'Доступная часть истории API' : 'По истории заказов API';
+    }
     const priorCards = prior ? summaryMetricCards(prior.finance,prior.orders) : [];
     changes = new Map(cards.map(card=>[card.id,cardChange(card,priorCards.find(other=>other.id===card.id))]));
     readMonths = monthReader;
     monthlyCards = null;
     days = summaryOrderDays(orders);
-    const note = range && orders?.from>range.from ?
+    const confirmedEmpty = orders?.totals?.orders?.value===0 && !orders.totals.orders.partial;
+    dayEmptyText = confirmedEmpty ? 'По загруженным данным за период заказов не было.' :
+      'За выбранный период дневная история заказов ещё недоступна.';
+    historyScope = dateMode ? scope : null;
+    const buyoutTotal = orders?.totals?.netUnits;
+    const needsOrders = !confirmedEmpty && (!days.length || orders?.coverage?.missing ||
+      buyoutTotal?.partial || !Number.isFinite(buyoutTotal?.value));
+    historyLoad.hidden = !historyScope || !needsOrders || typeof window.refreshSummaryOrderHistory!=='function' ||
+      window.isSkosCloudOwner?.()!==true;
+    showText(historyNote,orderHistory);
+    historyControls.hidden = historyLoad.hidden && historyNote.hidden;
+    monthShortcut = fullMonth && [...element('f-yr').options].some(option=>option.value===fullMonth.slice(0,4)) ? fullMonth : '';
+    const note = dates && orders?.from>dates.from ?
       'История заказов доступна с '+dateLabel(orders.from)+'.' : '';
     const notice = [financeNote,note].filter(Boolean).join(' ');
     if (!cardsHost.firstElementChild) {
@@ -238,25 +283,39 @@ export function createSummaryPeriodView() {
         '<button type="button" class="summary-kpi-card'+(activityIds.has(card.id)?' summary-kpi-card--lead':'')+
         '" aria-haspopup="dialog" data-summary-metric="'+card.id+'"><span class="summary-kpi-label">'+card.label+
         '</span><strong class="summary-kpi-value"></strong><small class="summary-kpi-meta"></small>'+
-        '<small class="summary-kpi-change" hidden></small></button>').join('')+
-        '</div><p class="summary-range-notice" hidden></p><p class="summary-kpi-note" hidden></p>';
+        '<small class="summary-kpi-status" hidden></small><small class="summary-kpi-change" hidden></small></button>').join('')+
+        '</div><div class="summary-range-notice" hidden><p></p><button type="button" class="btn" hidden>Показать полный месяц</button></div>'+
+        '<p class="summary-kpi-note" hidden></p>';
+      cardsHost.querySelector('.summary-range-notice button').onclick = ()=>{
+        if (!monthShortcut) return;
+        const [year,month] = monthShortcut.split('-');
+        element('f-yr').value = year;
+        element('f-mo').value = month;
+        element('f-mo').dispatchEvent(new Event('change',{bubbles:true}));
+      };
     }
     for (const card of cards) {
       const button = cardsHost.querySelector('[data-summary-metric="'+card.id+'"]');
       button.dataset.tone = cardTone(card);
-      button.querySelector('strong').textContent = display(card,true);
+      button.querySelector('strong').textContent = display(card);
       const rate = Number.isFinite(card.rate.value) ? display(card.rate) : '';
       const meta = activityIds.has(card.id) ? [card.unit==='rub' && Number.isFinite(card.headline.value) ? display(card.headline) : '',rate]
         .filter(Boolean).join(' · ') : rate ? rate+(card.id==='profit' ? ' маржа' : '') : '';
-      showText(button.querySelector('.summary-kpi-meta'),meta);
+      const reported = card.id==='buyout' && !Number.isFinite(card.value) && Number.isFinite(reportedNetUnits) ?
+        amount(reportedNetUnits,'qty')+' по финотчётам' : '';
+      showText(button.querySelector('.summary-kpi-meta'),meta || reported);
+      const status = button.querySelector('.summary-kpi-status');
+      status.dataset.evidence = !Number.isFinite(card.value) ? 'missing' : card.partial ? 'partial' : 'source';
+      showText(status,card.status);
       const change = changes.get(card.id), changeNode = button.querySelector('.summary-kpi-change');
       changeNode.dataset.tone = change?.tone || 'neutral';
       changeNode.title = previousHeading ? 'Изменение к периоду «'+previousHeading+'»' : '';
       showText(changeNode,Number.isFinite(change?.relative) ? signed(change.relative,'rate') : '');
     }
     const rangeNotice = cardsHost.querySelector('.summary-range-notice');
-    rangeNotice.hidden = !notice;
-    rangeNotice.textContent = notice;
+    rangeNotice.hidden = !notice && !monthShortcut;
+    rangeNotice.querySelector('p').textContent = notice;
+    rangeNotice.querySelector('button').hidden = !monthShortcut;
     const footnote = cardsHost.querySelector('.summary-kpi-note');
     footnote.hidden = !cards.some(card=>[card,card.rate,card.headline].some(fact=>fact.partial && Number.isFinite(fact.value)));
     footnote.textContent = '* Показатель предварительный или рассчитан по доступной части данных.';
@@ -264,12 +323,12 @@ export function createSummaryPeriodView() {
       const card = cards.find(item=>item.id===activeMetric);
       if (card) paintMetric(card);
     }
-    const view = JSON.stringify([range?.from,range?.through,year,month,org,market,scheme]);
+    const view = JSON.stringify([dates?.from,dates?.through,year,month,org,market,scheme]);
     if (view!==dailyScope) offset = 0;
     dailyScope = view;
     if (offset>=days.length) offset = Math.max(0,Math.floor((days.length-1)/pageSize)*pageSize);
     paintDays();
   }
 
-  return {get range() {return range;},paint};
+  return {get range() {return selectedDates();},paint};
 }

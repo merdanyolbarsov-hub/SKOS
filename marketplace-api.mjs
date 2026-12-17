@@ -960,6 +960,7 @@ async function findYandexCampaign(request,account) {
 
 export function createMarketplaceMonthLoader(config,dependencies) {
   const request = makeRequester(config,dependencies);
+  const ordersOnly = Boolean(dependencies?.ordersOnly);
   const campaigns = new Map();
   const wbStockTasks = new Map();
   async function yandexCampaign(account) {
@@ -973,8 +974,8 @@ export function createMarketplaceMonthLoader(config,dependencies) {
     const key = accountKey(account), cached = previous[key];
     const currentMonth = today.slice(0,7);
     const activeNow = marketplaceMonthInPeriod(account,currentMonth);
-    const liveStock = month===currentMonth, recent = through>=recentStart(today);
-    if (account.market==='WB' && onlySupplement) {
+    const liveStock = !ordersOnly && month===currentMonth, recent = through>=recentStart(today);
+    if (account.market==='WB' && onlySupplement && !ordersOnly) {
       const stock = await fetchWbWarehouseStock({account,request,onProgress,wbStockTasks,
         signal:dependencies?.signal,wait:dependencies?.wait || sleep,now:dependencies?.now || Date.now});
       const next = {...previous,[key]:{...cached,stock,stockDay:today}};
@@ -985,8 +986,10 @@ export function createMarketplaceMonthLoader(config,dependencies) {
       signal:dependencies?.signal,wait:dependencies?.wait,now:dependencies?.now,wbStockTasks,onProgress});
     const orders = result.orders.filter(row=>row.date>=startDate);
     const syncedMonths = {...syncedMonthRanges(cached)};
-    const prior = syncedMonths[month];
-    const previousFullMonth = prior && !prior.postingPartial && prior.from<=from && prior.through>=through && month!==currentMonth;
+    let prior = syncedMonths[month];
+    if (ordersOnly && prior && (prior.through<shiftDays(from,-1) || prior.from>shiftDays(through,1))) prior = null;
+    const previousFullMonth = prior && !prior.postingPartial && prior.from<=from && prior.through>=through &&
+      (ordersOnly || month!==currentMonth);
     syncedMonths[month] = {
       from:prior && prior.from<from ? prior.from : from,
       through:prior && prior.through>through ? prior.through : through,
@@ -1012,7 +1015,7 @@ export function createMarketplaceMonthLoader(config,dependencies) {
       updated.returnCoverage = relevant.some(hasRecentOp) && relevant.every(row=>row.scheme);
     }
     const next = {...previous,[key]:updated};
-    if (recent && activeNow) {
+    if (!ordersOnly && recent && activeNow) {
       const fresh = new Map([[key,orders]]);
       if (market==='YM') {
         for (const sibling of config.accounts) {

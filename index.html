@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="style.css?v=20261218-ledger-audit" />
   <link rel="stylesheet" href="themes.css?v=20261214-fbo-panels" />
   <link rel="stylesheet" href="summary-executive.css?v=20261218-buyout-scope" />
-  <link rel="stylesheet" href="summary-period.css?v=20261218-summary-redesign" />
+  <link rel="stylesheet" href="summary-period.css?v=20261218-summary-evidence" />
   <link rel="stylesheet" href="summary-reconciliation.css?v=20261218-order-filters" />
   <script src="themes.js?v=20261209-tables"></script>
 </head>
@@ -160,6 +160,10 @@
               <button type="button" class="btn" data-summary-daily="sales" aria-pressed="false">Продажи</button>
             </div>
           </div>
+          <div class="summary-order-history" hidden>
+            <p id="summary-order-history-note" role="status" hidden></p>
+            <button type="button" class="btn" id="summary-order-history-load" hidden>Загрузить за период</button>
+          </div>
           <div class="director-table" tabindex="0" role="region" aria-labelledby="summary-range-title">
             <table><thead id="summary-range-head"></thead>
             <tbody id="summary-range-days"></tbody></table>
@@ -183,6 +187,7 @@
             </div>
             <p class="summary-period-error" role="alert" hidden></p>
             <div class="summary-period-actions">
+              <button class="btn" type="button" data-last-90>Последние 90 дней</button>
               <button class="btn" type="button" data-reset>Сбросить даты</button>
               <button class="btn btn-primary" type="submit">Показать</button>
             </div>
@@ -194,6 +199,7 @@
             <form method="dialog"><button class="btn" aria-label="Закрыть">×</button></form>
           </div>
           <p class="summary-metric-note" id="summary-metric-period"></p>
+          <p class="summary-metric-source" id="summary-metric-source" hidden></p>
           <div class="summary-metric-snapshot">
             <p class="summary-metric-amount" id="summary-metric-value"></p>
             <p class="summary-metric-caption" id="summary-metric-caption"></p>
@@ -649,9 +655,9 @@
   <script src="abc-xyz.js?v=20261216-readable-groups"></script>
   <script src="marketplace-colors.js?v=20261216-color-aliases"></script>
   <script src="marketplace-finance-period.js?v=20261218-buyout-scope"></script>
-  <script src="app.js?v=20261218-summary-redesign"></script>
-  <script type="module" src="summary-dashboard.mjs?v=20261218-summary-redesign"></script>
-  <script type="module" src="marketplace-workspace.mjs?v=20261218-buyout-scope"></script>
+  <script src="app.js?v=20261218-summary-evidence"></script>
+  <script type="module" src="summary-dashboard.mjs?v=20261218-summary-evidence"></script>
+  <script type="module" src="marketplace-workspace.mjs?v=20261218-summary-evidence"></script>
   <script src="unit.js?v=20261216-ozon-quantities"></script>
   <script src="directory-folders.js?v=20261215-size-order"></script>
   <script src="production-batches.js?v=20261209-stock-flow"></script>
@@ -681,7 +687,7 @@
       </form>
     </dialog>
   </template>
-  <script src="guide.js?v=20261218-summary-redesign" defer></script>
+  <script src="guide.js?v=20261218-summary-evidence" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261207-cloud-parts" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>

@@ -1803,10 +1803,18 @@
     const reportsFor = selection=>finance.scopedReports(selection.year,selection.month,market);
     const financials = selection=>{
       const {metric,coverage} = finance.read(selection);
-      const payout = coverage.empty ? 0 : period.summaryPayout(reportsFor(selection));
-      return period.summaryFinancials(metric,coverage,payout);
+      const reports = reportsFor(selection);
+      const payout = coverage.empty ? 0 : period.summaryPayout(reports);
+      const reportedNetUnits = period.summaryReportedNetUnits(reports,coverage);
+      const feesIncomplete = reports.some(report=>{
+        const total = executiveAmount(reportDocumentAmounts(report).fees);
+        if (report.partialDetails?.some(field=>field==='fees' || field==='mpFee')) return true;
+        if (total!=null) return total!==finance.readSales(report).fees;
+        return ['com','log','ads'].some(field=>executiveAmount(report[field])==null || report.partialDetails?.includes(field));
+      });
+      return {...period.summaryFinancials({...metric,feesIncomplete},coverage,payout),reportedNetUnits};
     };
-    const ordersFor = (selection,includeRows)=>window.marketplaceOrderReconciliation?.({...selection,includeRows});
+    const ordersFor = (selection,includeRows)=>window.marketplaceOrderReconciliation?.({...selection,includeRows,summaryRead:Boolean(selection.from)});
     document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(market);
 
     const range = period.view.range;
@@ -1814,13 +1822,16 @@
       const selection = {...scope,year:'ALL',month:'ALL',...range};
       const months = period.fullSummaryMonths(range).map(({year,month})=>({year,month,finance:financials({...scope,year,month})}));
       const metrics = period.combineSummaryFinancials(months.map(row=>row.finance));
-      const financeNote = !months.length ? 'Заказы показаны по загруженной истории. Финансы рассчитываются по полным месяцам.' :
+      const financeNote = !months.length ? 'Финотчёты содержат суммы за полный месяц. За выбранные даты доступны заказы и выкуп, если загружена история.' :
         metrics.available ? '' : 'За выбранный период пока не хватает полных финансовых отчётов.';
-      period.view.paint({finance:metrics,orders:ordersFor(selection,true),scope:selection,financeNote,
+      const orderHistory = window.refreshSummaryOrderHistory?.(selection);
+      const fullMonth = !months.length && range.from.slice(0,7)===range.through.slice(0,7) ? range.from.slice(0,7) : '';
+      period.view.paint({finance:metrics,orders:ordersFor(selection,true),scope:selection,financeNote,orderHistory,fullMonth,
         readMonths:()=>months});
       return;
     }
 
+    window.refreshSummaryOrderHistory?.(null);
     const priorPeriod = priorSummaryPeriod(year,month,comparison);
     const prior = priorPeriod && {...scope,year:priorPeriod[0],month:priorPeriod[1]};
     const readMonths = ()=>{
