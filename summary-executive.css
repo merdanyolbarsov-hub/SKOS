@@ -21,9 +21,6 @@
   color:var(--ink);
   border-color:var(--line);
 }
-#summary-marketplaces { min-width:0; margin-block:12px; }
-#summary-marketplaces > .executive-breakdown { height:auto; }
-#tab-dash > #summary-waterfall { margin-bottom:12px; }
 .summary-finance-row {
   display:grid;
   grid-template-columns:repeat(2,minmax(0,1fr));

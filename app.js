@@ -1875,18 +1875,13 @@
     });
     const data = charts.buildExecutiveSummary(rawCharts,chargeRows);
     const current = data.current;
-    const readOrders = month=>window.marketplaceOrderReconciliation?.({...orderScope,month,includeRows:false});
-    const orders = readOrders(mo);
-    const buyoutFor = facts=>facts?.honestBuyoutRate?.value==null ? facts?.observedBuyoutRate : facts.honestBuyoutRate;
+    const orders = window.marketplaceOrderReconciliation?.({...orderScope,includeRows:false});
     document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(marketplace);
     const annual = mo==='ALL' ? current : finance.read({...orderScope,month:'ALL'}).metric;
-    const annualBuyout = buyoutFor(mo==='ALL' ? orders : readOrders('ALL'));
-    const monthlyBuyout = summaryMonths.map(({month})=>{
-      if (yr!=='ALL' && yr+'-'+month>todayPeriod) return null;
-      return buyoutFor(month===mo ? orders : readOrders(month));
-    });
+    const annualOrders = mo==='ALL' ? orders : window.marketplaceOrderReconciliation?.({...orderScope,month:'ALL',includeRows:false});
+    const annualBuyout = annualOrders?.honestBuyoutRate?.value==null ? annualOrders?.observedBuyoutRate : annualOrders.honestBuyoutRate;
     charts.renderMonthlyGrid(document.getElementById('summary-monthly-grid'),{
-      periods:data.periods,annual,annualBuyout,monthlyBuyout,year:yr,selectedMonth:mo,
+      periods:data.periods,annual,annualBuyout,year:yr,selectedMonth:mo,
       onMonthChange:next=>{
         const monthSelect = document.getElementById('f-mo');
         monthSelect.value = next;

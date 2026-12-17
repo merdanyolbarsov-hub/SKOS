@@ -4,7 +4,7 @@ import {accountKey, funnel, marketplaceAccountInScope, marketplaceMarket, market
 import {createMarketplaceBuyoutLoader,createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
   from './marketplace-api.mjs?v=20261218-order-filters';
 import {historyFunnelInputs,planBuyoutHistory} from './marketplace-buyout-history.mjs?v=20261218-order-filters';
-import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261218-monthly-buyout';
+import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261218-order-cohorts';
 import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,ozonFinanceSourceVersion,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,wbAvailableFrom,yandexFinanceSourceVersion}
   from './marketplace-months.mjs?v=20261218-order-filters';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,ozonBalanceSourceVersion,readOzonBalanceDetails,readOzonFinanceTable}
@@ -435,8 +435,7 @@ function scopedFunnel(scope,showWbTransactions = false) {
 
 window.marketplaceOrderSummary = scope => summarizeOrderStages(scopedFunnel(marketScope(scope)));
 
-let reconciliationSnapshot, reconciliationInputs;
-const orderReconciliationScopes = new Map(), orderTotalScopes = new Map();
+let reconciliationSnapshot, orderReconciliationScopes = new Map();
 
 window.marketplaceOrderReconciliation = scope => {
   const today = window.today(), cached = live().accounts || {};
@@ -453,25 +452,19 @@ window.marketplaceOrderReconciliation = scope => {
   if (!reconciliationSnapshot || snapshot.length!==reconciliationSnapshot.length ||
       snapshot.some((value,index)=>value!==reconciliationSnapshot[index])) {
     reconciliationSnapshot = snapshot;
+    orderReconciliationScopes = new Map();
+  }
+  const key = JSON.stringify([requested.year,requested.month,requested.org,requested.orgIds,requested.market,requested.scheme,
+    requested.shop,requested.from,requested.through,requested.includeRows!==false]);
+  if (!orderReconciliationScopes.has(key)) {
     const normalized = normalizeMarketplaceOrderCache(cached,resolveOrg);
     const linked = connections.map(account=>({...account,org:resolveOrg(account.org),market:marketplaceMarket(account.market)}));
-    reconciliationInputs = {normalized,linked,accounts:Object.values(normalized)};
-    orderReconciliationScopes.clear();
-    orderTotalScopes.clear();
-  }
-  const totalsOnly = requested.includeRows===false;
-  const cache = totalsOnly ? orderTotalScopes : orderReconciliationScopes;
-  const limit = totalsOnly ? 64 : 12;
-  const key = JSON.stringify([requested.year,requested.month,requested.org,requested.orgIds,requested.market,requested.scheme,
-    requested.shop,requested.from,requested.through]);
-  if (!cache.has(key)) {
-    const {normalized,linked,accounts} = reconciliationInputs;
     const coverage = marketplaceOrderCoverage(linked,normalized,requested,today);
-    const result = reconcileMarketplaceOrders(accounts,requested,today,coverage);
-    if (cache.size>=limit) cache.delete(cache.keys().next().value);
-    cache.set(key,result);
+    const result = reconcileMarketplaceOrders(Object.values(normalized),requested,today,coverage);
+    if (orderReconciliationScopes.size>=12) orderReconciliationScopes.delete(orderReconciliationScopes.keys().next().value);
+    orderReconciliationScopes.set(key,result);
   }
-  return cache.get(key);
+  return orderReconciliationScopes.get(key);
 };
 
 function paintBuyoutHistory() {
