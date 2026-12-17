@@ -1,0 +1,134 @@
+/* Period controls and headline metrics share the dashboard palette. */
+:root[data-theme="day"] :is(#summary-kpis,#summary-period-button,.summary-period-dialog,.summary-metric-dialog) {
+  color-scheme: light;
+  --surface: #fff;
+  --inside: #f0f5fc;
+  --ink: #183456;
+  --muted: #516883;
+  --line: #d6e3f3;
+  --hover: #edf5ff;
+  --accent: #265ec4;
+  --blue-ink: #214e9d;
+  --blue-fill: #e8f2ff;
+  --loss: #a92245;
+}
+
+.summary-period-control { min-width: 0; }
+#summary-period-button {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; min-width: 0; min-height: 44px; text-align: start; cursor: pointer;
+  background: var(--inside); color: var(--ink); border-color: var(--line); white-space: normal; overflow-wrap: anywhere;
+}
+#summary-period-button::after {
+  flex: 0 0 6px; width: 6px; height: 6px; margin: -3px 2px 0 0;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); content: "";
+}
+#tab-dash .summary-filters #summary-period-button:hover { background: var(--hover); }
+#tab-dash .summary-filters #summary-period-button.summary-period-active {
+  border-color: var(--accent); color: var(--blue-ink); background: var(--blue-fill);
+}
+
+@media (min-width: 1240px) {
+  #tab-dash .summary-filters:has(> .summary-period-control) {
+    grid-template-columns: minmax(64px,.64fr) minmax(82px,.8fr) minmax(106px,1.1fr) minmax(92px,.97fr)
+      minmax(122px,1.43fr) minmax(105px,1.08fr) minmax(76px,.74fr);
+  }
+  #tab-dash .summary-filters:has(> .summary-period-control):has(> #summary-comparison-filter[hidden]) {
+    grid-template-columns: minmax(64px,.64fr) minmax(82px,.8fr) minmax(106px,1.1fr)
+      minmax(122px,1.43fr) minmax(105px,1.08fr) minmax(76px,.74fr);
+  }
+}
+@media (max-width: 450px) {
+  #tab-dash .summary-filters > .summary-period-control { grid-column: 1 / -1; }
+}
+
+#summary-kpis { min-width: 0; margin-block: 0 12px; color: var(--ink); }
+.summary-kpi-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.summary-kpi-card {
+  appearance: none; display: grid; grid-template-rows: auto auto 1fr; align-content: start; gap: 5px;
+  min-width: 0; min-height: 102px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--surface); color: var(--ink); text-align: start; font: inherit; cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.summary-kpi-card--lead {
+  border-color: color-mix(in srgb,var(--accent) 37%,var(--line));
+  background: color-mix(in srgb,var(--blue-fill) 66%,var(--surface));
+}
+.summary-kpi-card:not(:disabled):hover { border-color: var(--accent); background: var(--hover); }
+.summary-kpi-card:disabled { cursor: default; }
+.summary-kpi-label {
+  color: var(--muted); font-size: 11px; font-weight: 650; line-height: 1.25; overflow-wrap: anywhere;
+}
+.summary-kpi-value {
+  color: var(--ink); font-size: clamp(17px,2vw,27px); font-weight: 700; line-height: 1.13;
+  overflow-wrap: anywhere;
+}
+.summary-kpi-card--lead :is(.summary-kpi-label,.summary-kpi-value) { color: var(--blue-ink); }
+.summary-kpi-meta { color: var(--muted); font-size: 10px; line-height: 1.3; overflow-wrap: anywhere; }
+.summary-kpi-note,.summary-range-notice {
+  margin: 7px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere;
+}
+.summary-range-notice { padding: 8px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--inside); }
+:is(#summary-kpis,.summary-kpi-note,.summary-range-notice)[hidden] { display: none !important; }
+#summary-range-report { min-width: 0; }
+#summary-range-report table { min-width: 350px; }
+#summary-range-report thead th { white-space: normal; }
+#summary-range-report tbody td { white-space: nowrap; }
+
+@media (max-width: 540px) {
+  .summary-kpi-grid { gap: 6px; }
+  .summary-kpi-card { gap: 4px; min-height: 98px; padding: 8px 6px; }
+  .summary-kpi-value { font-size: clamp(14px,4vw,20px); }
+}
+
+:is(.summary-period-dialog,.summary-metric-dialog) {
+  box-sizing: border-box; width: min(530px,calc(100% - 24px)); max-width: none;
+  max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); margin: auto; padding: 16px;
+  overflow: auto; overscroll-behavior: contain;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink);
+  box-shadow: 0 16px 55px #030c2340; font-variant-numeric: tabular-nums;
+}
+.summary-metric-dialog { width: min(640px,calc(100% - 24px)); }
+:is(.summary-period-dialog,.summary-metric-dialog)::backdrop { background: #081326a8; }
+.summary-period-form { display: grid; gap: 13px; min-width: 0; }
+.summary-dialog-header {
+  display: flex; justify-content: space-between; align-items: start; gap: 10px;
+  min-width: 0; margin-bottom: 10px;
+}
+.summary-period-form .summary-dialog-header { margin-bottom: 0; }
+.summary-dialog-header :is(h2,h3) { min-width: 0; margin: 0; font-size: 18px; line-height: 1.25; overflow-wrap: anywhere; }
+.summary-dialog-header button { flex-shrink: 0; min-width: 36px; min-height: 36px; }
+.summary-period-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.summary-period-fields :is(label,div) { display: grid; min-width: 0; gap: 4px; color: var(--muted); font-size: 12px; }
+.summary-period-fields input {
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: 42px; padding: 6px 8px;
+  border: 1px solid var(--line); border-radius: 7px; background: var(--inside); color: var(--ink);
+  font: inherit; font-size: 14px;
+}
+.summary-period-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px 8px; }
+.summary-period-actions button { min-height: 39px; max-width: 100%; white-space: normal; }
+.summary-period-error { margin: 0; color: var(--loss); font-size: 12px; }
+.summary-period-error[hidden] { display: none; }
+
+.summary-metric-amount {
+  margin: 3px 0 7px; color: var(--blue-ink); font-size: clamp(23px,5.5vw,36px); font-weight: 700;
+  line-height: 1.12; overflow-wrap: anywhere;
+}
+.summary-metric-note,.summary-metric-empty {
+  margin: 6px 0 10px; color: var(--muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere;
+}
+.summary-metric-table { width: 100%; max-width: 100%; }
+:is(table.summary-metric-table,.summary-metric-table table) { width: 100%; table-layout: fixed; }
+.summary-metric-table :is(th,td) {
+  padding: 7px 8px; border-color: var(--line); font-size: 12px; white-space: normal; overflow-wrap: anywhere;
+}
+.summary-metric-table :is(th,td):last-child { text-align: end; font-variant-numeric: tabular-nums; }
+
+:is(#summary-period-button,.summary-kpi-card):focus-visible,
+:is(.summary-period-dialog,.summary-metric-dialog) :is(button,input,[tabindex]):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+@media (max-width: 400px) {
+  :is(.summary-period-dialog,.summary-metric-dialog) { padding: 13px; }
+  .summary-period-fields { grid-template-columns: minmax(0,1fr); }
+}

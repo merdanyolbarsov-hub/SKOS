@@ -1886,6 +1886,23 @@
     const orderScope = {year:yr,month:mo,org,market:marketplace,scheme};
     const finance = createExecutiveFinance(orderScope);
     const {raw,chargeRows,scopedReports} = finance;
+    const period = window.skosSummaryPeriod;
+    document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(marketplace);
+    if (period?.view.range) {
+      const range = period.view.range;
+      const scope = {...orderScope,year:'ALL',month:'ALL',...range};
+      const orders = window.marketplaceOrderReconciliation?.({...scope,includeRows:true});
+      const months = period.fullSummaryMonths(range).map(({year,month})=>{
+        const {metric,coverage} = finance.read({...scope,year,month});
+        const payout = coverage.empty ? 0 : period.summaryPayout(scopedReports(year,month,marketplace));
+        return period.summaryFinancials(metric,coverage,payout);
+      });
+      const metrics = period.combineSummaryFinancials(months);
+      const financeNote = !months.length ? 'Заказы показаны по загруженной истории. Финансы рассчитываются по полным месяцам.' :
+        metrics.available ? '' : 'За выбранный период пока не хватает полных финансовых отчётов.';
+      period.view.paint({finance:metrics,orders,scope,financeNote});
+      return;
+    }
     const now = raw(yr,mo,marketplace);
     const priorPeriod = priorSummaryPeriod(yr,mo,cmp);
     const previous = priorPeriod ? raw(...priorPeriod,marketplace) : null;
@@ -1904,10 +1921,9 @@
     });
     const data = charts.buildExecutiveSummary(rawCharts,chargeRows);
     const current = data.current;
-    const readOrders = month=>window.marketplaceOrderReconciliation?.({...orderScope,month,includeRows:false});
-    const orders = readOrders(mo);
+    const readOrders = (month,includeRows=false)=>window.marketplaceOrderReconciliation?.({...orderScope,month,includeRows});
+    const orders = readOrders(mo,Boolean(period));
     const buyoutRate = facts=>Number.isFinite(facts?.honestBuyoutRate?.value) ? facts.honestBuyoutRate : facts?.observedBuyoutRate;
-    document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(marketplace);
     const annual = mo==='ALL' ? current : finance.read({...orderScope,month:'ALL'}).metric;
     const annualBuyout = buyoutRate(mo==='ALL' ? orders : readOrders('ALL'));
     const monthlyOrders = Object.fromEntries(summaryMonths.filter(({month})=>yr==='ALL' || `${yr}-${month}`<=todayPeriod)
@@ -1933,6 +1949,10 @@
     const visibleReports = scopedReports(yr,mo,marketplace);
     const closedReports = finance.closedReports(yr,mo,marketplace);
     const {coverage} = now;
+    if (period) {
+      const payout = coverage.empty ? 0 : period.summaryPayout(visibleReports);
+      period.view.paint({finance:period.summaryFinancials(current,coverage,payout),orders,scope:orderScope});
+    }
     const reconciliation = window.skosSummaryReconciliation;
     reconciliation.renderExecutiveOrderFunnel(document.getElementById('summary-reconciliation'),
       reconciliation.buildExecutiveOrderFunnel({orders,coverage:{...coverage,missing:coverage.missing || coverage.financePending},
