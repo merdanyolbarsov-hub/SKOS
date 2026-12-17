@@ -196,7 +196,27 @@
   }
 
   const taxBalanceStart = '2026-01';
-  const taxCategory = value => String(value || '').trim().toLocaleLowerCase('ru');
+  const taxCategory = value => {
+    const name = String(value || '').trim().toLocaleLowerCase('ru');
+    return name==='взносы ип фикс. + 1%' ? 'взносы ип' : name;
+  };
+
+  window.recordedTaxCashMovements = () => {
+    const store = window.ensureStore();
+    const currency = new Map(window.getCashWallets().map(wallet=>[wallet.id,wallet.cur]));
+    const categories = new Set([...store.dictTaxTypes.map(row=>row.name),...store.taxDebts.map(row=>row.tax),
+      ...(window.db.taxes || []).map(row=>row.type)].map(taxCategory).filter(Boolean));
+    const movements = [];
+    for (const row of window.db.dds || []) {
+      if (!categories.has(taxCategory(row.cat))) continue;
+      const date = window.ddsDateKey(row.date || row.dt);
+      if (!date) continue;
+      const usd = row.cur==='USD' || currency.get(row.wal)==='USD';
+      const amount = num(row.amt)*(usd ? window.getAccountingRate(date.slice(0,7)) : 1);
+      movements.push({date,wallet:row.wal,cents:window.reportCents(amount)});
+    }
+    return movements;
+  };
 
   function balanceValues(day,today,{store,currency,opening,entries,taxPayments,taxOpening}) {
     const current = day === today;
@@ -263,16 +283,7 @@
     const cutoff = month => month === now ? today : window.stockMonthEnd(month);
     const store = window.ensureStore();
     const currency = new Map(window.getCashWallets().map(wallet=>[wallet.id,wallet.cur]));
-    const taxCategories = new Set([...store.dictTaxTypes.map(row=>row.name), ...store.taxDebts.map(row=>row.tax),
-      ...(window.db.taxes || []).map(row=>row.type)].map(taxCategory).filter(Boolean));
-    const taxPayments = [];
-    for (const row of window.db.dds || []) {
-      if (!taxCategories.has(taxCategory(row.cat))) continue;
-      const date = window.ddsDateKey(row.date || row.dt);
-      if (!date || date.slice(0,7)<first) continue;
-      const usdPayment = row.cur==='USD' || currency.get(row.wal)==='USD';
-      taxPayments.push({date,cents:window.reportCents(num(row.amt)*(usdPayment ? window.getAccountingRate(date.slice(0,7)) : 1))});
-    }
+    const taxPayments = window.recordedTaxCashMovements().filter(({date})=>date.slice(0,7)>=first);
     const context = {
       store,currency,taxPayments,
       taxOpening:store.taxDebts.reduce((sum,item)=>sum+window.reportCents(num(item.debt)),0)/100,

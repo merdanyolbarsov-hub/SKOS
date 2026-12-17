@@ -3,9 +3,9 @@ import {buildExecutiveSummary} from './summary-executive-data.mjs?v=20261218-led
 import {buildSummaryStockData} from './summary-stock-data.mjs?v=20261217-summary-layout';
 import {buildSummaryReconciliation} from './summary-reconciliation-data.mjs?v=20261218-funnel-labels';
 import {renderSummaryReconciliation} from './summary-reconciliation.mjs?v=20261218-order-filters';
-import {createSummaryPeriodView} from './summary-period.mjs?v=20261218-summary-filters';
+import {createSummaryPeriodView} from './summary-period.mjs?v=20261218-summary-sources';
 import {summaryOverlappingMonths,summaryFinancials,combineSummaryFinancials,summaryPayoutSubtotal,summaryReportedSalesSubtotal}
-  from './summary-period-data.mjs?v=20261218-summary-filters';
+  from './summary-period-data.mjs?v=20261218-summary-sources';
 
 window.skosSummaryCharts = {buildSummaryChartData,buildExecutiveSummary,buildSummaryStockData};
 window.skosSummaryReconciliation = {buildSummaryReconciliation,renderSummaryReconciliation};

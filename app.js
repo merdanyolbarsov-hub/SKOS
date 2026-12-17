@@ -634,7 +634,13 @@
     return { matRows, finished, rawUsd, wipUsd, fgUsd, totalUsd: rawUsd + wipUsd + fgUsd };
   };
 
-  const reportItemId = row => row.repId || row.rId || row.reportId;
+  const reportItemId = row => {
+    for (const value of [row?.repId,row?.rId,row?.reportId]) {
+      if (typeof value==='string' && value.trim()) return value.trim();
+      if (Number.isSafeInteger(value)) return value;
+    }
+  };
+  window.reportItemId = reportItemId;
 
   window.reportQuantities = function (reports) {
     const quantities = new Map(reports.map(report => [report.id, {sold:0, returned:0}]));
@@ -1350,7 +1356,7 @@
     for (const item of window.db.itemSales || []) {
       const key = reportItemId(item);
       if (key==null) continue;
-      const id = String(key);
+      const id = String(key).trim();
       if (!items.has(id)) items.set(id,[]);
       items.get(id).push(item);
     }
@@ -1365,12 +1371,12 @@
         else sold += quantity;
         amount += sign*quantity*unit;
       }
-      return sold>sales || returned>returns ? null : {amount,net:sold-returned};
+      return sold>sales || returned>returns ? null : {amount,sold,returned};
     }
     const get = report=>{
       const sourceCost = executiveAmount(report.cogs);
       const sourceIncomplete = Boolean(report.partialDetails?.includes('cogs'));
-      const lines = items.get(String(report.id)) || [];
+      const lines = items.get(String(report.id ?? '').trim()) || [];
       const reportSales = closedReportSales(report);
       const period = window.reportPeriod(report);
       if (sourceCost && !sourceIncomplete && report.source==='sheets-2026') return {value:sourceCost,incomplete:false};
@@ -1380,15 +1386,16 @@
         const sales = line.sQty==null ? window.num(line.sold ?? line.q ?? line.qty)+returns : window.num(line.sQty);
         sold += sales;
         returned += returns;
-        let cost = executiveAmount(line.cogs ?? line.cost);
+        let cost = executiveAmount(line.cogs) ?? executiveAmount(line.cost);
         original += cost ?? 0;
         if (line.missingQuantity) {
           quantityGap = true;
           booked += cost ?? 0;
           continue;
         }
-        const net = sales-returns;
-        const needsCost = net!==0 && (cost==null || cost===0 && !line.hasCost);
+        // The historical transfer used the same zero for blank and numeric cost cells.
+        const unverifiedZero = cost===0 && (!line.hasCost || line.source==='sheets-2026');
+        const needsCost = (sales || returns) && (cost==null || unverifiedZero);
         if (needsCost || !line.hasCost && line.lotCosts?.length) {
           repriced = true;
           const lots = recognizedLots(line.lotCosts || [],sales,returns);
@@ -1397,14 +1404,14 @@
             booked += cost ?? 0;
             continue;
           }
-          const remaining = net-lots.net;
+          const remainingSales = sales-lots.sold, remainingReturns = returns-lots.returned;
           let amount = lots.amount;
-          if (remaining) {
+          if (remainingSales || remainingReturns) {
             const index = indices.get(period) || window.buildSkuIndex(period);
             indices.set(period,index);
             const meta = window.resolveImportedMarketplaceItem(index,{...line,per:period},report.mp);
             const unit = meta?.rub>0 ? meta.rub : meta?.usd>0 ? meta.usd*window.getAccountingRate(period) : null;
-            if (Number.isFinite(unit) && unit>0) amount += remaining*unit;
+            if (Number.isFinite(unit) && unit>0) amount += (remainingSales-remainingReturns)*unit;
             else unresolved = true;
           }
           cost = executiveAmount(amount);
@@ -1421,6 +1428,7 @@
       if (completeDetail) return {value:booked,incomplete:false};
       const noSales = reportSales.gross===0 && reportSales.returned===0 && !sold && !returned && !quantityGap;
       if (noSales) return {value:sourceCost ?? 0,incomplete:false};
+      if (sourceIncomplete && booked) return {value:booked,incomplete:true};
       // When an existing total covers a different set of rows, it cannot be added to the detail again.
       const value = sourceCost && sourceCost!==original ? sourceCost : booked;
       return {value,incomplete:true};
@@ -1783,7 +1791,7 @@
       return {metric,legacy,coverage:input.coverage,stats:input.stats};
     };
     const closedReports = (year,month,market)=>scopedReports(year,month,market,org,scheme,true);
-    return {raw,read,readCost,readSales,scopedReports,chargeRows,closedReports,normalizeReport};
+    return {raw,read,readCost,readSales,scopedReports,chargeRows,closedReports,normalizeReport,legalEntity};
   }
 
   window.createExecutiveFinanceReader = scope=>{
@@ -1800,6 +1808,24 @@
     const comparison = filter('f-cmp'), market = filter('f-mp'), scheme = filter('market-scheme');
     const scope = {year,month,org,market,scheme};
     const finance = createExecutiveFinance(scope);
+    const today = window.today();
+    const taxMovements = window.recordedTaxCashMovements?.() || [];
+    const taxPaidFor = selection=>{
+      let total = 0;
+      let count = 0;
+      for (const {date,wallet,cents} of taxMovements) {
+        if (!(cents<0) || date>today) continue;
+        if (selection.from && (date<selection.from || date>selection.through)) continue;
+        const monthKey = date.slice(0,7);
+        const [year,month] = monthKey.split('-');
+        if ((selection.year!=='ALL' && selection.year!==year) || (selection.month!=='ALL' && selection.month!==month)) continue;
+        if (selection.org!=='ALL' && (!wallet ||
+            finance.legalEntity(wallet,monthKey)!==finance.legalEntity(selection.org,monthKey))) continue;
+        total -= cents;
+        count++;
+      }
+      return count && Number.isSafeInteger(total) ? total/100 : null;
+    };
     const reportsFor = selection=>finance.scopedReports(selection.year,selection.month,selection.market,selection.org,selection.scheme);
     const financials = selection=>{
       const {metric,coverage} = finance.read(selection);
@@ -1813,47 +1839,69 @@
         return ['com','log','ads'].some(field=>executiveAmount(report[field])==null || report.partialDetails?.includes(field));
       });
       return {...period.summaryFinancials({...metric,feesIncomplete},coverage,payout),
-        reportedNetUnits:reportedSales.value,reportedNetUnitsPartial:reportedSales.partial};
+        reportedNetUnits:reports.length ? reportedSales.value : null,reportedNetUnitsPartial:reportedSales.partial};
     };
     const ordersFor = (selection,includeRows)=>window.marketplaceOrderReconciliation?.({...selection,includeRows,
-      summaryHistory:true,summaryRead:Boolean(selection.from)});
-    const ordersToday = ()=>{
-      const today = window.today();
-      return ordersFor({...scope,year:'ALL',month:'ALL',from:today,through:today},false);
+      summaryHistory:true,summaryRead:true});
+    const ordersAndArchive = selection=>{
+      const orders = ordersFor(selection,false);
+      const archive = !Number.isFinite(orders?.totals?.orderedUnits?.value) || !Number.isFinite(orders?.totals?.netUnits?.value) ?
+        window.summaryMarketplaceArchive?.(selection) : null;
+      return {orders,archive};
+    };
+    const todayScope = {...scope,year:'ALL',month:'ALL',from:today,through:today};
+    const ordersToday = ()=>ordersFor(todayScope,false);
+    const orderHistoryFor = selection=>{
+      const historyScope = window.summaryOrderHistoryScope?.(selection);
+      const request = historyScope ? {...historyScope,includeToday:true} : {...todayScope};
+      const text = window.refreshSummaryOrderHistory?.(request);
+      const status = window.summaryOrderHistoryStatus?.(request);
+      return {historyScope:historyScope && status?.canLoadSelection!==false ? request : null,
+        orderHistory:historyScope ? text : '',ordersLoading:Boolean(status?.loading)};
     };
     document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(market);
 
     const range = period.view.range;
     if (range) {
       const selection = {...scope,year:'ALL',month:'ALL',...range};
-      const months = period.summaryOverlappingMonths(range).map(({year,month})=>({year,month,finance:financials({...scope,year,month})}));
+      const months = period.summaryOverlappingMonths(range).map(({year,month})=>{
+        const calendar = {...scope,year,month};
+        return {year,month,finance:financials(calendar),taxPaid:taxPaidFor({...calendar,...range})};
+      });
       const metrics = period.combineSummaryFinancials(months.map(row=>row.finance));
       const first = months[0], last = months.at(-1);
       const financeBasis = first && last ? {from:first.year+'-'+first.month+'-01',through:window.stockMonthEnd(last.year+'-'+last.month)} : null;
       const financeNote = metrics.available ? '' : 'Финансовые отчёты по выбранным фильтрам пока недоступны.';
-      const orderHistory = window.refreshSummaryOrderHistory?.(selection);
+      const history = orderHistoryFor(selection);
       const fullMonth = months.length===1 && (range.from!==financeBasis.from || range.through!==financeBasis.through) ?
         first.year+'-'+first.month : '';
-      period.view.paint({finance:metrics,orders:ordersFor(selection,false),todayOrders:ordersToday(),scope:selection,
-        financeNote,orderHistory,fullMonth,financeBasis,
+      period.view.paint({finance:metrics,...ordersAndArchive(selection),todayOrders:ordersToday(),scope:selection,
+        financeNote,...history,fullMonth,financeBasis,taxPaid:taxPaidFor(selection),
         readMonths:()=>months});
+      if (!history.ordersLoading) window.refreshSummaryMarketplace?.(selection);
       return;
     }
 
-    window.refreshSummaryOrderHistory?.(null);
     const priorPeriod = priorSummaryPeriod(year,month,comparison);
     const prior = priorPeriod && {...scope,year:priorPeriod[0],month:priorPeriod[1]};
     const readMonths = ()=>{
       if (month!=='ALL') return [];
       const periods = new Set(reportsFor(scope).map(report=>window.reportPeriod(report)));
+      for (const value of new Set(taxMovements.map(({date})=>date.slice(0,7)))) {
+        const [y,m] = value.split('-');
+        if ((year==='ALL' || year===y) && taxPaidFor({...scope,year:y,month:m})!=null) periods.add(value);
+      }
       return [...periods].sort().map(value=>{
         const [year,month] = value.split('-');
-        return {year,month,finance:financials({...scope,year,month})};
+        const calendar = {...scope,year,month};
+        return {year,month,finance:financials(calendar),taxPaid:taxPaidFor(calendar)};
       });
     };
-    period.view.paint({finance:financials(scope),orders:ordersFor(scope,false),todayOrders:ordersToday(),scope,readMonths,
-      prior:prior && {finance:financials(prior),orders:ordersFor(prior,false),scope:prior}});
-    window.refreshSummaryMarketplace?.({...scope,comparison});
+    const history = orderHistoryFor(scope);
+    period.view.paint({finance:financials(scope),...ordersAndArchive(scope),todayOrders:ordersToday(),scope,readMonths,
+      ...history,taxPaid:taxPaidFor(scope),
+      prior:prior && {finance:financials(prior),orders:ordersFor(prior,false),scope:prior,taxPaid:taxPaidFor(prior)}});
+    if (!history.ordersLoading) window.refreshSummaryMarketplace?.({...scope,comparison});
   };
 
   /* === Часть 7А: Индексный поиск товаров (Map) и фильтры Двойного ABC === */
@@ -2027,14 +2075,18 @@
     const rawArt = variant?.art || knownModel?.art || model || 'Без распределения по товарам';
     const art = window.canonicalDirectoryModel(rawArt);
     const variantColor = variant?.col && !['—', 'Базовый'].includes(variant.col) ? variant.col : '';
-    const modelCost = window.directoryModelCost?.(rawArt,period);
+    const originalRub = window.directoryModelRubCost?.(rawArt,period);
+    const originalUsd = window.directoryModelCost?.(rawArt,period);
+    const useCanonicalPrice = art!==rawArt && !(originalRub>0 || originalUsd>0);
+    const rub = useCanonicalPrice ? window.directoryModelRubCost?.(art,period) ?? originalRub : originalRub;
+    const modelCost = useCanonicalPrice ? window.directoryModelCost?.(art,period) ?? originalUsd : originalUsd;
     return {
       bc: variant?.bc || sku || 'Без ШК',
       art,
       knownFolder: Boolean(variant || knownModel || art!==rawArt || Object.hasOwn(idx.reportFolders || {},art) || linkedArticle(sku) || linkedArticle(inputModel)),
       modelTitle: idx.fNames[art] || variant?.name || knownModel?.name || (Object.hasOwn(idx.reportFolders || {},art) ? idx.reportFolders[art] : '') || name || art,
-      rub: window.directoryModelRubCost?.(rawArt,period),
-      usd: modelCost ?? (variant ? window.num(variant.usd) || commonCost(modelCandidates)
+      rub:rub>0 ? Number(rub) : undefined,
+      usd:modelCost>0 ? Number(modelCost) : (variant ? window.num(variant.usd) || commonCost(modelCandidates)
         : commonCost(!savedFolder && candidates?.costs.size ? candidates : modelCandidates)),
       col: window.canonicalMarketVariant(color ? color[0].toUpperCase() + color.slice(1) : variantColor || '—','color'),
       siz: window.canonicalMarketVariant(size ? size.replace('–', '-') : marketVariantValue(variant?.siz) || '—','size')
@@ -6663,24 +6715,50 @@
     const render = window.renderUnitTab;
     if (!render) return;
 
+    const scopeValues = window.marketplaceFinanceScope;
+    const unitNumber = raw=>{
+      if (typeof raw!=='number' && (typeof raw!=='string' || !raw.trim())) return null;
+      const value = Number(raw);
+      return Number.isFinite(value) ? value : null;
+    };
+    const unitCount = value=>Number.isSafeInteger(value) && value>=0;
+    const missingReportQuantity = report=>report?.partialDetails?.some(field=>field==='sQty' || field==='rQty');
+    const unitOrganizations = ()=>{
+      const aliases = new Map();
+      return (name,per)=>{
+        if (!aliases.has(per)) aliases.set(per,scopeValues.legalEntities([
+          ...(window.db.orgs || []),...window.directoryRows('orgs',per)
+        ]));
+        return aliases.get(per)(name);
+      };
+    };
+
     window.buildUnitRows = function (mp) {
+      mp = scopeValues.marketplace(mp);
       const {org, yr, mo, model:selectedModel, groupBy} = window.unitState;
       const byVariant = groupBy === 'VARIANT';
       const period = window.reportPeriod;
       const cents = window.reportCents;
-      const reports = new Map((window.db.reports || []).map(row => [String(row.id), row]));
+      const reports = new Map((window.db.reports || []).map(row => [String(row.id ?? '').trim(), row]));
       const reportPeriods = new Map(), itemMetadata = new Map(), rates = new Map();
-      const catalog = window.buildSkuIndex();
+      const catalog = window.buildSkuIndex(), datedCatalogs = new Map();
+      const catalogFor = per=>{
+        if (!datedCatalogs.has(per)) datedCatalogs.set(per,{
+          ...catalog,period:per,articleLinks:window.directoryArticleLinks?.(per)
+        });
+        return datedCatalogs.get(per);
+      };
+      const organization = unitOrganizations();
       const modelLookup = window.directoryModelLookup();
       const rows = new Map(), balances = new Map(), models = new Map();
       const financialReports = new Map(), detailCostsWithoutReportTotal = new Map();
       const calculatedCosts = new Set();
-      const selectedReports = [], reportsWithQuantities = new Set();
+      const selectedReports = [], reportsWithQuantities = new Map();
       const detailGroups = new Map();
       const unassigned = 'Общие суммы без привязки к товару';
       const blank = (name, per, title) => ({org:name, per, title, qS:0, qR:0, netQty:0, netRev:0, cNet:0, log:0, comm:0, ads:0, missingCost:false});
       const moneyFields = ['netRev','cNet','log','comm','ads'];
-      const matches = (name, per) => /^\d{4}-\d{2}$/.test(per) && (org === 'ALL' || org === name) &&
+      const matches = (name, per) => /^\d{4}-\d{2}$/.test(per) && (org === 'ALL' || organization(org,per) === name) &&
         (yr === 'ALL' || per.slice(0,4) === yr) && (mo === 'ALL' || per.slice(5) === mo);
       const add = (row, values, sign = 1) => {
         for (const field of moneyFields) row[field] += sign * values[field];
@@ -6709,37 +6787,50 @@
       for (const r of reports.values()) {
         const per = period(r);
         reportPeriods.set(r,per);
-        if (String(r.mp).toUpperCase() !== mp || !matches(r.org, per)) continue;
+        if (scopeValues.marketplace(r.mp)!==mp) continue;
+        const name = organization(r.org,per);
+        if (!matches(name,per)) continue;
         selectedReports.push(r);
-        const key = JSON.stringify([r.org, per]);
-        if (!balances.has(key)) balances.set(key, blank(r.org, per, unassigned));
-        const money = window.marketplaceReportFinance(r);
+        const key = JSON.stringify([name,per]);
+        if (!balances.has(key)) balances.set(key,blank(name,per,unassigned));
+        const money = window.marketplaceReportFinance(r.mp===mp ? r : {...r,mp});
         financialReports.set(r,money);
         add(balances.get(key), {netRev:money.revenue,cNet:money.cogs,log:money.log,comm:money.com,ads:money.ads});
       }
       for (const s of window.db.itemSales || []) {
-        const id = s.repId || s.rId || s.reportId;
-        const r = id ? reports.get(String(id)) : null;
-        if (id && !r) continue;
-        if (String(r?.mp || s.mp).toUpperCase() !== mp) continue;
-        const name = r?.org || s.org || 'Без аккаунта';
+        const id = window.reportItemId(s);
+        const r = id==null ? null : reports.get(String(id));
+        if (id!=null && !r) continue;
+        if (scopeValues.marketplace(r?.mp || s.mp)!==mp) continue;
         const per = reportPeriods.get(r) || period(s);
+        const name = organization(r?.org || s.org || 'Без аккаунта',per);
         if (!matches(name, per)) continue;
-        const returned = window.num(s.rQty ?? s.rq ?? s.retQty);
-        const sold = s.sQty != null ? window.num(s.sQty) : window.num(s.sold ?? s.q ?? s.qty) + returned;
-        if (r && (sold > 0 || returned > 0)) reportsWithQuantities.add(r);
+        const statedReturns = unitNumber(s.rQty) ?? unitNumber(s.rq) ?? unitNumber(s.retQty);
+        const statedSales = unitNumber(s.sQty);
+        const legacyNet = unitNumber(s.sold) ?? unitNumber(s.q) ?? unitNumber(s.qty);
+        const returned = statedReturns ?? 0;
+        const sold = statedSales ?? (legacyNet ?? 0)+returned;
+        const hasMovement = sold>0 || returned>0;
+        const quantityKnown = !s.missingQuantity && unitCount(statedReturns) &&
+          (statedSales!=null || legacyNet!=null) && unitCount(sold);
+        if (r && quantityKnown && hasMovement) {
+          if (!reportsWithQuantities.has(r)) reportsWithQuantities.set(r,{sold:0,returned:0});
+          const quantities = reportsWithQuantities.get(r);
+          quantities.sold += sold;
+          quantities.returned += returned;
+        }
         const net = sold - returned;
         const identified = !s.omitFromProducts && (s.art || s.bc || s.name);
         const marketItem = ['marketplace-csv','marketplace-api'].includes(s.source) || (mp === 'YM' && s.source !== 'sheets-2026');
         let identity, meta = null, model;
         if (identified) {
-          const itemPeriod = s.per === per ? per : period(s);
-          const key = JSON.stringify([per,itemPeriod,s.bc,s.art,s.name,marketItem,
+          const key = JSON.stringify([per,s.bc,s.art,s.name,marketItem,
             marketItem ? s.size : null,marketItem ? s.folderArt : null]);
           identity = itemMetadata.get(key);
           if (!identity) {
-            const itemMeta = marketItem ? window.resolveImportedMarketplaceItem(catalog,s,mp) :
-              window.resolveMetaFast(catalog,s.bc,s.art,s.name,itemPeriod);
+            const dated = catalogFor(per);
+            const itemMeta = marketItem ? window.resolveImportedMarketplaceItem(dated,{...s,per},mp) :
+              window.resolveMetaFast(dated,s.bc,s.art,s.name,per);
             identity = {meta:itemMeta,model:itemMeta && modelLookup(itemMeta.art,per)};
             itemMetadata.set(key,identity);
           }
@@ -6751,13 +6842,15 @@
         const title = knownModel ? model?.dirLabel || meta.modelTitle : identified ? 'Товары без сопоставления' : unassigned;
         const remaining = balances.get(JSON.stringify([name, per]));
         const usd = window.num(meta?.usd || s.usd);
-        const historical = window.num(s.cogs ?? s.cost);
-        const hasBookedCost = Boolean(historical || s.hasCost || s.lotCosts?.length ||
-          (s.source === 'sheets-2026' && s.cogs != null));
-        const canCalculateCost = !hasBookedCost && !s.missingQuantity && net!==0 && usd>0 &&
+        const recordedCost = unitNumber(s.cogs) ?? unitNumber(s.cost);
+        const historical = recordedCost ?? 0;
+        const traceableZero = recordedCost===0 && s.hasCost && s.source!=='sheets-2026';
+        const hasBookedCost = Boolean(historical || traceableZero || (recordedCost!=null && s.lotCosts?.length));
+        const rub = Math.max(0,window.num(meta?.rub));
+        const canCalculateCost = !hasBookedCost && quantityKnown && net!==0 && (rub>0 || usd>0) &&
           (!remaining || (r && financialReports.get(r)?.cogs===0));
-        if (canCalculateCost && meta?.rub == null && !rates.has(per)) rates.set(per,window.getAccountingRate(per));
-        const cost = canCalculateCost ? net * (meta?.rub ?? usd * rates.get(per)) : historical;
+        if (canCalculateCost && !rub && !rates.has(per)) rates.set(per,window.getAccountingRate(per));
+        const cost = canCalculateCost ? net * (rub || usd * rates.get(per)) : historical;
         let variant;
         if (byVariant && knownModel) {
           const variantKey = JSON.stringify([s.color || s.col,s.size || s.siz,Boolean(s.variantReviewed),s.source==='sheets-2026']);
@@ -6770,11 +6863,13 @@
         if (canCalculateCost) calculatedCosts.add(row);
         row.qS += sold; row.qR += returned; row.netQty += net;
         const amounts = itemValues(s,cost,r);
-        const missingQuantity = s.missingQuantity ?? (!sold && !returned && Boolean(amounts.netRev));
-        const missingCost = (net !== 0 && !(hasBookedCost || canCalculateCost)) ||
+        const missingQuantity = Boolean(s.missingQuantity || (hasMovement ? !quantityKnown :
+          s.missingQuantity!==false && amounts.netRev));
+        const missingCost = (hasMovement && (!(hasBookedCost || canCalculateCost) || !s.hasCost && s.lotCosts?.length)) ||
           (missingQuantity && (amounts.cNet===0 || r?.partialDetails?.includes('cogs')));
         row.missingQuantity ||= missingQuantity;
         row.missingCost ||= missingCost;
+        row.feesPartial ||= mp==='OZON' && missingReportQuantity(r);
         add(row, amounts);
         if (remaining) {
           add(remaining, amounts, -1);
@@ -6785,17 +6880,21 @@
         }
         const detailArticle = selectedModel==='ALL' ? '' : article;
         const detailKey = JSON.stringify([name,per,r?.id ?? null,detailArticle]);
-        if (!detailGroups.has(detailKey)) detailGroups.set(detailKey,{...blank(name,per,title),article:detailArticle});
+        if (!detailGroups.has(detailKey)) detailGroups.set(detailKey,{
+          ...blank(name,per,title),article:detailArticle,report:r,adjustments:blank(name,per,title)
+        });
         const detail = detailGroups.get(detailKey);
-        if (!missingQuantity && (sold>0 || returned>0 || (!amounts.netRev && !amounts.cNet) || s.missingQuantity===false)) {
+        if (quantityKnown && hasMovement) {
           addUnitDetail(detail,amounts,sold,returned,missingCost);
+        } else if (!missingQuantity && !hasMovement) {
+          add(detail.adjustments,amounts);
         } else {
           detail.withoutQuantity = true;
         }
       }
       const costsWithoutQuantities = new Set(selectedReports.filter(report=>!reportsWithQuantities.has(report) &&
         !(window.num(report.sQty)>0 || window.num(report.rQty)>0) && window.num(report.rev)>0 && !window.num(report.cogs))
-        .map(report=>JSON.stringify([report.org,reportPeriods.get(report)])));
+        .map(report=>JSON.stringify([organization(report.org,reportPeriods.get(report)),reportPeriods.get(report)])));
       for (const [key,row] of balances) {
         if (hasAmounts(row)) {
           const unallocated = getRow(row.org,row.per,unassigned);
@@ -6809,7 +6908,8 @@
         [...models].filter(([,title])=>title===selectedModel).map(([article])=>article);
       const activeModel = models.has(selectedModel) ? selectedModel : legacyMatches.length === 1 ? legacyMatches[0] : 'ALL';
       if (activeModel !== selectedModel) window.unitState.model=activeModel;
-      const result = [...rows.values()].filter(r => activeModel === 'ALL' || activeModel === r.article).map(row => {
+      const activeRows = [...rows.values()].filter(row=>activeModel==='ALL' || activeModel===row.article);
+      const result = activeRows.map(row=>{
         const margin = (row.netRev-row.cNet-row.log-row.comm-row.ads)/100;
         const r = {...row,...Object.fromEntries(moneyFields.map(field=>[field,row[field]/100]))};
         return {...r, margin, retPct:100*divide(r.qR,r.qS), adsPct:100*divide(r.ads,r.netRev), avgCheck:divide(r.netRev,r.netQty),
@@ -6818,30 +6918,67 @@
           commPct:100*divide(r.comm,r.netRev), commUnit:divide(r.comm,r.netQty), adsUnit:divide(r.ads,r.netQty),
           margUnit:divide(margin,r.netQty), rentPct:100*divide(margin,r.netRev)};
       }).sort((a,b) => b.netRev - a.netRev);
-      const missingReportQuantity = report=>report.partialDetails?.some(field => field==='sQty' || field==='rQty');
-      const summaryOnly = activeModel === 'ALL' && selectedReports.some(r => missingReportQuantity(r) ||
-        (!reportsWithQuantities.has(r) && (window.num(r.rev) || window.num(r.ret) || window.num(r.sQty) || window.num(r.rQty))));
-      const unreconciledSummary = mp === 'YM' && activeModel === 'ALL' && selectedReports.some(r =>
-        r.source === 'sheets-2026' && reportsWithQuantities.has(r) && hasAmounts(balances.get(JSON.stringify([r.org,reportPeriods.get(r)]))));
+      const reportQuantities = report=>{
+        const sold = unitNumber(report.sQty), returned = unitNumber(report.rQty);
+        if (missingReportQuantity(report) || !unitCount(sold) || !unitCount(returned)) return null;
+        const returnAmount = Math.abs(window.num(report.realizationReturns ?? report.ret));
+        const grossSales = window.num(report.realizationNet ?? report.rev)+returnAmount;
+        const proof = mp==='YM' ? report.ymPdfProof?.statistics : null;
+        const compensationOnly = proof?.gross===0 && proof.refunds===0 && proof.sold===0 && proof.returned===0;
+        if ((!returned && returnAmount) || (!sold && grossSales>0 && !compensationOnly)) return null;
+        return {sold,returned};
+      };
+      const unreconciledSummary = mp==='YM' && activeModel==='ALL' && selectedReports.some(r=>
+        r.source==='sheets-2026' && reportsWithQuantities.has(r) &&
+        hasAmounts(balances.get(JSON.stringify([organization(r.org,reportPeriods.get(r)),reportPeriods.get(r)]))));
       const subtotal = blank('','','');
-      for (const detail of detailGroups.values()) {
-        if ((activeModel!=='ALL' && activeModel!==detail.article) || detail.withoutQuantity || !detail.qS && !detail.qR) continue;
-        addUnitDetail(subtotal,detail,detail.qS,detail.qR,detail.missingCost);
-      }
+      const reportFallbacks = new Set();
+      const details = [...detailGroups.values()].filter(detail=>activeModel==='ALL' || activeModel===detail.article);
+      const reportDetails = new Map(details.filter(detail=>detail.report).map(detail=>[detail.report,detail]));
+      const incompleteReportQuantities = new Set();
+      let hasQuantity = false;
       if (activeModel==='ALL') {
         for (const report of selectedReports) {
-          if (reportsWithQuantities.has(report) || report.sQty == null || report.rQty == null || missingReportQuantity(report)) continue;
-          const sold = window.num(report.sQty), returned = window.num(report.rQty);
-          if (!(sold > 0 || returned > 0) || sold < 0 || returned < 0) continue;
+          const quantities = reportQuantities(report);
+          const linked = reportsWithQuantities.get(report);
           const money = financialReports.get(report);
-          const cost = money.cogs || detailCostsWithoutReportTotal.get(report) || 0;
-          addUnitDetail(subtotal,{netRev:money.revenue,cNet:cost,log:money.log,comm:money.com,ads:money.ads},sold,returned,
-            report.partialDetails?.includes('cogs') || (sold!==returned && !cost));
+          const detail = reportDetails.get(report);
+          const unmatchedRevenue = detail && detail.netRev + detail.adjustments.netRev !== money.revenue;
+          const countsDiffer = quantities && linked && (linked.sold!==quantities.sold || linked.returned!==quantities.returned);
+          const countsConflict = quantities && linked && (linked.sold>quantities.sold || linked.returned>quantities.returned);
+          if (quantities && !countsConflict && (!linked || countsDiffer || detail?.withoutQuantity || unmatchedRevenue)) {
+            const {sold,returned} = quantities;
+            const cost = money.cogs || detailCostsWithoutReportTotal.get(report) || 0;
+            addUnitDetail(subtotal,{netRev:money.revenue,cNet:cost,log:money.log,comm:money.com,ads:money.ads},sold,returned,
+              report.partialDetails?.includes('cogs') || (sold!==returned && !cost));
+            reportFallbacks.add(report);
+            hasQuantity = true;
+          } else if (missingReportQuantity(report) || countsConflict || detail?.withoutQuantity ||
+            (!quantities && (unmatchedRevenue || !linked && (money.sourceRevenue || window.num(report.ret) ||
+              window.num(report.sQty) || window.num(report.rQty))))) {
+            incompleteReportQuantities.add(report);
+          }
         }
       }
-      const detailOverview = {qN:subtotal.netQty,rN:subtotal.netRev/100,cN:subtotal.cNet/100,l:subtotal.log/100,
+      let feesPartial = false;
+      for (const detail of details) {
+        if (reportFallbacks.has(detail.report) || (!detail.qS && !detail.qR)) continue;
+        const complete = !detail.withoutQuantity && !missingReportQuantity(detail.report) &&
+          !incompleteReportQuantities.has(detail.report);
+        addUnitDetail(subtotal,detail,detail.qS,detail.qR,detail.missingCost);
+        if (detail.report && complete) add(subtotal,detail.adjustments);
+        // Some Ozon imports combine sale and refund commission before saving item rows.
+        feesPartial ||= mp==='OZON' && Boolean(detail.report) && !complete;
+        hasQuantity = true;
+      }
+      const summaryOnly = incompleteReportQuantities.size>0;
+      const quantityPartial = summaryOnly || details.some(detail=>detail.withoutQuantity && !reportFallbacks.has(detail.report));
+      const periodAmounts = blank('','','');
+      activeRows.forEach(row=>add(periodAmounts,row));
+      const detailOverview = {qS:subtotal.qS,qR:subtotal.qR,qN:subtotal.netQty,rN:subtotal.netRev/100,cN:subtotal.cNet/100,l:subtotal.log/100,
         cm:subtotal.comm/100,ad:subtotal.ads/100,m:(subtotal.netRev-subtotal.cNet-subtotal.log-subtotal.comm-subtotal.ads)/100,
-        missingCost:subtotal.missingCost};
+        hasQuantity,quantityPartial,partial:quantityPartial || moneyFields.some(field=>subtotal[field]!==periodAmounts[field]),
+        missingCost:subtotal.missingCost,feesPartial};
       const costsFromItems = activeModel==='ALL' && [...detailCostsWithoutReportTotal.values()].some(Boolean);
       const costsFromDirectory = [...calculatedCosts].some(row=>activeModel==='ALL' || row.article===activeModel);
       const partialReportCost = activeModel==='ALL' && selectedReports.some(report=>report.partialDetails?.includes('cogs'));
@@ -6857,8 +6994,12 @@
       const table = document.querySelector('#page-unit table');
       if (!table) return;
       const st=window.unitState;
-      const available=[...new Set((window.db.reports || []).filter(report=>report.mp===st.sub &&
-        (st.org==='ALL' || report.org===st.org)).map(window.reportPeriod).filter(Boolean))].sort();
+      const organization = unitOrganizations();
+      const available=[...new Set((window.db.reports || []).flatMap(report=>{
+        const per = window.reportPeriod(report);
+        return per && scopeValues.marketplace(report.mp)===st.sub &&
+          (st.org==='ALL' || organization(report.org,per)===organization(st.org,per)) ? [per] : [];
+      }))].sort();
       const navigation = window.reportPeriodFolders(available, st.yr, st.mo, (year, month) => {
         st.yr = year;
         st.mo = month;

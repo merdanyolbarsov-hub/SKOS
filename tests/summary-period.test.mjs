@@ -203,6 +203,21 @@ test('confirmed document sales can remain a partial subtotal when reports or exp
   assert.deepEqual(summaryReportedSalesSubtotal([{sQty:0,rQty:0},...unavailable],{}),fact(null,true));
 });
 
+test('legacy zero quantity placeholders cannot report zero sales when sales money is present', () => {
+  const placeholder = {sQty:0,rQty:0};
+  const positiveSales = [
+    {...placeholder,rev:100}, {...placeholder,realizationNet:'100'},
+    {...placeholder,mp:'OZON',marketDocumentAmounts:{revenue:'100'}},
+    {...placeholder,mp:'YM',ymDocuments:{revenue:100}},
+    {...placeholder,mp:'YM',ymDocuments:{returns:10}}
+  ];
+  for (const row of positiveSales) assert.deepEqual(summaryReportedSalesSubtotal([row],{}),fact(null,true));
+  assert.deepEqual(summaryReportedSalesSubtotal([positiveSales[0],{sQty:7,rQty:2}],{}),fact(5,true));
+  assert.deepEqual(summaryReportedSalesSubtotal([{...placeholder,rev:100,marketDocumentAmounts:{compensation:100}}],{}),fact(0));
+  assert.deepEqual(summaryReportedSalesSubtotal([{...placeholder,rev:0,rQty:2,ret:50}],{}),fact(-2));
+  assert.deepEqual(summaryReportedSalesSubtotal([{...placeholder,realizationNet:-50,rQty:2,ret:50}],{}),fact(-2));
+});
+
 test('ten cards use the right denominators for order outcomes and financial ratios', () => {
   const data = summaryFinancials({available:true,grossSales:1000,netRevenue:800,returns:200,netProfit:-80,
     logistics:50,advertising:0,cost:100,tax:24,parts:[{id:'commission',label:'Комиссия',value:100}]},

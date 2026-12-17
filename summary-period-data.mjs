@@ -161,8 +161,18 @@ function reportNetUnits(report) {
   const sold = readNumber(report?.sQty), returned = readNumber(report?.rQty);
   if (!Number.isSafeInteger(sold) || sold<0 || !Number.isSafeInteger(returned) || returned<0 ||
       report.partialDetails?.some(key=>key==='sQty' || key==='rQty')) return null;
-  if (returned===0 && [report.ret,report.realizationReturns].some(amount=>amount!=null &&
+  const documents = report.mp==='YM' ? report.ymDocuments : report.marketDocumentAmounts;
+  const returnAmounts = [documents?.returns,report.realizationReturns,report.ret];
+  if (returned===0 && returnAmounts.some(amount=>amount!=null &&
     String(amount).trim()!=='' && readNumber(amount)!==0)) return null;
+  // Older imports could write zero quantities even when the report contained sales amounts.
+  if (sold===0) {
+    const net = readNumber(documents?.revenue ?? report.realizationNet);
+    const returnAmount = returnAmounts.map(readNumber).find(amount=>amount!=null) ?? 0;
+    const revenue = readNumber(report.rev);
+    const compensation = readNumber(documents?.compensation) ?? 0;
+    if (net!=null ? cents(net+Math.abs(returnAmount))>0 : revenue!=null && cents(revenue-compensation)>0) return null;
+  }
   return sold-returned;
 }
 

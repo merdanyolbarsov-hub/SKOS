@@ -930,7 +930,7 @@ table tbody tr.journal-collapsed { display: none !important; }
 /* Unit economics */
 .unit-kpis,.unit-charts { display:grid; gap:12px; margin-block:14px; }
 .unit-kpis { grid-template-columns:repeat(4,minmax(0,1fr)); }
-.unit-charts { grid-template-columns:minmax(0,1fr) minmax(0,1fr); align-items:start; }
+.unit-charts { grid-template-columns:minmax(0,1fr) minmax(0,1fr); align-items:stretch; }
 .unit-kpi,.unit-chart {
   min-width:0; border:1px solid var(--line,#e2e8f0); border-radius:12px; padding:13px;
   background:var(--inside,#f1f5f9); font-variant-numeric:tabular-nums;
@@ -939,7 +939,7 @@ table tbody tr.journal-collapsed { display: none !important; }
 .unit-kpi-heading h3,.unit-kpi p { color:var(--muted,#506579); font-size:12px; }
 .unit-kpi strong { display:block; font-size:clamp(18px,2vw,24px); margin:5px 0 3px; overflow-wrap:anywhere; }
 .unit-chart h3 { font-size:14px; margin-bottom:10px; }
-.unit-donut { display:grid; grid-template-columns:minmax(92px,155px) minmax(0,1fr); gap:12px; align-items:center; }
+.unit-donut { display:grid; grid-template-columns:minmax(0,min(52%,250px)) minmax(0,1fr); gap:clamp(12px,1.4vw,20px); align-items:center; }
 .unit-donut svg { width:100%; min-width:0; }
 .unit-donut circle { fill:none; stroke:var(--unit-color,var(--line,#e2e8f0)); stroke-width:16; }
 .unit-donut text { fill:var(--ink,#182637); font-size:12px; font-weight:750; }
@@ -974,20 +974,20 @@ table tbody tr.journal-collapsed { display: none !important; }
 .unit-report-table .unit-total td small { color:#cbd5e1; }
 .unit-report-table .unit-total .text-green { color:#6ee7b7; }
 .unit-report-table .unit-total .text-red { color:#fda4af; }
+.unit-report-table .unit-covered > * { background:var(--inside,#f1f5f9); color:var(--ink,#182637); }
+.unit-report-table .unit-covered .text-red { color:var(--loss); }
+.unit-report-table .unit-covered .text-green { color:var(--profit); }
 #page-unit :is(.unit-results-year,.unit-results-month) > summary { padding:10px 12px; border-radius:7px; cursor:pointer; }
 @media (max-width:1120px) {
   .unit-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }
-}
-@media (max-width:960px) {
   .unit-charts { grid-template-columns:minmax(0,1fr); }
 }
 @media (max-width:440px) {
   .unit-kpi,.unit-chart { padding:10px; }
-  .unit-donut { grid-template-columns:minmax(85px,104px) minmax(0,1fr); gap:8px; }
+  .unit-donut { grid-template-columns:minmax(0,1fr); gap:8px; }
+  .unit-donut svg { width:min(100%,210px); justify-self:center; }
 }
 
-.unit-charts { align-items:stretch; }
-.unit-donut { grid-template-columns:minmax(105px,190px) minmax(0,1fr); }
 .unit-price-summary,.trade-totals { display:grid; gap:8px; margin-block:12px 0; }
 .unit-price-summary { grid-template-columns:repeat(2,minmax(0,1fr)); }
 .unit-price-summary > div,.trade-totals > div {
@@ -1009,7 +1009,7 @@ table tbody tr.journal-collapsed { display: none !important; }
 .trade-summary-table th,.trade-summary-table td { padding:12px 14px; font-size:13px; }
 .trade-summary-table .num { white-space:nowrap; }
 @media (max-width:760px) {
-  .finance-donut-layout,.unit-donut { grid-template-columns:minmax(95px,145px) minmax(0,1fr); }
+  .finance-donut-layout { grid-template-columns:minmax(95px,145px) minmax(0,1fr); }
   .trade-totals { grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); }
 }
 .journal-calendar-month button { padding-inline-start:25px; }

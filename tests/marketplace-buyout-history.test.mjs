@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createMarketplaceBuyoutLoader} from '../marketplace-api.mjs';
-import {historyFunnelInputs,planBuyoutHistory} from '../marketplace-buyout-history.mjs';
+import {historyFunnelInputs,planBuyoutHistory,summarizeMarketplaceBuyoutArchive} from '../marketplace-buyout-history.mjs';
 import {marketplaceOrderCoverage,yandexOrderSourceVersion} from '../marketplace-months.mjs';
-import {accountKey,funnel} from '../marketplace-operations.mjs';
+import {accountKey,funnel,marketplaceOrgResolver} from '../marketplace-operations.mjs';
 
 const wb = {org:'a',market:'WB',syncFrom:'2026-01'};
 const ozon = {org:'a',market:'OZON',store:'1234',syncFrom:'2026-01'};
@@ -103,4 +103,77 @@ test('archived WB data come from one seller report for the same order dates',asy
   const load = createMarketplaceBuyoutLoader(config,{fetcher});
   const archive = await load({account:{...wb,token:'token'},from:'2026-01-01',through:'2026-01-31'});
   assert.deepEqual(archive.rows,[{scheme:'',ordered:30,sold:10,orderedRub:300,soldRub:100}]);
+});
+
+test('archive summary only uses fully selected months and keeps aggregate buyouts separate from net sales',()=>{
+  const january = {from:'2026-01-01',through:'2026-01-31',allSchemesOnly:true,
+    rows:[{scheme:'',ordered:300,sold:112,orderedRub:90000,soldRub:38000}]};
+  const february = {from:'2026-02-01',through:'2026-02-28',allSchemesOnly:true,rows:[{scheme:'',ordered:80,sold:30}]};
+  const archives = {[accountKey(wb)]:{...wb,months:{'2026-01':january,'2026-02':february}}};
+  const read = (selection,connections=[wb])=>summarizeMarketplaceBuyoutArchive(archives,
+    {...scope,market:'WB',...selection},'2026-03-15',{connections});
+  assert.deepEqual(read({}),{orderedUnits:{value:300,partial:false},boughtUnits:{value:112,partial:false},
+    basis:'archived-order-month',periods:['2026-01'],sources:['WB'],coverage:{total:1,ordered:1,bought:1}});
+  assert.equal(read({from:'2026-01-01',through:'2026-01-01'}),null);
+  assert.equal(read({from:'2026-01-02',through:'2026-01-31'}),null);
+  assert.equal(read({scheme:'FBO'}),null);
+  assert.deepEqual(read({month:'ALL',from:'2026-01-16',through:'2026-03-05'}),{
+    orderedUnits:{value:80,partial:true},boughtUnits:{value:30,partial:true},
+    basis:'archived-order-month',periods:['2026-02'],sources:['WB'],coverage:{total:3,ordered:1,bought:1}});
+  assert.deepEqual(read({month:'ALL',from:'2026-01-01',through:'2026-02-28'}).boughtUnits,{value:142,partial:false});
+});
+
+test('archive subtotals filter by marketplace, legal entity, exact shop and known fulfilment scheme',()=>{
+  const dates = {from:'2026-01-01',through:'2026-01-31'};
+  const ozon2 = {...ozon,store:'5678'};
+  const archives = {
+    [accountKey(wb)]:{...wb,months:{'2026-01':{...dates,allSchemesOnly:true,rows:[{ordered:12,sold:5}]}}},
+    [accountKey(ozon)]:{...ozon,months:{'2026-01':{...dates,fulfillment:true,
+      rows:[{scheme:'FBO',ordered:10,sold:4,refused:3,returned:1},{scheme:'FBS',ordered:20,sold:8,refused:5,returned:0}]}}},
+    [accountKey(ozon2)]:{...ozon2,months:{'2026-01':{...dates,fulfillment:true,
+      rows:[{scheme:'FBS',ordered:13,sold:6,refused:7,returned:0}]}}},
+    [accountKey(yandex)]:{...yandex,months:{'2026-01':{...dates,sourceVersion:yandexOrderSourceVersion,
+      rows:[{scheme:'FBY',ordered:100,sold:75}]}}}
+  };
+  const connections = [wb,ozon,ozon2,yandex];
+  const read = selection=>summarizeMarketplaceBuyoutArchive(archives,{...scope,...selection},'2026-03-15',{connections});
+  assert.deepEqual(read({}).orderedUnits,{value:155,partial:false});
+  assert.deepEqual(read({org:'a'}).boughtUnits,{value:23,partial:false});
+  assert.deepEqual(read({market:'Озон',scheme:'FBS'}).orderedUnits,{value:33,partial:false});
+  assert.deepEqual(read({org:'b',market:'Яндекс Маркет',scheme:'FBO'}).boughtUnits,{value:75,partial:false});
+  assert.deepEqual(read({shop:accountKey(ozon),scheme:'FBO'}).orderedUnits,{value:10,partial:false});
+  assert.deepEqual(read({scheme:'FBO'}).orderedUnits,{value:110,partial:true});
+  assert.equal(read({org:'b',shop:accountKey(ozon)}),null);
+});
+
+test('archive summary prefers canonical coverage without adding duplicate or incomplete months',()=>{
+  const org = marketplaceOrgResolver([{id:'a',name:'ООО «Скос»'}]);
+  const dates = {from:'2026-01-01',through:'2026-01-31'};
+  const archive = (rows,extra={})=>({...ozon,months:{'2026-01':{...dates,rows,fulfillment:true,...extra}}});
+  const rows = [{scheme:'FBO',ordered:10,sold:4,refused:3,returned:1}];
+  const legacy = {...ozon,org:'ООО Скос',market:'Ozon'};
+  const old = {...archive([{scheme:'FBO',ordered:12,sold:7}]),...legacy};
+  const key = accountKey(ozon), oldKey = accountKey(legacy);
+  const read = (archives,extra={})=>summarizeMarketplaceBuyoutArchive(archives,{...scope,org:'ООО «Скос»',market:'OZON'},
+    '2026-03-15',{connections:[ozon],resolveOrg:org,...extra});
+  assert.deepEqual(read({[oldKey]:old,[key]:archive(rows)}).orderedUnits,{value:10,partial:false});
+  assert.deepEqual(read({[key]:archive(rows),[oldKey]:old}).orderedUnits,{value:10,partial:false});
+  assert.deepEqual(read({[oldKey]:old}).orderedUnits,{value:12,partial:false});
+  assert.equal(read({[oldKey]:old,anotherLegacyRecord:old}),null);
+  assert.equal(read({[oldKey]:old,[key]:archive(rows,{partial:true})}),null);
+  assert.equal(read({[key]:archive(rows,{from:'2026-01-03'})}),null);
+  assert.equal(read({[key]:archive([...rows,{...rows[0],scheme:'FBY'}])}),null);
+  assert.deepEqual(read({[key]:archive(rows)},{connections:undefined}).boughtUnits,{value:4,partial:true});
+  const missing = {...ozon,store:'missing'};
+  assert.deepEqual(read({[key]:archive(rows)},{connections:[ozon,missing]}).boughtUnits,{value:4,partial:true});
+  assert.deepEqual(read({[key]:archive([])}).orderedUnits,{value:0,partial:false});
+  assert.deepEqual(read({[key]:archive([])},{connections:[ozon,missing]}).orderedUnits,{value:null,partial:true});
+  const incompleteCohort = read({[key]:archive([{scheme:'FBO',placed:10,ordered:8,sold:4}])});
+  assert.deepEqual(incompleteCohort.orderedUnits,{value:10,partial:false});
+  assert.deepEqual(incompleteCohort.boughtUnits,{value:null,partial:true});
+  const deliveredOnly = read({[key]:archive(rows,{fulfillment:false})});
+  assert.deepEqual(deliveredOnly.orderedUnits,{value:10,partial:false});
+  assert.deepEqual(deliveredOnly.boughtUnits,{value:null,partial:true});
+  const unmatchedOutcomes = read({[key]:archive([{...rows[0],refused:null}])});
+  assert.deepEqual(unmatchedOutcomes.boughtUnits,{value:null,partial:true});
 });
