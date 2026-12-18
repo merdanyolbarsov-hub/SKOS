@@ -1,5 +1,5 @@
-import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261220-summary-kernel';
-import {roundSummaryFraction,sumSummaryCents} from './summary-accounting.mjs?v=20261220-summary-kernel';
+import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261220-operating-profit';
+import {roundSummaryFraction,sumSummaryCents} from './summary-accounting.mjs?v=20261220-operating-profit';
 
 const TAX_RESERVE_RATE = 0.06;
 
@@ -70,9 +70,7 @@ function waterfall(row,charges) {
   const other = otherKnown ? expenses-(logistics ?? 0)-(advertising ?? 0)-(commission ?? 0) : null;
   const includedInOther = value=>value==null && otherKnown;
   const otherLabel = [commission,logistics,advertising].some(includedInOther) ? 'Услуги и прочие расходы МП' : 'Прочие расходы МП';
-  const cost = cents(row.cost);
-  const payout = row.payoutPartial ? null : cents(row.expectedPayout);
-  const payoutAdjustment = cents(row.payoutAdjustments);
+  const cost = row.costIncomplete && !row.costKnown ? null : cents(row.cost);
   const taxesAndExpenses = totalCents([charges.tax,charges.expenses]);
   const subtract = amount=>amount==null ? null : -amount || 0;
   let previous = null;
@@ -81,7 +79,7 @@ function waterfall(row,charges) {
     const to = value==null ? null : kind==='total' ? value : from==null ? null : from+value;
     if (!includedInOther) previous = to;
     return {id,label,kind,value:rubles(value),share:percent(value,base),running:rubles(to),from:rubles(from),
-      to:rubles(to),partial:Boolean(row.partial),note};
+      to:rubles(to),partial:Boolean(row.partial || row.fieldPartial?.[id] || id==='otherExpenses' && row.feesIncomplete),note};
   };
   return [step('grossSales','Продажи до возвратов','total',gross,gross),
     step('returns','Возвраты','delta',subtract(returns),revenue),
@@ -94,10 +92,10 @@ function waterfall(row,charges) {
     step('advertising','Реклама и продвижение','delta',subtract(advertising),revenue,
       includedInOther(advertising) ? 'Включено в услуги и прочие расходы МП.' : '',includedInOther(advertising)),
     step('otherExpenses',otherLabel,'delta',subtract(other),revenue),
-    ...(payoutAdjustment ? [step('payoutAdjustments','Корректировка начислений','delta',payoutAdjustment,revenue)] : []),
-    ...(row.payoutBasis ? [step('expectedPayout','К перечислению','total',payout,revenue)] : []),
+    step('afterMarketplace','После расходов площадок','total',cents(row.afterMarketplace),revenue),
     step('cost','Себестоимость','delta',subtract(cost),revenue,
-      row.costIncomplete ? 'Неуказанная себестоимость учтена как 0 ₽.' : ''),
+      row.costIncomplete ? 'Себестоимость подтверждена частично.' : ''),
+    step('marginalProfit','Маржинальная прибыль площадок','total',cents(row.marginalProfit),revenue),
     step('taxAndExpenses','Налоги и расходы юрлица','delta',subtract(taxesAndExpenses),revenue,
       [charges.taxReserveMonths ? '(резерв 6%)' : '',charges.estimated ? 'Распределено по доступным отчётам' : ''].filter(Boolean).join(' · ')),
     step('netProfit','Чистая прибыль','total',cents(row.netProfit),revenue)];
@@ -105,18 +103,23 @@ function waterfall(row,charges) {
 
 function calculateRow(metric,readChargeRows) {
   if (!metric) return null;
-  const rows = metric.available && !metric.future ? readChargeRows(metric) || [] : [];
+  const rows = !metric.future ? readChargeRows(metric) || [] : [];
   const charges = scopeCharges(rows,metric);
   const verified = !metric.partial || metric.financeSubset;
   const base = metric.available && verified && !metric.future ? cents(metric.marginalProfit) : null;
-  const netProfit = base!=null && !charges.incomplete && !metric.payoutPartial ?
+  const netProfit = base!=null && !charges.incomplete ?
     rubles(totalCents([base,-charges.tax,-charges.expenses])) : null;
-  const profitBeforeUnallocatedCharges = metric.payoutPartial ? rubles(base) :
-    base!=null && charges.incomplete && charges.revenueMatches && charges.knownCosts!=null ?
-      rubles(totalCents([base,-charges.knownCosts])) : null;
-  const row = {...metric,netProfit,netMargin:percent(netProfit,metric.netRevenue),tax:rubles(charges.tax),
+  const partialBase = netProfit==null && metric.available && verified && !metric.future ?
+    cents(metric.marginalProfit ?? metric.partialMarginalProfit) : null;
+  const profitBeforeUnallocatedCharges = charges.revenueMatches && partialBase!=null ?
+    rubles(totalCents([partialBase,-(charges.knownCosts ?? 0)])) : null;
+  const journalOnly = !metric.available && rows.some(row=>row.taxRecorded || Number.isFinite(row.expenses) && row.expenses!==0);
+  const row = {...metric,available:metric.available || journalOnly,journalOnly,netProfit,
+    netMargin:percent(netProfit,metric.netRevenue),tax:rubles(charges.tax),
     taxReserve:rubles(charges.taxReserve),taxReserveMonths:charges.taxReserveMonths,operatingExpenses:rubles(charges.expenses),
-    chargeIncomplete:charges.incomplete || metric.payoutPartial,expensesAllocated:charges.allocated,allocationEstimated:charges.estimated,
+    chargeIncomplete:charges.incomplete,expensesAllocated:charges.allocated,allocationEstimated:charges.estimated,
+    fieldPartial:{...metric.fieldPartial,netProfit:netProfit==null && profitBeforeUnallocatedCharges!=null ||
+      Boolean(metric.fieldPartial?.marginalProfit || charges.incomplete)},
     profitBeforeUnallocatedCharges};
   return {...row,waterfall:waterfall(row,charges)};
 }

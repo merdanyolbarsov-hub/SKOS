@@ -1,5 +1,5 @@
-import {parseSummaryMoney as money,summaryRubles as rubles,sumSummaryCents as total}
-  from './summary-accounting.mjs?v=20261220-summary-kernel';
+import {operatingResultCents,parseSummaryMoney as money,summaryRubles as rubles,sumSummaryCents as total}
+  from './summary-accounting.mjs?v=20261220-operating-profit';
 import './marketplace-finance-period.js?v=20261220-summary-kernel';
 
 const units = value=>{
@@ -40,7 +40,7 @@ function bookedLine(item) {
   return {date:globalThis.marketplaceFinanceScope.localDay(item.operationDate),sold,returned,rev:money(item.rev),fee:money(item.fee),
     payout:money(item.expectedPayout ?? item.payout),
     log:money(item.log),ads:money(item.ads),com:money(item.com ?? item.comm),
-    cost:item.bookedCostCents ?? (cost===0 && (!item.hasCost || item.source==='sheets-2026') &&
+    cost:Object.hasOwn(item,'bookedCostCents') ? item.bookedCostCents : (cost===0 && (!item.hasCost || item.source==='sheets-2026') &&
       (sold!==0 || returned!==0) ? null : cost)};
 }
 
@@ -64,6 +64,7 @@ export function summaryDatedFinancials(entries,range,{
       fee:signed(row.fee),com:signed(row.com),log:signed(row.log),ads:signed(row.ads)}));
     const fields = Object.fromEntries(Object.entries(datedFields).map(([field,select])=>
       [field,matchedValue(rows,select,money(totals[field]),range)]));
+    if (fields.grossSales!=null && fields.returns!=null) fields.netRevenue = total([fields.grossSales,-fields.returns]);
     const sold = matchedValue(rows,line=>line.sold,units(totals.sold),range);
     const returned = matchedValue(rows,line=>line.returned,units(totals.returned),range);
     const costPartial = Boolean(totals.costIncomplete);
@@ -77,9 +78,12 @@ export function summaryDatedFinancials(entries,range,{
       total([fields.expectedPayout,-calculatedPayout]) : null;
     const payoutPartial = fields.expectedPayout==null;
     fields.expectedPayout ??= calculatedPayout;
-    fields.netProfit = fields.expectedPayout==null ? null : total([fields.expectedPayout,-(fields.cost ?? 0)]);
+    const feesPartial = fields.marketplaceExpenses==null;
+    const feeParts = [fields.marketplaceServiceGroup ?? fields.commission,fields.logistics,fields.advertising];
+    if (feesPartial && feeParts.some(Number.isSafeInteger)) fields.marketplaceExpenses = total(feeParts.map(value=>value ?? 0));
+    Object.assign(fields,operatingResultCents(fields));
     const netUnits = sold==null || returned==null ? null : sold-returned;
-    return {fields,costPartial,payoutPartial,netUnits,returnUnits:returned,
+    return {fields,costPartial,feesPartial,payoutPartial,netUnits,returnUnits:returned,
       partial:partial || Boolean(through && through<range.through),registry};
   });
   const amount = (values,partial=false)=>{
@@ -87,16 +91,18 @@ export function summaryDatedFinancials(entries,range,{
     return {value:known.length ? total(known) : null,partial:coverageMissing ||
       partial || known.length!==values.length || !known.length || parts.some(row=>row.partial)};
   };
-  const feesIncomplete = !parts.length || parts.some(row=>row.fields.marketplaceExpenses==null);
+  const feesIncomplete = !parts.length || parts.some(row=>row.feesPartial);
   const costIncomplete = !parts.length || parts.some(row=>row.costPartial || row.fields.cost==null);
   const payoutIncomplete = parts.some(row=>row.payoutPartial);
   const tax = companyCosts ? charges?.tax ?? null : 0;
   const operating = companyCosts ? charges?.operatingExpenses ?? null : 0;
   const chargeIncomplete = companyCosts && (tax==null || operating==null ||
     Boolean(charges?.fieldPartial?.tax || charges?.fieldPartial?.operatingExpenses));
-  const measurements = Object.fromEntries([...Object.keys(datedFields),'payoutAdjustments','netProfit'].map(field=>[field,
-    amount(parts.map(row=>row.fields[field]),field==='cost' && costIncomplete || field==='expectedPayout' && payoutIncomplete ||
-      field==='netProfit' && (chargeIncomplete || feesIncomplete || costIncomplete || payoutIncomplete))]));
+  const measurements = Object.fromEntries([...Object.keys(datedFields),'payoutAdjustments','afterMarketplace','marginalProfit','netProfit']
+    .map(field=>[field,amount(parts.map(row=>row.fields[field]),
+      (field==='marketplaceExpenses' || field==='afterMarketplace') && feesIncomplete || field==='cost' && costIncomplete ||
+      field==='expectedPayout' && payoutIncomplete || field==='marginalProfit' && (feesIncomplete || costIncomplete) ||
+      field==='netProfit' && (chargeIncomplete || feesIncomplete || costIncomplete))]));
   if (measurements.netProfit.value!=null) {
     measurements.netProfit.value = total([measurements.netProfit.value,-(tax ?? 0),-(operating ?? 0)]);
   }

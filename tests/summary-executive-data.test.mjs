@@ -132,14 +132,16 @@ test('only an authorized confirmed subset can estimate allocation, and estimates
   assert.equal(result.comparison.netProfit.delta,null);
 });
 
-test('profit uses booked cost with missing positions at zero, while unsupported report or charge scope remains unknown',()=>{
+test('missing item costs leave a marked subtotal and do not establish net profit',()=>{
   const incompleteCost = executive([charge({tax:25})],finance({cogs:0},{costIncomplete:true}));
   assert.equal(incompleteCost.tax,25);
-  assert.equal(incompleteCost.netProfit,475);
-  assert.equal(incompleteCost.netMargin,475/900*100);
+  assert.equal(incompleteCost.netProfit,null);
+  assert.equal(incompleteCost.profitBeforeUnallocatedCharges,475);
+  assert.equal(incompleteCost.netMargin,null);
+  assert.equal(incompleteCost.fieldPartial.netProfit,true);
   assert.equal(incompleteCost.costIncomplete,true);
-  assert.equal(stage(incompleteCost,'cost').value,0);
-  assert.match(stage(incompleteCost,'cost').note,/0 ₽/);
+  assert.equal(stage(incompleteCost,'cost').value,null);
+  assert.match(stage(incompleteCost,'cost').note,/частично/);
   assert.equal(executive([charge()],finance({}, {coverage:{available:true,missing:1}})).netProfit,null);
   assert.equal(executive([charge({scopedRevenue:800})]).netProfit,null);
   assert.equal(executive([]).netProfit,null);
@@ -168,18 +170,31 @@ test('booked payout reconciles independently of sales and retains signed fees an
   }));
   assert.equal(row.netRevenue,900);
   assert.equal(stage(row,'advertising').value,10);
-  assert.equal(stage(row,'payoutAdjustments').to,810);
-  assert.equal(stage(row,'expectedPayout').to,810);
-  assert.equal(row.netProfit,484.94);
+  assert.equal(row.expectedPayout,810);
+  assert.equal(row.payoutAdjustments,10.02);
+  assert.equal(stage(row,'afterMarketplace').to,799.98);
+  assert.equal(stage(row,'marginalProfit').to,499.95);
+  assert.equal(row.netProfit,474.92);
   assert.equal(stage(row,'taxAndExpenses').to,row.netProfit);
   const incomplete = executive([charge({closed:true})],finance({expectedPayout:810,payoutPartial:true}));
   assert.equal(incomplete.expectedPayout,810);
-  assert.equal(incomplete.netProfit,null);
-  const paired = executive([charge({closed:true,tax:20})],finance({expectedPayout:810,payoutPartial:true,partialPayoutProfit:70}));
-  assert.equal(paired.marginalProfit,70);
-  assert.equal(paired.profitBeforeUnallocatedCharges,70);
-  assert.equal(paired.netProfit,null);
-  assert.equal(paired.chargeIncomplete,true);
+  assert.equal(incomplete.netProfit,200);
+  const feesGap = executive([charge({closed:true,tax:20})],finance({expectedPayout:810,
+    feesIncomplete:true,partialAfterMarketplace:520,partialMarginalProfit:220}));
+  assert.equal(feesGap.marginalProfit,null);
+  assert.equal(feesGap.profitBeforeUnallocatedCharges,200);
+  assert.equal(feesGap.netProfit,null);
+  assert.equal(feesGap.fieldPartial.netProfit,true);
+});
+
+test('booked journal costs are retained for a month without financial reports',()=>{
+  const row = executive([charge({closed:true,tax:25,expenses:15,scopedRevenue:0})],
+    finance({}, {coverage:{available:false}}));
+  assert.equal(row.journalOnly,true);
+  assert.equal(row.available,true);
+  assert.equal(row.tax,25);
+  assert.equal(row.operatingExpenses,15);
+  assert.equal(row.netProfit,null);
 });
 
 test('unknown itemized fees stay in the known marketplace expenses residual',()=>{
@@ -192,10 +207,10 @@ test('unknown itemized fees stay in the known marketplace expenses residual',()=
   assert.equal(stage(row,'netProfit').value,138);
 });
 
-test('exec charts return signed profit comparisons, per-month margins and shares of recognized profit',()=>{
-  const wb = finance({}, {market:'WB',costIncomplete:true}), ozon = finance({}, {market:'OZON'});
+test('exec charts return signed comparisons and shares only for complete profit evidence',()=>{
+  const wb = finance({}, {market:'WB'}), ozon = finance({}, {market:'OZON'});
   const previous = finance({rev:700},{period:'2026-03'});
-  const company = finance({grossSales:2000,ret:200,rev:1800,mpFee:800,ads:100,log:200,com:500,cogs:600},{market:'ALL',costIncomplete:true});
+  const company = finance({grossSales:2000,ret:200,rev:1800,mpFee:800,ads:100,log:200,com:500,cogs:600},{market:'ALL'});
   const chart = buildSummaryChartData({current:company,company,previous,periods:[company],previousPeriods:[previous],
     markets:[wb,ozon],previousMarkets:[{...previous,market:'WB'}]});
   const result = buildExecutiveSummary(chart,row=>[charge({tax:row.period==='2026-03' ? 30 : row.market==='ALL' ? 20 : 10,
@@ -207,9 +222,9 @@ test('exec charts return signed profit comparisons, per-month margins and shares
   assert.equal(result.periods[0].comparison.netProfit.delta,410);
   assert.equal(result.marketplaces[0].displayProfit,190);
   assert.equal(result.marketplaces[0].profitShare,50);
-  assert.equal(result.marketplaces[0].profitSharePartial,true);
+  assert.equal(result.marketplaces[0].profitSharePartial,false);
   assert.equal(result.marketplaces[0].comparison.netProfit.delta,220);
   assert.equal(result.marketDonuts.netProfit.drawable,true);
-  assert.equal(result.marketDonuts.netProfit.partial,true);
+  assert.equal(result.marketDonuts.netProfit.partial,false);
   assert.deepEqual(result.marketDonuts.netProfit.parts.map(part=>part.share),[50,50]);
 });

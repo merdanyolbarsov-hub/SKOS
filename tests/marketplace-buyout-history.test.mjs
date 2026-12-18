@@ -113,14 +113,54 @@ test('archive summary only uses fully selected months and keeps aggregate buyout
   const read = (selection,connections=[wb])=>summarizeMarketplaceBuyoutArchive(archives,
     {...scope,market:'WB',...selection},'2026-03-15',{connections});
   assert.deepEqual(read({}),{orderedUnits:{value:300,partial:false},boughtUnits:{value:112,partial:false},
-    basis:'archived-order-month',periods:['2026-01'],sources:['WB'],coverage:{total:1,ordered:1,bought:1}});
+    basis:'archived-order-month',orderedBuyerRub:{value:90000,partial:false},orderedBuyerSources:['WB'],
+    periods:['2026-01'],sources:['WB'],coverage:{total:1,ordered:1,bought:1,orderedBuyer:1}});
   assert.equal(read({from:'2026-01-01',through:'2026-01-01'}),null);
   assert.equal(read({from:'2026-01-02',through:'2026-01-31'}),null);
   assert.equal(read({scheme:'FBO'}),null);
   assert.deepEqual(read({month:'ALL',from:'2026-01-16',through:'2026-03-05'}),{
     orderedUnits:{value:80,partial:true},boughtUnits:{value:30,partial:true},
-    basis:'archived-order-month',periods:['2026-02'],sources:['WB'],coverage:{total:3,ordered:1,bought:1}});
+    basis:'archived-order-month',orderedBuyerRub:{value:null,partial:true},orderedBuyerSources:[],
+    periods:['2026-02'],sources:['WB'],coverage:{total:3,ordered:1,bought:1,orderedBuyer:0}});
   assert.deepEqual(read({month:'ALL',from:'2026-01-01',through:'2026-02-28'}).boughtUnits,{value:142,partial:false});
+});
+
+test('the archive pools comparable WB and Yandex order amounts without Ozon posting prices',()=>{
+  const dates = {from:'2026-01-01',through:'2026-01-31'};
+  const sources = [
+    [wb,{allSchemesOnly:true,rows:[{ordered:10,sold:4,orderedRub:0.1,soldRub:0.03}]}],
+    [yandex,{sourceVersion:yandexOrderSourceVersion,rows:[{scheme:'FBY',placed:20,ordered:20,sold:10,placedRub:'0,2',orderedRub:8}]}],
+    [ozon,{rows:[{scheme:'FBO',placed:50,ordered:50,sold:12,placedRub:400,orderedRub:390}]}]
+  ];
+  const archives = Object.fromEntries(sources.map(([account,entry])=>
+    [accountKey(account),{...account,months:{'2026-01':{...dates,...entry}}}]));
+  const read = delta=>summarizeMarketplaceBuyoutArchive(archives,{...scope,...delta},'2026-12-17',
+    {connections:sources.map(([account])=>account)});
+  const all = read({});
+  assert.deepEqual(all.orderedUnits,{value:80,partial:false});
+  assert.deepEqual(all.orderedBuyerRub,{value:0.3,partial:true});
+  assert.deepEqual(all.orderedBuyerSources,['WB','YM']);
+  assert.deepEqual(all.coverage,{total:3,ordered:3,bought:2,orderedBuyer:2});
+  assert.deepEqual(read({market:'WB'}).orderedBuyerRub,{value:0.1,partial:false});
+  assert.deepEqual(read({market:'YM',scheme:'FBO'}).orderedBuyerRub,{value:0.2,partial:false});
+  assert.deepEqual(read({market:'OZON'}).orderedBuyerRub,{value:null,partial:true});
+  assert.equal(read({market:'WB',scheme:'FBO'}),null);
+  assert.equal(read({from:'2026-01-10',through:'2026-01-31'}),null);
+});
+
+test('archive buyer amounts use the placed cohort and preserve honest partial sums and zero',()=>{
+  const dates = {from:'2026-01-01',through:'2026-01-31'};
+  const read = rows=>summarizeMarketplaceBuyoutArchive({[accountKey(yandex)]:{...yandex,
+    months:{'2026-01':{...dates,sourceVersion:yandexOrderSourceVersion,rows}}}},
+    {...scope,market:'YM'},'2026-12-17',{connections:[yandex]});
+  const row = {scheme:'FBO',ordered:10,sold:4};
+  assert.deepEqual(read([{...row,orderedRub:120}]).orderedBuyerRub,{value:120,partial:false});
+  assert.deepEqual(read([{...row,placed:12,orderedRub:120}]).orderedBuyerRub,{value:null,partial:true});
+  assert.deepEqual(read([{...row,placed:12,placedRub:null,available:{placedRub:125}}]).orderedBuyerRub,{value:125,partial:true});
+  assert.deepEqual(read([{...row,placed:12,placedRub:0}]).orderedBuyerRub,{value:0,partial:false});
+  assert.deepEqual(read([{...row,placed:12,available:{placedRub:0}}]).orderedBuyerRub,{value:null,partial:true});
+  assert.deepEqual(read([{...row,orderedRub:-10}]).orderedBuyerRub,{value:null,partial:true});
+  assert.deepEqual(read([]).orderedBuyerRub,{value:0,partial:false});
 });
 
 test('archive subtotals filter by marketplace, legal entity, exact shop and known fulfilment scheme',()=>{

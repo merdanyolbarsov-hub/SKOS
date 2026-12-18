@@ -36,13 +36,15 @@ test('no report stays unknown, while an available report recognizes known costs 
   assert.equal(periods[1].marginalProfit,0);
   assert.equal(periods[1].margin,null);
   assert.equal(periods[2].cost,0);
-  assert.equal(periods[2].costRate,0);
+  assert.equal(periods[2].costRate,null);
   assert.equal(periods[2].netRevenue,900);
-  assert.equal(periods[2].marginalProfit,500);
+  assert.equal(periods[2].marginalProfit,null);
+  assert.equal(periods[2].partialMarginalProfit,500);
   assert.equal(periods[2].costIncomplete,true);
   assert.equal(periods[3].cost,-56.75);
-  assert.equal(periods[3].marginalProfit,556.75);
-  assert.deepEqual(comparison.marginalProfit,{current:500,previous:0,delta:500,ratio:null,knownPrior:true});
+  assert.equal(periods[3].marginalProfit,null);
+  assert.equal(periods[3].partialMarginalProfit,556.75);
+  assert.deepEqual(comparison.marginalProfit,{current:null,previous:0,delta:null,ratio:null,knownPrior:true});
 });
 
 test('monthly charts use each series gross denominator and suppress partial deltas',()=>{

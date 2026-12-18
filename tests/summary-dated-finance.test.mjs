@@ -77,3 +77,30 @@ test('registry revenue remains authoritative when only its money reconciles',()=
   assert.equal(result.reportedNetUnits,null);
   assert.equal(result.preferReportedSales,true);
 });
+
+test('dated operating profit excludes independently recorded settlement adjustments',()=>{
+  const entry = {...registry,totals:{...registry.totals,expectedPayout:58},items:[
+    {...registry.items[0],expectedPayout:70},{...registry.items[1],expectedPayout:-12}
+  ]};
+  const range = {from:'2026-12-17',through:'2026-12-17'};
+  const result = summaryDatedFinancials([entry],range,{charges:{tax:109,operatingExpenses:13}});
+  assert.equal(result.expectedPayout,70);
+  assert.equal(result.afterMarketplace,28.83);
+  assert.equal(result.marginalProfit,24.23);
+  assert.equal(result.netProfit,23.01);
+  assert.equal(result.profitProvisional,false);
+  const unmatched = summaryDatedFinancials([{...entry,totals:{...entry.totals,expectedPayout:99}}],range,
+    {charges:{tax:109,operatingExpenses:13}});
+  assert.equal(unmatched.netProfit,23.01);
+  assert.equal(unmatched.fieldPartial.expectedPayout,true);
+  assert.equal(unmatched.profitProvisional,false);
+});
+
+test('an unresolved booked cost does not fall back to an unreconciled raw line',()=>{
+  const entry = {...registry,totals:{...registry.totals,costIncomplete:true},items:registry.items.map((item,index)=>
+    ({...item,bookedCostCents:index===0 ? null : -115}))};
+  const result = summaryDatedFinancials([entry],{from:'2026-12-17',through:'2026-12-17'},{companyCosts:false});
+  assert.equal(result.cost,null);
+  assert.equal(result.netProfit,28.83);
+  assert.equal(result.fieldPartial.netProfit,true);
+});

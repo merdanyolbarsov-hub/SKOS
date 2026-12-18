@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {allocateSummaryDays,auditSummaryAccounting,parseSummaryMoney,sumSummaryCents}
+import {allocateSummaryDays,auditSummaryAccounting,operatingResultCents,parseSummaryMoney,sumSummaryCents}
   from '../summary-accounting.mjs';
 
 test('localized money is parsed to signed kopecks without binary tie or overflow errors',()=>{
@@ -28,9 +28,17 @@ test('day allocation conserves every monthly kopeck for positive and negative ch
 
 test('reconciliation detects broken payout and profit equations on complete inputs',()=>{
   const base = {netRevenue:'1 004,23',marketplaceExpenses:218.27,payoutAdjustments:-0.81,
-    expectedPayout:785.15,cost:415.33,tax:46.10,operatingExpenses:16.26,netProfit:307.46};
+    expectedPayout:785.15,afterMarketplace:785.96,cost:415.33,marginalProfit:370.63,tax:46.10,operatingExpenses:16.26,netProfit:308.27};
   assert.deepEqual(auditSummaryAccounting(base),[]);
-  assert.deepEqual(auditSummaryAccounting({...base,netProfit:307.45}),['netProfit']);
+  assert.deepEqual(auditSummaryAccounting({...base,netProfit:307.46}),['netProfit']);
   assert.deepEqual(auditSummaryAccounting({...base,payoutAdjustments:0.81}),['expectedPayout']);
   assert.deepEqual(auditSummaryAccounting({...base,netProfit:0,fieldPartial:{netProfit:true}}),[]);
+});
+
+test('operating result uses known revenue and expenses, independent of settlement',()=>{
+  assert.deepEqual(operatingResultCents({netRevenue:10000000,marketplaceExpenses:4100000,cost:3400000,
+    tax:600000,operatingExpenses:200000,expectedPayout:9900000}),
+  {afterMarketplace:5900000,marginalProfit:2500000,netProfit:1700000});
+  assert.deepEqual(operatingResultCents({netRevenue:null,tax:200}),
+    {afterMarketplace:null,marginalProfit:null,netProfit:null});
 });

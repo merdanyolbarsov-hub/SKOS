@@ -34,6 +34,13 @@ export function sumSummaryCents(values) {
 
 export const summaryRubles = value=>Number.isSafeInteger(value) ? value/100 : null;
 
+export function operatingResultCents({netRevenue,marketplaceExpenses,cost,tax,operatingExpenses}) {
+  const subtract = (base,...charges)=>base==null ? null : sumSummaryCents([base,...charges.map(value=>-(value ?? 0))]);
+  const afterMarketplace = subtract(netRevenue,marketplaceExpenses);
+  const marginalProfit = subtract(afterMarketplace,cost);
+  return {afterMarketplace,marginalProfit,netProfit:subtract(marginalProfit,tax,operatingExpenses)};
+}
+
 export function roundSummaryFraction(amount,numerator,denominator) {
   if (![amount,numerator,denominator].every(Number.isSafeInteger) ||
       denominator<1 || numerator<0 || numerator>denominator) return null;
@@ -62,10 +69,13 @@ export function auditSummaryAccounting(finance,months=[]) {
   };
   const outflow = value=>value==null ? null : -value;
   audit('expectedPayout',payout,[net,outflow(mp),adjustment]);
-  audit('netProfit',profit,[payout,outflow(cost),outflow(tax),outflow(opex)]);
+  audit('afterMarketplace',known('afterMarketplace'),[net,outflow(mp)]);
+  audit('marginalProfit',known('marginalProfit'),[net,outflow(mp),outflow(cost)]);
+  audit('netProfit',profit,[net,outflow(mp),outflow(cost),outflow(tax),outflow(opex)]);
   if (months.length) {
     for (const field of ['grossSales','netRevenue','returns','marketplaceExpenses','marketplaceServiceGroup',
-      'logistics','advertising','cost','expectedPayout','payoutAdjustments','tax','operatingExpenses','netProfit']) {
+      'logistics','advertising','afterMarketplace','cost','marginalProfit','expectedPayout','payoutAdjustments',
+      'tax','operatingExpenses','netProfit']) {
       audit(field,known(field),months.map(row=>row.fieldPartial?.[field] ? null : parseSummaryMoney(row[field])));
     }
   }

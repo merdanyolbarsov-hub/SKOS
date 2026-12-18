@@ -2,16 +2,19 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
+import '../marketplace-finance-period.js';
+import {parseSummaryMoney} from '../summary-accounting.mjs';
 
 const app = readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const section = (start,end)=>app.slice(app.indexOf(start),app.indexOf(end,app.indexOf(start)+start.length));
 const report = {id:'report-1',per:'2026-11',mp:'OZON',source:'marketplace-api',rev:600,ret:100,sQty:2,rQty:1,cogs:0};
 
-function costReader(items,resolveImportedMarketplaceItem = ()=>({})) {
+function costReader(items,resolveImportedMarketplaceItem = ()=>({}),getAccountingRate=()=>80) {
   const window = {
     db:{itemSales:items},reportPeriod:row=>row.per,
     num:value=>Number(value)||0,buildSkuIndex:()=>({}),
-    resolveImportedMarketplaceItem,getAccountingRate:()=>80
+    resolveImportedMarketplaceItem,getAccountingRate,marketplaceFinanceScope:globalThis.marketplaceFinanceScope,
+    skosSummaryPeriod:{parseSummaryMoney}
   };
   const declarations = `const reportDocumentAmounts = ()=>({});
     const verificationCents = value=>Math.round(value*100);
@@ -57,13 +60,67 @@ test('unpriced remaining sales and returns do not establish a complete lot cost 
 });
 
 test('dated cost repeats the priced booked row and does not distribute an unmatched monthly total',()=>{
-  const item = {rId:' report-1 ',sQty:2,rQty:1,cogs:0};
+  const item = {rId:' report-1 ',sQty:2,rQty:1,cogs:0,art:'TEST'};
   const read = costReader([item],()=>({rub:120}));
   assert.equal(read(report).value,12000);
   assert.equal(read.dated(report,item),12000);
   const archive = {...report,source:'sheets-2026',cogs:90};
   assert.equal(read(archive).value,9000);
   assert.equal(read.dated(archive,item),null);
+});
+
+test('zero and missing item costs use the verified catalog across all marketplaces, including review periods',()=>{
+  const dates = [];
+  const items = Object.freeze([
+    Object.freeze({rId:'report-1',barcode:' 000508 ',sellerSku:'  OZN-JACKET  ',sQty:'2,0',rQty:0,cogs:0,hasCost:true,
+      operationDate:'31.10.2026 23:50:00'}),
+    Object.freeze({reportId:'report-1',article:'OZN-JACKET',sQty:0,rQty:'−1',operationDate:'2026-11-01T00:10:00+03:00'})
+  ]);
+  const read = costReader(items,(_index,row,market)=>{
+    dates.push([row.bc,row.art,row.per,market]);
+    return {usd:2};
+  },per=>per==='2026-10' ? 75 : 85);
+  for (const mp of ['WB','OZON','YM']) {
+    const entry = Object.freeze({...report,mp,ymPeriodReview:true,financeThrough:'2026-11-15'});
+    assert.equal(read(entry).value,13000);
+    assert.equal(read(entry).incomplete,false);
+    assert.equal(read.dated(entry,items[0]),30000);
+    assert.equal(read.dated(entry,items[1]),-17000);
+  }
+  assert.deepEqual(dates,['WB','OZON','YM'].flatMap(market=>[
+    ['000508','OZN-JACKET','2026-10',market],['','OZN-JACKET','2026-11',market]
+  ]));
+  assert.equal(items[0].cogs,0);
+  assert.equal(items[1].cogs,undefined);
+});
+
+test('a dated signed book entry stays visible when a complete monthly cost cannot be allocated to its items',()=>{
+  const item = Object.freeze({repId:'report-1',art:'sku',operationDate:'2026-11-10',missingQuantity:true,cogs:0,cost:'−250,75'});
+  const entry = Object.freeze({...report,cogs:600});
+  const read = costReader([item],()=>assert.fail('explicit item cost must take priority over catalog'));
+  const {value,incomplete,datedIncomplete} = read(entry);
+  assert.deepEqual({value,incomplete,datedIncomplete},{value:60000,incomplete:false,datedIncomplete:true});
+  assert.equal(read.dated(entry,item),-25075);
+});
+
+test('a report with one identified SKU and validated quantities may use catalog cost without fabricating a dated row',()=>{
+  const read = costReader([],(_index,item)=>item.art==='ONE' ? {rub:300} : {});
+  const entry = Object.freeze({...report,article:'ONE',sQty:3,rQty:1});
+  assert.equal(read(entry).value,60000);
+  assert.equal(read(entry).incomplete,false);
+  assert.equal(read(entry).datedIncomplete,true);
+  assert.equal(read.dated(entry,entry),null);
+  assert.equal(read({...entry,article:'',name:'Отчёт № 1'}).incomplete,true);
+  assert.equal(read({...entry,rQty:null}).incomplete,true);
+  assert.equal(read({...entry,sQty:0,rQty:0}).incomplete,true);
+});
+
+test('legacy negative net quantity and signed returns preserve the return cost direction',()=>{
+  const item = {repId:'report-1',art:'TEST',q:-1,rq:-2};
+  const entry = {...report,sQty:1,rQty:2};
+  const read = costReader([item],()=>({rub:120}));
+  assert.equal(read(entry).value,-12000);
+  assert.equal(read(entry).incomplete,false);
 });
 
 test('model costs fall back to the canonical dated price without replacing the original dated price',()=>{

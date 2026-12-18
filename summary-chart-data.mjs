@@ -1,6 +1,6 @@
-import {parseSummaryMoney,sumSummaryCents,summaryRubles} from './summary-accounting.mjs?v=20261220-summary-kernel';
+import {operatingResultCents,parseSummaryMoney,summaryRubles} from './summary-accounting.mjs?v=20261220-operating-profit';
 
-const moneyFields = ['grossSales','returns','netRevenue','marketplaceExpenses','advertising','cost','marginalProfit'];
+const moneyFields = ['grossSales','returns','netRevenue','marketplaceExpenses','advertising','afterMarketplace','cost','marginalProfit'];
 const percentFields = ['netShare','returnRate','expenseRate','advertisingRate','costRate','margin'];
 
 function cents(value) {
@@ -73,24 +73,37 @@ function chartMetric(raw) {
   ].map(read);
   const incomplete = available && !empty && (Boolean(costIncomplete) || reportedCost==null);
   const cost = available ? reportedCost ?? 0 : null;
-  const payoutBasis = Object.hasOwn(stats,'expectedPayout');
+  const feesIncomplete = !empty && Boolean(stats.feesIncomplete || marketplaceExpenses==null);
+  const fieldPartial = empty ? {} : {...stats.fieldPartial};
   const payoutPartial = !empty && Boolean(stats.payoutPartial);
   const expectedPayout = read(stats.expectedPayout);
   const payoutAdjustments = read(stats.payoutAdjustments);
-  const afterMarketplace = payoutBasis ? payoutPartial ? null : expectedPayout :
-    netRevenue==null || marketplaceExpenses==null ? null : rubles(sumSummaryCents([cents(netRevenue),-cents(marketplaceExpenses)]));
-  const marginalProfit = payoutPartial ? read(stats.partialPayoutProfit) : afterMarketplace==null || cost==null ? null :
-    rubles(sumSummaryCents([cents(afterMarketplace),-cents(cost)]));
+  const expenseBaseIncomplete = Boolean(fieldPartial.netRevenue || feesIncomplete);
+  const marginIncomplete = expenseBaseIncomplete || incomplete;
+  const computed = operatingResultCents({netRevenue:cents(netRevenue),marketplaceExpenses:cents(marketplaceExpenses),
+    cost:cents(cost)});
+  const afterMarketplace = expenseBaseIncomplete ? null : rubles(computed.afterMarketplace);
+  const marginalProfit = marginIncomplete ? null : rubles(computed.marginalProfit);
+  const partialAfterMarketplace = expenseBaseIncomplete ? read(stats.partialAfterMarketplace) : null;
+  const partialMarginalProfit = marginIncomplete ? read(stats.partialMarginalProfit ??
+    (!expenseBaseIncomplete ? rubles(computed.marginalProfit) : null)) : null;
   const row = {id:id ?? market,market:market ?? id,label,fullLabel,period,year:raw.year ?? period?.slice(0,4),
     month:raw.month ?? period?.slice(5,7),future:Boolean(future),selected:Boolean(selected),available,empty,partial,
-    financeSubset:Boolean(coverage.financeSubset),costIncomplete:incomplete,grossSales,returns,netRevenue,marketplaceExpenses,advertising,logistics,services,cost,marginalProfit,
-    payoutBasis,expectedPayout,payoutAdjustments,payoutPartial,payoutComputed:!empty && Boolean(stats.payoutComputed),
+    financeSubset:Boolean(coverage.financeSubset),costIncomplete:incomplete,
+    costKnown:empty || Boolean(stats.costKnown) || reportedCost!=null && (!incomplete || reportedCost!==0),
+    grossSales,returns,netRevenue,marketplaceExpenses,
+    advertising,logistics,services,afterMarketplace,partialAfterMarketplace,cost,marginalProfit,partialMarginalProfit,
+    fieldPartial:{...fieldPartial,marketplaceExpenses:feesIncomplete,afterMarketplace:expenseBaseIncomplete,
+      cost:incomplete,marginalProfit:marginIncomplete},
+    expectedPayout,payoutAdjustments,payoutPartial,payoutComputed:!empty && Boolean(stats.payoutComputed),
     payoutAdjustmentsPartial:!empty && Boolean(stats.payoutAdjustmentsPartial),
-    feesIncomplete:!empty && Boolean(stats.feesIncomplete),
+    feesIncomplete,
     compensation:read(stats.compensation),discounts:read(stats.discounts),reconciliation:read(stats.reconciliation),
-    revenue:netRevenue,profit:marginalProfit,netShare:percent(netRevenue,grossSales),returnRate:percent(returns,grossSales),
+    revenue:netRevenue,profit:marginalProfit,
+    netShare:fieldPartial.netRevenue || fieldPartial.grossSales ? null : percent(netRevenue,grossSales),
+    returnRate:fieldPartial.returns || fieldPartial.grossSales ? null : percent(returns,grossSales),
     expenseRate:percent(marketplaceExpenses,netRevenue),advertisingRate:percent(advertising,netRevenue),
-    costRate:percent(cost,netRevenue),margin:percent(marginalProfit,netRevenue)};
+    costRate:incomplete ? null : percent(cost,netRevenue),margin:percent(marginalProfit,netRevenue)};
   return {...row,parts:expenseParts(row,expenseDetails)};
 }
 
@@ -98,8 +111,8 @@ function comparePeriods(current,previous) {
   return Object.fromEntries([...moneyFields,...percentFields].map(field=>{
     const value = current?.[field] ?? null, prior = previous?.[field] ?? null;
     const isMoney = moneyFields.includes(field);
-    const knownPrior = prior!=null && !previous.partial;
-    const comparable = value!=null && knownPrior && !current.partial;
+    const knownPrior = prior!=null && !previous.partial && !previous.fieldPartial?.[field];
+    const comparable = value!=null && knownPrior && !current.partial && !current.fieldPartial?.[field];
     const delta = comparable ? isMoney ? rubles(cents(value)-cents(prior)) : value-prior : null;
     return [field,{current:value,previous:prior,delta,ratio:isMoney ? percent(delta,prior) : null,knownPrior}];
   }));

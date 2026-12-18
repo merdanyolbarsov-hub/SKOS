@@ -2,6 +2,7 @@ import {accountKey,marketplaceAccountInScope,marketplaceMarket,marketplaceOrderS
   from './marketplace-operations.mjs?v=20261218-order-filters';
 import {marketplaceMonthInPeriod,marketplaceSyncPeriod,syncedMonthRanges,yandexOrderSourceVersion}
   from './marketplace-months.mjs?v=20261218-order-filters';
+import {parseSummaryMoney,sumSummaryCents,summaryRubles} from './summary-accounting.mjs?v=20261220-summary-kernel';
 
 const currentOrdersSource = (market,range) => market!=='YM' || range?.sourceVersion===yandexOrderSourceVersion;
 const comparableOrders = rows => sum(rows,row=>Number.isFinite(row.sold) && row.sold>=0 &&
@@ -39,6 +40,27 @@ const countTotal = amounts=>{
   return amounts.every(count) && count(total) ? total : null;
 };
 
+function archiveOrderMoney(rows,market,ordered) {
+  if (ordered==null || (market!=='WB' && market!=='YM')) {
+    // Ozon archives store the posting price, which is not the buyer price.
+    return {cents:ordered===0 ? 0 : null,partial:ordered!==0};
+  }
+  const amounts = rows.map(row=>{
+    const placed = row.placed ?? row.ordered;
+    const fields = market==='WB' ? ['orderedRub'] : ['placedRub'];
+    if (market==='YM' && placed===row.ordered) fields.push('orderedRub');
+    const firstValid = source=>fields.map(key=>parseSummaryMoney(source?.[key]))
+      .find(value=>value!=null && value>=0 && (placed!==0 || value===0));
+    const exact = firstValid(row);
+    if (exact!=null) return {cents:exact,partial:false};
+    if (placed===0 && fields.every(key=>row[key]==null && row.available?.[key]==null)) return {cents:0,partial:false};
+    return {cents:firstValid(row.available) ?? null,partial:true};
+  });
+  const known = amounts.flatMap(amount=>amount.cents==null ? [] : [amount.cents]);
+  const cents = known.length || !amounts.length ? sumSummaryCents(known) : null;
+  return {cents,partial:cents==null || amounts.some(amount=>amount.partial)};
+}
+
 function archivedMonthCounts(entry,market,scheme,period) {
   if (!period.full || entry?.from!==period.first || entry.through!==period.last || entry.partial ||
       !currentOrdersSource(market,entry) || !Array.isArray(entry.rows)) return null;
@@ -56,7 +78,8 @@ function archivedMonthCounts(entry,market,scheme,period) {
       count(row.returned) && row.returned<=row.sold;
     return needsOutcomes && !hasOutcomes ? null : row.sold;
   });
-  return {ordered:countTotal(placed),bought:countTotal(bought)};
+  const ordered = countTotal(placed);
+  return {ordered,bought:countTotal(bought),orderedBuyer:archiveOrderMoney(selected,market,ordered)};
 }
 
 // Monthly archives contain aggregate counts, with no exact dates or individual order outcomes.
@@ -85,8 +108,8 @@ export function summarizeMarketplaceBuyoutArchive(archives,scope,today,{connecti
     if (marketplaceAccountInScope(account,selection,key)) accounts.set(key,account);
   }
 
-  const ordered = [], bought = [], included = new Set(), sources = new Set();
-  let total = 0;
+  const ordered = [], bought = [], buyer = [], included = new Set(), sources = new Set(), buyerSources = new Set();
+  let total = 0, buyerPartial = false;
   for (const [key,account] of accounts) {
     const saved = archiveMonths.get(key);
     for (const period of periods) {
@@ -96,6 +119,11 @@ export function summarizeMarketplaceBuyoutArchive(archives,scope,today,{connecti
       if (!values || (values.ordered==null && values.bought==null)) continue;
       if (values.ordered!=null) ordered.push(values.ordered);
       if (values.bought!=null) bought.push(values.bought);
+      if (values.orderedBuyer.cents!=null) {
+        buyer.push(values.orderedBuyer.cents);
+        if (account.market==='WB' || account.market==='YM') buyerSources.add(account.market);
+      }
+      buyerPartial ||= values.orderedBuyer.partial;
       included.add(period.month);
       sources.add(account.market);
     }
@@ -106,8 +134,12 @@ export function summarizeMarketplaceBuyoutArchive(archives,scope,today,{connecti
     const partial = !connections || amounts.length<total || value==null;
     return {value:partial && value===0 ? null : value,partial};
   };
+  const buyerAmount = buyer.length ? summaryRubles(sumSummaryCents(buyer)) : null;
+  buyerPartial ||= !connections || buyer.length<total || buyerAmount==null;
   return {orderedUnits:fact(ordered),boughtUnits:fact(bought),basis:'archived-order-month',
-    periods:[...included].sort(),sources:[...sources].sort(),coverage:{total,ordered:ordered.length,bought:bought.length}};
+    orderedBuyerRub:{value:buyerPartial && buyerAmount===0 ? null : buyerAmount,partial:buyerPartial},
+    orderedBuyerSources:[...buyerSources].sort(),periods:[...included].sort(),sources:[...sources].sort(),
+    coverage:{total,ordered:ordered.length,bought:bought.length,orderedBuyer:buyer.length}};
 }
 
 export function planBuyoutHistory(accounts,cached,history,year,today,selectedMonth = 'ALL') {

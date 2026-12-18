@@ -1,6 +1,6 @@
 import {firstSummaryDate,summaryDateRange,summaryLast90Days,presetSummaryDates,summaryMetricCards,summaryScopeRates}
-  from './summary-period-data.mjs?v=20261220-marketplace-kpis';
-import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261220-summary-kernel';
+  from './summary-period-data.mjs?v=20261220-operating-profit';
+import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261220-operating-profit';
 
 const exact = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
 const rateFormat = new Intl.NumberFormat('ru-RU',{minimumFractionDigits:1,maximumFractionDigits:2});
@@ -28,6 +28,11 @@ function amount(value,unit) {
 
 const display = item=>amount(item.value,item.unit)+
   (item.partial && Number.isFinite(item.value) ? '*' : '');
+const hasMoney = item=>item?.unit==='rub' && Number.isFinite(item.value);
+const displayMoney = item=>hasMoney(item) ? display(item) : '0 ₽';
+const missingAmountNote = 'При отсутствии суммы показано 0 ₽.';
+const cardStatus = card=>!hasMoney(card) && Number.isFinite(card.value) ?
+  [card.status,'Сумма недоступна'].filter(Boolean).join(' · ') : card.status;
 const signed = (value,unit)=>(value>0 ? '+' : '')+amount(value,unit);
 const detailRow = (label,value)=>'<tr><th scope="row">'+escape(label)+'</th><td class="num">'+escape(value)+'</td></tr>';
 const withUnit = (fact,unit)=>display({...fact,unit});
@@ -38,73 +43,87 @@ function withTaxPaymentDetail(card,value) {
     rows:[...card.rows,{label:'Оплачено по ДДС',value,unit:'rub',partial:false}]};
 }
 
-function reportSalesFacts(finance) {
-  const units = {value:finance.reportedNetUnits,partial:finance.reportedNetUnitsPartial,unit:'qty'};
-  const revenue = {value:finance.reportedNetRevenue,partial:finance.reportedNetRevenuePartial,unit:'rub'};
-  const paired = Number.isFinite(revenue.value) &&
-    (!Number.isFinite(units.value) || finance.reportedNetRevenueMatched || (!units.partial && !revenue.partial));
+function reportedActivity(finance,buyout) {
+  const units = {value:buyout ? finance.reportedNetUnits : finance.reportedOrderUnits,
+    partial:buyout ? finance.reportedNetUnitsPartial : finance.reportedOrderUnitsPartial,unit:'qty'};
+  const revenue = {value:buyout ? finance.reportedNetRevenue : finance.reportedOrderRub,
+    partial:buyout ? finance.reportedNetRevenuePartial : finance.reportedOrderRubPartial,unit:'rub'};
+  const matched = buyout ? finance.reportedNetRevenueMatched : finance.reportedOrderRubMatched;
+  const paired = !Number.isFinite(units.value) || matched || (!units.partial && !revenue.partial);
   return {units,revenue,paired};
+}
+
+function archivedActivity(archive,buyout) {
+  return {units:{...(buyout ? archive?.boughtUnits : archive?.orderedUnits),unit:'qty'},
+    revenue:{...(!buyout ? archive?.orderedBuyerRub : null),unit:'rub'}};
 }
 
 function scopeCards({finance,orders,financeNote,taxPaid,archive},dated=Boolean(finance.dated)) {
   const cards = summaryMetricCards(dated ? {...finance,dated:true} : finance,orders,financeNote)
     .map(card=>withTaxPaymentDetail(card,taxPaid));
-  const {units,revenue,paired} = reportSalesFacts(finance);
   for (const card of cards.filter(card=>activityIds.has(card.id))) {
     const buyout = card.id==='buyout';
+    const reported = reportedActivity(finance,buyout);
+    const archived = archivedActivity(archive,buyout);
+    const report = hasMoney(reported.revenue) ? reported.revenue : reported.units;
+    const history = hasMoney(archived.revenue) ? archived.revenue : archived.units;
     const apiFacts = [card,card.headline].filter(fact=>Number.isFinite(fact.value));
     const apiAvailable = apiFacts.length>0;
+    const apiMoney = hasMoney(card);
     const apiProvisionalZero = apiAvailable && apiFacts.every(fact=>fact.value===0 && fact.partial);
-    const reportedUnits = Number.isFinite(units.value);
-    const report = paired ? revenue : units;
-    const fromReports = buyout && Number.isFinite(report.value) && (!apiAvailable || finance.preferReportedSales ||
-      apiProvisionalZero && report.value!==0);
+    const prefersReports = buyout && finance.preferReportedSales && (!apiMoney || hasMoney(report));
+    const hasArchiveMoney = hasMoney(history) && (!apiMoney || apiProvisionalZero);
+    const fromReports = Number.isFinite(report.value) && (!hasArchiveMoney || hasMoney(report)) &&
+      (!apiAvailable || prefersReports || (!apiMoney && hasMoney(report)) || (apiProvisionalZero && report.value!==0));
+    card.amountCaption = buyout ? 'Чистый выкуп в ценах покупателя' : 'Сумма заказов по цене покупателя';
     card.status = apiAvailable ? card.partial || card.headline.partial || orders?.coverage?.missing ?
       'Доступная часть истории API' : 'По истории заказов API' : buyout && Number.isFinite(orders?.totals?.orderedUnits?.value) ?
       'В API пока нет итогов выкупа' : 'Нет данных в истории заказов';
-    if (apiAvailable && !fromReports) {
+    if (apiAvailable && !fromReports && !hasArchiveMoney) {
       if (!Number.isFinite(card.headline.value)) {
         card.headline = {value:card.value,unit:card.unit,partial:card.partial};
         card.headlineCaption = 'По цене покупателя';
       }
       continue;
     }
-    const archived = buyout ? archive?.boughtUnits : archive?.orderedUnits;
-    if (!fromReports && !Number.isFinite(archived?.value)) continue;
-    const shown = fromReports ? report : {...archived,unit:'qty'};
-    const source = dated ? 'по датированным операциям' : 'по финотчётам';
-    const caption = fromReports ? (reportedUnits ? 'Продажи после возвратов ' : 'Чистая выручка ')+source :
+    if (!fromReports && !Number.isFinite(history.value)) continue;
+    const shown = fromReports ? report : history;
+    const {units,revenue} = fromReports ? reported : archived;
+    const basis = dated ? 'по датированным операциям' : 'по финотчётам';
+    const quantityCaption = fromReports ? buyout ? 'Продажи после возвратов '+basis : 'Товары по отчётам о заказах' :
       buyout ? 'Выкуп до возвратов за полные месяцы' : 'Заказано товаров за полные месяцы';
-    const headline = fromReports && reportedUnits ? units : shown;
-    const apiRows = fromReports ? card.rows.filter(row=>Number.isFinite(row.value)).map(row=>
-      ({...row,label:'По заказам API · '+row.label})) : [];
-    Object.assign(card,shown,{headline,headlineCaption:caption,rate:{value:null},source:fromReports ? 'reports' : 'archive',
-      status:fromReports ? (dated ? 'По датированным операциям' : 'По финотчётам')+(shown.unit==='qty' ? ', шт.' : '') :
-        buyout ? 'До возвратов · архив API' : 'Из архива API',
-      rows:[{...headline,label:caption},...(fromReports && paired && reportedUnits ?
-        [{...revenue,label:'Чистая выручка '+source}] : []),...apiRows],
-      detailNote:fromReports ? card.detailNote :
-        'Месяцы в архиве — '+archive.periods.map(value=>dateLabel(value+'-01').slice(3)).join(', ')+'.',
-      note:''});
+    const amountCaption = fromReports ? buyout ? 'Чистая выручка '+basis : 'Сумма по отчётам о заказах' :
+      buyout ? card.amountCaption : 'Сумма заказов по архиву API';
+    const reportStatus = buyout ? (dated ? 'По датированным операциям' : 'По финотчётам') : 'По отчётам о заказах';
+    const archiveStatus = buyout ? 'До возвратов · архив API' : 'Из архива API';
+    const apiRows = card.rows.filter(row=>Number.isFinite(row.value)).map(row=>({...row,label:'По заказам API · '+row.label}));
+    const rows = [...(hasMoney(revenue) ? [{...revenue,label:amountCaption}] : []),
+      ...(Number.isFinite(units.value) ? [{...units,label:quantityCaption}] : []),...apiRows];
+    const archiveMonths = archive?.periods?.map(value=>dateLabel(value+'-01').slice(3)).join(', ');
+    Object.assign(card,shown,{headline:Number.isFinite(units.value) ? units : shown,amountCaption,rows,rate:{value:null},
+      quantity:fromReports && hasMoney(revenue) && !reported.paired ? null : units,
+      source:fromReports ? 'reports' : 'archive',status:fromReports ? reportStatus : archiveStatus,
+      detailNote:fromReports ? card.detailNote : archiveMonths ? 'Месяцы в архиве — '+archiveMonths+'.' : '',note:''});
   }
-  const rates = summaryScopeRates(cards);
+  const rates = summaryScopeRates(cards,finance);
   for (const card of cards) card.scopeRate = rates.get(card.id);
   return cards;
 }
 
 function monthlyActivityFacts(overview,card,row) {
-  const money = overview.unit==='rub';
-  const missing = {value:null,unit:overview.unit};
+  const buyout = overview.id==='buyout';
+  const missing = {value:null,unit:'rub'};
   if (overview.source==='reports') {
-    const {units,revenue,paired} = reportSalesFacts(row.finance);
-    return money ? [paired ? revenue : missing,units] : [units];
+    const {units,revenue,paired} = reportedActivity(row.finance,buyout);
+    const amount = hasMoney(overview) && hasMoney(revenue) ? revenue : missing;
+    return {amount,quantity:!hasMoney(amount) || paired ? units : null};
   }
   if (overview.source==='archive') {
-    const archived = overview.id==='orders' ? row.archive?.orderedUnits : row.archive?.boughtUnits;
-    return [{...archived,unit:'qty'}];
+    const {units,revenue} = archivedActivity(row.archive,buyout);
+    return {amount:hasMoney(overview) && hasMoney(revenue) ? revenue : missing,quantity:units};
   }
-  const rate = overview.id==='orders' ? card.rate : null;
-  return money ? [card.unit==='rub' ? card : missing,card.headline,rate] : [card.headline,rate];
+  return {amount:hasMoney(overview) && hasMoney(card) ? card : missing,quantity:card.headline,
+    rate:buyout ? null : card.rate};
 }
 
 function cardTone({id,value}) {
@@ -226,31 +245,32 @@ export function createSummaryPeriodView() {
         .map(card=>[card.id,card]));
       const facts = new Map(cards.map(overview=>{
         const card = byId.get(overview.id);
-        if (activityIds.has(card.id)) return [card.id,monthlyActivityFacts(overview,card,row)];
+        if (activityIds.has(card.id)) return [card.id,{...monthlyActivityFacts(overview,card,row),source:overview.source}];
         return [card.id,card.financialField===overview.financialField ?
-          [{...card,value:card.signedValue ?? card.value},card.quantity] : [{value:null,unit:overview.unit}]];
+          {amount:{...card,value:card.signedValue ?? card.value},quantity:card.quantity} : {amount:{value:null,unit:'rub'}}];
       }));
-      const rates = summaryScopeRates([...facts].map(([key,[fact]])=>({...fact,id:key})));
+      const rates = summaryScopeRates([...facts].map(([key,{amount,quantity,rate,source}])=>
+        ({...amount,id:key,quantity,rate,source})),row.finance);
       return {label:calendarLabel(row),facts,rates};
     });
-    const rows = monthlyCards.map(row=>{
-      const facts = row.facts.get(id);
-      const rate = row.rates.get(id);
-      return {label:row.label,facts:rate && facts.some(fact=>Number.isFinite(fact?.value)) ? [...facts,rate] : facts};
-    });
-    if (!rows.some(row=>row.facts.some(fact=>Number.isFinite(fact?.value)))) return;
+    if (!monthlyCards.length) return;
     metricMonths.hidden = false;
-    element('summary-metric-months').innerHTML = rows.map(({label,facts})=>detailRow(label,
-      facts.filter((fact,index)=>index===0 || Number.isFinite(fact?.value)).map(display).join(' · '))).join('');
+    element('summary-metric-months').innerHTML = monthlyCards.map(({label,facts,rates})=>{
+      const {amount,quantity} = facts.get(id);
+      const value = hasMoney(amount) ? display(amount) : '0 ₽ (нет данных)';
+      return detailRow(label,[value,quantity?.unit==='qty' && Number.isFinite(quantity.value) ? display(quantity) : '',
+        display(rates.get(id))].filter(Boolean).join(' · '));
+    }).join('');
   }
 
   function paintMetric(card) {
     metricDialog.dataset.tone = cardTone(card);
     element('summary-metric-title').textContent = card.label;
-    element('summary-metric-period').textContent = activityIds.has(card.id) && card.source!=='reports' ? heading : financialHeading;
-    showText(element('summary-metric-source'),card.status);
-    element('summary-metric-value').textContent = display(card.headline);
-    showText(element('summary-metric-caption'),card.headlineCaption);
+    element('summary-metric-period').textContent = card.id==='orders' || (card.id==='buyout' && card.source!=='reports') ?
+      heading : financialHeading;
+    showText(element('summary-metric-source'),cardStatus(card));
+    element('summary-metric-value').textContent = displayMoney(card);
+    showText(element('summary-metric-caption'),card.amountCaption ?? card.headlineCaption);
     const rate = card.scopeRate ?? card.rate;
     showText(element('summary-metric-rate'),Number.isFinite(rate.value) ? display(rate)+' · '+rate.label : '');
     const change = changes.get(card.id), changeNode = element('summary-metric-change');
@@ -264,7 +284,8 @@ export function createSummaryPeriodView() {
     element('summary-metric-rows').innerHTML = rows.join('');
     const financeBasis = card.id==='buyout' && Number.isFinite(reportedSales?.value) ?
       financialHeading+'.' : '';
-    showText(element('summary-metric-note'),[card.detailNote,card.note,financeBasis,rate.note].filter(Boolean).join(' '));
+    showText(element('summary-metric-note'),[card.detailNote,card.note,financeBasis,rate.note,
+      !hasMoney(card) ? missingAmountNote : ''].filter(Boolean).join(' '));
     paintMetricMonths(card.id);
   }
 
@@ -331,7 +352,7 @@ export function createSummaryPeriodView() {
     financeContext.hidden = financePeriodNode.hidden && schemeContext.hidden;
     previousHeading = prior ? calendarLabel(prior.scope) : '';
     cards = scopeCards({finance,orders,financeNote,taxPaid,archive},datedFinance);
-    reportedSales = reportSalesFacts(finance).units;
+    reportedSales = reportedActivity(finance,true).units;
     const priorCards = prior ? scopeCards(prior) : [];
     changes = new Map(cards.map(card=>[card.id,card.source ? null : cardChange(card,priorCards.find(other=>other.id===card.id))]));
     readMonths = monthReader;
@@ -367,33 +388,35 @@ export function createSummaryPeriodView() {
       const button = cardsHost.querySelector('[data-summary-metric="'+card.id+'"]');
       button.dataset.tone = cardTone(card);
       button.querySelector('.summary-kpi-label').textContent = card.label;
-      button.querySelector('strong').textContent = display(card);
+      button.querySelector('strong').textContent = displayMoney(card);
       const ratio = card.scopeRate ?? card.rate;
       const rate = Number.isFinite(ratio.value) ? display(ratio) : '';
-      const quantity = card.quantity ?? (activityIds.has(card.id) && card.unit==='rub' && card.headline.unit==='qty' ? card.headline : null);
+      const extra = Object.hasOwn(card,'quantity') ? card.quantity : activityIds.has(card.id) ? card.headline : null;
+      const quantity = extra?.unit==='qty' ? extra : null;
       const meta = [Number.isFinite(quantity?.value) ? display(quantity) : '',rate].filter(Boolean).join(' · ');
       const metaNode = button.querySelector('.summary-kpi-meta');
       showText(metaNode,meta);
       metaNode.title = rate ? [ratio.label,ratio.note].filter(Boolean).join('. ') : '';
       const status = button.querySelector('.summary-kpi-status');
-      status.dataset.evidence = !Number.isFinite(card.value) ? 'missing' : card.partial ? 'partial' : 'source';
-      showText(status,card.status);
+      status.dataset.evidence = !hasMoney(card) ? 'missing' : card.partial ? 'partial' : 'source';
+      showText(status,cardStatus(card));
       const change = changes.get(card.id), changeNode = button.querySelector('.summary-kpi-change');
       changeNode.dataset.tone = change?.tone || 'neutral';
-      changeNode.title = previousHeading ? (activityIds.has(card.id) ? 'Изменение количества' : 'Изменение суммы')+
+      changeNode.title = previousHeading ? (change?.unit==='qty' ? 'Изменение количества' : 'Изменение суммы')+
         ' к периоду «'+previousHeading+'»' : '';
       showText(changeNode,Number.isFinite(change?.relative) ? signed(change.relative,'rate')+
-        (activityIds.has(card.id) ? ' · шт.' : '') : '');
+        (change.unit==='qty' ? ' · шт.' : '') : '');
     }
     const rangeNotice = cardsHost.querySelector('.summary-range-notice');
     rangeNotice.hidden = !notice && !monthShortcut;
     rangeNotice.querySelector('p').textContent = notice;
     rangeNotice.querySelector('button').hidden = !monthShortcut;
     const footnote = cardsHost.querySelector('.summary-kpi-note');
-    footnote.hidden = !(Number.isFinite(reportedSales.value) && reportedSales.partial) &&
-      !cards.some(card=>[card,card.rate,card.scopeRate,card.headline,card.quantity].some(fact=>fact?.partial && Number.isFinite(fact.value)));
-    footnote.textContent = '* Показатель предварительный или рассчитан по доступной части данных.'+
-      (cards.some(card=>card.scopeRate?.unavailable) ? ' Если для доли недоступна сумма в рублях, показано 0,0%.' : '');
+    const partial = Number.isFinite(reportedSales.value) && reportedSales.partial ||
+      cards.some(card=>[card,card.rate,card.scopeRate,card.headline,card.quantity].some(fact=>fact?.partial && Number.isFinite(fact.value)));
+    showText(footnote,[partial ? '* Показатель предварительный или рассчитан по доступной части данных.' : '',
+      cards.some(card=>!hasMoney(card)) ? missingAmountNote : '',
+      cards.some(card=>card.scopeRate?.unavailable) ? 'При отсутствии данных для процента показано 0,0%.' : ''].filter(Boolean).join(' '));
     if (metricDialog.open) {
       const card = cards.find(item=>item.id===activeMetric);
       if (card) paintMetric(card);

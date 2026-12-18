@@ -1409,22 +1409,34 @@
       ['log','ads','fees','mpFee'].some(partial) || rawAds==null && partial('advertising'));
 
     const realization = closedReportSales(report,verifiedRealization);
-    const recordedRealization = executiveAmount(document.revenue) ?? raw('realizationNet') ?? executiveAmount(verifiedRealization);
+    const documentaryNet = executiveAmount(document.revenue);
+    const storedRealization = raw('realizationNet');
     const recordedPayout = executiveAmount(document.expectedPayout) ?? (partial('expectedPayout') ? null : raw('expectedPayout'));
     const compensation = executiveAmount(document.compensation) ?? 0;
     const recordedRevenue = raw('rev');
-    const excludedOzonPoints = report.mp==='OZON' && recordedPayout!=null && recordedRevenue!=null &&
-      fees!=null && !feesIncomplete && recordedRevenue-fees-recordedPayout===points;
-    const discount = recordedRealization==null ? withheld+(report.mp==='YM' || excludedOzonPoints ? points : 0) : 0;
-    const sourceNet = recordedRealization ?? (recordedRevenue==null ? null : recordedRevenue-compensation);
-    const net = sourceNet==null ? null : sourceNet+compensation-discount;
-    const returned = executiveAmount(document.returns) ?? raw('realizationReturns') ?? raw('ret');
-    const gross = sourceNet==null || returned==null ? null : sourceNet+Math.abs(returned);
+    const sourceNet = documentaryNet ?? storedRealization ??
+      (recordedRevenue==null ? executiveAmount(verifiedRealization) : recordedRevenue-compensation);
+    const documentaryReturns = executiveAmount(document.returns);
+    const storedReturns = documentaryReturns ?? raw('realizationReturns') ?? raw('ret');
+    const returned = storedReturns==null ? null : Math.abs(storedReturns);
+    const documentaryGross = executiveAmount(document.grossSales);
+    const explicitGross = documentaryGross ?? raw('realizationGross') ?? raw('grossSales');
+    const gross = explicitGross ?? (sourceNet==null || returned==null ? null : sourceNet+returned);
+    const net = explicitGross!=null && returned!=null ? explicitGross-returned : sourceNet;
+    const returnsPartial = returned==null || documentaryReturns==null && (partial('ret') || partial('realizationReturns'));
+    const sourceNetPartial = sourceNet==null || documentaryNet==null && (storedRealization!=null ? partial('realizationNet') : partial('rev'));
+    const grossPartial = gross==null || (explicitGross==null ? sourceNetPartial || returnsPartial :
+      documentaryGross==null && (partial('grossSales') || partial('realizationGross')));
+    const netPartial = net==null || (explicitGross!=null && returned!=null ? grossPartial || returnsPartial : sourceNetPartial);
+    const logisticsPartial = log==null || documentaryFees==null && partial('log');
+    const advertisingPartial = ads==null || documentaryFees==null &&
+      (sourceAds==null || partial('ads') || rawAds==null && partial('advertising'));
+    const servicesPartial = commissionServices==null ||
+      (totalFees==null ? groupedIncomplete : logisticsPartial || advertisingPartial);
 
-    const payoutComputed = recordedPayout==null && net!=null && fees!=null && !feesIncomplete &&
-      !partial('rev') && !partial('ret') && !partial('realizationNet') && !report.ymPeriodReview;
+    const payoutComputed = recordedPayout==null && net!=null && fees!=null && !netPartial && !feesIncomplete && !report.ymPeriodReview;
     const payout = recordedPayout ?? (payoutComputed ? net-fees : null);
-    const adjustments = payout==null || net==null || fees==null || feesIncomplete ? null : payout-(net-fees);
+    const adjustments = payout==null || net==null || fees==null || netPartial || feesIncomplete ? null : payout-(net-fees);
     const quantity = key=>{
       const value = report[key];
       if (value==null || partial(key)) return null;
@@ -1434,121 +1446,189 @@
       return Number.isSafeInteger(count) && (key==='rQty' || count>=0) ? Math.abs(count) : null;
     };
     const sold = quantity('sQty'), returnedUnits = quantity('rQty');
-    return {net,gross,returned:returned==null ? null : Math.abs(returned),ads,log,com:commissionServices,commission,commissionServices,
-      compensation,discounts:discount,reconciliation:0,fees,feesIncomplete,payout,adjustments,
+    return {net,gross,returned,ads,log,com:commissionServices,commission,commissionServices,
+      compensation,discounts:withheld+(report.mp==='YM' ? points : 0),reconciliation:0,fees,feesIncomplete,payout,adjustments,
+      fieldPartial:{netRevenue:netPartial,grossSales:grossPartial,returns:returnsPartial,
+        advertising:advertisingPartial,logistics:logisticsPartial,marketplaceServiceGroup:servicesPartial},
       payoutRecorded:recordedPayout!=null,payoutComputed,expenseSign:1,
       soldUnits:sold===0 && gross>0 ? null : sold,returnUnits:returnedUnits===0 && returned ? null : returnedUnits,
       realization:realization.net==null ? null : realization.net/100};
   }
 
   function executiveReportCosts() {
-    const items = new Map(), indices = new Map(), cache = new WeakMap(), dated = new WeakMap();
+    const items = new Map(), indices = new Map(), prices = new Map(), cache = new WeakMap(), dated = new WeakMap();
     for (const item of window.db.itemSales || []) {
-      const key = reportItemId(item);
-      if (key==null) continue;
-      const id = String(key).trim();
-      if (!items.has(id)) items.set(id,[]);
-      items.get(id).push(item);
+      const id = reportItemId(item);
+      if (id==null) continue;
+      const key = String(id);
+      if (!items.has(key)) items.set(key,[]);
+      items.get(key).push(item);
     }
+
+    const text = (...values)=>{
+      for (const value of values) {
+        if (typeof value!=='string' && typeof value!=='number') continue;
+        const result = String(value).trim();
+        if (result && !/^[-—–]+$/.test(result)) return result;
+      }
+      return '';
+    };
+    const integer = value=>{
+      const written = text(value).replace(/[\s\u200e\u200f]/gu,'').replace(/^−/u,'-');
+      if (!/^[+-]?\d+(?:[.,]0+)?$/u.test(written)) return null;
+      const count = Number(written.replace(',', '.'));
+      return Number.isSafeInteger(count) ? count : null;
+    };
+    const units = (value,absolute=false)=>{
+      const count = integer(value);
+      return count!=null && (absolute || count>=0) ? Math.abs(count) : null;
+    };
+    const product = row=>({bc:text(row.bc,row.barcode),art:text(row.art,row.article,row.sellerSku,row.offerId,row.sku),
+      name:text(row.productName,row.itemName,row.modelName,row.model,row.name,row.title),
+      folderArt:text(row.folderArt,row.modelArt,row.modelArticle),size:text(row.size,row.siz)});
+    const lineCost = row=>{
+      const cogs = executiveAmount(row.cogs), cost = executiveAmount(row.cost);
+      return cogs || cost || (cogs ?? cost);
+    };
+    const centsTotal = value=>Number.isSafeInteger(Number(value)) ? Number(value) : null;
+
+    function lookupUnitCost(row,report,period) {
+      const identity = product(row);
+      if (!period || !(identity.bc || identity.art || identity.folderArt || identity.name)) return null;
+      const key = JSON.stringify([period,report.mp,...Object.values(identity)]);
+      if (prices.has(key)) return prices.get(key);
+      if (!indices.has(period)) indices.set(period,window.buildSkuIndex(period));
+      const index = indices.get(period), selected = {...row,...identity,per:period};
+      const price = item=>{
+        const meta = window.resolveImportedMarketplaceItem(index,item,report.mp);
+        const rub = Number(meta?.rub);
+        if (rub>0 && Number.isFinite(rub)) return rub;
+        const usd = Number(meta?.usd);
+        if (!(usd>0) || !Number.isFinite(usd)) return null;
+        const unit = usd*Number(window.getAccountingRate(period));
+        return unit>0 && Number.isFinite(unit) ? unit : null;
+      };
+      const cost = price(selected) ?? (identity.name && (identity.art || identity.bc) && !identity.folderArt ?
+        price({...selected,art:'',bc:''}) : null);
+      prices.set(key,cost);
+      return cost;
+    }
+
     function recognizedLots(lots,sales,returns) {
       let sold = 0, returned = 0, amount = 0;
       for (const {qty,unitRub,kind} of lots) {
-        const quantity = Number(qty), unit = Number(unitRub);
-        if (!Number.isFinite(quantity) || quantity<=0 || unitRub==null || unitRub==='' || !Number.isFinite(unit) || unit<0 ||
-            !['sale','return'].includes(kind)) return null;
-        const sign = kind==='return' ? -1 : 1;
+        const quantity = units(qty), cents = executiveAmount(unitRub);
+        const unit = typeof unitRub==='number' ? unitRub : cents==null ? null : cents/100;
+        if (!quantity || unit==null || !Number.isFinite(unit) || unit<0 || !['sale','return'].includes(kind)) return null;
         if (kind==='return') returned += quantity;
         else sold += quantity;
-        amount += sign*quantity*unit;
+        amount += (kind==='return' ? -1 : 1)*quantity*unit;
       }
       return sold>sales || returned>returns ? null : {amount,sold,returned};
     }
-    const get = (report,readDates = false)=>{
-      const sourceCost = executiveAmount(report.cogs);
-      const sourceIncomplete = Boolean(report.partialDetails?.includes('cogs'));
-      if (!readDates && sourceCost && !sourceIncomplete && report.source==='sheets-2026') {
-        return {value:sourceCost,incomplete:false};
+
+    function bookedItem(line,report,period,sales,returns,explicit) {
+      if (explicit) return {cost:explicit,resolved:true,known:true,explicit:true};
+      if (sales==null || returns==null) return {cost:null,resolved:false,known:false};
+      if (!sales && !returns) return {cost:0,resolved:true,known:false};
+      const lots = recognizedLots(line.lotCosts || [],sales,returns);
+      const remainingSales = sales-(lots?.sold ?? 0), remainingReturns = returns-(lots?.returned ?? 0);
+      const lotCost = lots?.amount ?? 0, lotKnown = Boolean(lots?.sold || lots?.returned);
+      if (!remainingSales && !remainingReturns) {
+        const cost = executiveAmount(lotCost);
+        return {cost,resolved:cost!=null,known:cost!=null,estimated:true};
       }
+      const unit = lookupUnitCost(line,report,period);
+      if (unit!=null) {
+        const cost = executiveAmount(lotCost+(remainingSales-remainingReturns)*unit);
+        if (cost!=null) return {cost,resolved:true,known:true,estimated:true};
+      }
+      if (!lotKnown && explicit===0 && line.hasCost && line.source!=='sheets-2026') {
+        return {cost:0,resolved:true,known:true};
+      }
+      return {cost:lotKnown ? executiveAmount(lotCost) : null,resolved:false,known:lotKnown,estimated:true};
+    }
+
+    function get(report) {
+      const sourceCost = lineCost(report);
+      const sourceIncomplete = Boolean(report.partialDetails?.includes('cogs') || report.partialDetails?.includes('cost'));
       const lines = items.get(String(report.id ?? '').trim()) || [];
       const reportSales = closedReportSales(report);
       const period = window.reportPeriod(report);
-      const amounts = new Map();
-      let sold = 0, returned = 0, original = 0, booked = 0, unresolved = false, quantityGap = false, repriced = false, known = false;
+      const quantityPartial = report.partialDetails?.some(field=>field==='sQty' || field==='rQty');
+      const reportSold = units(text(report.sQty,report.soldQty,report.sold));
+      const reportReturns = units(text(report.rQty,report.returnedQty,report.retQty),true);
+      const amounts = new Map(), exact = new Map();
+      let sold = 0, returned = 0, original = 0n, booked = 0n;
+      let unresolved = false, quantityGap = false, repriced = false, known = false, representedProducts = false;
       for (const line of lines) {
-        const returns = window.num(line.rQty ?? line.rq ?? line.retQty);
-        const sales = line.sQty==null ? window.num(line.sold ?? line.q ?? line.qty)+returns : window.num(line.sQty);
-        sold += sales;
-        returned += returns;
-        let cost = executiveAmount(line.cogs) ?? executiveAmount(line.cost);
-        original += cost ?? 0;
-        if (line.missingQuantity) {
-          quantityGap = true;
-          booked += cost ?? 0;
-          known ||= Boolean(cost);
-          continue;
+        const returnText = text(line.rQty,line.rq,line.retQty);
+        const returns = returnText ? units(returnText,true) : 0;
+        const soldText = text(line.sQty), legacyText = text(line.sold,line.q,line.qty);
+        const legacy = integer(legacyText);
+        const sales = soldText ? units(soldText) : legacyText ? (legacy==null || returns==null ? null : legacy+returns) : 0;
+        const hasUnits = Boolean(soldText || legacyText || returnText);
+        const recorded = lineCost(line);
+        const countUnavailable = Boolean(line.missingQuantity || !Number.isSafeInteger(sales) || sales<0 || returns==null ||
+          !hasUnits && !line.omitFromProducts && (executiveAmount(line.rev) || recorded));
+        const operationDay = window.marketplaceFinanceScope?.localDay?.(line.operationDate);
+        const costPeriod = operationDay ? operationDay.slice(0,7) : period;
+        const item = bookedItem(line,report,costPeriod,countUnavailable ? null : sales,countUnavailable ? null : returns,recorded);
+        original += BigInt(recorded ?? 0);
+        if (countUnavailable) quantityGap = true;
+        else {
+          sold += sales;
+          returned += returns;
         }
-        // The historical transfer used the same zero for blank and numeric cost cells.
-        const unverifiedZero = cost===0 && (!line.hasCost || line.source==='sheets-2026');
-        const needsCost = (sales || returns) && (cost==null || unverifiedZero);
-        known ||= Boolean(cost || (sales || returns) && cost===0 && !unverifiedZero);
-        let lineResolved = cost!=null && !unverifiedZero;
-        if (needsCost || !line.hasCost && line.lotCosts?.length) {
-          repriced = true;
-          const lots = recognizedLots(line.lotCosts || [],sales,returns);
-          if (!lots) {
-            unresolved = true;
-            booked += cost ?? 0;
-            continue;
-          }
-          const remainingSales = sales-lots.sold, remainingReturns = returns-lots.returned;
-          let amount = lots.amount;
-          known ||= Boolean(lots.sold || lots.returned);
-          lineResolved = true;
-          if (remainingSales || remainingReturns) {
-            const index = indices.get(period) || window.buildSkuIndex(period);
-            indices.set(period,index);
-            const meta = window.resolveImportedMarketplaceItem(index,{...line,per:period},report.mp);
-            const unit = meta?.rub>0 ? meta.rub : meta?.usd>0 ? meta.usd*window.getAccountingRate(period) : null;
-            if (Number.isFinite(unit) && unit>0) {
-              amount += (remainingSales-remainingReturns)*unit;
-              known = true;
-            }
-            else {
-              unresolved = true;
-              lineResolved = false;
-            }
-          }
-          cost = executiveAmount(amount);
+        representedProducts ||= Boolean(countUnavailable || sales || returns || item.explicit);
+        unresolved ||= !item.resolved;
+        repriced ||= Boolean(item.estimated);
+        known ||= item.known;
+        if (item.cost!=null) {
+          booked += BigInt(item.cost);
+          amounts.set(line,item.cost);
+          if (item.explicit) exact.set(line,item.cost);
         }
-        booked += cost ?? 0;
-        if (lineResolved && cost!=null) amounts.set(line,cost);
       }
-      const completeDetail = !quantityGap && !unresolved && (sold || returned) &&
-        (report.sQty==null || sold===Number(report.sQty)) && (report.rQty==null || returned===Number(report.rQty)) &&
-        !report.partialDetails?.some(field=>field==='sQty' || field==='rQty');
-      const manualTotal = !report.source && !report.sources?.length;
-      const officialTotal = sourceCost && !sourceIncomplete &&
-        (report.source==='sheets-2026' || (manualTotal || report.apiEdited) && sourceCost!==original || !quantityGap && !repriced);
+      const noQuantityMismatch = (reportSold==null || sold===reportSold) && (reportReturns==null || returned===reportReturns);
+      const completeDetail = !quantityGap && !unresolved && Boolean(sold || returned) && noQuantityMismatch && !quantityPartial;
+      const originalTotal = centsTotal(original), bookedTotal = centsTotal(booked);
+      const officialTotal = sourceCost && !sourceIncomplete && (report.source==='sheets-2026' ||
+        sourceCost!==originalTotal || !quantityGap && !repriced);
       const finish = (value,incomplete)=>{
-        dated.set(report,value===booked ? amounts : null);
-        return {value,incomplete,...(incomplete && {known})};
+        const matches = value===bookedTotal;
+        dated.set(report,matches ? amounts : exact);
+        return {value,incomplete,...(incomplete && {known}),...(!matches && {datedIncomplete:true})};
       };
       if (officialTotal) return finish(sourceCost,false);
-      if (completeDetail) return finish(booked,false);
-      const noSales = reportSales.gross===0 && reportSales.returned===0 && !sold && !returned && !quantityGap;
+      if (completeDetail && bookedTotal!=null) return finish(bookedTotal,false);
+      const noSales = reportSales.gross===0 && reportSales.returned===0 && !reportSold && !reportReturns &&
+        !sold && !returned && !quantityGap;
       if (noSales) return finish(sourceCost ?? 0,false);
-      if (sourceIncomplete && booked) return finish(booked,true);
-      // When an existing total covers a different set of rows, it cannot be added to the detail again.
-      const value = sourceCost && sourceCost!==original ? sourceCost : booked;
-      return finish(value,true);
-    };
+
+      const identity = product(report);
+      if (!representedProducts && !quantityPartial && (reportSold || reportReturns) &&
+          (identity.bc || identity.art || identity.folderArt || text(report.productName,report.itemName,report.modelName,report.model))) {
+        const sold = reportSold ?? (reportSales.gross===0 ? 0 : null);
+        const returned = reportReturns ?? (executiveAmount(report.realizationReturns ?? report.ret)===0 ? 0 : null);
+        if (sold!=null && returned!=null) {
+          const unit = lookupUnitCost(report,report,period);
+          const amount = unit==null ? null : executiveAmount((sold-returned)*unit);
+          if (amount!=null) return finish(amount,false);
+        }
+      }
+      // A booked report total and its priced rows can cover the same units.
+      const value = sourceIncomplete && known && bookedTotal!=null ? bookedTotal :
+        sourceCost && sourceCost!==originalTotal ? sourceCost : bookedTotal;
+      return finish(value ?? 0,true);
+    }
+
     const read = report=>{
       if (!cache.has(report)) cache.set(report,get(report));
       return cache.get(report);
     };
     read.dated = (report,item)=>{
       read(report);
-      if (!dated.has(report)) get(report,true);
       return dated.get(report)?.get(item) ?? null;
     };
     return read;
@@ -1559,13 +1639,15 @@
       expectedPayout:'payout',payoutAdjustments:'adjustments',compensation:'compensation',discounts:'discounts',
       reconciliation:'reconciliation'};
     const totals = Object.fromEntries(Object.keys(fields).map(field=>[field,null]));
-    let cogs = 0n, pairedProfit = null, costsComplete = true, costKnown = false, feesIncomplete = false;
+    const fieldPartial = {netRevenue:false,grossSales:false,returns:false,advertising:false,logistics:false,marketplaceServiceGroup:false};
+    let cogs = 0n, afterMarketplace = null, margin = null, costsComplete = true, costKnown = false, feesIncomplete = false;
     let payoutPartial = false, payoutComputed = false, payoutAdjustmentsPartial = false;
     for (const report of reports) {
       const sales = readSales(report);
       for (const [field,source] of Object.entries(fields)) {
         if (Number.isSafeInteger(sales[source])) totals[field] = (totals[field] ?? 0n)+BigInt(sales[source]);
       }
+      for (const key of Object.keys(fieldPartial)) fieldPartial[key] ||= Boolean(sales.fieldPartial?.[key]);
       feesIncomplete ||= sales.feesIncomplete;
       payoutPartial ||= !Number.isSafeInteger(sales.payout);
       payoutComputed ||= sales.payoutComputed;
@@ -1576,18 +1658,24 @@
       costKnown ||= recognizedCost;
       if (Number.isSafeInteger(amounts.value)) {
         cogs += BigInt(amounts.value);
-        if (recognizedCost && Number.isSafeInteger(sales.payout)) {
-          pairedProfit = (pairedProfit ?? 0n)+BigInt(sales.payout)-BigInt(amounts.value);
-        }
       }
       else costsComplete = false;
+      if (Number.isSafeInteger(sales.net)) {
+        const after = BigInt(sales.net)-BigInt(Number.isSafeInteger(sales.fees) ? sales.fees : 0);
+        afterMarketplace = (afterMarketplace ?? 0n)+after;
+        margin = (margin ?? 0n)+after-BigInt(recognizedCost && Number.isSafeInteger(amounts.value) ? amounts.value : 0);
+      }
     }
     const rubles = cents=>cents!=null && Number.isSafeInteger(Number(cents)) ? Number(cents)/100 : null;
-    const afterMp = payoutPartial ? null : totals.expectedPayout;
+    const expenseBaseIncomplete = fieldPartial.netRevenue || feesIncomplete;
+    const marginIncomplete = expenseBaseIncomplete || !costsComplete;
     return {reportCount:reports.length,...Object.fromEntries(Object.entries(totals).map(([field,value])=>[field,rubles(value)])),
       cogs:rubles(cogs),costKnown,costIncomplete:!costsComplete,feesIncomplete,payoutPartial,payoutComputed,payoutAdjustmentsPartial,
-      afterMp:rubles(afterMp),partialPayoutProfit:payoutPartial ? rubles(pairedProfit) : null,
-      mpProf:afterMp==null ? rubles(pairedProfit) : rubles(afterMp-cogs)};
+      fieldPartial:{...fieldPartial,marketplaceExpenses:feesIncomplete,cost:!costsComplete,
+        afterMarketplace:expenseBaseIncomplete,marginalProfit:marginIncomplete},
+      afterMp:expenseBaseIncomplete ? null : rubles(afterMarketplace),
+      partialAfterMarketplace:expenseBaseIncomplete ? rubles(afterMarketplace) : null,
+      mpProf:marginIncomplete ? null : rubles(margin),partialMarginalProfit:marginIncomplete ? rubles(margin) : null};
   }
 
   function priorSummaryPeriod(year,month,comparison) {
@@ -1699,7 +1787,7 @@
       const selection = new Set([...selected].filter(([,group])=>group.available).map(([key])=>key));
       if (fullScope) {
         for (const [key,{period,org}] of charges) {
-          if ((period<today || period===today && window.db.locked?.[period]) &&
+          if (period<=today &&
               (year==='ALL' || year===period.slice(0,4)) && (month==='ALL' || month===period.slice(5,7)) &&
               (scope.org==='ALL' || scope.org===org)) selection.add(key);
         }
@@ -1995,6 +2083,53 @@
     const finance = createExecutiveFinance(scope);
     return (selection,includeLegacy=false)=>finance.read(selection,includeLegacy);
   };
+  const createSummaryFinance = (scope,rollingRange=window.skosSummaryPeriod?.summaryLast90Days(window.today()))=>
+    createExecutiveFinance({...scope,mode:window.db.mode,registryHistoryFrom:rollingRange?.from,bookedTaxesOnly:true,summaryScope:true});
+  const matchesSummaryMonth = (value,selected)=>(selected.year==='ALL' || selected.year===value.slice(0,4)) &&
+    (selected.month==='ALL' || selected.month===value.slice(5));
+  function summaryFinanceMonths(finance,selected) {
+    const period = window.skosSummaryPeriod;
+    if (selected.from) return period.summaryOverlappingMonths(selected).map(({year,month})=>year+'-'+month);
+    if (selected.year!=='ALL' && selected.month!=='ALL') return [selected.year+'-'+selected.month];
+    const today = window.today().slice(0,7);
+    const coverage = finance.coverage(selected);
+    const reports = finance.scopedReports(selected.year,selected.month,selected.market,selected.org,selected.scheme);
+    const periods = new Set([...coverage.rows.map(row=>row.period),...reports.map(window.reportPeriod)]);
+    if (window.db.mode!=='MP' && selected.market==='ALL' && selected.scheme==='ALL') {
+      const consider = (per,owner)=>{
+        if (per>today || !isAccountingMonth(per) || (selected.org!=='ALL' &&
+            finance.legalEntity(selected.org,per)!==finance.legalEntity(owner,per))) return;
+        periods.add(per);
+      };
+      for (const row of window.db.taxes || []) {
+        for (const written of taxPeriods(row)) consider(window.reportPeriod({per:written}),row.org);
+      }
+      for (const row of window.db.expenses || []) consider(window.reportPeriod(row),row.org);
+    }
+    return [...periods].filter(per=>isAccountingMonth(per) && per<=today && matchesSummaryMonth(per,selected)).sort();
+  }
+  function summaryMonthFinancials({metric,coverage}) {
+    const sourceZeros = Object.keys(metric).filter(key=>metric[key]===0 &&
+      (key!=='cost' || metric.costKnown || !metric.costIncomplete));
+    return window.skosSummaryPeriod.summaryFinancials({...metric,knownZeros:sourceZeros},coverage,
+      {value:metric.expectedPayout,partial:metric.payoutPartial});
+  }
+  window.createSummaryFinanceReader = scope=>{
+    const finance = createSummaryFinance(scope);
+    const months = new Map();
+    finance.read.combined = selection=>{
+      const period = window.skosSummaryPeriod;
+      if (!period) return null;
+      const rows = summaryFinanceMonths(finance,selection).map(per=>{
+        const [year,month] = per.split('-');
+        const key = JSON.stringify([per,selection.org,selection.market,selection.scheme]);
+        if (!months.has(key)) months.set(key,summaryMonthFinancials(finance.read({...selection,year,month})));
+        return months.get(key);
+      });
+      return period.combineSummaryFinancials(rows);
+    };
+    return finance.read;
+  };
   window.isPriorityFinanceRegistryReport = window.marketplaceFinanceScope.priorityRegistry;
   window.getExecutiveFinanceScope = scope=>window.createExecutiveFinanceReader(scope)(scope,true);
 
@@ -2009,13 +2144,11 @@
     const scope = {year,month,org,market,scheme};
     const today = window.today(), rollingRange = period.summaryLast90Days(today);
     const mode = window.db.mode;
-    const finance = createExecutiveFinance({...scope,mode,registryHistoryFrom:rollingRange.from,bookedTaxesOnly:true,summaryScope:true});
+    const finance = createSummaryFinance(scope,rollingRange);
     const range = keys.range(period.view.range);
     const selection = range ? {...scope,...range,year:'ALL',month:'ALL'} : scope;
     const todayMonth = today.slice(0,7);
     const todayScope = {...scope,year:'ALL',month:'ALL',from:today,through:today};
-    const matchesMonth = (value,selected)=>(selected.year==='ALL' || selected.year===value.slice(0,4)) &&
-      (selected.month==='ALL' || selected.month===value.slice(5));
     const reportsFor = selected=>finance.scopedReports(selected.year,selected.month,selected.market,selected.org,selected.scheme);
     const itemsByReport = new Map();
     for (const item of window.db.itemSales || []) {
@@ -2034,7 +2167,7 @@
       taxPayments.push({day,per,amount:-cents});
     }
     const taxPaidFor = selected=>{
-      const values = taxPayments.filter(({day,per})=>matchesMonth(per,selected) &&
+      const values = taxPayments.filter(({day,per})=>matchesSummaryMonth(per,selected) &&
         (!selected.from || (day>=selected.from && day<=selected.through))).map(row=>row.amount);
       return values.length ? period.summaryRubles(period.sumSummaryCents(values)) : null;
     };
@@ -2044,7 +2177,8 @@
       if (monthCache.has(per)) return monthCache.get(per);
       const [year,month] = per.split('-');
       const calendar = {...scope,year,month};
-      const {metric,coverage} = finance.read(calendar);
+      const snapshot = finance.read(calendar);
+      const {coverage} = snapshot;
       const reports = reportsFor(calendar);
       const booked = reports.map(report=>({report,sales:finance.readSales(report),cost:finance.readCost(report)}));
       const qty = period.summaryReportedSalesSubtotal(reports,coverage);
@@ -2053,11 +2187,9 @@
       const reportedNetRevenueMatched = booked.length>0 && Number.isFinite(qty.value) &&
         booked.every(({sales})=>Number.isSafeInteger(sales.soldUnits) && Number.isSafeInteger(sales.returnUnits) &&
           Number.isSafeInteger(sales.net));
-      const sourceZeros = Object.keys(metric).filter(key=>metric[key]===0 &&
-        (key!=='cost' || metric.costKnown || !metric.costIncomplete));
-      const normalized = period.summaryFinancials({...metric,knownZeros:sourceZeros},coverage,
-        {value:metric.expectedPayout,partial:metric.payoutPartial});
-      const monthFinance = {...normalized,
+      const normalized = summaryMonthFinancials(snapshot);
+      const recordedOrders = period.combineRecordedSummaryOrders(reports.map(period.recordedSummaryOrders),normalized.provisional);
+      const monthFinance = {...normalized,...recordedOrders,
         reportedNetUnits:reports.length ? qty.value : null,reportedNetUnitsPartial:qty.partial,
         reportedReturnUnits:coverage.empty ? 0 : returns,
         reportedReturnUnitsPartial:!coverage.empty && (knownReturns.length!==booked.length || normalized.provisional),
@@ -2090,7 +2222,7 @@
           totals:{period:per,netRevenue:shown(sales.net),grossSales:shown(sales.gross),returns:shown(sales.returned),
             marketplaceExpenses:sales.feesIncomplete ? null : shown(sales.fees),logistics:shown(sales.log),
             advertising:shown(sales.ads),commission:shown(sales.commission),marketplaceServiceGroup:shown(sales.commissionServices),
-            cost:cost.incomplete ? null : shown(cost.value),costIncomplete:cost.incomplete,
+            cost:cost.incomplete ? null : shown(cost.value),costIncomplete:cost.datedIncomplete ?? cost.incomplete,
             expectedPayout:shown(sales.payout),sold:sales.soldUnits,returned:sales.returnUnits,expenseSign:sales.expenseSign}};
       });
       const result = {...period.summaryDatedFinancials(entries,{from,through},{
@@ -2101,27 +2233,10 @@
       return result;
     }
 
-    function selectedMonths(selected) {
-      if (selected.from) return period.summaryOverlappingMonths(selected).map(({year,month})=>year+'-'+month);
-      if (selected.year!=='ALL' && selected.month!=='ALL') return [selected.year+'-'+selected.month];
-      const coverage = finance.coverage(selected);
-      const periods = new Set([...coverage.rows.map(row=>row.period),...reportsFor(selected).map(window.reportPeriod)]);
-      if (mode!=='MP' && selected.market==='ALL' && selected.scheme==='ALL') {
-        const consider = (per,owner)=>{
-          if (per>todayMonth || !isAccountingMonth(per) || (org!=='ALL' &&
-              finance.legalEntity(org,per)!==finance.legalEntity(owner,per))) return;
-          periods.add(per);
-        };
-        for (const row of window.db.taxes || []) for (const per of taxPeriods(row)) consider(per,row.org);
-        for (const row of window.db.expenses || []) consider(expenseMonth(row),row.org);
-      }
-      return [...periods].filter(per=>isAccountingMonth(per) && per<=todayMonth && matchesMonth(per,selected)).sort();
-    }
-
     function calendarSlices(selected,ordersWindow) {
-      const bookedMonths = new Set(selectedMonths(selected));
+      const bookedMonths = new Set(summaryFinanceMonths(finance,selected));
       const orderMonths = period.summaryOverlappingMonths(ordersWindow)
-        .map(({year,month})=>year+'-'+month).filter(per=>matchesMonth(per,selected));
+        .map(({year,month})=>year+'-'+month).filter(per=>matchesSummaryMonth(per,selected));
       return [...new Set([...bookedMonths,...orderMonths])].sort().map(per=>{
         const baseline = readMonth(per);
         const first = per+'-01', endOfMonth = window.stockMonthEnd(per);
@@ -2147,15 +2262,20 @@
       const boundary = new Date(rollingRange.from+'T00:00:00Z');
       boundary.setUTCDate(boundary.getUTCDate()-1);
       const prior = {from:requested.from,through:boundary.toISOString().slice(0,10)};
-      if (!period.summaryOverlappingMonths(prior).some(({year,month})=>matchesMonth(year+'-'+month,selected))) return orders;
+      if (!period.summaryOverlappingMonths(prior).some(({year,month})=>matchesSummaryMonth(year+'-'+month,selected))) return orders;
       const partial = fact=>fact && {...fact,partial:true};
       return {...orders,totals:Object.fromEntries(Object.entries(orders.totals).map(([key,fact])=>[key,partial(fact)])),
         honestBuyoutRate:partial(orders.honestBuyoutRate),observedBuyoutRate:partial(orders.observedBuyoutRate),
         coverage:{...orders.coverage,notes:[...(orders.coverage?.notes || []),'Данные заказов API в сводке охватывают последние 90 дней.']}};
     }
-    function orderArchive(orders,request) {
-      return request && (!Number.isFinite(orders?.totals?.orderedUnits?.value) || !Number.isFinite(orders?.totals?.netUnits?.value)) ?
-        window.summaryMarketplaceArchive?.(request) : null;
+    function orderArchive(orders,selected) {
+      if (['orderedBuyerRub','orderedUnits','netUnits'].every(key=>Number.isFinite(orders?.totals?.[key]?.value))) return null;
+      const requested = window.summaryOrderHistoryScope?.(selected);
+      return requested ? window.summaryMarketplaceArchive?.(requested) : null;
+    }
+    function combineFinancialSlices(slices) {
+      const rows = slices.map(row=>row.finance);
+      return {...period.combineSummaryFinancials(rows),...period.combineRecordedSummaryOrders(rows,rows.some(row=>row.coverageMissing))};
     }
 
     const primaryOrders = operationalScope(selection);
@@ -2177,14 +2297,14 @@
     const todayFinance = datedFinancials(readMonth(todayMonth),today,today);
     const monthly = slices.flatMap((slice,index)=>{
       const request = monthRequests[index];
-      const orders = request ? clipStatus(operational?.partitions?.[slice.key],{...scope,
-        year:slice.year,month:slice.month,from:slice.from,through:slice.through},request) : null;
-      const archive = orderArchive(orders,request);
+      const selectedMonth = {...scope,year:slice.year,month:slice.month,from:slice.from,through:slice.through};
+      const orders = request ? clipStatus(operational?.partitions?.[slice.key],selectedMonth,request) : null;
+      const archive = orderArchive(orders,selectedMonth);
       const hasOrders = Object.values(orders?.totals || {}).some(fact=>Number.isFinite(fact?.value));
       const hasArchive = [archive?.orderedUnits,archive?.boughtUnits].some(fact=>Number.isFinite(fact?.value));
       return !slice.ordersOnly || hasOrders || hasArchive ? [{...slice,orders,archive}] : [];
     });
-    const metrics = period.combineSummaryFinancials(monthly.map(row=>row.finance));
+    const metrics = combineFinancialSlices(monthly);
     metrics.accountingIssues = period.auditSummaryAccounting(metrics,monthly.map(row=>row.finance));
     const partialDates = monthly.some(row=>row.exact);
     const note = metrics.accountingIssues.length ? 'Итог требует сверки с составляющими. Откройте детализацию карточки.' : partialDates ?
@@ -2195,15 +2315,15 @@
     const historyText = window.refreshSummaryOrderHistory?.(requestedHistory);
     const historyStatus = window.summaryOrderHistoryStatus?.(requestedHistory);
     document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(market);
-    period.view.paint({finance:metrics,orders,archive:orderArchive(orders,primaryOrders),todayFinance,todayOrders,
+    period.view.paint({finance:metrics,orders,archive:orderArchive(orders,selection),todayFinance,todayOrders,
       scope:selection,financeNote:note,readMonths:()=>monthly,taxPaid:taxPaidFor(selection),
       historyScope:{...selection,...rollingRange,year:'ALL',month:'ALL'},ordersLoading:Boolean(historyStatus?.loading),
       orderHistory:historyStatus?.canLoadSelection===false ?
         'Финансовая история за выбранный период берётся из реестра.' : historyText,
       fullMonth:range && monthly.length===1 && monthly[0].exact ? monthly[0].key : '',
       financeBasis:range && {...range,dated:partialDates,mixed:partialDates && monthly.some(row=>!row.exact)},
-      prior:priorScope && {finance:period.combineSummaryFinancials(priorSlices.map(row=>row.finance)),
-        orders:operational?.partitions?.prior,scope:priorScope,taxPaid:taxPaidFor(priorScope)}});
+      prior:priorScope && {finance:combineFinancialSlices(priorSlices),orders:operational?.partitions?.prior,
+        archive:orderArchive(operational?.partitions?.prior,priorScope),scope:priorScope,taxPaid:taxPaidFor(priorScope)}});
   };
 
   /* === Часть 7А: Индексный поиск товаров (Map) и фильтры Двойного ABC === */

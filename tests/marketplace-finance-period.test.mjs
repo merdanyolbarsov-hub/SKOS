@@ -119,6 +119,17 @@ test('executive report retains localized signed fees and the recorded accrual ad
   assert.equal(subtotal.commissionServices,20500);
   assert.equal(subtotal.feesIncomplete,true);
   assert.equal(subtotal.payout,null);
+  const documented = read({...report,rev:1025,ret:80,marketDocumentAmounts:{compensation:25}},900);
+  assert.equal(documented.net,100000);
+  assert.equal(documented.gross,108000);
+  assert.equal(documented.compensation,2500);
+  const salesAndReturns = read({...report,rev:1000,ret:80,marketDocumentAmounts:{revenue:700,grossSales:950,returns:100}});
+  assert.equal(salesAndReturns.gross,95000);
+  assert.equal(salesAndReturns.net,85000);
+  assert.equal(salesAndReturns.payout,76072);
+  const otherPayout = read({...report,expectedPayout:550});
+  assert.equal(otherPayout.net,row.net);
+  assert.notEqual(otherPayout.adjustments,row.adjustments);
 });
 
 test('the financial reader uses the archived record once and retains its provisional amounts',()=>{

@@ -33,27 +33,31 @@
     const allFees = metric.marketplaceExpenses;
     const remainder = (total,part)=>total==null || part==null ? null :
       (window.reportCents(total)-window.reportCents(part))/100;
-    const costs = metric.cost;
+    const costs = metric.costIncomplete && !metric.costKnown ? null : metric.cost;
     const taxLabel = 'Налоги'+(metric.taxReserveMonths>0 ? ' (включая резерв 6%)' : '');
-    const adjustments = metric.waterfall?.find(step=>step.id==='revenueAdjustments')?.value;
+    const partial = metric.fieldPartial || {};
+    const result = metric.netProfit ?? metric.profitBeforeUnallocatedCharges;
+    const hasResult = Number.isFinite(metric.netProfit);
     const lines = [
-      ['Продажи до возвратов',metric.grossSales],
-      ['− Возвраты',less(metric.returns)],
-      ...(adjustments ? [['Корректировки по отчётам',adjustments]] : []),
-      ['Чистая выручка',metric.netRevenue,'wf-sub'],
-      ['− Комиссия, логистика и услуги',less(remainder(allFees,metric.advertising))],
-      ['− Реклама и выкупы',less(metric.advertising)],
-      ['После расходов площадок',remainder(metric.netRevenue,allFees)],
-      ['− Себестоимость чистых продаж',less(costs)],
-      ['Маржинальная прибыль площадок',metric.marginalProfit,'wf-sub'],
+      ['Продажи до возвратов',metric.grossSales,'',partial.grossSales],
+      ['− Возвраты',less(metric.returns),'',partial.returns],
+      ['Чистая выручка',metric.netRevenue,'wf-sub',partial.netRevenue],
+      ...(!partial.advertising && metric.advertising!=null ? [
+        ['− Комиссия, логистика и услуги',less(remainder(allFees,metric.advertising)),'',metric.feesIncomplete],
+        ['− Реклама и выкупы',less(metric.advertising)]
+      ] : [['− Расходы площадок',less(allFees),'',metric.feesIncomplete]]),
+      ['После расходов площадок',metric.afterMarketplace ?? metric.partialAfterMarketplace,'wf-sub',partial.afterMarketplace],
+      ['− Себестоимость чистых продаж',less(costs),'',metric.costIncomplete],
+      ['Маржинальная прибыль площадок',metric.marginalProfit ?? metric.partialMarginalProfit,'wf-sub',partial.marginalProfit],
       ['− '+taxLabel,less(metric.tax)],
       ['− Расходы юрлица',less(metric.operatingExpenses)],
-      ['Чистая прибыль',metric.netProfit,'wf-tot']
+      [hasResult || result==null ? 'Чистая прибыль' : 'Остаток после учтённых расходов',result,'wf-tot',!hasResult || partial.netProfit]
     ];
-    return lines.map(([label,value,css],index)=>{
-      const ratio = share(value,index<2 ? metric.grossSales : metric.netRevenue);
+    return lines.map(([label,value,css,incomplete],index)=>{
+      const ratio = incomplete ? null : share(value,index<2 ? metric.grossSales : metric.netRevenue);
+      const marker = incomplete && Number.isFinite(value) ? ' *' : '';
       return `<div class="wf-row${css ? ' '+css : ''}${css==='wf-tot' && value<0 ? ' neg' : ''}"><span>${esc(label)}</span>
-        <span>${asRub(value)}${ratio==null ? '' : ' · '+asPercent(ratio)}</span></div>`;
+        <span>${asRub(value)}${marker}${ratio==null ? '' : ' · '+asPercent(ratio)}</span></div>`;
     }).join('');
   }
 
@@ -62,11 +66,34 @@
     const fields = [['f-yr','Год'], ['f-mo','Месяц'], ['f-org','Юрлицо / Аккаунт'], ['f-mp','Площадка МП'], ['market-scheme','Схема FBO / FBS']];
     const selections = fields.map(([id])=>document.getElementById(id));
     const [year,month,org,market,scheme] = selections.map(select=>select.value || 'ALL');
-    const getFinance = window.createExecutiveFinanceReader?.({org,scheme}) || window.getExecutiveFinanceScope;
+    const getFinance = window.createSummaryFinanceReader?.({org,scheme}) ||
+      window.createExecutiveFinanceReader?.({org,scheme,mode:window.db.mode,bookedTaxesOnly:true}) || window.getExecutiveFinanceScope;
     const read = (yr,mo,includeLegacy=false) => {
-      const {metric,legacy} = getFinance?.({year:yr,month:mo,org,market,scheme},includeLegacy) || {};
-      const provisional = Boolean(metric?.taxReserveMonths || metric?.allocationEstimated || metric?.costIncomplete);
-      return {metric,legacy,stats:metric && {rev:metric.netRevenue,net:metric.netProfit},provisional,
+      const selection = {year:yr,month:mo,org,market,scheme};
+      const {metric:raw,legacy} = getFinance?.(selection,includeLegacy) || {};
+      const combined = getFinance?.combined?.(selection);
+      let metric = raw;
+      if (combined) {
+        const normalized = combined.fieldPartial || {};
+        const profitPartial = normalized.netProfit || combined.profitProvisional || combined.coverageMissing;
+        const value = key=>Object.hasOwn(combined,key) ? combined[key] : raw?.[key];
+        const netProfit = profitPartial ? null : value('netProfit');
+        const margin = share(netProfit,value('netRevenue'));
+        metric = {...raw,...combined,
+          fieldPartial:{...raw?.fieldPartial,...normalized},partial:combined.provisional,
+          afterMarketplace:normalized.afterMarketplace ? null : value('afterMarketplace'),
+          partialAfterMarketplace:normalized.afterMarketplace ? value('afterMarketplace') : null,
+          marginalProfit:normalized.marginalProfit ? null : value('marginalProfit'),
+          partialMarginalProfit:normalized.marginalProfit ? value('marginalProfit') : null,
+          netProfit,profitBeforeUnallocatedCharges:profitPartial ? value('netProfit') : null,
+          netMargin:margin==null ? null : margin*100,
+          costKnown:Number.isFinite(combined.cost)
+        };
+      }
+      const provisional = Boolean(metric?.taxReserveMonths || metric?.allocationEstimated || metric?.costIncomplete ||
+        metric?.feesIncomplete || metric?.chargeIncomplete || metric?.fieldPartial?.netProfit);
+      return {metric,legacy,stats:metric && {rev:metric.netRevenue,net:metric.netProfit ?? metric.profitBeforeUnallocatedCharges,
+        margin:metric.netMargin},provisional,
         available:Boolean(metric?.available),partial:Boolean(metric?.partial),empty:Boolean(metric?.empty)};
     };
     const selected = read(year,month,true);
@@ -93,7 +120,7 @@
     const rowValues = (stats,incomplete,provisional) => {
       const marker = incomplete ? ' *' : '';
       const profitMarker = incomplete || provisional ? ' *' : '';
-      const margin = share(stats?.net,stats?.rev);
+      const margin = Number.isFinite(stats?.margin) ? stats.margin/100 : null;
       return `<td class="num">${asRub(stats?.rev)}${stats?.rev==null ? '' : marker}</td>
         <td class="num ${stats?.net < 0 ? 'is-negative' : ''}">${asRub(stats?.net)}${stats?.net==null ? '' : profitMarker}</td>
         <td class="num">${asPercent(margin)}${margin==null ? '' : profitMarker}</td>`;
@@ -125,7 +152,8 @@
         ${selected.available ? `${selected.metric.partial ? '<p class="section-hint">Итог по подтверждённым финансовым отчётам.</p>' : ''}
           ${selected.metric.taxReserveMonths ? '<p class="section-hint">Резерв 6% от чистой выручки по открытым месяцам без начисленного налога.</p>' : ''}
           ${selected.metric.allocationEstimated ? '<p class="section-hint">Налоги и расходы юрлица распределены пропорционально выручке по доступным закрытым отчётам.</p>' : ''}
-          ${selected.metric.costIncomplete ? '<p class="section-hint">Для товаров без цены себестоимость принята за 0 ₽.</p>' : ''}
+          ${selected.metric.costIncomplete || selected.metric.feesIncomplete ?
+            '<p class="section-hint">Часть расходов или себестоимости отсутствует в отчётах. Доступный остаток отмечен звёздочкой.</p>' : ''}
           ${selected.metric.netRevenue>0 ? '<p class="section-hint">Доли продаж и возвратов от продаж до возвратов. Доли расходов и прибыли от чистой выручки.</p>' : ''}
           ${opiuCalculation(selected.metric)}` : '<p class="section-hint">За выбранный период нет подтверждённых финансовых отчётов МП.</p>'}
         ${bookedCosts.length ? `<p class="section-hint">Справочно по учёту</p>${bookedCosts.map(([label,value])=>
@@ -162,7 +190,7 @@
   function opiuPlot(data, profitLabel) {
     if (!data.length) return '<p class="section-hint">Нет данных для графика.</p>';
     const values = data.flatMap(({stats})=>stats ? [stats.rev,stats.net] : []).filter(Number.isFinite);
-    const margins = data.map(({stats})=>share(stats?.net,stats?.rev));
+    const margins = data.map(({stats})=>Number.isFinite(stats?.margin) ? stats.margin/100 : null);
     const upper = Math.max(0,...values), lower = Math.min(0,...values);
     const marginTop = Math.max(0.01,...margins), marginBottom = Math.min(0,...margins);
     const width = Math.max(630,data.length*52+112), left = 55, right = width-62, top = 19, bottom = 235;

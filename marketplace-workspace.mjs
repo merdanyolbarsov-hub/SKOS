@@ -4,7 +4,7 @@ import {accountKey, funnel, marketplaceAccountInScope, marketplaceMarket, market
 import {createMarketplaceBuyoutLoader,createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
   from './marketplace-api.mjs?v=20261220-daily-pipeline';
 import {historyFunnelInputs,planBuyoutHistory,summarizeMarketplaceBuyoutArchive}
-  from './marketplace-buyout-history.mjs?v=20261218-summary-sources';
+  from './marketplace-buyout-history.mjs?v=20261220-operating-profit';
 import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261220-summary-kernel';
 import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,ozonFinanceSourceVersion,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,syncedMonthRanges,wbAvailableFrom,yandexFinanceSourceVersion,yandexOrderSourceVersion}
   from './marketplace-months.mjs?v=20261220-order-ranges';

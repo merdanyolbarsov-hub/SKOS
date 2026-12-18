@@ -266,16 +266,17 @@ test('ten cards use the right denominators for order outcomes and financial rati
   assert.equal(cards.tax.rate.partial,false);
 });
 
-test('Summary card percentages use the displayed rubles for orders and buyout', () => {
+test('Summary card percentages use displayed orders, buyout and net revenue', () => {
   const cards = Object.entries({orders:2500,buyout:1200,returns:130,commission:187.25,logistics:211.12,
     cost:129.75,advertising:15,tax:0,payout:700.25,profit:-85.34}).map(([id,value])=>({id,unit:'rub',value}));
-  const rates = summaryScopeRates(cards);
-  assert.equal(rates.has('orders'),false);
+  const rates = summaryScopeRates(cards,{netRevenue:2000});
+  assert.equal(rates.get('orders').value,0);
+  assert.equal(rates.get('orders').unavailable,true);
   assert.equal(rates.get('buyout').label,'От суммы заказов');
   assert.equal(rates.get('returns').label,'От суммы заказов');
-  assert.equal(rates.get('profit').label,'От суммы выкупа');
+  assert.equal(rates.get('profit').label,'Маржа от чистой выручки');
   const expected = {buyout:48,returns:5.2,commission:187.25/12,logistics:211.12/12,cost:129.75/12,
-    advertising:1.25,tax:0,payout:700.25/12,profit:-85.34/12};
+    advertising:1.25,tax:0,payout:700.25/12,profit:-85.34/20};
   for (const [id,value] of Object.entries(expected)) {
     assert.ok(Math.abs(rates.get(id).value-value)<0.000001,id);
     assert.equal(rates.get(id).partial,false,id);
@@ -304,18 +305,21 @@ test('a zero amount and an unavailable ruble basis have different evidence', () 
   assert.equal(partial.get('cost').partial,true);
   const rounded = summaryScopeRates([{...orders,value:0.004},buyout,cost]);
   assert.equal(rounded.get('buyout').note,'Сумма заказов равна нулю.');
+  const cancellations = {label:'Доля отмен до отгрузки',value:6.2,unit:'rate',partial:false};
+  assert.deepEqual(summaryScopeRates([{...orders,rate:cancellations}]).get('orders'),cancellations);
+  assert.equal(summaryScopeRates([{...orders,value:0,unit:'qty'}]).get('orders').partial,false);
 });
 
 test('expense cards show the magnitude of the signed totals and keep profit reconciliation signed', () => {
   const finance = summaryFinancials({available:true,grossSales:350,netRevenue:460,returns:-10,
     marketplaceExpenses:-16.23,services:-7.17,advertising:-4.01,logistics:-5.05,cost:-34.02,tax:9.18,
-    expectedPayout:473.08,payoutAdjustments:-3.15,netProfit:497.92,parts:[
+    expectedPayout:473.08,payoutAdjustments:-3.15,afterMarketplace:476.23,marginalProfit:510.25,netProfit:501.07,parts:[
       {id:'commission',label:'Комиссия',value:-3.02},{id:'storage',value:-4.15}
     ]}, {}, {value:450,partial:true});
   const cards = Object.fromEntries(summaryMetricCards(finance).map(card=>[card.id,card]));
   assert.equal(cards.commission.label,'Комиссия и услуги');
   for (const [id,value] of Object.entries({returns:10,commission:7.17,logistics:5.05,cost:34.02,advertising:4.01,tax:9.18,
-    payout:473.08,profit:497.92})) assert.equal(cards[id].value,value,id);
+    payout:473.08,profit:501.07})) assert.equal(cards[id].value,value,id);
   assert.equal(finance.marketplaceExpenses,-16.23);
   assert.equal(finance.cost,-34.02);
   assert.equal(cards.commission.rows.find(row=>row.label==='В том числе комиссия').value,3.02);
@@ -324,13 +328,17 @@ test('expense cards show the magnitude of the signed totals and keep profit reco
   assert.equal(profitLines['Итого расходы площадок'],-16.23);
   assert.equal(profitLines['Комиссия и услуги'],-7.17);
   assert.equal(profitLines['Себестоимость'],-34.02);
+  assert.equal(profitLines['После расходов площадок'],476.23);
+  assert.equal(profitLines['Маржинальная прибыль'],510.25);
+  assert.equal(profitLines['Начислено к перечислению'],undefined);
   assert.equal(profitLines['Хранение'],undefined);
   assert.equal(cards.payout.rows.find(row=>row.label==='Корректировки к перечислению').value,-3.15);
 });
 
-test('known-zero charges survive a partial month and documented settlements can anchor profit', () => {
+test('known-zero charges survive a partial month and missing payout leaves calculated profit visible', () => {
   const first = summaryFinancials({available:true,netRevenue:10.35,advertising:0,knownZeros:['advertising'],cost:0,tax:0,
-    expectedPayout:10,netProfit:10,feesIncomplete:true});
+    marketplaceExpenses:0.35,afterMarketplace:10,marginalProfit:10,netProfit:10,payoutPartial:true,
+    fieldPartial:{expectedPayout:true,tax:false}});
   const scoped = combineSummaryFinancials([first,summaryFinancials()]);
   assert.deepEqual(scoped.knownZeros,['advertising','tax']);
   assert.equal(scoped.advertising,0);
@@ -338,7 +346,24 @@ test('known-zero charges survive a partial month and documented settlements can 
   const cards = Object.fromEntries(summaryMetricCards(first).map(card=>[card.id,card]));
   assert.deepEqual(cards.profit.headline,{value:10,unit:'rub',partial:false});
   assert.equal(cards.profit.headlineCaption,'Чистая прибыль');
-  assert.equal(cards.profit.rows.find(row=>row.label==='Начислено к перечислению').value,10);
+  assert.equal(cards.payout.headline.value,null);
+  assert.equal(first.fieldPartial.expectedPayout,true);
+  assert.equal(first.fieldPartial.netProfit,false);
+  assert.equal(cards.profit.rows.find(row=>row.label==='Маржинальная прибыль').value,10);
+});
+
+test('preliminary operating steps retain known monetary values while carrying source gaps', () => {
+  const finance = summaryFinancials({available:true,netRevenue:1000,marketplaceExpenses:200,cost:90,
+    partialAfterMarketplace:800,partialMarginalProfit:710,profitBeforeUnallocatedCharges:700,
+    fieldPartial:{netRevenue:true,marketplaceExpenses:true}});
+  const profit = summaryMetricCards(finance).find(card=>card.id==='profit');
+  assert.deepEqual(profit.rows.find(row=>row.label==='После расходов площадок'),
+    {label:'После расходов площадок',value:800,unit:'rub',partial:true});
+  assert.deepEqual(profit.rows.find(row=>row.label==='Маржинальная прибыль'),
+    {label:'Маржинальная прибыль',value:710,unit:'rub',partial:true});
+  assert.deepEqual(profit.headline,{value:700,unit:'rub',partial:true});
+  assert.equal(summaryScopeRates([profit],finance).get('profit').value,70);
+  assert.equal(summaryScopeRates([profit],finance).get('profit').partial,true);
 });
 
 test('combined report-sales money keeps its cohort evidence across months', () => {
