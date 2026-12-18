@@ -148,7 +148,7 @@
             <div class="summary-period-control"><label for="summary-period-button">ПЕРИОД</label><button class="filter-select" id="summary-period-button" type="button" aria-haspopup="dialog">По датам</button></div>
             <div id="summary-comparison-filter"><label for="f-cmp">СРАВНИТЬ</label><select id="f-cmp" class="filter-select" onchange="render()"><option value="MOM">К прошл. мес.</option><option value="YOY">К прошл. году</option></select></div>
             <div><label for="f-org">АККАУНТ / ЮРЛИЦО</label><select id="f-org" class="filter-select" onchange="render()"></select></div>
-            <div><label for="f-mp">МАРКЕТПЛЕЙС</label><div class="summary-marketplace"><span id="summary-marketplace-icon" aria-hidden="true"></span><select id="f-mp" class="filter-select" onchange="render()"><option value="ALL">Все площадки</option><option value="WB">Wildberries</option><option value="OZON">Ozon</option><option value="YM">Яндекс Маркет</option></select></div></div>
+            <div><label for="f-mp">МАРКЕТПЛЕЙС</label><div class="summary-marketplace"><span id="summary-marketplace-icon" aria-hidden="true"></span><select id="f-mp" class="filter-select"><option value="ALL">Все площадки</option><option value="WB">Wildberries</option><option value="OZON">Ozon</option><option value="YM">Яндекс Маркет</option></select></div></div>
           <div><label for="market-scheme">СХЕМА МП</label><select class="filter-select" id="market-scheme"><option value="ALL">Все схемы</option><option value="FBO">FBO</option><option value="FBS">FBS</option></select></div>
         </div>
         <div class="summary-finance-context" hidden>
@@ -655,7 +655,7 @@
   <script src="abc-xyz.js?v=20261216-readable-groups"></script>
   <script src="marketplace-colors.js?v=20261216-color-aliases"></script>
   <script src="marketplace-finance-period.js?v=20261220-summary-kernel"></script>
-  <script src="app.js?v=20261220-summary-filter-ui"></script>
+  <script src="app.js?v=20261220-summary-market-filter"></script>
   <script type="module" src="summary-dashboard.mjs?v=20261220-summary-filter-ui"></script>
   <script type="module" src="marketplace-workspace.mjs?v=20261220-summary-kernel"></script>
   <script src="unit.js?v=20261218-summary-sources"></script>

@@ -463,19 +463,27 @@
 
   const summaryFilterIds = ['f-yr', 'f-mo', 'f-cmp', 'f-org', 'f-mp'];
   const summaryFilterKey = 'skos_summary_filters';
+  function summaryMarketplaceValue(value) {
+    const market = window.marketplaceFinanceScope.marketplace(value);
+    if (/^(?:yandex|яндекс)$/iu.test(market)) return 'YM';
+    return ['ALL','WB','OZON','YM'].includes(market) ? market : 'ALL';
+  }
   function restoreSummaryFilters() {
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(summaryFilterKey) || '{}') || {}; } catch {}
     for (const id of summaryFilterIds) {
       if (id === 'f-org') window.fillAllSelects('dash');
       const select = document.getElementById(id);
-      const value = saved[id] ?? (id === 'f-mo' ? 'ALL' : select?.value);
+      const stored = saved[id] ?? (id === 'f-mo' ? 'ALL' : select?.value);
+      const value = id==='f-mp' ? summaryMarketplaceValue(stored) : stored;
       if (select && Array.from(select.options).some(option => option.value === value)) select.value = value;
       select?.addEventListener('change', () => {
+        if (id==='f-mp') select.value = summaryMarketplaceValue(select.value);
         try {
           const filters = Object.fromEntries(summaryFilterIds.map(field => [field, document.getElementById(field)?.value]));
           localStorage.setItem(summaryFilterKey, JSON.stringify(filters));
         } catch {}
+        if (id==='f-mp') window.render();
       });
     }
   }
@@ -1985,7 +1993,7 @@
     const keys = window.marketplaceFinanceScope;
     const filter = id=>document.getElementById(id).value || 'ALL';
     const year = filter('f-yr'), month = keys.month(filter('f-mo')), org = filter('f-org');
-    const comparison = filter('f-cmp'), market = keys.marketplace(filter('f-mp'));
+    const comparison = filter('f-cmp'), market = summaryMarketplaceValue(filter('f-mp'));
     const scheme = keys.fulfillment(filter('market-scheme')) || 'ALL';
     const scope = {year,month,org,market,scheme};
     const today = window.today(), rollingRange = period.summaryLast90Days(today);
