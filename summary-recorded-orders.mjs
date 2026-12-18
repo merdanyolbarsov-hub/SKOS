@@ -27,6 +27,15 @@ export function recordedSummaryOrders(report) {
     reportedOrderRubMatched:rubles.value!=null && units.value!=null};
 }
 
+export function recordedSummaryGrossOrders(sales) {
+  const rubles = summaryRubles(sales?.gross);
+  const units = Number.isSafeInteger(sales?.soldUnits) ? sales.soldUnits : null;
+  return {reportedGrossOrderRub:rubles,reportedGrossOrderUnits:units,
+    reportedGrossOrderRubPartial:rubles==null || Boolean(sales?.fieldPartial?.grossSales),
+    reportedGrossOrderUnitsPartial:units==null || Boolean(sales?.fieldPartial?.soldUnits),
+    reportedGrossOrderRubMatched:rubles!=null && units!=null};
+}
+
 export function combineRecordedSummaryOrders(rows,coverageMissing=false) {
   const measure = (key,read,write)=>{
     const values = rows.map(row=>read(row[key])).filter(Number.isSafeInteger);
@@ -34,9 +43,11 @@ export function combineRecordedSummaryOrders(rows,coverageMissing=false) {
     const partial = value==null || coverageMissing || values.length!==rows.length || rows.some(row=>row[key+'Partial']);
     return {[key]:write(value),[key+'Partial']:partial};
   };
-  const amounts = measure('reportedOrderRub',parseSummaryMoney,summaryRubles);
-  const counts = measure('reportedOrderUnits',itemCount,value=>value);
-  const observed = rows.filter(row=>Number.isFinite(row.reportedOrderRub) || Number.isFinite(row.reportedOrderUnits));
-  return {...amounts,...counts,reportedOrderBasis:'orders',reportedOrderRubMatched:observed.length>0 &&
-    observed.every(row=>row.reportedOrderRubMatched)};
+  const combine = prefix=>{
+    const rubKey = prefix+'Rub', unitKey = prefix+'Units', matchedKey = rubKey+'Matched';
+    const observed = rows.filter(row=>Number.isFinite(row[rubKey]) || Number.isFinite(row[unitKey]));
+    return {...measure(rubKey,parseSummaryMoney,summaryRubles),...measure(unitKey,itemCount,value=>value),
+      [matchedKey]:observed.length>0 && observed.every(row=>row[matchedKey])};
+  };
+  return {...combine('reportedOrder'),...combine('reportedGrossOrder'),reportedOrderBasis:'orders'};
 }

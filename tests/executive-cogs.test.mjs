@@ -45,6 +45,35 @@ test('a partial report subtotal does not replace known linked costs or get added
   assert.deepEqual(costs(items,{source:'sheets-2026',cogs:60}),{value:6000,incomplete:false});
 });
 
+test('recorded report cost survives partial coverage and zero-only detail across all marketplaces',()=>{
+  const item = Object.freeze({repId:'report-1',art:'ONE',sQty:2,rQty:1,cogs:0,hasCost:true,operationDate:'2026-11-03'});
+  for (const catalog of [()=>({}),()=>({rub:125})]) {
+    const read = costReader([item],catalog);
+    for (const mp of ['WB','OZON','YM']) {
+      const entry = Object.freeze({...report,mp,cogs:'72 041,50',financeThrough:'2026-11-18',
+        ymPeriodReview:mp==='YM',partialDetails:['cogs']});
+      const {value,incomplete,known,datedIncomplete} = read(entry);
+      assert.deepEqual({value,incomplete,known,datedIncomplete},
+        {value:7204150,incomplete:true,known:true,datedIncomplete:true});
+      assert.equal(read.dated(entry,item),null);
+    }
+  }
+});
+
+test('a zero from matching raw costs plus an estimated return cannot erase the recorded report subtotal',()=>{
+  const sale = {repId:'report-1',art:'ONE',sQty:1,rQty:0,cogs:120,operationDate:'2026-11-03'};
+  const returned = {repId:'report-1',art:'ONE',sQty:0,rQty:1,cogs:0,operationDate:'2026-11-07'};
+  const read = costReader([sale,returned],()=>({rub:120}));
+  for (const partialDetails of [['cogs'],['cogs','sQty']]) {
+    const entry = {...report,sQty:1,rQty:1,cogs:120,partialDetails};
+    const {value,incomplete,known,datedIncomplete} = read(entry);
+    assert.deepEqual({value,incomplete,known,datedIncomplete},
+      {value:12000,incomplete:true,known:true,datedIncomplete:true});
+    assert.equal(read.dated(entry,sale),12000);
+    assert.equal(read.dated(entry,returned),null);
+  }
+});
+
 test('an unpriced historical zero stays incomplete and a recorded signed return is preserved',()=>{
   const item = {repId:'report-1',sQty:2,rQty:1,cogs:0,hasCost:true};
   assert.deepEqual(costs([{...item,source:'sheets-2026'}],{source:'sheets-2026'}),{value:0,incomplete:true});

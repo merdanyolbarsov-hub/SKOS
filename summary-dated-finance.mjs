@@ -1,6 +1,7 @@
 import {operatingResultCents,parseSummaryMoney as money,summaryRubles as rubles,sumSummaryCents as total}
   from './summary-accounting.mjs?v=20261220-operating-profit';
 import './marketplace-finance-period.js?v=20261220-summary-kernel';
+import {combineRecordedSummaryOrders,recordedSummaryGrossOrders} from './summary-recorded-orders.mjs?v=20261220-summary-order-cost';
 
 const units = value=>{
   if (typeof value!=='string' && typeof value!=='number') return null;
@@ -83,7 +84,7 @@ export function summaryDatedFinancials(entries,range,{
     if (feesPartial && feeParts.some(Number.isSafeInteger)) fields.marketplaceExpenses = total(feeParts.map(value=>value ?? 0));
     Object.assign(fields,operatingResultCents(fields));
     const netUnits = sold==null || returned==null ? null : sold-returned;
-    return {fields,costPartial,feesPartial,payoutPartial,netUnits,returnUnits:returned,
+    return {fields,costPartial,feesPartial,payoutPartial,netUnits,soldUnits:sold,returnUnits:returned,
       partial:partial || Boolean(through && through<range.through),registry};
   });
   const amount = (values,partial=false)=>{
@@ -116,7 +117,10 @@ export function summaryDatedFinancials(entries,range,{
     reported.value!=null || returns.value!=null;
   const reportedRevenueMatched = parts.some(row=>row.netUnits!=null) &&
     parts.every(row=>(row.netUnits!=null)===(row.fields.netRevenue!=null));
-  return {...values,available,coverageMissing,schemeUnknown,fieldPartial:{...fieldPartial,
+  const recordedOrders = combineRecordedSummaryOrders(parts.map(row=>recordedSummaryGrossOrders(row.registry ? {
+    gross:row.fields.grossSales,soldUnits:row.soldUnits,fieldPartial:{grossSales:row.partial,soldUnits:row.partial}
+  } : null)),coverageMissing);
+  return {...values,...recordedOrders,available,coverageMissing,schemeUnknown,fieldPartial:{...fieldPartial,
     tax:tax==null || Boolean(charges?.fieldPartial?.tax),
     operatingExpenses:operating==null || Boolean(charges?.fieldPartial?.operatingExpenses)},
     feesIncomplete,costIncomplete,knownZeros:Object.keys(values).filter(key=>values[key]===0),

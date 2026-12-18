@@ -29,6 +29,7 @@ function amount(value,unit) {
 const display = item=>amount(item.value,item.unit)+
   (item.partial && Number.isFinite(item.value) ? '*' : '');
 const hasMoney = item=>item?.unit==='rub' && Number.isFinite(item.value);
+const hasNonzeroMoney = item=>hasMoney(item) && Boolean(cents(item.value));
 const displayMoney = item=>hasMoney(item) ? display(item) : '0 ₽';
 const missingAmountNote = 'При отсутствии суммы показано 0 ₽.';
 const cardStatus = card=>!hasMoney(card) && Number.isFinite(card.value) ?
@@ -58,6 +59,13 @@ function archivedActivity(archive,buyout) {
     revenue:{...(!buyout ? archive?.orderedBuyerRub : null),unit:'rub'}};
 }
 
+function grossOrderActivity(finance) {
+  const revenue = {value:finance.reportedGrossOrderRub,partial:finance.reportedGrossOrderRubPartial,unit:'rub'};
+  const units = {value:finance.reportedGrossOrderUnits,partial:finance.reportedGrossOrderUnitsPartial,unit:'qty'};
+  const paired = finance.reportedGrossOrderRubMatched ?? (!units.partial && !revenue.partial);
+  return {revenue,units,paired};
+}
+
 function scopeCards({finance,orders,financeNote,taxPaid,archive},dated=Boolean(finance.dated)) {
   const cards = summaryMetricCards(dated ? {...finance,dated:true} : finance,orders,financeNote)
     .map(card=>withTaxPaymentDetail(card,taxPaid));
@@ -71,32 +79,46 @@ function scopeCards({finance,orders,financeNote,taxPaid,archive},dated=Boolean(f
     const apiAvailable = apiFacts.length>0;
     const apiMoney = hasMoney(card);
     const apiProvisionalZero = apiAvailable && apiFacts.every(fact=>fact.value===0 && fact.partial);
+    const orderReport = !buyout && !hasNonzeroMoney(card) && hasNonzeroMoney(report);
+    const orderArchive = !buyout && !hasNonzeroMoney(card) && !orderReport && hasNonzeroMoney(history);
+    const gross = !buyout && !hasNonzeroMoney(card) && !orderReport && !orderArchive ? grossOrderActivity(finance) : null;
+    const fromGross = gross && cents(gross.revenue.value)>0;
     const prefersReports = buyout && finance.preferReportedSales && (!apiMoney || hasMoney(report));
-    const hasArchiveMoney = hasMoney(history) && (!apiMoney || apiProvisionalZero);
-    const fromReports = Number.isFinite(report.value) && (!hasArchiveMoney || hasMoney(report)) &&
-      (!apiAvailable || prefersReports || (!apiMoney && hasMoney(report)) || (apiProvisionalZero && report.value!==0));
+    const hasArchiveMoney = orderArchive || (hasMoney(history) && (!apiMoney || apiProvisionalZero));
+    const fromReports = orderReport || (!orderArchive && Number.isFinite(report.value) && (!hasArchiveMoney || hasMoney(report)) &&
+      (!apiAvailable || prefersReports || (!apiMoney && hasMoney(report)) || (apiProvisionalZero && report.value!==0)));
     card.amountCaption = buyout ? 'Чистый выкуп в ценах покупателя' : 'Сумма заказов по цене покупателя';
     card.status = apiAvailable ? card.partial || card.headline.partial || orders?.coverage?.missing ?
       'Доступная часть истории API' : 'По истории заказов API' : buyout && Number.isFinite(orders?.totals?.orderedUnits?.value) ?
       'В API пока нет итогов выкупа' : 'Нет данных в истории заказов';
-    if (apiAvailable && !fromReports && !hasArchiveMoney) {
+    if (!fromGross && apiAvailable && !fromReports && !hasArchiveMoney) {
       if (!Number.isFinite(card.headline.value)) {
         card.headline = {value:card.value,unit:card.unit,partial:card.partial};
         card.headlineCaption = 'По цене покупателя';
       }
       continue;
     }
-    if (!fromReports && !Number.isFinite(history.value)) continue;
+    if (!fromGross && !fromReports && !Number.isFinite(history.value)) continue;
+    const basis = dated ? 'по датированным операциям' : 'по финотчётам';
+    const apiRows = card.rows.filter(row=>Number.isFinite(row.value)).map(row=>({...row,label:'По заказам API · '+row.label}));
+    if (fromGross) {
+      const {revenue,units,paired} = gross;
+      const label = 'Продажи до возвратов '+basis;
+      const unitsKnown = paired && Number.isFinite(units.value);
+      Object.assign(card,revenue,{headline:unitsKnown ? units : revenue,amountCaption:label,rate:{value:null},
+        quantity:unitsKnown ? units : null,source:'gross-sales',status:label,
+        rows:[{...revenue,label},...(unitsKnown ? [{...units,label:'Продано до возвратов, шт.'}] : []),...apiRows],
+        detailNote:'При недоступной или нулевой сумме заказов показаны продажи до возвратов.',note:''});
+      continue;
+    }
     const shown = fromReports ? report : history;
     const {units,revenue} = fromReports ? reported : archived;
-    const basis = dated ? 'по датированным операциям' : 'по финотчётам';
     const quantityCaption = fromReports ? buyout ? 'Продажи после возвратов '+basis : 'Товары по отчётам о заказах' :
       buyout ? 'Выкуп до возвратов за полные месяцы' : 'Заказано товаров за полные месяцы';
     const amountCaption = fromReports ? buyout ? 'Чистая выручка '+basis : 'Сумма по отчётам о заказах' :
       buyout ? card.amountCaption : 'Сумма заказов по архиву API';
     const reportStatus = buyout ? (dated ? 'По датированным операциям' : 'По финотчётам') : 'По отчётам о заказах';
     const archiveStatus = buyout ? 'До возвратов · архив API' : 'Из архива API';
-    const apiRows = card.rows.filter(row=>Number.isFinite(row.value)).map(row=>({...row,label:'По заказам API · '+row.label}));
     const rows = [...(hasMoney(revenue) ? [{...revenue,label:amountCaption}] : []),
       ...(Number.isFinite(units.value) ? [{...units,label:quantityCaption}] : []),...apiRows];
     const archiveMonths = archive?.periods?.map(value=>dateLabel(value+'-01').slice(3)).join(', ');
@@ -106,13 +128,21 @@ function scopeCards({finance,orders,financeNote,taxPaid,archive},dated=Boolean(f
       detailNote:fromReports ? card.detailNote : archiveMonths ? 'Месяцы в архиве — '+archiveMonths+'.' : '',note:''});
   }
   const rates = summaryScopeRates(cards,finance);
-  for (const card of cards) card.scopeRate = rates.get(card.id);
+  const usesGrossSales = cards.find(card=>card.id==='orders').source==='gross-sales';
+  for (const card of cards) {
+    const rate = rates.get(card.id);
+    card.scopeRate = usesGrossSales && (card.id==='buyout' || card.id==='returns') ? {...rate,label:'От продаж до возвратов'} : rate;
+  }
   return cards;
 }
 
 function monthlyActivityFacts(overview,card,row) {
   const buyout = overview.id==='buyout';
   const missing = {value:null,unit:'rub'};
+  if (overview.source==='gross-sales') {
+    const {revenue,units,paired} = grossOrderActivity(row.finance);
+    return {amount:hasMoney(revenue) ? revenue : missing,quantity:paired ? units : null};
+  }
   if (overview.source==='reports') {
     const {units,revenue,paired} = reportedActivity(row.finance,buyout);
     const amount = hasMoney(overview) && hasMoney(revenue) ? revenue : missing;

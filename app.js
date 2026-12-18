@@ -1598,9 +1598,11 @@
       const finish = (value,incomplete)=>{
         const matches = value===bookedTotal;
         dated.set(report,matches ? amounts : exact);
-        return {value,incomplete,...(incomplete && {known}),...(!matches && {datedIncomplete:true})};
+        return {value,incomplete,...(incomplete && {known:known || Boolean(value)}),...(!matches && {datedIncomplete:true})};
       };
       if (officialTotal) return finish(sourceCost,false);
+      // A zero or unavailable linked subtotal cannot erase a nonzero recorded amount.
+      if (sourceCost && (!bookedTotal || !originalTotal)) return finish(sourceCost,sourceIncomplete);
       if (completeDetail && bookedTotal!=null) return finish(bookedTotal,false);
       const noSales = reportSales.gross===0 && reportSales.returned===0 && !reportSold && !reportReturns &&
         !sold && !returned && !quantityGap;
@@ -2188,7 +2190,9 @@
         booked.every(({sales})=>Number.isSafeInteger(sales.soldUnits) && Number.isSafeInteger(sales.returnUnits) &&
           Number.isSafeInteger(sales.net));
       const normalized = summaryMonthFinancials(snapshot);
-      const recordedOrders = period.combineRecordedSummaryOrders(reports.map(period.recordedSummaryOrders),normalized.provisional);
+      const recordedOrders = period.combineRecordedSummaryOrders(booked.map(({report,sales})=>({
+        ...period.recordedSummaryOrders(report),...period.recordedSummaryGrossOrders(keys.priorityRegistry(report) ? sales : null)
+      })),normalized.provisional);
       const monthFinance = {...normalized,...recordedOrders,
         reportedNetUnits:reports.length ? qty.value : null,reportedNetUnitsPartial:qty.partial,
         reportedReturnUnits:coverage.empty ? 0 : returns,

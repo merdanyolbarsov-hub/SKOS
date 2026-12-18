@@ -22,10 +22,15 @@ test('exact report slices preserve written days and signed kopecks',()=>{
   assert.equal(report.logistics,0.30);
   assert.equal(report.cost,4.60);
   assert.equal(report.reportedNetUnits,2);
+  assert.equal(report.reportedGrossOrderRub,30.88);
+  assert.equal(report.reportedGrossOrderUnits,2);
+  assert.equal(report.reportedGrossOrderRubMatched,true);
   assert.equal(report.preferReportedSales,true);
   assert.equal(report.profitProvisional,false);
   const returned = summaryDatedFinancials([registry],{from:'2026-12-18',through:'2026-12-18'});
   assert.equal(returned.reportedNetUnits,-1);
+  assert.equal(returned.reportedGrossOrderRub,0);
+  assert.equal(returned.reportedGrossOrderUnits,0);
   assert.equal(returned.cost,-1.15);
   assert.equal(returned.expectedPayout,-12.09);
   assert.equal(returned.profitProvisional,true);
@@ -38,6 +43,10 @@ test('undated values and unexplained discrepancies never fall on a selected day'
   const range = {from:'2026-12-17',through:'2026-12-17'};
   const withoutDetail = summaryDatedFinancials([{...registry,items:[]}],range);
   assert.equal(withoutDetail.available,false);
+  assert.equal(withoutDetail.reportedGrossOrderRub,null);
+  const live = summaryDatedFinancials([{...registry,registry:false}],range);
+  assert.equal(live.grossSales,30.88);
+  assert.equal(live.reportedGrossOrderRub,null);
   const undated = {...registry,items:[registry.items[0],{...registry.items[1],operationDate:''}]};
   const res = summaryDatedFinancials([undated],range);
   assert.equal(res.netRevenue,null);
