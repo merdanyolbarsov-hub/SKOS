@@ -46,7 +46,12 @@
     const activeParties = date => window.directoryRows('contractors',date).filter(row=>!row.arch);
     const years = [...new Set([...Array.from({length:31}, (_, index)=>String(2020+index)),window.today().slice(0,4),...store.contractorOps.map(o=>String(o.date).slice(0,4))])]
       .filter(year=>/^\d{4}$/.test(year)).sort().reverse();
-    const names = parties.filter(row=>!row.arch).map(row=>[row.name,row.dirLabel]);
+    const knownParties = new Map(parties.map(row=>[row.name,row.dirLabel]));
+    for (const operation of store.contractorOps) {
+      if (!operation.ctr || knownParties.has(operation.ctr)) continue;
+      knownParties.set(operation.ctr,window.directoryName('contractors',operation.ctr,operation.date));
+    }
+    const names = [...knownParties];
     if (!years.includes(filters.year)) filters.year='ALL';
     if (!names.some(([name])=>name===filters.party)) filters.party='ALL';
     const inParty = item => filters.party==='ALL' || item===filters.party;

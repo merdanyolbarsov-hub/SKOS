@@ -3,10 +3,10 @@ import {buildExecutiveSummary} from './summary-executive-data.mjs?v=20261220-ope
 import {buildSummaryStockData} from './summary-stock-data.mjs?v=20261217-summary-layout';
 import {buildSummaryReconciliation} from './summary-reconciliation-data.mjs?v=20261218-funnel-labels';
 import {renderSummaryReconciliation} from './summary-reconciliation.mjs?v=20261218-order-filters';
-import {createSummaryPeriodView} from './summary-period.mjs?v=20261220-summary-source';
+import {createSummaryPeriodView} from './summary-period.mjs?v=20261220-linked-ledgers';
 import {summaryOverlappingMonths,summaryLast90Days,summaryFinancials,summaryOperatingFinance,combineSummaryFinancials,
   summaryPayoutSubtotal,summaryReportedSalesSubtotal} from './summary-period-data.mjs?v=20261220-summary-source';
-import {summaryDatedFinancials} from './summary-dated-finance.mjs?v=20261220-summary-source';
+import {summaryDatedFinancials} from './summary-dated-finance.mjs?v=20261220-linked-ledgers';
 import {recordedSummaryOrders,recordedSummaryGrossOrders,combineRecordedSummaryOrders}
   from './summary-recorded-orders.mjs?v=20261220-summary-order-cost';
 import {allocateSummaryDays,auditSummaryAccounting,parseSummaryMoney,summaryRubles,sumSummaryCents}

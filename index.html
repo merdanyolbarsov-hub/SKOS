@@ -580,14 +580,16 @@
       <div data-market-shop-field hidden><label for="mn-shop">Магазин</label><select id="mn-shop" class="select"></select></div>
       <div><label>Год</label><select id="mn-yr" class="select"></select></div>
       <div><label>Месяц</label><select id="mn-mo" class="select"><option value="01">Янв</option><option value="02">Фев</option><option value="03">Мар</option><option value="04">Апр</option><option value="05">Май</option><option value="06">Июн</option><option value="07">Июл</option><option value="08">Авг</option><option value="09">Сен</option><option value="10">Окт</option><option value="11" selected>Ноя</option><option value="12">Дек</option></select></div>
-      <div><label for="mn-rev">Выручка после возвратов (₽)</label><input type="number" step="0.01" id="mn-rev" class="input" required></div>
-      <div><label for="mn-ret">Сумма возвратов (₽)</label><input type="number" step="0.01" id="mn-ret" class="input" value="0"></div>
-      <div><label for="mn-ads">Реклама + Выкупы (₽)</label><input type="number" step="0.01" id="mn-ads" class="input" value="0"></div>
-      <div><label for="mn-log">Логистика (₽)</label><input type="number" step="0.01" id="mn-log" class="input" value="0"></div>
-      <div><label for="mn-com">Комиссия и остальные услуги (₽)</label><input type="number" step="0.01" id="mn-com" class="input" value="0"></div>
-      <div><label for="mn-cog">Себестоимость (₽)</label><input type="number" step="0.01" id="mn-cog" class="input" value="0"></div>
-      <div><label for="mn-payout">Ожидаем к оплате (₽)</label><input type="number" step="0.01" id="mn-payout" class="input"></div>
-      <div><label for="mn-bo">Выкуп (%)</label><input type="number" step="0.01" min="0" max="100" id="mn-bo" class="input"></div>
+      <div><label for="mn-rev">Выручка после возвратов (₽)</label><input inputmode="decimal" id="mn-rev" class="input"></div>
+      <div><label for="mn-ret">Сумма возвратов (₽)</label><input inputmode="decimal" id="mn-ret" class="input"></div>
+      <div><label for="mn-ads">Реклама и выкупы (₽)</label><input inputmode="decimal" id="mn-ads" class="input"></div>
+      <div><label for="mn-log">Логистика (₽)</label><input inputmode="decimal" id="mn-log" class="input"></div>
+      <div><label for="mn-com">Комиссия и услуги (₽)</label><input inputmode="decimal" id="mn-com" class="input"></div>
+      <div><label for="mn-cog">Себестоимость (₽)</label><input inputmode="decimal" id="mn-cog" class="input"></div>
+      <div><label for="mn-payout">Начислено к перечислению (₽)</label><input inputmode="decimal" id="mn-payout" class="input"></div>
+      <div><label for="mn-bo">Выкуп (%)</label><input inputmode="decimal" id="mn-bo" class="input"></div>
+      <div><label for="mn-sold">Продано до возвратов (шт.)</label><input inputmode="numeric" id="mn-sold" class="input"></div>
+      <div><label for="mn-returned">Возвращено (шт.)</label><input inputmode="numeric" id="mn-returned" class="input"></div>
       <div><button type="submit" class="btn btn-primary" style="width:100%">Сохранить</button></div>
     </form>
   </div></div>
@@ -656,21 +658,22 @@
   <script src="marketplace-colors.js?v=20261216-color-aliases"></script>
   <script src="marketplace-finance-period.js?v=20261220-summary-kernel"></script>
   <script src="summary-marketplace.js?v=20261220-marketplace-kpis"></script>
-  <script src="app.js?v=20261220-summary-source"></script>
-  <script type="module" src="summary-dashboard.mjs?v=20261220-summary-source"></script>
-  <script type="module" src="marketplace-workspace.mjs?v=20261220-summary-source"></script>
-  <script src="unit.js?v=20261218-summary-sources"></script>
+  <script src="report-quantities.js?v=20261220-shared-quantities"></script>
+  <script src="app.js?v=20261220-linked-ledgers"></script>
+  <script type="module" src="summary-dashboard.mjs?v=20261220-linked-ledgers"></script>
+  <script type="module" src="marketplace-workspace.mjs?v=20261220-linked-ledgers"></script>
+  <script src="unit.js?v=20261220-linked-ledgers"></script>
   <script src="directory-folders.js?v=20261215-size-order"></script>
   <script src="production-batches.js?v=20261209-stock-flow"></script>
   <script src="production-lots.js?v=20261214-finished-stock"></script>
   <script src="inventory-workbook.js?v=20261209-production"></script>
-  <script src="contractor-reconciliation.js?v=20261201-reader1"></script>
-  <script src="financial-reports.js?v=20261220-operating-profit"></script>
+  <script src="contractor-reconciliation.js?v=20261220-linked-ledgers"></script>
+  <script src="financial-reports.js?v=20261220-linked-ledgers"></script>
   <script src="journal-folders.js?v=20261214-fbo-panels"></script>
-  <script src="monthly-reconciliation.js?v=20261216-source-revenue"></script>
-  <script src="dds-journal.js?v=20261209-tables"></script>
-  <script src="sold-goods.js?v=20261215-size-order"></script>
-  <script src="finished-stock-report.js?v=20261215-size-order-transit"></script>
+  <script src="monthly-reconciliation.js?v=20261220-linked-ledgers"></script>
+  <script src="dds-journal.js?v=20261220-linked-ledgers"></script>
+  <script src="sold-goods.js?v=20261220-linked-ledgers"></script>
+  <script src="finished-stock-report.js?v=20261220-linked-ledgers"></script>
   <script src="bank-import.js?v=20261204-accounting-checks"></script>
   <script src="internal-trade.js?v=20261209-stock-flow"></script>
   <script src="sheets-transfer-2026.js?v=20261217-exact-finance"></script>

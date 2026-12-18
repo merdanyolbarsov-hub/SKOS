@@ -178,7 +178,7 @@
         changeVariant(changes,model,color,size,'ru',(sale ? -1 : 1)*num(posting.qty));
       }
       const start = baseline.get(art)?.date || '';
-      const day = isDay(row.operationDate) ? row.operationDate : '';
+      const day = window.marketplaceFinanceScope?.localDay(row.operationDate) || '';
       if ((day && (day>date || day<=start)) || (!day && window.stockMonthEnd(period)<=start)) continue;
       if (sold>0 || returned>0) issues.push({report,art,variant,sold:Math.max(0,sold),returned:Math.max(0,returned)});
     }

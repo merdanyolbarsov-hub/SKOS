@@ -79,11 +79,13 @@ test('booked taxes remain available inside an exact range even without dated sal
   assert.equal(result.netProfit,null);
 });
 
-test('registry revenue remains authoritative when only its money reconciles',()=>{
+test('registry revenue remains authoritative and dated item quantities have their own coverage',()=>{
   const entry = {...registry,totals:{...registry.totals,sold:null,returned:null}};
   const result = summaryDatedFinancials([entry],{from:'2026-12-17',through:'2026-12-17'});
   assert.equal(result.reportedNetRevenue,30.88);
-  assert.equal(result.reportedNetUnits,null);
+  assert.equal(result.reportedNetUnits,2);
+  assert.equal(result.reportedNetUnitsPartial,true);
+  assert.equal(result.reportedNetRevenueMatched,false);
   assert.equal(result.preferReportedSales,true);
 });
 

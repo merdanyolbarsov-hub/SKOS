@@ -4,6 +4,10 @@
   const firstMonth = '2027-01';
   const firstDate = firstMonth + '-01';
   const markets = {WB:'Wildberries', OZON:'Ozon', YM:'Яндекс Маркет'};
+  const receiptCategories = new Map([
+    ['c_1','WB'],['поступление от вб','WB'],['c_2','OZON'],['поступление от озон','OZON'],['c_3','YM'],['поступление от ям','YM']
+  ]);
+  const categoryKey = value=>String(value ?? '').normalize('NFKC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('ru');
   const fields = [
     ['revenue','Выручка в исходном отчёте МП, ₽'], ['fees','Расходы в исходном отчёте МП, ₽'],
     ['sold','Продажи, шт.'], ['returned','Возвраты, шт.']
@@ -27,16 +31,33 @@
     return window.isReconciliationMonth(month) ? lockedMonths().find(closed => closed >= month) : undefined;
   };
 
+  window.ddsOperationDate = row => {
+    const day = window.marketplaceFinanceScope?.localDay || window.ddsDateKey;
+    return day(row.date) || day(row.dt);
+  };
+
+  window.ddsLinkedOperations = (row, operations = window.db.dds || []) => {
+    if (row.transferId) return operations.filter(entry=>entry.transferId===row.transferId);
+    const parent = row.bankParentId || row.id;
+    if (!parent) return [row];
+    return operations.filter(entry=>entry===row || (row.bankParentId && entry.id===parent) || entry.bankParentId===parent);
+  };
+
   function ledger(month, cutoff = month + '-31') {
     const totals = new Map(Object.entries(window.db.initBalances || {}).map(([id, value]) =>
       [id, {history:window.num(value), previous:0, movement:0, hasHistory:true, activity:false}]));
     for (const operation of window.db.dds || []) {
-      const date = window.ddsDateKey(operation.date);
+      const date = window.ddsOperationDate(operation);
       if (!date || !operation.wal || date > cutoff) continue;
       if (!totals.has(operation.wal)) {
         totals.set(operation.wal, {history:0, previous:0, movement:0, hasHistory:false, activity:false});
       }
       const account = totals.get(operation.wal);
+      const currency = String(operation.cur || '').trim().toUpperCase();
+      if (currency==='RUB' || currency==='USD') {
+        if (account.currency && account.currency!==currency) account.currencyConflict = true;
+        account.currency = currency;
+      }
       const amount = window.num(operation.amt);
       if (date < firstDate) {
         account.history += amount;
@@ -62,7 +83,11 @@
     const accounts = new Map(window.directoryWallets(month).map(account => [account.id,account]));
     const amounts = ledger(month, cutoff);
     for (const id of new Set([...amounts.keys(),...Object.keys(opening)])) {
-      if (!accounts.has(id)) accounts.set(id,{id,name:id,cur:'RUB',arch:true});
+      if (accounts.has(id)) continue;
+      const recorded = amounts.get(id);
+      const currency = !recorded?.currencyConflict && recorded?.currency;
+      const cur = currency || (/^c[3-6]$|^payroll-usd$/.test(id) ? 'USD' : 'RUB');
+      accounts.set(id,{id,name:id,cur,arch:true});
     }
     return [...accounts.values()].map(account => {
       const recorded = amounts.get(account.id);
@@ -81,6 +106,54 @@
     const month = date.slice(0,7);
     const opening = window.isReconciliationMonth(month) ? recordedOpening() : {};
     return cashChecks(month, opening, date);
+  };
+
+  window.ddsMarketplaceReceipts = ({year='ALL',month='ALL',org='ALL',market='ALL',scheme='ALL'} = {}) => {
+    const scope = window.marketplaceFinanceScope;
+    const summary = window.skosSummaryMarketplace;
+    const selectedMarket = summary?.normalizeMarketplace(market) || scope.marketplace(market);
+    const selectedMonth = scope.month(month);
+    if (scope.fulfillment(scheme)!=='ALL') return null;
+    const today = window.today();
+    const references = new Map();
+    const scopedReferences = period => {
+      if (references.has(period)) return references.get(period);
+      const categories = new Map();
+      for (const row of window.directoryRows('ddsCats',period)) {
+        const market = receiptCategories.get(categoryKey(row.id)) || receiptCategories.get(categoryKey(row.name));
+        if (!market) continue;
+        for (const label of [row.name,row.dirLabel]) {
+          const key = categoryKey(label);
+          if (key) categories.set(key,categories.has(key) && categories.get(key)!==market ? '' : market);
+        }
+      }
+      const wallets = new Map(window.directoryWallets(period).map(wallet=>[wallet.id,wallet]));
+      const organizations = [...(window.db.orgs || []),...window.directoryRows('orgs',period)];
+      const legalEntity = (summary?.legalEntities || scope.aggregateLegalEntities)(organizations);
+      const result = {categories,wallets,legalEntity};
+      references.set(period,result);
+      return result;
+    };
+    const sum = window.skosSummaryPeriod?.parseSummaryMoney || (amount=>cents(window.num(amount)));
+    let total = 0, count = 0;
+    for (const row of window.db.dds || []) {
+      if (row.transferId || row.bankParentId) continue;
+      const date = window.ddsOperationDate(row);
+      if (!date || date>today || (year!=='ALL' && date.slice(0,4)!==String(year)) ||
+          (selectedMonth!=='ALL' && date.slice(5,7)!==selectedMonth)) continue;
+      const {categories,wallets,legalEntity} = scopedReferences(date.slice(0,7));
+      const wallet = wallets.get(row.wal);
+      if (!wallet?.legalName || wallet.cur!=='RUB' || (row.cur && categoryKey(row.cur)!=='rub')) continue;
+      const category = categoryKey(row.cat);
+      const marketplace = receiptCategories.get(categoryKey(row.catId)) || receiptCategories.get(category) || categories.get(category);
+      if (!marketplace || (selectedMarket!=='ALL' && selectedMarket!==marketplace) ||
+          (org!=='ALL' && legalEntity(wallet.legalName,marketplace)!==legalEntity(org,marketplace))) continue;
+      const amount = sum(row.amt);
+      if (!Number.isSafeInteger(amount) || amount<=0) continue;
+      total += amount;
+      count++;
+    }
+    return count && Number.isSafeInteger(total) ? total/100 : null;
   };
 
   function marketChecks(month) {

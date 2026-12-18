@@ -1,5 +1,5 @@
 import {accountKey, funnel, marketplaceAccountInScope, marketplaceMarket, marketplaceOrderScheme, marketplaceOrgResolver,
-  marketNames, normalizeMarketplaceOrderCache, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary}
+  marketNames, normalizeMarketplaceOrderCache, number, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary}
   from './marketplace-operations.mjs?v=20261218-summary-saved-orders';
 import {createMarketplaceBuyoutLoader,createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
   from './marketplace-api.mjs?v=20261220-daily-pipeline';
@@ -252,15 +252,12 @@ function fboStockValue(accounts,date) {
 }
 
 function fboAccountsFor(date) {
-  const resolveOrg = marketplaceOrgResolver(marketplaceIdentity());
-  const cached = nativeMarketplaceAccounts();
-  const accounts = new Map(Object.entries(cached));
-  for (const account of managedConnections(getSettings()).map(row=>canonicalSummaryOrderAccount(row,resolveOrg))) {
-    accounts.set(accountKey(account),account);
-  }
-  return [...accounts].filter(([key,account])=>!account.archived &&
-    marketplaceMonthInPeriod(account,date.slice(0,7)) && cached[key]?.fboApplicable!==false)
-    .map(([key])=>cached[key]);
+  const {configured,accounts} = readFboAccounts(date);
+  const registered = new Map(accounts);
+  for (const account of configured) registered.set(accountKey(account),account);
+  return [...registered].filter(([key,account])=>!account.archived &&
+    marketplaceMonthInPeriod(account,date.slice(0,7)) && account.fboApplicable!==false &&
+    accounts.get(key)?.fboApplicable!==false).map(([key])=>accounts.get(key));
 }
 
 window.marketplaceStockAsset = date => {
@@ -301,7 +298,7 @@ window.marketplaceStockAssetCoverage = date => {
   if (!window.db.erp?.marketplaceStockInAssets) return null;
   const saved = live().stockValueMonths || {};
   const days = new Set([date,...Object.keys(saved),
-    ...Object.values(live().accounts || {}).map(account=>account.stockDay)]);
+    ...Object.values(live().accounts || {}).map(account=>account?.stockDay)]);
   const requested = sameDayFboCoverage(date);
   for (const day of [...days].filter(day=>/^\d{4}-\d{2}-\d{2}$/.test(day) && day<=date).sort().reverse()) {
     if (Number.isFinite(saved[day])) {
@@ -423,6 +420,43 @@ function summaryOrderAccounts(entries,identity) {
     const account = identity.account(record,key);
     return account ? [[key,account]] : [];
   }));
+}
+
+function readFboAccounts(date,withOrders=false) {
+  const saved = live().accounts || {};
+  const connections = managedConnections(getSettings());
+  const identity = summaryOrderIdentity(marketplaceIdentity(),[
+    ...connections.map(record=>['',record]),...Object.entries(saved)
+  ]);
+  const configured = connections.map(record=>identity.account(record)).filter(Boolean);
+  const inputs = summaryOrderAccounts(saved,identity);
+  const primary = new Map();
+  const snapshots = new Map();
+  // One cabinet can have a current account key and older labels in the saved cache.
+  for (const [storedKey,account] of Object.entries(inputs)) {
+    const key = accountKey(account);
+    if (!primary.has(key) || key===storedKey) primary.set(key,account);
+    if (!Array.isArray(account.stock) || !/^\d{4}-\d{2}-\d{2}$/.test(account.stockDay) || account.stockDay>date) continue;
+    if (!snapshots.has(key)) snapshots.set(key,[]);
+    snapshots.get(key).push({account,canonical:key===storedKey});
+  }
+  const orders = withOrders ? normalizeMarketplaceOrderCache(inputs,value=>value,{recoverSeparateDates:true}) : null;
+  const accounts = new Map();
+  for (const [key,account] of primary) {
+    const candidates = (snapshots.get(key) || []).sort((a,b)=>b.account.stockDay.localeCompare(a.account.stockDay) ||
+      Number(b.canonical)-Number(a.canonical));
+    let snapshot, stock;
+    for (const candidate of candidates) {
+      const rows = candidate.account.stock.map(row=>({...row,qty:number(typeof row?.qty==='string' ? row.qty.trim() : row?.qty)}));
+      if (rows.some(row=>row.qty==null || row.qty<0)) continue;
+      snapshot = candidate.account;
+      stock = rows;
+      break;
+    }
+    accounts.set(key,{...(orders?.[key] ?? account),stockDay:snapshot?.stockDay,stock,
+      fboApplicable:account.fboApplicable ?? snapshot?.fboApplicable});
+  }
+  return {configured,accounts};
 }
 
 function readFinanceIssues() {
@@ -1086,11 +1120,10 @@ function renderStockJournal(section,rows,findProduct,period) {
 
 window.renderMarketplaceStock = () => {
   updateStatus();
-  const resolveOrg = marketplaceOrgResolver(marketplaceIdentity());
-  const hidden = new Set(managedConnections({accounts:[]}).filter(row=>row.archived)
-    .map(row=>accountKey(canonicalSummaryOrderAccount(row,resolveOrg))));
-  const accounts = !scopeStock.archived && !isDemo() ? data().filter(row=>!hidden.has(accountKey(row))) : data();
   const date = isDemo() ? '2026-12-08' : window.today();
+  const {configured,accounts:cached} = isDemo() ? {configured:[],accounts:new Map()} : readFboAccounts(date,true);
+  const hidden = new Set(configured.filter(row=>row.archived).map(accountKey));
+  const accounts = isDemo() ? data() : [...cached.values()].filter(row=>scopeStock.archived || !row.archived && !hidden.has(accountKey(row)));
   const criteria = {market:'ALL',org:'ALL',warehouse:'ALL',query:'',...scopeStock};
   const scoped = accounts.filter(a=>(criteria.market==='ALL' || a.market===criteria.market) &&
     (criteria.org==='ALL' || a.org===criteria.org));
@@ -1098,9 +1131,9 @@ window.renderMarketplaceStock = () => {
   const days = [...new Set(snapshots.map(a=>a.stockDay))].sort();
   const last = days.at(-1);
   const fresh = new Set(snapshots.filter(account=>account.stockDay===date).map(accountKey));
-  const missing = isDemo() ? [] : managedConnections(getSettings()).filter(a=>
+  const missing = configured.filter(a=>
     (!a.archived || criteria.archived) && marketplaceMonthInPeriod(a,date.slice(0,7)) && !fresh.has(accountKey(a)) &&
-    live().accounts?.[accountKey(a)]?.fboApplicable!==false &&
+    a.fboApplicable!==false && cached.get(accountKey(a))?.fboApplicable!==false &&
     (criteria.market==='ALL' || a.market===criteria.market) && (criteria.org==='ALL' || a.org===criteria.org));
   const partial = !isDemo() && (missing.length>0 || days.some(day=>day!==date));
   const listName = isDemo() ? 'Тестовые остатки' : days.length>1 ? 'Снимки · '+days[0]+' — '+last :
@@ -1197,7 +1230,7 @@ window.renderMarketplaceStock = () => {
   renderRows();
   const waiting = scoped.flatMap(account=>(account.fbsReturnBuffer || []).map(row=>({...row,account})))
     .sort((a,b)=>a.at.localeCompare(b.at));
-  const movements = scoped.flatMap(account=>tracking(account.orders,account.fboTransfers,isDemo() ? undefined : account.through)
+  const movements = scoped.flatMap(account=>tracking(account.orders || [],account.fboTransfers,isDemo() ? undefined : account.through)
     .map(row=>({...row,account}))).sort((a,b)=>b.date.localeCompare(a.date));
   const findProduct = stockJournalProductLookup(index);
   const period = date.slice(0,7);

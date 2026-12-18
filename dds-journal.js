@@ -4,7 +4,7 @@
   const moneyFormats = Object.fromEntries(['RUB','USD'].map(cur =>
     [cur, new Intl.NumberFormat('ru-RU', {style:'currency', currency:cur})]));
   const formatMoney = (amount, cur) => (moneyFormats[cur] || moneyFormats.RUB).format(amount);
-  const dateOf = window.ddsDateKey;
+  const dateOf = window.ddsOperationDate;
   const monthNames = new Intl.DateTimeFormat('ru-RU', {month:'long', timeZone:'UTC'});
   const rateLabel = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:4});
   const monthLabel = period => monthNames.format(new Date(period + '-01T00:00:00Z'));
@@ -19,7 +19,9 @@
     const root = document.getElementById('skos-dds-journal');
     if (!root) return;
     const readOnly = window.__skosReadOnly;
-    const wallets = window.directoryWallets();
+    const today = window.today();
+    const wallets = window.ddsBalancesAt(today);
+    const ledgerWallets = new Map(wallets.map(wallet=>[wallet.id,wallet]));
     const byMonth = new Map();
     function references(date) {
       const period = window.directoryMonth(date);
@@ -31,13 +33,15 @@
       return byMonth.get(period);
     }
     const ops = (window.db.dds || []).map((row,index) => {
-      const date = dateOf(row.date);
+      const date = dateOf(row);
       const refs = references(date);
-      return {row,index,date,wallet:refs.wallets.get(row.wal) || {id:row.wal,name:row.wal,cur:'RUB'},
+      return {row,index,date,wallet:refs.wallets.get(row.wal) || ledgerWallets.get(row.wal) || {id:row.wal,name:row.wal,cur:'RUB'},
         category:refs.categories.get(row.cat) || row.cat,party:refs.parties.get(row.counterparty) || row.counterparty};
     });
+    const operationIds = new Set(ops.map(({row})=>row.id).filter(Boolean));
+    const bankParents = new Set(ops.map(({row})=>row.bankParentId).filter(Boolean));
     const corrections = window.ddsOpeningCorrections();
-    const years = [...new Set([window.today().slice(0,4), ...(corrections.size ? ['2027'] : []),
+    const years = [...new Set([today.slice(0,4), ...(corrections.size ? ['2027'] : []),
       ...ops.map(entry => entry.date.slice(0,4))])].filter(Boolean).sort().reverse();
     const months = Array.from({length:12}, (_,index) => String(index+1).padStart(2,'0'));
     root.innerHTML = `<div class="card-header"><div class="card-title">Журнал ДДС</div>
@@ -104,10 +108,13 @@
         if (!walletMatches(w)) continue;
         const amt = window.num(row.amt), amounts = balance(w.cur);
         const matches = dateMatches(date);
-        if (date && start && date.slice(0,7) < start) amounts.opening += amt;
+        const booked = date && date<=today;
+        if (booked && start && date.slice(0,7) < start) amounts.opening += amt;
         if (!matches) continue;
-        if (amt >= 0) amounts.income += amt;
-        else amounts.expense -= amt;
+        if (booked) {
+          if (amt >= 0) amounts.income += amt;
+          else amounts.expense -= amt;
+        }
         if (category !== 'ALL' && category !== row.cat) continue;
         const period = date.slice(0,7);
         const recordedRate = window.num(row.rate);
@@ -155,14 +162,15 @@
             body.innerHTML = page.map(({row,date,wallet:w,index,category,party}) => {
               const amt = window.num(row.amt);
               const rate = window.num(row.rate) || window.getRate(date.slice(0,7));
-              return `<tr><td>${esc(date || row.date)}</td><td>${esc(w.name)}</td><td>${esc(category)}</td>
+              const paired = row.transferId || bankParents.has(row.id) || operationIds.has(row.bankParentId);
+              return `<tr><td>${esc(date || row.date || row.dt)}</td><td>${esc(w.name)}</td><td>${esc(category)}</td>
                 <td>${esc(party || '')}</td><td>${esc(row.note || '')}</td>
                 <td>${row.source === 'bank-csv' || (row.batchId && !row.transferId) ? (row.source === 'bank-cash' || String(row.id).endsWith('_c') ? 'Касса по выписке' : 'Банковская выписка') : row.source === 'sheets-2026' || String(row.id).startsWith('gs26-') ? 'Google Таблицы' : row.source === 'manual' || String(row.id).startsWith('d_') ? 'Вручную' : row.transferId ? 'Перевод' : '—'}
                 ${row.documentNumber || row.bankOperationId ? '<small>№ ' + esc(row.documentNumber || row.bankOperationId) + '</small>' : ''}</td>
                 <td class="num">${formatMoney(amt,w.cur)}</td><td class="num">${formatMoney(w.cur==='USD'?amt*rate:amt,'RUB')}</td>
                 ${readOnly ? '' : `<td>${window.ddsClosingLock(date) ? 'Месяц закрыт' :
-                  `${row.transferId ? '' : `<button type="button" class="btn" data-edit-dds="${index}">Редактировать</button>`}
-                <button type="button" class="btn btn-danger" data-delete-dds="${index}">${row.transferId ? 'Отменить перевод' : 'Удалить'}</button>`}</td>`}</tr>`;
+                  `${paired ? '' : `<button type="button" class="btn" data-edit-dds="${index}">Редактировать</button>`}
+                <button type="button" class="btn btn-danger" data-delete-dds="${index}">${paired ? 'Отменить перевод' : 'Удалить'}</button>`}</td>`}</tr>`;
             }).join('');
           });
         };
@@ -200,11 +208,11 @@
         const row = ops[index]?.row;
         const current = window.db.dds || [];
         if (!row || !current.includes(row)) return;
-        const affected = row.transferId ? current.filter(entry=>entry.transferId===row.transferId) : [row];
-        const lock = affected.map(entry=>window.ddsClosingLock(entry.date)).find(Boolean);
+        const affected = window.ddsLinkedOperations(row,current);
+        const lock = affected.map(entry=>window.ddsClosingLock(dateOf(entry))).find(Boolean);
         if (lock) return alert('Операция влияет на закрытый месяц ' + lock + '. Сначала откройте его для сверки.');
         if (edit) window.editDdsRow(row.id);
-        else if (confirm(row.transferId ? 'Отменить перевод? Списание и зачисление будут удалены из ДДС вместе.' : 'Удалить операцию ДДС?')) {
+        else if (confirm(row.transferId || affected.length>1 ? 'Отменить перевод? Списание и зачисление будут удалены из ДДС вместе.' : 'Удалить операцию ДДС?')) {
           const removed = new Set(affected);
           window.db.dds = current.filter(entry=>!removed.has(entry));
           window.save(true);

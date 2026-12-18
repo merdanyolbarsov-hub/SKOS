@@ -28,6 +28,47 @@
     return new Date(Date.UTC(year,month-1+offset,1)).toISOString().slice(0,7);
   };
 
+  function manualMarketplaceReference({year,month,org='ALL',market='ALL',scheme='ALL'}) {
+    const scope = window.marketplaceFinanceScope;
+    const aliases = new Map();
+    const owner = (value,period)=>{
+      if (!aliases.has(period)) aliases.set(period,scope.aggregateLegalEntities([
+        ...(window.db.orgs || []),...window.directoryRows('orgs',period)
+      ]));
+      return aliases.get(period)(value);
+    };
+    const reports = (window.db.reports || []).filter(report=>window.isManualMarketplaceReport?.(report)).map(report=>{
+      const period = window.reportPeriod(report);
+      return {report,period,mp:scope.marketplace(report.mp),scheme:scope.fulfillment(report.scheme)};
+    }).filter(({report,period,mp,scheme:reportScheme})=>
+      period && period<=window.today().slice(0,7) && (year==='ALL' || year===period.slice(0,4)) &&
+      (month==='ALL' || month===period.slice(5)) && (org==='ALL' || owner(org,period)===owner(report.org,period)) &&
+      (market==='ALL' || scope.marketplace(market)===mp) && (scheme==='ALL' || scope.fulfillment(scheme)===reportScheme))
+      .sort((first,second)=>second.period.localeCompare(first.period));
+    if (!reports.length) return '';
+    const rate = new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:2});
+    const markets = new Map(window.directoryMarketplaces());
+    const columns = [['revenue','Выручка'],['returned','Возвраты'],['com','Комиссия и услуги'],
+      ['log','Логистика'],['ads','Реклама'],['cogs','Себестоимость'],['payout','Начислено к перечислению']];
+    return `<section class="card finance-panel">
+      <div class="card-header"><h2 class="card-title">Ручные итоги отчётов площадок</h2></div>
+      <div class="finance-scroll"><table class="finance-table" aria-label="Ручные итоги отчётов площадок">
+        <thead><tr><th>Месяц</th><th>Юрлицо</th><th>Площадка</th>
+          ${columns.map(([,label])=>`<th class="num">${label}</th>`).join('')}<th class="num">Выкуп вручную (%)</th></tr></thead>
+        <tbody>${reports.map(({report,period,mp})=>{
+          const money = window.marketplaceReportFinance(mp===report.mp ? report : {...report,mp});
+          return `<tr><td>${esc(period)}</td><td>${esc(window.directoryName('orgs',report.org,period))}</td>
+            <td>${esc(markets.get(mp) || mp)}</td>${columns.map(([field])=>{
+              const cents = field==='payout' && !money.recorded ? null : money[field];
+              return `<td class="num">${asRub(cents==null ? null : cents/100)}</td>`;
+            }).join('')}
+            <td class="num">${money.manualBuyoutPercent==null ? '—' : rate.format(money.manualBuyoutPercent/100)}</td></tr>`;
+        }).join('')}</tbody>
+      </table></div>
+    </section>`;
+  }
+  window.manualMarketplaceReference = manualMarketplaceReference;
+
   function opiuCalculation(metric) {
     const less = amount=>amount==null ? null : -amount;
     const allFees = metric.marketplaceExpenses;
@@ -117,6 +158,10 @@
     const missingReport = 'Нет финансового отчёта';
     const bookedCosts = [['Амортизация',selected.legacy?.depMonth],['Списанный брак',selected.legacy?.defectRub]]
       .filter(([,value])=>Number.isFinite(value) && value!==0);
+    const accrued = selected.metric?.expectedPayout;
+    const accruedPartial = Boolean(selected.metric?.payoutPartial || selected.metric?.payoutComputed ||
+      selected.metric?.fieldPartial?.expectedPayout || selected.metric?.coverageMissing);
+    const bankReceipts = window.ddsMarketplaceReceipts({year,month,org,market,scheme});
     const rowValues = (stats,incomplete,provisional) => {
       const marker = incomplete ? ' *' : '';
       const profitMarker = incomplete || provisional ? ' *' : '';
@@ -157,7 +202,15 @@
           ${selected.metric.netRevenue>0 ? '<p class="section-hint">Доли продаж и возвратов от продаж до возвратов. Доли расходов и прибыли от чистой выручки.</p>' : ''}
           ${opiuCalculation(selected.metric)}` : '<p class="section-hint">За выбранный период нет подтверждённых финансовых отчётов МП.</p>'}
         ${bookedCosts.length ? `<p class="section-hint">Справочно по учёту</p>${bookedCosts.map(([label,value])=>
-          `<div class="wf-row"><span>${label}</span><span>${asRub(value)}</span></div>`).join('')}` : ''}</section>`;
+          `<div class="wf-row"><span>${label}</span><span>${asRub(value)}</span></div>`).join('')}` : ''}</section>
+      <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Выплаты маркетплейсов</h2>
+        <button type="button" class="btn" onclick="tab('dds')">Открыть ДДС</button></div>
+        <div class="wf-row"><span>Начислено к перечислению по финотчётам</span><span>${asRub(accrued)}${accruedPartial && Number.isFinite(accrued) ? ' *' : ''}</span></div>
+        <div class="wf-row"><span>Поступило на банковские счета по ДДС</span><span>${asRub(bankReceipts)}</span></div>
+        <p class="section-hint">Начисления учтены по месяцу отчёта, поступления — по дате платежа.${scheme!=='ALL' ?
+          ' Схема FBO / FBS в банковских платежах не указана.' : bankReceipts==null ? ' За этот период в ДДС нет отмеченных банковских поступлений от выбранных площадок.' : ''}${
+          accruedPartial && Number.isFinite(accrued) ? ' * Начисление рассчитано по доступным данным.' : ''}</p></section>`;
+    target.insertAdjacentHTML('beforeend',manualMarketplaceReference({year,month,org,market,scheme}));
     const filters = target.querySelector('[data-opiu-filters]');
     const addFilter = (title, options, value, onChange) => {
       const label = document.createElement('label');
@@ -238,7 +291,7 @@
     const parseCents = window.skosSummaryPeriod?.parseSummaryMoney || (amount=>window.reportCents(num(amount)));
     for (const row of window.db.dds || []) {
       if (!categories.has(taxCategory(row.cat))) continue;
-      const date = (window.marketplaceFinanceScope.localDay || window.ddsDateKey)(row.date || row.dt);
+      const date = window.ddsOperationDate(row);
       if (!date) continue;
       const usd = row.cur==='USD' || currency.get(row.wal)==='USD';
       const amount = parseCents(row.amt);
@@ -249,14 +302,11 @@
     return movements;
   };
 
-  function balanceValues(day,today,{store,currency,opening,entries,taxPayments,taxOpening}) {
+  function balanceValues(day,today,{store,taxPayments,taxOpening}) {
     const current = day === today;
     const month = day.slice(0,7);
     const rate = window.getRate(month);
-    const toRub = (id,value) => num(value) * (currency.get(id)==='USD' || (!currency.has(id) && /^c[3-6]$/.test(id)) ? rate : 1);
-    const cash = Object.entries(window.db.initBalances || {}).reduce((sum,[id,value])=>sum+toRub(id,value),0) +
-      entries.reduce((sum,{date,wal,amt})=>date && date<=day ? sum+toRub(wal,amt) : sum,0) +
-      (month >= '2027-01' ? opening.reduce((sum,[id,value])=>sum+toRub(id,value),0) : 0);
+    const cash = window.ddsBalancesAt(day).reduce((sum,{end,cur})=>sum+end*(cur==='USD' ? rate : 1),0);
     const savedStock = !current && (store.stockMonthFacts?.[month] || store.stockClosures?.[month]);
     const inventory = savedStock || window.calcStockStats(current ? undefined : day);
     const stockRate = savedStock?.rate ?? rate;
@@ -313,13 +363,10 @@
     const period = /^\d{4}-(0[1-9]|1[0-2])$/.test(stockPeriod) && stockPeriod >= first && stockPeriod <= now ? stockPeriod : now;
     const cutoff = month => month === now ? today : window.stockMonthEnd(month);
     const store = window.ensureStore();
-    const currency = new Map(window.getCashWallets().map(wallet=>[wallet.id,wallet.cur]));
     const taxPayments = window.recordedTaxCashMovements().filter(({date})=>date.slice(0,7)>=first);
     const context = {
-      store,currency,taxPayments,
-      taxOpening:store.taxDebts.reduce((sum,item)=>sum+window.reportCents(num(item.debt)),0)/100,
-      opening:[...window.ddsOpeningCorrections()],
-      entries:(window.db.dds || []).map(({date,wal,amt})=>({date:window.ddsDateKey(date),wal,amt}))
+      store,taxPayments,
+      taxOpening:store.taxDebts.reduce((sum,item)=>sum+window.reportCents(num(item.debt)),0)/100
     };
     const states = new Map();
     const get = month => {
@@ -380,6 +427,7 @@
         <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Структура активов</h2></div>${assetDonut(values)}</section>
         <section class="card finance-panel"><div class="card-header"><h2 class="card-title">Динамика чистых активов · ${period.slice(0,4)}</h2></div>${balancePlot(series)}</section>
       </div></div>`;
+    target.insertAdjacentHTML('beforeend',manualMarketplaceReference({year:period.slice(0,4),month:period.slice(5)}));
     const input = target.querySelector('[data-balance-stock-month]');
     input.onchange = () => {
       if (!input.value || !input.validity.valid) return;

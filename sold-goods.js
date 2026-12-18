@@ -4,18 +4,22 @@
   const markets = {WB:'Wildberries',OZON:'Ozon',YM:'Яндекс Маркет'};
   const labels = new Intl.DateTimeFormat('ru-RU',{month:'long',timeZone:'UTC'});
   const quantity = new Intl.NumberFormat('ru-RU');
+  const reportQuantities = window.skosReportQuantities;
   const sizeKey = value => String(value || '').trim().toUpperCase().replace(/[ХМ]/g, char => char === 'Х' ? 'X' : 'M').replace('–','-');
   const historical = value => value && !['—','Базовый','0'].includes(value) ? String(value).trim() : '';
   const costRub = value => window.fmtR(value);
-  const aggregate = rows => rows.reduce((total,row) => ({
-    sold:total.sold+row.sold, returned:total.returned+row.returned, rub:total.rub+row.rub, unknown:total.unknown + (row.priced ? 0 : 1)
-  }),{sold:0,returned:0,rub:0,unknown:0});
+  const aggregate = rows => ({
+    ...reportQuantities.combine(rows),
+    ...rows.reduce((total,row)=>({rub:total.rub+row.rub,unknown:total.unknown+(row.priced ? 0 : 1)}),{rub:0,unknown:0})
+  });
+  const formatQuantity = (totals,key)=>Number.isSafeInteger(totals[key]) ?
+    quantity.format(totals[key])+(totals[key+'Partial'] ? '*' : '') : '—';
   const formatCost = (rub, unknown) => (unknown && !rub ? '—' : costRub(rub)) + (unknown && rub ? ' (частично)' : '');
   const searchKey = value => String(value || '').toLocaleLowerCase('ru').replace(/ё/g,'е');
   const quantitySorts = {
-    sold: ['Больше продаж', totals=>totals.sold],
-    returned: ['Больше возвратов', totals=>totals.returned],
-    net: ['Больше после возвратов', totals=>totals.sold - totals.returned]
+    sold: ['Больше продаж', totals=>totals.sold ?? -Infinity],
+    returned: ['Больше возвратов', totals=>totals.returned ?? -Infinity],
+    net: ['Больше после возвратов', totals=>totals.net ?? -Infinity]
   };
 
   window.salesVariant = (row,meta) => {
@@ -33,22 +37,30 @@
     const index = window.buildSkuIndex();
     const modelLookup = window.directoryModelLookup();
     const matchesLot = window.marketplaceRowsWithLots();
-    const reports = new Map((window.db.reports || []).map(report=>[String(report.id),report]));
+    const sources = window.summarySoldGoodsReports?.() ?? (window.db.reports || []).map(report=>({report}));
+    const reportKey = report=>String(report.id ?? '').trim();
+    const reports = new Map(sources.filter(({report})=>reportKey(report)).map(({report})=>[reportKey(report),report]));
+    const itemsByReport = new Map();
     const list = [];
     for (const row of window.db.itemSales || []) {
-      const reportId = row.repId || row.rId || row.reportId;
-      const report = reports.get(String(reportId));
+      const reportId = reportQuantities.reportId(row);
+      const report = reports.get(reportId);
       if (reportId && !report) continue;
-      const period = window.reportPeriod(row);
-      const sold = num(row.sQty), returned = num(row.rQty);
-      if (!period || (!sold && !returned)) continue;
+      if (report) {
+        if (!itemsByReport.has(reportId)) itemsByReport.set(reportId,[]);
+        itemsByReport.get(reportId).push(row);
+      }
+      const period = window.reportPeriod(report ?? row) || window.reportPeriod(row);
+      const {sold,returned,net} = reportQuantities.readItem(row);
+      if (!period || (!sold && !returned && !net)) continue;
       const meta = row.source === 'sheets-2026' ? window.resolveMetaFast(index,row.bc,row.art,row.name)
         : window.resolveImportedMarketplaceItem(index,row);
       const folder = row.omitFromProducts ? 'Без привязки к товару' : meta.art || 'Без артикула';
       const {color,size} = window.salesVariant(row,meta);
-      const priced = row.source === 'sheets-2026' ? Number.isFinite(row.cogs) : Boolean(row.hasCost || meta.usd > 0);
+      const priced = row.source === 'sheets-2026' ? Number.isFinite(row.cogs) :
+        Boolean(row.hasCost || meta.usd > 0 && net!=null);
       const rub = row.source === 'sheets-2026' || row.hasCost || row.lotCosts?.length ? num(row.cogs) :
-        priced ? (meta.rub ?? meta.usd * window.getAccountingRate(period)) * (sold-returned) : 0;
+        priced ? (meta.rub ?? meta.usd * window.getAccountingRate(period)) * net : 0;
       const linked = !row.omitFromProducts && (row.folderArt || meta.knownFolder || index.byArt.has(window.normKey(folder)));
       const lotQty = (row.lotCosts || []).reduce((sum,entry)=>sum+entry.qty,0);
       const issues = [
@@ -56,21 +68,28 @@
         !color && 'Цвет отсутствует',
         !size && 'Размер отсутствует',
         !priced && 'Себестоимость отсутствует',
-        report?.source!=='sheets-2026' && matchesLot(row) && lotQty<sold+returned &&
+        sold!=null && returned!=null && report?.source!=='sheets-2026' && matchesLot(row) && lotQty<sold+returned &&
           'Без привязки к партии: '+quantity.format(sold+returned-lotQty)+' шт.'
       ].filter(Boolean);
       const model = !row.omitFromProducts && modelLookup(meta.art,period);
       const name = row.omitFromProducts ? folder : model?.dirLabel || meta.modelTitle || row.name || folder;
       const articleCode = model ? model.articleCode : folder;
       const match = searchKey([folder,articleCode,name,row.art,row.name,row.bc].filter(Boolean).join(' '));
-      list.push({period,org:row.org || '',mp:row.mp || '',folder,name,articleCode,match,
+      list.push({period,org:report?.org || row.org || '',mp:report?.mp || row.mp || '',folder,name,articleCode,match,
+        reportId,
         barcode:row.bc || '',color:row.omitFromProducts ? '' : color,size:row.omitFromProducts ? '' : size,
-        sold,returned,rub,priced,issues,lotQty,source:report?.sources?.map(source=>source.name).filter(Boolean) || []});
+        sold,returned,net,rub,priced,issues,lotQty,source:report?.sources?.map(source=>source.name).filter(Boolean) || []});
     }
+    const rubles = value=>Number.isSafeInteger(value) ? value/100 : null;
+    const reportsWithQuantities = sources.map(({report,sales})=>({
+      period:window.reportPeriod(report),org:report.org || '',mp:report.mp || '',
+      ...reportQuantities.readReport(report,itemsByReport.get(reportKey(report)),
+        {grossSales:rubles(sales?.gross),returns:rubles(sales?.returned)})
+    })).filter(row=>row.period);
     const unique = values => [...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru',{numeric:true}));
     const saveKey = 'sold-good-filters';
     const fields = [
-      ['year','Год',unique([window.today().slice(0,4),...list.map(row=>row.period.slice(0,4))]).reverse()],
+      ['year','Год',unique([window.today().slice(0,4),...[...list,...reportsWithQuantities].map(row=>row.period.slice(0,4))]).reverse()],
       ['month','Месяц',Array.from({length:12},(_,i)=>String(i+1).padStart(2,'0')),month=>labels.format(new Date('2026-'+month+'-01T00:00:00Z'))],
       ['org','Юрлицо',[]],
       ['mp','Маркетплейс',Object.keys(markets),key=>markets[key]],
@@ -134,9 +153,10 @@
       const values = Object.fromEntries([...filters.querySelectorAll('select')].map(select=>[select.dataset.field,select.value]));
       window.saveViewFilter(saveKey,{...values,query:search.value,sort:sort.value,review:review.checked});
       const terms = searchKey(search.value).trim().split(/\s+/).filter(Boolean);
-      const matched = list.filter(row => (!values.year || row.period.startsWith(values.year)) &&
+      const scopeMatch = row=>(!values.year || row.period.startsWith(values.year)) &&
         (!values.month || row.period.endsWith(values.month)) && (!values.org || row.org===values.org) &&
-        (!values.mp || row.mp===values.mp) && (!values.folder || row.folder===values.folder) &&
+        (!values.mp || row.mp===values.mp);
+      const matched = list.filter(row => scopeMatch(row) && (!values.folder || row.folder===values.folder) &&
         (!values.color || window.normalizeMarketVariant(row.color,'color')===window.normalizeMarketVariant(values.color,'color')) &&
         (!values.size || row.size===values.size) && terms.every(term=>row.match.includes(term)));
       const flagged = matched.filter(row=>row.issues.length);
@@ -145,13 +165,23 @@
       const metric = quantitySorts[sort.value]?.[1];
       const out = root.querySelector('[data-sold-history]');
       const total = aggregate(rows), qty = value => quantity.format(value);
-      root.querySelector('[data-sold-totals]').innerHTML = rows.length ? `<div class="sold-totals">
-        <span>Продано <strong>${qty(total.sold)}</strong></span><span>Возвраты <strong>${qty(total.returned)}</strong></span>
-        <span>После возвратов <strong>${qty(total.sold-total.returned)}</strong></span>
-        <span>Себестоимость <strong>${formatCost(total.rub,total.unknown)}</strong></span></div>` : '';
+      const productScope = Boolean(values.folder || values.color || values.size || terms.length || review.checked);
+      const scopedReports = productScope ? [] : reportsWithQuantities.filter(scopeMatch);
+      const counts = scopedReports.length ? reportQuantities.combine([...scopedReports,...rows.filter(row=>!row.reportId)]) : total;
+      const hasCounts = ['sold','returned','net'].some(key=>Number.isSafeInteger(counts[key]));
+      const hasPartial = ['sold','returned','net'].some(key=>Number.isSafeInteger(counts[key]) && counts[key+'Partial']);
+      const separate = scopedReports.length && ['sold','returned','net'].some(key=>counts[key]!==total[key]);
+      root.querySelector('[data-sold-totals]').innerHTML = rows.length || hasCounts ? `<div class="sold-totals">
+        <span>Продано <strong>${formatQuantity(counts,'sold')}</strong></span>
+        <span>Возвраты <strong>${formatQuantity(counts,'returned')}</strong></span>
+        <span>После возвратов <strong>${formatQuantity(counts,'net')}</strong></span>
+        <span>Себестоимость <strong>${rows.length ? formatCost(total.rub,total.unknown) : '—'}</strong></span></div>
+        ${separate ? '<p class="section-hint">Итоги по количеству включают отчёты без полной разбивки по товарам.</p>' : ''}
+        ${hasPartial ? '<p class="section-hint">* По доступным данным.</p>' : ''}` : '';
       out.replaceChildren();
       if (!rows.length) {
-        out.textContent = review.checked ? 'По выбранным условиям позиций на проверку нет.' : 'Товары по выбранным условиям не найдены.';
+        out.textContent = review.checked ? 'По выбранным условиям позиций на проверку нет.' :
+          hasCounts ? 'По этим отчётам нет разбивки по товарам.' : 'Товары по выбранным условиям не найдены.';
         return;
       }
       const group = (rows, key) => {
@@ -167,7 +197,7 @@
         const details = document.createElement('details');
         details.className = 'journal-details';
         const summary = document.createElement('summary');
-        summary.textContent = title + ' · ' + qty(aggregate(items).sold-aggregate(items).returned) + ' шт. после возвратов';
+        summary.textContent = title + ' · ' + formatQuantity(aggregate(items),'net') + ' шт. после возвратов';
         details.append(summary);
         details.ontoggle = () => {
           if (details.isConnected && details.open && details.children.length === 1) render(details,items);
@@ -198,15 +228,16 @@
         const showIssueColumn = items.some(row=>row.issues.length);
         const showLotColumn = items.some(row=>row.lotQty);
         const rowHtml = ({subset,total})=>{
-          const row = subset[0], net = total.sold - total.returned;
+          const row = subset[0], net = total.net;
           const issues = [...new Set(subset.flatMap(item=>item.issues))];
           const sources = [...new Set(subset.flatMap(item=>item.source))];
           return `<tr><td>${esc(window.directoryName('orgs',row.org,row.period))}</td><td>${esc(markets[row.mp] || row.mp)}</td>
             <td>${esc(window.directoryName('dictColors',row.color,row.period) || '—')}</td>
             <td>${esc(window.directoryName('dictSizes',row.size,row.period) || '—')}</td><td>${esc(row.barcode || '—')}</td>
-            <td class="num">${qty(total.sold)}</td><td class="num">${qty(total.returned)}</td><td class="num">${qty(net)}</td>
+            <td class="num">${formatQuantity(total,'sold')}</td><td class="num">${formatQuantity(total,'returned')}</td>
+            <td class="num">${formatQuantity(total,'net')}</td>
             <td class="num">${formatCost(total.rub,total.unknown)}</td>
-            <td class="num">${!total.unknown && net > 0 ? costRub(total.rub / net) : '—'}</td>
+            <td class="num">${!total.unknown && !total.netPartial && net > 0 ? costRub(total.rub / net) : '—'}</td>
             ${showLotColumn ? `<td class="num">${qty(subset.reduce((sum,item)=>sum+item.lotQty,0))}</td>` : ''}
             ${showIssueColumn ? `<td>${esc(issues.join(' · '))}${issues.length && sources.length ? `<details>
               <summary>Файлы отчёта (${sources.length})</summary>${sources.map(file=>`<div>${esc(file)}</div>`).join('')}</details>` : ''}</td>` : ''}</tr>`;
