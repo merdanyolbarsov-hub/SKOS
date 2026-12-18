@@ -467,6 +467,7 @@
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(summaryFilterKey) || '{}') || {}; } catch {}
     for (const id of summaryFilterIds) {
+      if (id === 'f-org') window.fillAllSelects('dash');
       const select = document.getElementById(id);
       const value = saved[id] ?? (id === 'f-mo' ? 'ALL' : select?.value);
       if (select && Array.from(select.options).some(option => option.value === value)) select.value = value;
@@ -5698,7 +5699,18 @@
       ['f-org',['dash','opiu']],['up-org',['rep']],['tx-org',['exp']],['ex-org',['exp']],['mn-org',['rep']]
     ]) {
       if (!needs(...tabs)) continue;
-      const rows = window.directoryRows('orgs',window.directorySelectMonth(id));
+      const summary = id==='f-org' && (section || window.db.tab)==='dash';
+      const date = (summary && window.skosSummaryPeriod?.view.range?.through) || window.directorySelectMonth(id);
+      let rows = window.directoryRows('orgs',date);
+      if (id==='f-org') {
+        const byName = new Map([...(window.db.orgs || []),...rows].filter(row=>row?.name)
+          .map(row=>[row.name,{...row,arch:false}]));
+        const selected = document.getElementById(id).selectedOptions[0];
+        if (selected?.value && selected.value!=='ALL' && !byName.has(selected.value)) {
+          byName.set(selected.value,{name:selected.value,dirLabel:selected.textContent});
+        }
+        rows = [...byName.values()];
+      }
       fill(id,(id === 'f-org' ? '<option value="ALL">Все аккаунты</option>' : '') + window.getDictOptions(rows, value(id)));
     }
     if (needs('dds')) {

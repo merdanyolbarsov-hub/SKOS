@@ -50,16 +50,26 @@ function scopeCards({finance,orders,financeNote,taxPaid,archive},dated=Boolean(f
   const {units,revenue,paired} = reportSalesFacts(finance);
   for (const card of cards.filter(card=>activityIds.has(card.id))) {
     const buyout = card.id==='buyout';
-    const apiAvailable = Number.isFinite(card.headline.value);
-    const reportedUnits = Number.isFinite(units.value), reportedMoney = Number.isFinite(revenue.value);
-    const fromReports = buyout && (reportedUnits || reportedMoney) && (!apiAvailable || finance.preferReportedSales);
+    const apiFacts = [card,card.headline].filter(fact=>Number.isFinite(fact.value));
+    const apiAvailable = apiFacts.length>0;
+    const apiProvisionalZero = apiAvailable && apiFacts.every(fact=>fact.value===0 && fact.partial);
+    const reportedUnits = Number.isFinite(units.value);
+    const report = paired ? revenue : units;
+    const fromReports = buyout && Number.isFinite(report.value) && (!apiAvailable || finance.preferReportedSales ||
+      apiProvisionalZero && report.value!==0);
     card.status = apiAvailable ? card.partial || card.headline.partial || orders?.coverage?.missing ?
       'Доступная часть истории API' : 'По истории заказов API' : buyout && Number.isFinite(orders?.totals?.orderedUnits?.value) ?
       'В API пока нет итогов выкупа' : 'Нет данных в истории заказов';
-    if (apiAvailable && !fromReports) continue;
+    if (apiAvailable && !fromReports) {
+      if (!Number.isFinite(card.headline.value)) {
+        card.headline = {value:card.value,unit:card.unit,partial:card.partial};
+        card.headlineCaption = 'По цене покупателя';
+      }
+      continue;
+    }
     const archived = buyout ? archive?.boughtUnits : archive?.orderedUnits;
     if (!fromReports && !Number.isFinite(archived?.value)) continue;
-    const shown = fromReports ? paired ? revenue : units : {...archived,unit:'qty'};
+    const shown = fromReports ? report : {...archived,unit:'qty'};
     const source = dated ? 'по датированным операциям' : 'по финотчётам';
     const caption = fromReports ? (reportedUnits ? 'Продажи после возвратов ' : 'Чистая выручка ')+source :
       buyout ? 'Выкуп до возвратов за полные месяцы' : 'Заказано товаров за полные месяцы';
@@ -119,7 +129,10 @@ export function createSummaryPeriodView() {
   const key = 'summary-date-range';
   const element = id=>document.getElementById(id);
   const filter = id=>element(id).value || 'ALL';
-  const render = ()=>window.renderDashTab();
+  const render = ()=>{
+    window.fillAllSelects('dash');
+    window.renderDashTab();
+  };
   const periodButton = element('summary-period-button');
   const periodDialog = element('summary-period-dialog');
   const form = periodDialog.querySelector('form');
