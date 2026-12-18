@@ -2,7 +2,7 @@ import {accountKey, funnel, marketplaceAccountInScope, marketplaceMarket, market
   marketNames, normalizeMarketplaceOrderCache, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary}
   from './marketplace-operations.mjs?v=20261218-summary-saved-orders';
 import {createMarketplaceBuyoutLoader,createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261218-summary-order-history';
+  from './marketplace-api.mjs?v=20261218-api-access';
 import {historyFunnelInputs,planBuyoutHistory,summarizeMarketplaceBuyoutArchive}
   from './marketplace-buyout-history.mjs?v=20261218-summary-sources';
 import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261218-summary-filters';
@@ -32,8 +32,10 @@ const amount = n=>rub(n);
 const settingsKey = 'skos_private_marketplace_settings_v1';
 const financeIssuesKey = 'skos_marketplace_finance_issues';
 const syncResultsKey = 'skos_marketplace_sync_results';
+const accessIssuesKey = 'skos_marketplace_access_issues';
 let demo = null, demoAbc = null, syncing = false;
 let queue = null, queueView = {}, refreshQueueDialog = () => {};
+let accessRevision = 0;
 const temporaryRetryDelay = 300000;
 const marketplaceQueueLock = 'skos-marketplace-sync';
 const autoSyncEnabledKey = 'skos_marketplace_auto_sync';
@@ -69,6 +71,7 @@ const requestTiming = {
     try { localStorage.setItem('skos_marketplace_timing_'+key,String(until)); } catch {}
   }
 };
+const marketplaceRequestDependencies = {timing:requestTiming,onAccess:recordMarketplaceAccess};
 let scopeStock = window.loadViewFilter('marketplace-stock-filters',{});
 let scheme = window.loadViewFilter('marketplace-api-scheme','ALL');
 if (!['ALL','FBO','FBS'].includes(scheme)) scheme = 'ALL';
@@ -107,6 +110,51 @@ function connectionReadiness(settings,account) {
 const activeAccounts = settings => managedConnections(settings)
   .filter(row=>!row.archived && !row.paused && tokenOf(settings,row))
   .map(row=>({...row,token:tokenOf(settings,row)}));
+
+function readAccessIssues() {
+  try { return JSON.parse(localStorage.getItem(accessIssuesKey)) || {}; }
+  catch { return {}; }
+}
+
+const sameRelay = (a,b)=>a?.proxy===b?.proxy && a?.relayKey===b?.relayKey;
+
+function recordMarketplaceAccess(account,operation,relay,error) {
+  try {
+    if (!canManage() || isDemo()) return;
+    const key = accountKey(account), all = readAccessIssues(), issues = all[key] || {};
+    const previous = issues[operation];
+    if (!error && !previous) return;
+    const settings = getSettings();
+    if (!account.token || account.token!==tokenOf(settings,account)) return;
+    if (!sameRelay(relay,marketplaceWorker(settings,account.market)) &&
+        !sameRelay(relay,marketplaceWorker(settings,'OZON'))) return;
+    if (error) {
+      if (previous?.source===error.accessSource && previous.status===error.status) return;
+      issues[operation] = {source:error.accessSource,status:error.status};
+      all[key] = issues;
+    } else {
+      delete issues[operation];
+      if (!Object.keys(issues).length) delete all[key];
+    }
+    localStorage.setItem(accessIssuesKey,JSON.stringify(all));
+    accessRevision++;
+    updateStatus();
+    refreshQueueDialog();
+  } catch {}
+}
+
+function displayAccessIssue(issues) {
+  const priority = {worker:0,origin:1,marketplace:2,unknown:3};
+  const first = Object.entries(issues || {}).sort(([,a],[,b])=>
+    (priority[a.source] ?? 4)-(priority[b.source] ?? 4) || a.status-b.status)[0];
+  if (!first) return null;
+  const [operation,{source,status}] = first;
+  const label = source==='worker' ? 'Ключ Worker отклонён' :
+    source==='origin' ? 'Адрес сайта запрещён в Worker' :
+    source==='marketplace' && status===401 ? 'Ключ кабинета отклонён' :
+    source==='marketplace' && status===403 ? 'Доступ к методу отклонён' : 'Ошибка доступа к API';
+  return {label,detail:operation+' · HTTP '+status};
+}
 function inactiveCabinetMonth(account, today) {
   const key = accountKey(account);
   const api = live();
@@ -164,14 +212,18 @@ function updateStatus() {
   status.removeAttribute('title');
   const accounts = Object.values(live().accounts || {});
   const settings = canManage() ? getSettings() : null;
-  const ready = settings && activeAccounts(settings).some(account=>marketplaceWorker(settings,account.market));
-  status.textContent = isDemo() ? 'Демо API' : ready ? '● API подключено' :
+  const configured = settings ? activeAccounts(settings).filter(account=>marketplaceWorker(settings,account.market)) : [];
+  const issues = configured.length ? readAccessIssues() : {};
+  const errors = isDemo() ? 0 : configured.filter(account=>Object.keys(issues[accountKey(account)] || {}).length).length;
+  status.textContent = isDemo() ? 'Демо API' : errors ? 'API · ошибки доступа' : configured.length ? '● API подключено' :
     accounts.length ? 'API · данные из облака' :
     settings && managedConnections(settings).length ? 'API · нужна настройка' : '○ API не настроено';
-  if (settings && accounts.length && !ready) {
+  if (errors) {
+    status.title = 'Ошибки доступа в кабинетах: '+errors+'. Подробности в «API настройки».';
+  } else if (settings && accounts.length && !configured.length) {
     status.title = 'Сохранённые данные доступны. Для загрузки истории откройте SKOS в браузере, где настроены ключи API и Worker.';
   }
-  status.className = 'badge '+(ready && !isDemo() ? 'badge-green' : 'badge-blue');
+  status.className = 'badge '+(errors ? 'badge-amber' : configured.length && !isDemo() ? 'badge-green' : 'badge-blue');
 }
 
 function displayStockCost(stock,account,date,index) {
@@ -596,7 +648,7 @@ async function syncBuyoutHistory(scope,year,{closedOnly = false} = {}) {
     buyoutStatusScope = buyoutScopeKey(scope);
     buyoutNotice = '';
     const run = buyoutRun = new AbortController();
-    const dependencies = {signal:run.signal,timing:requestTiming,rateScope:'buyout-history'};
+    const dependencies = {signal:run.signal,...marketplaceRequestDependencies,rateScope:'buyout-history'};
     const load = createMarketplaceBuyoutLoader(settings,{...dependencies,
       ozonHistoryReturns:async ({account,from,through,orders,partial}) => {
         const period = from.slice(0,7);
@@ -1165,7 +1217,25 @@ function sampleData() {
 
 window.marketplaceAbcDemo = () => isDemo() ? demoAbc : null;
 
-function storeSettings(settings) { localStorage.setItem(settingsKey,JSON.stringify(settings)); }
+function storeSettings(settings) {
+  const previous = getSettings();
+  localStorage.setItem(settingsKey,JSON.stringify(settings));
+  const all = readAccessIssues();
+  let changed = false;
+  for (const account of previous.accounts) {
+    const key = accountKey(account);
+    if (!all[key]) continue;
+    if (tokenOf(settings,account)===account.token &&
+        sameRelay(marketplaceWorker(previous,account.market),marketplaceWorker(settings,account.market)) &&
+        sameRelay(marketplaceWorker(previous,'OZON'),marketplaceWorker(settings,'OZON'))) continue;
+    delete all[key];
+    changed = true;
+  }
+  if (changed) {
+    try { localStorage.setItem(accessIssuesKey,JSON.stringify(all)); } catch {}
+    accessRevision++;
+  }
+}
 
 const queueLabel = ({account,month}) =>
   marketNames[account.market]+' / '+orgName(account.org)+(account.name ? ' · '+account.name : '')+' · '+month;
@@ -1265,7 +1335,7 @@ async function loadYandexFinanceFile(config,account,month,today,dependencies,kin
 }
 
 async function loadFinanceReport(config,account,month,today,signal,onProgress) {
-  const dependencies = {timing:requestTiming,signal,onProgress,rateScope:'finance'};
+  const dependencies = {...marketplaceRequestDependencies,signal,onProgress,rateScope:'finance'};
   if (account.market==='WB') {
     const {rows} = await readWbFinanceMonth(config,account,month,today,dependencies);
     return rows.length ? window.parseMarketplaceFinanceReport(account,month,[wbFinanceTable(rows)]) : null;
@@ -1298,7 +1368,7 @@ async function loadFinanceReport(config,account,month,today,signal,onProgress) {
 }
 
 async function loadYandexPayments(config,account,month,today,signal,onProgress) {
-  const dependencies = {timing:requestTiming,signal,onProgress,rateScope:'finance'};
+  const dependencies = {...marketplaceRequestDependencies,signal,onProgress,rateScope:'finance'};
   const bytes = await loadYandexFinanceFile(config,account,month,today,dependencies,'payments');
   if (!bytes) return null;
   const {readMarketplaceWorkbook} = await import('./marketplace-excel.mjs?v=20261205-ozon');
@@ -1323,7 +1393,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
   const {signal} = run.controller;
   const config = {...settings,accounts:readyAccounts};
   const isClosed = month=>Boolean(window.db.locked?.[month]);
-  const wbStatuses = createWbStatusLoader(config,{signal,timing:requestTiming});
+  const wbStatuses = createWbStatusLoader(config,{signal,...marketplaceRequestDependencies});
   const retrying = new Map(), retried = new Set(), refreshed = new Set();
   const failed = new Map(), extraIssues = new Map(), attemptedSupplements = new Set(), attemptedWbStock = new Set();
   const savedByAccount = new Map();
@@ -1585,7 +1655,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
       }
     }
     let preferFinance = true;
-    const loadMonth = createMarketplaceMonthLoader(config,{signal,timing:requestTiming});
+    const loadMonth = createMarketplaceMonthLoader(config,{signal,...marketplaceRequestDependencies});
     while (!signal.aborted && canManage()) {
       const nextTaskPlan = financeOnly ? null : nextTask();
       const operationsReady = nextTaskPlan && nextTaskPlan.until<=Date.now();
@@ -1687,7 +1757,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
         try {
           setQueueView({detail:'Обновляем возвраты · '+label});
           const result = await loadOzonOrderReturns(config,task.account,task.month,today,next[key],
-            {timing:requestTiming,signal});
+            {...marketplaceRequestDependencies,signal});
           if (!window.db.locked?.[task.month]) {
             next[key].orders = result.facts;
             next[key].ozonReturnMonths = {...next[key].ozonReturnMonths,[task.month]:{...result.summary,checked:today}};
@@ -1703,7 +1773,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
       if (work.balance && !isClosed(task.month)) {
         try {
           setQueueView({detail:'Загружаем начисления · '+label});
-          const result = await readOzonBalanceDetails(config,task.account,task.month,today,{timing:requestTiming,signal});
+          const result = await readOzonBalanceDetails(config,task.account,task.month,today,{...marketplaceRequestDependencies,signal});
           next[key].ozonBalanceMonths = {...next[key].ozonBalanceMonths,[task.month]:{...result,through:task.through,checked:today}};
           updatedSupplement = true;
           extraIssues.delete(attempt+'/balance');
@@ -1951,7 +2021,7 @@ function summaryOzonReturnsNeeded(task,account,today,earliest) {
 
 async function loadSummaryOrderHistory(read,controller,settings,tasks,cache,today,earliest,oldDates) {
   const {signal} = controller;
-  const dependencies = {signal,timing:requestTiming,retries:0,ordersOnly:true};
+  const dependencies = {signal,...marketplaceRequestDependencies,retries:0,ordersOnly:true};
   const load = createMarketplaceMonthLoader(settings,dependencies);
   const current = ()=>{
     syncSummaryOrderSource(live(),window.today());
@@ -2131,7 +2201,7 @@ async function runSummaryRefresh() {
               pendingSummaryRefresh?.key!==key) continue;
           try {
             const day = window.today();
-            const result = await readOzonBalanceDetails(settings,account,period,day,{timing:requestTiming,signal:AbortSignal.timeout(30000)});
+            const result = await readOzonBalanceDetails(settings,account,period,day,{...marketplaceRequestDependencies,signal:AbortSignal.timeout(30000)});
             if (canManage() && live().accounts?.[id]===state && result.paid!=null) {
               summaryClosedOzonBalances.set(id,{...summaryClosedOzonBalances.get(id),[period]:{...result,checked:day}});
             }
@@ -2433,6 +2503,7 @@ function openSettings(startSync = false) {
       (marketFilter.value==='ALL' || account.market===marketFilter.value))
       .sort((a,b)=>orgName(a.org).localeCompare(orgName(b.org),'ru') || a.name?.localeCompare(b.name || '','ru') || 0);
     const results = readSyncResults();
+    const accessIssues = readAccessIssues();
     const cards = rows.map(account=>{
       const row = document.createElement('div');
       row.className = 'market-connection';
@@ -2451,11 +2522,15 @@ function openSettings(startSync = false) {
       const status = document.createElement('span');
       const result = results[accountKey(account)];
       const blocked = connectionReadiness(settings,account);
+      const accessIssue = !blocked && displayAccessIssue(accessIssues[accountKey(account)]);
       const inactiveThrough = !blocked && inactiveCabinetMonth(account,window.today());
       const warning = !blocked && result?.issues?.length;
-      row.toggleAttribute('data-needs-attention',!account.archived && Boolean(inactiveThrough || result?.issues?.length || (blocked && !account.paused)));
-      status.className = 'badge '+(blocked || warning || inactiveThrough ? 'badge-amber' : 'badge-green');
-      status.textContent = blocked || (inactiveThrough ? '3 месяца без операций' : warning ? 'Есть замечания' : 'Готов');
+      row.toggleAttribute('data-needs-attention',!account.archived &&
+        Boolean(accessIssue || inactiveThrough || result?.issues?.length || (blocked && !account.paused)));
+      status.className = 'badge '+(accessIssue ? 'badge-red' : blocked || warning || inactiveThrough ? 'badge-amber' : 'badge-blue');
+      status.textContent = blocked || accessIssue?.label ||
+        (inactiveThrough ? '3 месяца без операций' : warning ? 'Есть замечания' : 'Настроен');
+      if (accessIssue) status.title = accessIssue.detail;
       const period = document.createElement('small');
       const {start,end} = marketplaceSyncPeriod(account);
       if (start!==defaultMarketplaceMonth || end) period.textContent = 'С '+start+(end ? ' по '+end : '');
@@ -2594,8 +2669,11 @@ function openSettings(startSync = false) {
     if (!rows.length) host.textContent = marketFilter.value!=='ALL' ? 'У этой площадки здесь нет кабинетов.' :
       view==='archive' ? 'Архивных кабинетов нет.' : 'Кабинеты пока не добавлены.';
     const current = entries.filter(account=>!account.archived);
-    const ready = current.filter(account=>!connectionReadiness(settings,account)).length;
-    by('[data-ready-count]').textContent = current.length ? 'Готово кабинетов: '+ready+' из '+current.length : 'Кабинетов пока нет';
+    const configured = current.filter(account=>!connectionReadiness(settings,account));
+    const errors = configured.filter(account=>displayAccessIssue(accessIssues[accountKey(account)])).length;
+    by('[data-ready-count]').textContent = current.length ?
+      'Настроено кабинетов: '+configured.length+' из '+current.length+(errors ? ' · Ошибки доступа: '+errors : '') :
+      'Кабинетов пока нет';
     by('[data-sync]').disabled = syncing || startingQueue || pendingCheck;
     saveCabinetButton.disabled = by('[data-sync]').disabled;
     by('[data-refresh-month]').disabled = by('[data-sync]').disabled;
@@ -2615,8 +2693,8 @@ function openSettings(startSync = false) {
     try {
       const selected = {...account,token:tokenOf(settings,account)}, today = window.today();
       const check = () => checkBalance ?
-        readOzonBalanceDetails(settings,selected,period,today,{timing:requestTiming}) :
-        testMarketplaceFinance(settings,selected,period,today,{timing:requestTiming});
+        readOzonBalanceDetails(settings,selected,period,today,{...marketplaceRequestDependencies}) :
+        testMarketplaceFinance(settings,selected,period,today,{...marketplaceRequestDependencies});
       const result = navigator.locks ? await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>{
         if (!lock) throw new Error('Дождитесь завершения загрузки в другой вкладке.');
         return check();
@@ -2644,7 +2722,7 @@ function openSettings(startSync = false) {
     const selected = {...account,token:tokenOf(settings,account)}, period = financePeriod, today = window.today();
     const controller = auditController = new AbortController();
     const {signal} = controller;
-    const dependencies = {timing:requestTiming,signal,rateScope:'finance'};
+    const dependencies = {...marketplaceRequestDependencies,signal,rateScope:'finance'};
     pendingCheck = true;
     renderAccounts();
     tell('Запрашиваем список магазинов Яндекс Маркета…');
@@ -2709,7 +2787,7 @@ function openSettings(startSync = false) {
     try {
       const run = ()=>auditOzonFinanceMonth(settings,{...account,token:tokenOf(settings,account)},period,today,
         live().accounts?.[key]?.orders || [],{
-          timing:requestTiming,signal:controller.signal,
+          ...marketplaceRequestDependencies,signal:controller.signal,
           onProgress:step=>tell(prefix+step+'. Оставьте окно открытым.')
         });
       const result = navigator.locks ? await navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>{
@@ -2770,7 +2848,7 @@ function openSettings(startSync = false) {
         const baseline = live(), revision = baseline.revision ?? null;
         const cached = baseline.accounts?.[key];
         const result = await loadOzonOrderReturns(settings,{...account,token:tokenOf(settings,account)},period,today,cached,
-          {timing:requestTiming,signal:controller.signal});
+          {...marketplaceRequestDependencies,signal:controller.signal});
         controller.signal.throwIfAborted();
         if (!canManage() || (live().revision ?? null)!==revision) {
           throw new Error('Данные API изменились во время загрузки. Повторите обновление.');
@@ -2803,14 +2881,15 @@ function openSettings(startSync = false) {
       if (dialog.open) renderAccounts();
     }
   }
-  let wasSyncing;
+  let wasSyncing, lastAccessRevision;
   const putText = (selector,text) => {
     const element = by(selector);
     if (element.textContent!==text) element.textContent = text;
   };
   function paintQueue() {
-    if (wasSyncing!==syncing) {
+    if (wasSyncing!==syncing || lastAccessRevision!==accessRevision) {
       wasSyncing = syncing;
+      lastAccessRevision = accessRevision;
       renderAccounts();
     }
     const {last = '',detail = '',error = '',issue = '',until,nextMonth} = queueView;
@@ -2940,7 +3019,7 @@ function openSettings(startSync = false) {
       renderAccounts();
       tell('Проверяем доступ к кабинету…');
       status.scrollIntoView({block:'nearest'});
-      const checkConnection = ()=>testMarketplaceConnection(settings,account,window.today(),{timing:requestTiming,
+      const checkConnection = ()=>testMarketplaceConnection(settings,account,window.today(),{...marketplaceRequestDependencies,
         onProgress:label=>tell('Проверяем доступ '+marketNames[account.market]+' · '+label+'…')});
       let notice;
       if (navigator.locks) {

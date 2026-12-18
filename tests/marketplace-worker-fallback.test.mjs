@@ -50,6 +50,30 @@ test('marketplace errors and Worker authorization errors stay on the original ro
   }
 });
 
+test('access outcomes distinguish key rejections and successful operations per cabinet',async ()=>{
+  const observations = [];
+  let time = 0, reply = Response.json({error:'Площадка отклонила запрос.'},{status:401});
+  const request = makeRequester(config,{
+    fetcher:async ()=>reply,wait:async ms=>{time += ms;},now:()=>time,retries:0,
+    onAccess:({store},operation,{proxy},error)=>observations.push([store,operation,proxy,error?.accessSource,error?.status])
+  });
+  await assert.rejects(request(account,'ym-campaigns'),{status:401,accessSource:'marketplace'});
+  reply = Response.json({error:'Проверьте ключ Worker.'},{status:401});
+  await assert.rejects(request({...account,store:'43'},'ym-campaigns'),{status:401,accessSource:'worker'});
+  reply = Response.json({error:'Недоступный источник.'},{status:403});
+  await assert.rejects(request(account,'ym-orders'),{status:403,accessSource:'origin'});
+  reply = Response.json({campaigns:[]});
+  await request(account,'ym-campaigns');
+  reply = Response.json({error:'Площадка отклонила запрос.'},{status:500});
+  await assert.rejects(request(account,'ym-orders'),{status:500});
+  assert.deepEqual(observations,[
+    ['42','ym-campaigns',yandex.proxy,'marketplace',401],
+    ['43','ym-campaigns',yandex.proxy,'worker',401],
+    ['42','ym-orders',yandex.proxy,'origin',403],
+    ['42','ym-campaigns',yandex.proxy,undefined,undefined]
+  ]);
+});
+
 test('an unconfigured or identical shared destination is never contacted as a fallback',async ()=>{
   for (const settings of [{workers:{YM:yandex}},{...config,proxy:'https://yandex.example'}]) {
     const {request,calls} = requester(()=>Response.json(unsupported,{status:400}),settings);

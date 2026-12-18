@@ -95,27 +95,30 @@ async function requestError(response,operation,signal) {
   if ([401,403].includes(response.status)) {
     const reply = await response.json().catch(()=>null);
     signal?.throwIfAborted();
-    if (reply?.error==='Проверьте ключ Worker.') {
+    const upstreamRejected = reply?.error==='Площадка отклонила запрос.';
+    const accessSource = reply?.error==='Проверьте ключ Worker.' ? 'worker' :
+      reply?.error==='Недоступный источник.' ? 'origin' : upstreamRejected ? 'marketplace' : 'unknown';
+    if (accessSource==='worker') {
       message += ' Worker отклонил свой ключ. Проверьте ключ в «Настройки Worker».';
-    } else if (reply?.error==='Недоступный источник.') {
+    } else if (accessSource==='origin') {
       message += ' Worker запрещает запросы с этого адреса SKOS.';
-    } else if (operation.startsWith('wb-') && reply?.error==='Площадка отклонила запрос.') {
+    } else if (operation.startsWith('wb-') && upstreamRejected) {
       const category = operation.startsWith('wb-fbs-') ? 'Маркетплейс' :
         operation==='wb-order-feed' || operation==='wb-buyout-history' || operation.startsWith('wb-stock-') ? 'Аналитика' :
         operation==='wb-finance' ? 'Финансы' : 'Статистика';
       message += ' Wildberries отклонил API-токен кабинета. Проверьте срок токена и категорию «'+category+'».';
-    } else if (ozonPostingChecks.has(operation) && reply?.error==='Площадка отклонила запрос.') {
+    } else if (ozonPostingChecks.has(operation) && upstreamRejected) {
       message += response.status===401
         ? ' Ozon отклонил ключ кабинета. Проверьте, что Client ID и API-ключ из одного кабинета.'
         : ' Ozon не разрешил этот метод. Проверьте права API-ключа кабинета.';
-    } else if (reply?.error==='Площадка отклонила запрос.') {
+    } else if (upstreamRejected) {
       const service = operation.startsWith('ozon-') ? 'Ozon' : 'Яндекс Маркет';
       message += ' '+service+' отклонил ключ кабинета. Проверьте срок ключа и права на '+
         (financialChecks.has(operation) ? 'чтение финансов и возвратов.' : 'чтение заказов, магазинов и остатков.');
     } else {
       message += ' Проверьте ключ API кабинета и настройки Worker.';
     }
-    return Object.assign(new Error(message),{status:response.status,upstreamRejected:reply?.error==='Площадка отклонила запрос.'});
+    return Object.assign(new Error(message),{status:response.status,upstreamRejected,accessSource});
   }
   if (financialChecks.has(operation) && [400,404].includes(response.status)) {
     const reply = await response.json().catch(()=>null);
@@ -157,7 +160,8 @@ async function requestError(response,operation,signal) {
   return Object.assign(new Error(message),{status:response.status,workerOperationUnavailable,upstreamRejected});
 }
 
-export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,random=Math.random,signal,timing={},rateScope,retries=retryDelays.length}={}) {
+export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,random=Math.random,signal,timing={},
+  rateScope,onAccess,retries=retryDelays.length}={}) {
   const common = validMarketplaceWorker(config);
   const commonOperations = new Set();
   return async function request(account,operation,params={},body) {
@@ -208,6 +212,7 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
           const payload = (ozonFinanceReads.has(operation) || operation==='wb-finance') ?
             readFinanceJson(await response.text()) : await response.json();
           if (relay===fallback) commonOperations.add(operationKey);
+          onAccess?.(account,operation,relay);
           return payload;
         }
       } catch {
@@ -227,7 +232,9 @@ export function makeRequester(config,{fetcher=fetch,wait=sleep,now=Date.now,rand
         throw marketPauseError(retryAt,response.status);
       }
       if (response && (!transientStatuses.has(response.status) || attempt===retries)) {
-        throw await requestError(response,operation,signal);
+        const error = await requestError(response,operation,signal);
+        if (error.accessSource) onAccess?.(account,operation,relay,error);
+        throw error;
       }
       await wait(Math.max(retryDelays[attempt],retryAfter),signal);
     }
