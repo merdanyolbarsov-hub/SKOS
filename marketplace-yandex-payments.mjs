@@ -1,4 +1,4 @@
-import {scopedYandexPartner,yandexReportDay} from './marketplace-finance-reports.mjs?v=20261212-ym-finance';
+import {scopedYandexPartner,yandexReportDay} from './marketplace-finance-reports.mjs?v=20261220-daily-pipeline';
 
 const fields = {
   id:['id транзакции'], date:['дата транзакции'], amount:['сумма транзакции'], type:['тип транзакции'],

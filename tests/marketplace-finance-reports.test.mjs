@@ -77,24 +77,21 @@ test('Yandex multi-store reports only include the requested shop and its linked 
     /без однозначной привязки/);
 });
 
-test('a verified API discrepancy replaces the old report and its item rows without duplicates',()=>{
+test('a discrepancy preserves the archived report and its item rows',()=>{
   const manual = {id:'manual',mp:'YM',org,per:period,expectedPayout:80};
   const unaffected = {id:'other',mp:'OZON',org,per:period};
   const db = {reports:[manual,unaffected],itemSales:[{repId:manual.id},{repId:unaffected.id}]};
-  const plan = planFinanceReportImport(db,ym,org,period,{allowReplacement:true,unscoped:true});
-  assert.deepEqual(plan,{blocked:false,previous:[manual]});
+  const plan = planFinanceReportImport(db,ym,org,period,{allowReplacement:true,unscoped:true,auditProtected:true});
+  assert.deepEqual(plan,{blocked:false,previous:[manual],auditOnly:true});
   const report = makeFinanceReport(ym,org,period,[{rev:100,expectedPayout:95}]);
-  const {state,finance} = reconcileFinanceReport({report,items:[{repId:report.id}]},plan.previous);
-  assert.equal(state,'replaced');
-  const published = {reports:[unaffected],itemSales:[{repId:unaffected.id}]};
-  applyFinanceReport(published,finance);
-  assert.deepEqual(published.reports,[report,unaffected]);
-  applyFinanceReport(db,finance);
-  assert.deepEqual(db.reports,[report,unaffected]);
-  assert.deepEqual(db.itemSales,[{repId:unaffected.id},{repId:report.id}]);
-  applyFinanceReport(db,{report,items:[{repId:report.id}]});
-  assert.equal(db.reports.length,2);
-  assert.equal(db.itemSales.length,2);
+  const incoming = {report,items:[{repId:report.id}]};
+  assert.deepEqual(reconcileFinanceReport(incoming,plan.previous),
+    {finance:null,state:'review',payout:{saved:8000,api:9500}});
+  const checkpoint = {...incoming,replaces:[{id:manual.id,fingerprint:'stale'}]};
+  assert.throws(()=>applyFinanceReport(db,checkpoint),{financeConflict:true});
+  assert.throws(()=>applyFinanceReport({reports:[unaffected]},checkpoint),{financeConflict:true});
+  assert.deepEqual(db.reports,[manual,unaffected]);
+  assert.deepEqual(db.itemSales,[{repId:manual.id},{repId:unaffected.id}]);
 });
 
 test('an Ozon accrual total with zero quantities cannot replace verified item detail',()=>{
@@ -102,9 +99,9 @@ test('an Ozon accrual total with zero quantities cannot replace verified item de
   const item = {repId:previous.id,sQty:5,rQty:1,cogs:90};
   const data = {reports:[previous],itemSales:[item]};
   const report = makeFinanceReport(ozon,org,period,[{rev:220,ret:50,expectedPayout:190,sQty:0,rQty:0,cogs:0}]);
-  const {finance,state} = reconcileFinanceReport({report,items:[{repId:report.id,rev:220,sQty:0,rQty:0}]},[previous]);
-  assert.equal(state,'replaced');
-  assert.throws(()=>applyFinanceReport(data,finance),{financeConflict:true,message:/Прежний отчёт Ozon сохранён/});
+  const incoming = {report,items:[{repId:report.id,rev:220,sQty:0,rQty:0}]};
+  assert.equal(reconcileFinanceReport(incoming,[previous]).state,'review');
+  assert.throws(()=>applyFinanceReport(data,incoming),{financeConflict:true});
   assert.deepEqual(data,{reports:[previous],itemSales:[item]});
 });
 
@@ -168,10 +165,19 @@ test('unscoped multi-shop reports, linked item rows and concurrent edits are pro
   const linked = {...db,itemSales:[{repId:manual.id,lotCosts:[{qty:1}]}]};
   assert.equal(planFinanceReportImport(linked,ym,org,period,{allowReplacement:true,unscoped:true}).blocked,true);
   const report = makeFinanceReport(ym,org,period,[{rev:100,expectedPayout:95}]);
-  const {finance} = reconcileFinanceReport({report,items:[]},[manual]);
   manual.expectedPayout = 85;
-  assert.throws(()=>applyFinanceReport(db,finance),{financeConflict:true});
+  assert.throws(()=>applyFinanceReport(db,{report,items:[]}),{financeConflict:true});
   assert.deepEqual(db.reports,[manual]);
+});
+
+test('registry protection recognizes archived legal-entity IDs and marketplace aliases',()=>{
+  const manual = {id:'archive',mp:' Яндекс Маркет ',org:'old-id',per:period,source:'sheets-2026',expectedPayout:80};
+  const data = {orgs:[{id:'old-id',name:org}],reports:[manual]};
+  const plan = planFinanceReportImport(data,ym,org,period,{allowReplacement:true,unscoped:true,auditProtected:true});
+  assert.deepEqual(plan,{blocked:false,previous:[manual],auditOnly:true});
+  const report = makeFinanceReport(ym,org,period,[{expectedPayout:95}]);
+  assert.throws(()=>applyFinanceReport(data,{report,items:[]}),{financeConflict:true});
+  assert.deepEqual(data.reports,[manual]);
 });
 
 test('the orders API can resolve an ID mismatch between a Yandex XLSX and the cabinet',()=>{

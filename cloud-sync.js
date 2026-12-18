@@ -515,21 +515,24 @@
   }
   async function applyMarketplaceFinance(data, finance) {
     if (!finance) return;
-    const {applyFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261217-exact-finance');
+    const {applyFinanceReport} = await import('./marketplace-finance-reports.mjs?v=20261220-daily-pipeline');
     applyFinanceReport(data,finance);
   }
-  function checkMarketplacePeriodOpen(info) {
-    if (info?.month && window.db.locked?.[info.month]) {
+  function marketplacePeriodBlocked(info,finance) {
+    return info?.month && window.db.locked?.[info.month] && !(info.ordersOnly===true && !finance);
+  }
+  function checkMarketplacePeriodOpen(info,finance) {
+    if (marketplacePeriodBlocked(info,finance)) {
       throw Object.assign(new Error('Месяц '+info.month+' закрыли во время загрузки.'),{marketplaceMonthClosed:true});
     }
   }
   async function applyMarketplaceCheckpoint(checkpoint,active) {
     const applyFinance = checkpoint.finance
-      ? (await import('./marketplace-finance-reports.mjs?v=20261217-exact-finance')).applyFinanceReport : null;
+      ? (await import('./marketplace-finance-reports.mjs?v=20261220-daily-pipeline')).applyFinanceReport : null;
     checkMarketplaceOwner(active);
     const revision = apiRevision(window.db);
     if (revision===checkpoint.api.revision) return;
-    checkMarketplacePeriodOpen(checkpoint.info);
+    checkMarketplacePeriodOpen(checkpoint.info,checkpoint.finance);
     if (revision!==checkpoint.localRevision && revision!==checkpoint.baseRevision) {
       throw new Error('База изменилась во время сохранения месяца. Откройте текущую версию.');
     }
@@ -557,7 +560,7 @@
       await draftStore('delete',id);
       return null;
     }
-    if (window.db.locked?.[saved.info?.month] && apiRevision(window.db)!==saved.api.revision) {
+    if (marketplacePeriodBlocked(saved.info,saved.finance) && apiRevision(window.db)!==saved.api.revision) {
       await draftStore('delete',id);
       return null;
     }
@@ -585,7 +588,7 @@
   window.saveSkosMarketplaceCheckpoint = async (api,localRevision,info,finance) => {
     const active = session;
     checkMarketplaceOwner(active);
-    checkMarketplacePeriodOpen(info);
+    checkMarketplacePeriodOpen(info,finance);
     const baseRevision = publishedApiRevision();
     if (apiRevision(window.db)!==localRevision || (ownerLatest && baseRevision!==localRevision)) {
       throw new Error('Данные API изменились во время загрузки. Запустите очередь из текущей версии.');

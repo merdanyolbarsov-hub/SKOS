@@ -68,24 +68,78 @@ test('legal-entity aliases merge wallet IDs and historical names only when unamb
   assert.equal(resolve('Неизвестный аккаунт'),'Неизвестный аккаунт');
 });
 
-test('a legacy October report must be reconciled before API replacement and the canonical lock still applies',()=>{
+test('a legacy October report is audited in place and the canonical lock still applies',()=>{
   const account = {org:'org',market:'WB',store:'fixture'};
   const org = 'ООО Тест';
   const old = {id:'old-oct',per:'31.10.2026',org,mp:'WB',expectedPayout:20};
   const data = {reports:[old],itemSales:[{repId:old.id}],locked:{}};
   const incoming = {report:makeFinanceReport(account,org,'2026-10',[{expectedPayout:25}]),items:[]};
   assert.throws(()=>applyFinanceReport(data,incoming),/уже есть финансовый отчёт/);
-  const scope = planFinanceReportImport(data,account,org,'2026-10',{allowReplacement:true,unscoped:true});
+  const scope = planFinanceReportImport(data,account,org,'2026-10',{allowReplacement:true,unscoped:true,auditProtected:true});
   assert.deepEqual(scope.previous,[old]);
   const reconciled = reconcileFinanceReport(incoming,scope.previous);
-  assert.equal(reconciled.state,'replaced');
+  assert.equal(reconciled.state,'review');
   data.locked['2026-10'] = true;
-  assert.throws(()=>applyFinanceReport(data,{...reconciled.finance,report:{...incoming.report,per:'10.2026'}}),/Месяц 2026-10 закрыт/);
+  assert.throws(()=>applyFinanceReport(data,{...incoming,report:{...incoming.report,per:'10.2026'}}),/Месяц 2026-10 закрыт/);
   assert.deepEqual(data.reports,[old]);
   delete data.locked['2026-10'];
-  applyFinanceReport(data,reconciled.finance);
-  assert.deepEqual(data.reports,[incoming.report]);
-  assert.deepEqual(data.itemSales,[]);
+  assert.throws(()=>applyFinanceReport(data,incoming),{financeConflict:true});
+  assert.deepEqual(data.reports,[old]);
+  assert.deepEqual(data.itemSales,[{repId:old.id}]);
+});
+
+test('the financial reader uses the archived record once and retains its provisional amounts',()=>{
+  const app = readFileSync(new URL('../app.js',import.meta.url),'utf8');
+  const section = (start,end)=>app.slice(app.indexOf(start),app.indexOf(end,app.indexOf(start)+start.length));
+  const org = 'ООО Скос';
+  const archive = {id:'archive',org,mp:'Ozon',per:'Октябрь 2026',source:'sheets-2026',rev:100,expectedPayout:90};
+  const overlapping = {id:'old-api',org,mp:'OZON',per:'2026-10',source:'marketplace-api',rev:110,marketplaceShop:'one'};
+  const separate = {...overlapping,id:'other-org',org:'Другая компания',marketplaceShop:'two'};
+  const window = {
+    db:{reports:[overlapping,archive,separate],orgs:[{name:org},{name:separate.org}]},
+    marketplaceFinanceScope:scopeOf,reportPeriod:periodOf,today:()=>'2026-12-18',stockMonthEnd:month=>month+'-31',
+    directoryRows:()=>[],num:value=>Number(value)||0,
+    marketplaceReportFinance:report=>({revenue:report.rev*100,recorded:report.expectedPayout!=null}),
+    marketplaceReportAvailability:()=> (_year,_month,_org,_market,reports)=>{
+      const rows = reports.map(report=>({key:JSON.stringify([periodOf(report),report.org,report.mp]),
+        name:report.org,period:periodOf(report),mp:report.mp,reports:[report],missing:0}));
+      return {rows,available:Boolean(rows.length)};
+    }
+  };
+  const declarations = `const marketplaceNames = new Map(['OZON'].map(market=>[market,market]));
+    const directorReportKey = (...values)=>JSON.stringify(values);
+    const isAccountingMonth = month=>/^[0-9]{4}-[0-9]{2}$/.test(month);
+    const hasReportPayout = ()=>false;
+    const executiveAmount = value=>value==null ? null : value*100;
+    const closedReportSales = report=>({net:report.rev*100});
+    const marketplaceSalesAmounts = (_report,booked)=>({net:booked.revenue});
+    const executiveReportCosts = ()=>()=>({incomplete:false});
+    const directorReportChecks = (_reports,_year,_month,_org,_market,coverage)=>coverage.rows.map(row=>({
+      ...row,status:row.reports[0].id==='archive' ? 'attention' : 'loaded',notes:'Сверка начисления'
+    }));
+    const summaryRow = (year,month,market,read,coverage,_cost,readSales)=>{
+      const reports = read(year,month,market);
+      return {ids:reports.map(report=>report.id),net:reports.reduce((sum,report)=>sum+readSales(report).net/100,0),
+        coverage:coverage(year,month,market,reports)};
+    };
+  `;
+  const read = runInNewContext(declarations+
+    section('  function filterMarketplaceReports','  const isHistoricalWb')+
+    section('  function createExecutiveFinance','  window.createExecutiveFinanceReader')+
+    `\nregistryHistoryFrom=>createExecutiveFinance({org:'ALL',scheme:'ALL',registryHistoryFrom}).raw('2026','10','OZON')`,{window});
+  const raw = read('');
+  assert.deepEqual(Array.from(raw.ids),['archive','other-org']);
+  assert.equal(raw.net,210);
+  assert.equal(raw.coverage.registryReports,1);
+  assert.equal(raw.coverage.apiReports,1);
+  assert.equal(raw.coverage.reportReview,1);
+  assert.equal(raw.coverage.financePending,false);
+  assert.equal(read('2026-10-21').net,210);
+  const old = read('2026-11-01');
+  assert.deepEqual(Array.from(old.ids),['archive']);
+  assert.equal(old.net,100);
+  assert.equal(old.coverage.apiReports,0);
+  assert.deepEqual(window.db.reports,[overlapping,archive,separate]);
 });
 
 test('the spreadsheet exporter keeps October reports and items when the month column is text',()=>{

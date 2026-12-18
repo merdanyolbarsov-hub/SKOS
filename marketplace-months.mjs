@@ -117,10 +117,8 @@ export function marketplaceOrderCoverage(connections, cached, scope, today) {
       if ((scope.year!=='ALL' && month.slice(0,4)!==scope.year) ||
           (scope.month!=='ALL' && month.slice(5)!==scope.month)) continue;
       total++;
-      const range = saved[month];
-      if (!range?.from || !range.through || range.from>from || range.through<through ||
-          !marketplacePostingSchemeCovered(range,scope.scheme,from,through) ||
-          (account.market==='YM' && range.sourceVersion!==yandexOrderSourceVersion)) missing++;
+      if (!marketplaceOrderRangesCover(saved[month],cached[key]?.separateOrderRanges?.[month],
+        account.market,scope.scheme,from,through)) missing++;
     }
   }
   return {total,missing};
@@ -134,6 +132,57 @@ export function marketplacePostingSchemeCovered(range,scheme = 'ALL',from,throug
   const unavailable = range.postingIssues?.map(issue=>marketplaceOrderScheme(String(issue).split(' — ')[0]));
   return Boolean(unavailable?.length && unavailable.every(item=>['FBO','FBS'].includes(item)) &&
     !unavailable.includes(requested));
+}
+
+export function marketplaceOrderRangesCover(primary,extra,market,scheme,from,through) {
+  const ranges = [primary,...(extra || [])].filter(range=>range?.from && range.through &&
+    (market!=='YM' || range.sourceVersion===yandexOrderSourceVersion)).map(range=>{
+    const checked = range.postingPartial ? range.postingsChecked : null;
+    return {range,first:later(from,later(range.from,checked?.from || from)),
+      end:earlier(through,earlier(range.through,checked?.through || through))};
+  }).sort((a,b)=>a.first.localeCompare(b.first));
+  const continuous = requested=>{
+    let last = shiftDays(from,-1);
+    for (const {range,first,end} of ranges) {
+      if (first>shiftDays(last,1) || end<=last || !marketplacePostingSchemeCovered(range,requested,first,end)) continue;
+      last = end;
+      if (last>=through) return true;
+    }
+    return false;
+  };
+  return market==='OZON' && (!scheme || scheme==='ALL') ? ['FBO','FBS'].every(continuous) : continuous(scheme);
+}
+
+export function rememberMarketplaceOrderRange(primary,extra,observed,market) {
+  const full = [], partial = new Map();
+  const snapshots = [...(extra || []),primary,observed].filter(range=>range?.from && range.through);
+  for (const range of snapshots.sort((a,b)=>a.from.localeCompare(b.from) || a.through.localeCompare(b.through))) {
+    if (range.postingPartial) {
+      const bounds = range.postingsChecked;
+      const key = JSON.stringify([range.from,range.through,range.sourceVersion,range.orderScheme,
+        bounds?.from,bounds?.through,range.postingIssues]);
+      partial.set(key,range);
+      continue;
+    }
+    const index = full.findIndex(item=>item.sourceVersion===range.sourceVersion && item.orderScheme===range.orderScheme &&
+      shiftDays(item.through,1)>=range.from);
+    const previous = full[index];
+    if (!previous) {
+      full.push({...range});
+    } else if (previous.from===range.from && range.through>=previous.through && (range.checked || '')>=(previous.checked || '')) {
+      full[index] = {...range};
+    } else if (previous.through<range.through || (range.checked || '')>(previous.checked || '')) {
+      previous.through = later(previous.through,range.through);
+      previous.checked = earlier(previous.checked || '',range.checked || '');
+      previous.empty = previous.empty===true && range.empty===true;
+    }
+  }
+  const knownVersion = range=>market!=='YM' || range.sourceVersion===yandexOrderSourceVersion;
+  const days = range=>(Date.parse(range.through)-Date.parse(range.from))/86400000;
+  const ranges = [...full,...partial.values()].sort((a,b)=>Number(knownVersion(b))-Number(knownVersion(a)) ||
+    Number(Boolean(a.postingPartial))-Number(Boolean(b.postingPartial)) || days(b)-days(a) ||
+    (b.checked || '').localeCompare(a.checked || ''));
+  return {primary:ranges[0],ranges};
 }
 
 export function planMarketplaceMonths(accounts,previous,today,needsSupplement = ()=>false, {

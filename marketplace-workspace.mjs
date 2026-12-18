@@ -2,22 +2,22 @@ import {accountKey, funnel, marketplaceAccountInScope, marketplaceMarket, market
   marketNames, normalizeMarketplaceOrderCache, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary}
   from './marketplace-operations.mjs?v=20261218-summary-saved-orders';
 import {createMarketplaceBuyoutLoader,createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261218-api-access';
+  from './marketplace-api.mjs?v=20261220-daily-pipeline';
 import {historyFunnelInputs,planBuyoutHistory,summarizeMarketplaceBuyoutArchive}
   from './marketplace-buyout-history.mjs?v=20261218-summary-sources';
 import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261218-summary-filters';
-import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplacePostingSchemeCovered,marketplaceSyncPeriod,ozonFinanceSourceVersion,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,syncedMonthRanges,wbAvailableFrom,yandexFinanceSourceVersion,yandexOrderSourceVersion}
-  from './marketplace-months.mjs?v=20261218-order-filters';
+import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,ozonFinanceSourceVersion,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,syncedMonthRanges,wbAvailableFrom,yandexFinanceSourceVersion,yandexOrderSourceVersion}
+  from './marketplace-months.mjs?v=20261220-order-ranges';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,ozonBalanceSourceVersion,readOzonBalanceDetails,readOzonFinanceTable}
-  from './marketplace-ozon-finance.mjs?v=20261217-ozon-balance';
+  from './marketplace-ozon-finance.mjs?v=20261220-daily-pipeline';
 import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from './marketplace-wb-status.mjs?v=20261217-order-reconciliation';
 
 import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexBusinessCampaigns,readYandexFinanceStatus,readYandexReportIdentity,readYandexReportOrderStores,requestYandexFinanceMonth}
   from './marketplace-finance-sources.mjs?v=20261212-ym-sellers';
 import {wbFinanceTable} from './marketplace-finance-tables.mjs?v=20261211-finance';
-import {summarizeYandexPayments,yandexPaymentSellers} from './marketplace-yandex-payments.mjs?v=20261216-payment-types';
-import {yandexServicesTable} from './marketplace-yandex-services.mjs?v=20261212-ym-sellers';
-import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261217-exact-finance';
+import {summarizeYandexPayments,yandexPaymentSellers} from './marketplace-yandex-payments.mjs?v=20261220-daily-pipeline';
+import {yandexServicesTable} from './marketplace-yandex-services.mjs?v=20261220-daily-pipeline';
+import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261220-daily-pipeline';
 import {buildPayoutReconciliation} from './summary-reconciliation-payouts.mjs?v=20261217-ozon-balance';
 
 const {esc,fmtReportRub:rub} = window;
@@ -39,12 +39,12 @@ let accessRevision = 0;
 const temporaryRetryDelay = 300000;
 const marketplaceQueueLock = 'skos-marketplace-sync';
 const autoSyncEnabledKey = 'skos_marketplace_auto_sync';
-const autoSyncScheduleKey = 'skos_marketplace_auto_schedule_v2';
+const autoSyncScheduleKey = 'skos_marketplace_auto_schedule_v3';
 const autoSyncRetryDelay = 15*60*1000;
 let autoStarting = false, marketplaceSettingsBusy = ()=>false;
 let buyoutRun = null, buyoutNotice = '', buyoutIssues = [], buyoutStatusScope = '';
-const summaryClosedOzonBalances = new Map();
 const buyoutScopeKey = ({year,month,org,market,shop,scheme}) => JSON.stringify([year,month,org,market,shop,scheme]);
+const rollingOrderStart = today=>shiftDays(today,-90);
 
 function automaticSyncEnabled() {
   try { return localStorage.getItem(autoSyncEnabledKey)!=='off'; }
@@ -53,10 +53,10 @@ function automaticSyncEnabled() {
 function automaticSyncDue() {
   let saved;
   try { saved = JSON.parse(localStorage.getItem(autoSyncScheduleKey)); } catch {}
-  return saved?.day!==window.today() || (saved.retryAt>0 && saved.retryAt<=Date.now());
+  return saved?.lastApiSyncDate!==window.today() || (saved.retryAt>0 && saved.retryAt<=Date.now());
 }
 function rememberAutomaticSync(retryAt = 0, day = window.today()) {
-  try { localStorage.setItem(autoSyncScheduleKey,JSON.stringify({day,retryAt})); } catch {}
+  try { localStorage.setItem(autoSyncScheduleKey,JSON.stringify({lastApiSyncDate:day,retryAt})); } catch {}
 }
 function withMarketplaceQueue(work,onBusy) {
   return navigator.locks ? navigator.locks.request(marketplaceQueueLock,{ifAvailable:true},lock=>
@@ -85,7 +85,7 @@ function getSettings() {
 }
 const live = ()=>window.db.erp?.marketplaceApi || {};
 const canManage = ()=>window.isSkosCloudOwner?.() === true;
-const data = ()=>demo && canManage() ? demo : Object.values(live().accounts || {});
+const data = ()=>demo && canManage() ? demo : Object.values(nativeMarketplaceAccounts());
 const isDemo = ()=>demo && canManage();
 const names = ()=>new Map((window.db.orgs || []).map(row=>[row.id,window.directoryRecordView(row).dirLabel || row.name]));
 const orgName = id=>names().get(id) || id;
@@ -203,7 +203,7 @@ document.addEventListener('change',event=>{
 function updateStatus() {
   const status = document.getElementById('skos-api-status');
   if (syncing && canManage()) {
-    const text = queueView.compact || 'API · очередь';
+    const text = queue?.rolling ? 'API · обновление' : queueView.compact || 'API · очередь';
     if (status.textContent!==text) status.textContent = text;
     status.title = queueView.detail || queueView.last || '';
     status.className = 'badge '+(window.db.tab==='dash' ? 'badge-blue' : 'badge-amber');
@@ -252,9 +252,12 @@ function fboStockValue(accounts,date) {
 }
 
 function fboAccountsFor(date) {
-  const cached = live().accounts || {};
+  const resolveOrg = marketplaceOrgResolver(marketplaceIdentity());
+  const cached = nativeMarketplaceAccounts();
   const accounts = new Map(Object.entries(cached));
-  for (const account of managedConnections(getSettings())) accounts.set(accountKey(account),account);
+  for (const account of managedConnections(getSettings()).map(row=>canonicalSummaryOrderAccount(row,resolveOrg))) {
+    accounts.set(accountKey(account),account);
+  }
   return [...accounts].filter(([key,account])=>!account.archived &&
     marketplaceMonthInPeriod(account,date.slice(0,7)) && cached[key]?.fboApplicable!==false)
     .map(([key])=>cached[key]);
@@ -327,6 +330,18 @@ function marketplaceIdentity() {
     return {id:record.id,name:record.name,aliases:[history?.initial?.label,
       ...Object.values(history?.changes || {}).map(row=>row.label),...Object.values(history?.closed || {}).map(row=>row.label)]};
   });
+}
+
+let nativeAccountSnapshot;
+function nativeMarketplaceAccounts() {
+  const source = live().accounts;
+  if (!source) return {};
+  const identities = marketplaceIdentity(), organizationKey = JSON.stringify(identities);
+  if (nativeAccountSnapshot?.source!==source || nativeAccountSnapshot.organizationKey!==organizationKey) {
+    nativeAccountSnapshot = {source,organizationKey,accounts:normalizeMarketplaceOrderCache(source,
+      marketplaceOrgResolver(identities),{recoverSeparateDates:true})};
+  }
+  return nativeAccountSnapshot.accounts;
 }
 
 function marketScope(scope, resolveOrg = marketplaceOrgResolver(marketplaceIdentity())) {
@@ -439,8 +454,10 @@ let funnelSnapshot, funnelScopes = new Map();
 
 function scopedFunnel(scope,showWbTransactions = false) {
   const accounts = data(), test = isDemo(), today = window.today();
-  const cached = live().accounts || {};
-  const connections = test ? [] : marketplaceQueueAccounts(managedConnections(getSettings()),today);
+  const resolveOrg = marketplaceOrgResolver(marketplaceIdentity());
+  const cached = nativeMarketplaceAccounts();
+  const connections = test ? [] : marketplaceQueueAccounts(managedConnections(getSettings()),today)
+    .map(row=>canonicalSummaryOrderAccount(row,resolveOrg));
   const archives = !test && window.db.erp?.marketplaceBuyoutHistory;
   const connectionPeriods = JSON.stringify(connections.map(account=>[accountKey(account),account.syncFrom,account.syncTo,account.archived]));
   const snapshot = [today,test,archives,connectionPeriods,...accounts.flatMap(account=>[
@@ -490,78 +507,7 @@ window.marketplaceOrderSummary = scope => summarizeOrderStages(scopedFunnel(mark
 
 let reconciliationSnapshot, reconciliationInputs;
 const orderReconciliationScopes = new Map(), orderTotalScopes = new Map();
-const summaryOrderReads = new Map();
-const summaryOrderRanges = new Map(), summaryOrderReconciliationScopes = new Map();
-let summaryOrderSource, activeSummaryOrderRead, pendingSummaryOrderCancel, summaryOrderFinanceRevision;
-let summaryOrderAccounts = {}, summaryOrderReconciliationSource;
-
-function syncSummaryOrderSource(api,today) {
-  const accounts = Object.entries(api.accounts || {});
-  const previous = summaryOrderSource;
-  const owner = canManage() && !isDemo();
-  if (previous?.base===window.db && previous.owner===owner && previous.today===today) {
-    if (previous.revision===api.revision && accounts.length===previous.entries.length &&
-        accounts.every(([key,account],index)=>key===previous.entries[index][0] && account===previous.entries[index][1])) return;
-    // Finance-only checkpoints clone the existing order cache when they save a report.
-    if (summaryOrderFinanceRevision?.base===window.db && summaryOrderFinanceRevision.before===previous.revision &&
-        summaryOrderFinanceRevision.after===api.revision) {
-      summaryOrderFinanceRevision = undefined;
-      summaryOrderSource = {...previous,revision:api.revision,entries:accounts};
-      return;
-    }
-  }
-  cancelSummaryOrderRead();
-  summaryOrderReads.clear();
-  summaryOrderRanges.clear();
-  summaryOrderReconciliationScopes.clear();
-  summaryOrderAccounts = {};
-  summaryOrderSource = {base:window.db,owner,today,revision:api.revision,entries:accounts};
-}
-
-const summaryOrderSelectionKey = ({org,orgIds,market,shop,scheme}) => JSON.stringify([org,orgIds,market,shop,scheme]);
-const summaryOrderReadKey = scope=>JSON.stringify([
-  scope.year,scope.month,scope.from,scope.through,scope.includeToday,summaryOrderSelectionKey(scope)
-]);
-
-function summaryOrderAccountForScope(base,key,scope,includeTemporary = true) {
-  const account = (includeTemporary && summaryOrderAccounts[key]) || base[key];
-  const loaded = includeTemporary ? summaryOrderRanges.get(key) : undefined;
-  const recovered = base[key]?.separateOrderRanges || {};
-  const months = new Set([...Object.keys(recovered),...(loaded?.keys() || [])]);
-  if (!months.size || !marketplaceAccountInScope(account,scope,key)) return account;
-  const saved = syncedMonthRanges(base[key]);
-  const syncedMonths = {...syncedMonthRanges(account)};
-  for (const month of months) {
-    const first = month+'-01', last = window.stockMonthEnd(month);
-    const from = scope.from>first ? scope.from : first;
-    const through = scope.through<last ? scope.through : last;
-    if (from>through) continue;
-    const intervals = [saved[month],...(recovered[month] || []),...(loaded?.get(month) || [])].filter(range=>range?.from && range.through &&
-      (account.market!=='YM' || range.sourceVersion===yandexOrderSourceVersion)).sort((a,b)=>a.from.localeCompare(b.from));
-    let covered = shiftDays(from,-1);
-    for (const range of intervals) {
-      const start = range.from>from ? range.from : from;
-      const end = range.through>through ? through : range.through;
-      if (start>end || start>shiftDays(covered,1) || !marketplacePostingSchemeCovered(range,scope.scheme,start,end)) continue;
-      if (end>covered) covered = end;
-      if (covered>=through) break;
-    }
-    syncedMonths[month] = {...syncedMonths[month],from,through:covered<through ? undefined : through,
-      postingPartial:covered<through,
-      ...(account.market==='YM' && {sourceVersion:yandexOrderSourceVersion})};
-  }
-  return {...account,syncedMonths};
-}
-
-function summaryOrdersForScope(base,scope,includeTemporary = true) {
-  const accounts = includeTemporary ? {...base,...summaryOrderAccounts} : {...base};
-  for (const key of Object.keys(accounts)) {
-    if (base[key]?.separateOrderRanges || (includeTemporary && summaryOrderRanges.has(key))) {
-      accounts[key] = summaryOrderAccountForScope(base,key,scope,includeTemporary);
-    }
-  }
-  return accounts;
-}
+const summaryOrderReconciliationScopes = new Map();
 
 window.marketplaceOrderReconciliation = scope => {
   const today = window.today(), api = live(), cached = api.accounts || {};
@@ -583,25 +529,18 @@ window.marketplaceOrderReconciliation = scope => {
     reconciliationInputs = {normalized,linked,accounts:Object.values(normalized),orderMonths:new WeakMap()};
     orderReconciliationScopes.clear();
     orderTotalScopes.clear();
-  }
-  const useSummary = requested.summaryHistory || requested.summaryRead;
-  if (useSummary) syncSummaryOrderSource(api,today);
-  const includeTemporary = Boolean(requested.summaryRead && summaryOrderSource?.owner);
-  if (useSummary && (summaryOrderReconciliationSource?.base!==reconciliationInputs ||
-      summaryOrderReconciliationSource.accounts!==summaryOrderAccounts)) {
-    summaryOrderReconciliationSource = {base:reconciliationInputs,accounts:summaryOrderAccounts};
     summaryOrderReconciliationScopes.clear();
   }
+  const useSummary = requested.summaryHistory || requested.summaryRead;
   const totalsOnly = requested.includeRows===false;
   const cache = useSummary ? summaryOrderReconciliationScopes : totalsOnly ? orderTotalScopes : orderReconciliationScopes;
   const limit = totalsOnly ? 64 : 12;
   const key = JSON.stringify([requested.year,requested.month,requested.org,requested.orgIds,requested.market,requested.scheme,
-    requested.shop,requested.from,requested.through,totalsOnly,includeTemporary]);
+    requested.shop,requested.from,requested.through,totalsOnly]);
   if (!cache.has(key)) {
     const {normalized,linked,orderMonths} = reconciliationInputs;
-    const summaryScope = {...requested,from:requested.from || startDate,through:requested.through || today};
-    const scoped = useSummary ? summaryOrdersForScope(reconciliationInputs.summaryNormalized ||=
-      normalizeMarketplaceOrderCache(cached,resolveOrg,{recoverSeparateDates:true}),summaryScope,includeTemporary) : normalized;
+    const scoped = useSummary ? (reconciliationInputs.summaryNormalized ||=
+      normalizeMarketplaceOrderCache(cached,resolveOrg,{recoverSeparateDates:true})) : normalized;
     const accounts = useSummary ? Object.values(scoped) : reconciliationInputs.accounts;
     const coverage = marketplaceOrderCoverage(linked,scoped,requested,today);
     const result = reconcileMarketplaceOrders(accounts,requested,today,coverage,orderMonths);
@@ -758,11 +697,7 @@ window.marketplacePayoutReconciliation = scope => {
   if (isDemo()) return;
   const selected = marketScope(scope);
   const org = window.db.orgs.find(row=>row.id===selected.org)?.name || scope.org;
-  const accounts = {...live().accounts};
-  for (const [key,snapshots] of summaryClosedOzonBalances) {
-    const account = accounts[key] || {};
-    accounts[key] = {...account,ozonBalanceMonths:{...account.ozonBalanceMonths,...snapshots}};
-  }
+  const accounts = nativeMarketplaceAccounts();
   const connections = window.marketplaceFinanceConnections();
   const registered = new Set(connections.map(row=>row.key));
   for (const [key,account] of Object.entries(accounts)) {
@@ -782,7 +717,7 @@ window.ozonBalanceNotice = (year,month,org,market) => {
   const period = year+'-'+month;
   const settings = managedConnections(getSettings());
   const end = window.stockMonthEnd(period);
-  const balances = Object.values(live().accounts || {}).filter(account=>account.market==='OZON' &&
+  const balances = Object.values(nativeMarketplaceAccounts()).filter(account=>account.market==='OZON' &&
     (orgId==='ALL' || orgId===account.org)).flatMap(account=>{
     const balance = account.ozonBalanceMonths?.[period];
     if (!Number.isSafeInteger(balance?.accrued)) return [];
@@ -1052,7 +987,9 @@ function renderStockJournal(section,rows,findProduct,period) {
 
 window.renderMarketplaceStock = () => {
   updateStatus();
-  const hidden = new Set(managedConnections({accounts:[]}).filter(row=>row.archived).map(accountKey));
+  const resolveOrg = marketplaceOrgResolver(marketplaceIdentity());
+  const hidden = new Set(managedConnections({accounts:[]}).filter(row=>row.archived)
+    .map(row=>accountKey(canonicalSummaryOrderAccount(row,resolveOrg))));
   const accounts = !scopeStock.archived && !isDemo() ? data().filter(row=>!hidden.has(accountKey(row))) : data();
   const date = isDemo() ? '2026-12-08' : window.today();
   const criteria = {market:'ALL',org:'ALL',warehouse:'ALL',query:'',...scopeStock};
@@ -1261,8 +1198,9 @@ function waitForCloudRetry(ms,signal) {
 function waitForMarketplaceRetry(run,task,until) {
   const signal = run.controller.signal;
   run.waiting = true;
-  setQueueView({compact:'API · повтор · '+task.month,detail:'Ждём разрешённого повтора API · '+queueLabel(task),
-    until,nextMonth:task.month});
+  setQueueView({compact:task.dailyOrder ? 'API · заказы · пауза' : run.rolling ? 'API · повтор' : 'API · повтор · '+task.month,
+    detail:'Ждём разрешённого повтора API · '+(task.dailyOrder ? dailyOrderLabel(task) : queueLabel(task)),
+    until,nextMonth:task.dailyOrder ? task.from : task.month});
   const ticker = setInterval(()=>refreshQueueDialog(),1000);
   return waitForCloudRetry(Math.min(2147483647,Math.max(0,until-Date.now())),signal).finally(()=>{
     clearInterval(ticker);
@@ -1272,15 +1210,20 @@ function waitForMarketplaceRetry(run,task,until) {
 function monthlyApiPatch(baseline, accounts, settings, connections, task, today) {
   const stockValueMonths = {...baseline.stockValueMonths};
   const inPeriod = account=>marketplaceMonthInPeriod(account,task.month);
-  const allCurrent = task.month===today.slice(0,7) && settings.accounts.filter(inPeriod).every(account=>
-    accounts[accountKey(account)]?.syncedMonths?.[task.month]?.checked===today);
+  const allCurrent = task.month===today.slice(0,7) && settings.accounts.filter(inPeriod).every(account=>{
+    const entry = accounts[accountKey(account)];
+    return entry?.syncedMonths?.[task.month]?.checked===today || (entry?.dailyOrderCheck?.date===today &&
+      entry.dailyOrderCheck.ranges.includes(dailyOrderRangeKey({from:today,through:today})));
+  });
   const wbStockReady = settings.accounts.filter(account=>account.market==='WB' && inPeriod(account)).every(account=>
     accounts[accountKey(account)]?.stockDay===today);
   if (allCurrent && wbStockReady && window.db.erp?.marketplaceStockInAssets && today===window.stockMonthEnd(task.month)) {
-    const registered = new Map(Object.entries(accounts));
-    for (const account of connections) registered.set(accountKey(account),account);
+    const resolveOrg = marketplaceOrgResolver(marketplaceIdentity());
+    const normalized = normalizeMarketplaceOrderCache(accounts,resolveOrg);
+    const registered = new Map(Object.entries(normalized));
+    for (const account of connections.map(row=>canonicalSummaryOrderAccount(row,resolveOrg))) registered.set(accountKey(account),account);
     const stockAccounts = [...registered].filter(([key,account])=>!account.archived &&
-      inPeriod(account) && accounts[key]?.fboApplicable!==false).map(([key])=>accounts[key]);
+      inPeriod(account) && normalized[key]?.fboApplicable!==false).map(([key])=>normalized[key]);
     const value = fboStockValue(stockAccounts,today);
     if (Number.isFinite(value)) stockValueMonths[today] = value;
   }
@@ -1378,36 +1321,88 @@ async function loadYandexPayments(config,account,month,today,signal,onProgress) 
   return summarizeYandexPayments(sheets,account,month+'-01',today<end ? today : end,identity);
 }
 
-async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,onlyAccount,summaryScope,financeOnly = false} = {}) {
-  const selected = account=>(!onlyAccount || accountKey(account)===onlyAccount) && (!summaryScope ||
-    marketplaceAccountInScope(account,summaryScope));
-  const selectedPeriod = month=>!summaryScope || summaryScope.includes(month);
+function dailyOrderLabel(task) {
+  const date = value=>value.split('-').reverse().join('.');
+  const {account,from,through} = task;
+  return marketNames[account.market]+' / '+orgName(account.org)+(account.name ? ' · '+account.name : '')+
+    ' · заказы '+date(from)+(from===through ? '' : ' — '+date(through));
+}
+
+const dailyOrderRangeKey = ({from,through})=>from+'/'+through;
+
+function planDailyOrderTasks(accounts,cache,today,force) {
+  const yesterday = shiftDays(today,-1), historyEnd = shiftDays(today,-2);
+  const tasks = [];
+  for (const account of accounts) {
+    const key = accountKey(account), saved = cache[key];
+    const {start,end} = marketplaceSyncPeriod(account);
+    const lower = account.market==='WB' ? wbAvailableFrom(today) : rollingOrderStart(today);
+    const from = [start+'-01',startDate,lower].sort().at(-1);
+    const through = end ? [window.stockMonthEnd(end),today].sort()[0] : today;
+    if (from>through) continue;
+    const add = (first,last,priority)=>{
+      const month = first.slice(0,7);
+      const checked = saved?.dailyOrderCheck?.date===today &&
+        saved.dailyOrderCheck.ranges.includes(dailyOrderRangeKey({from:first,through:last}));
+      if (force || !checked) tasks.push({account,month,from:first,through:last,priority,dailyOrder:true});
+    };
+    for (const [day,priority] of [[today,0],[yesterday,1]]) {
+      if (day>=from && day<=through) add(day,day,priority);
+    }
+    const historyThrough = through<historyEnd ? through : historyEnd;
+    if (account.market==='WB') {
+      // WB's per-date feed takes two paced requests. Historical dates with verified coverage are reusable.
+      const scope = {year:'ALL',month:'ALL',market:'WB',scheme:'ALL'};
+      for (let day=historyThrough;day>=from;day=shiftDays(day,-1)) {
+        const coverage = marketplaceOrderCoverage([account],saved ? {[key]:saved} : {},{...scope,from:day,through:day},today);
+        if (coverage.missing) add(day,day,3);
+      }
+    } else {
+      for (let first=from;first<=historyThrough;) {
+        const endOfMonth = window.stockMonthEnd(first.slice(0,7));
+        add(first,endOfMonth<historyThrough ? endOfMonth : historyThrough,2);
+        first = shiftDays(endOfMonth,1);
+      }
+    }
+  }
+  return tasks.sort((a,b)=>a.priority-b.priority || Number(a.account.market==='WB')-Number(b.account.market==='WB') ||
+    b.through.localeCompare(a.through));
+}
+
+async function syncMarketplaceMonths(settings,selectedMonth,{
+  automatic = false,onlyAccount,rolling = false,orderScope,skipFinance = false
+} = {}) {
+  const syncDay = window.today();
+  const selected = account=>(!onlyAccount || accountKey(account)===onlyAccount) && (!orderScope ||
+    marketplaceAccountInScope(account,orderScope));
+  const rollingMonth = rollingOrderStart(syncDay).slice(0,7);
+  const selectedPeriod = month=>!rolling || month>=rollingMonth;
   const connections = managedConnections(settings).filter(account=>!account.archived && selected(account));
-  const readyAccounts = financeOnly && summaryScope ?
-    readySummaryOrderAccounts(settings,marketplaceOrgResolver(marketplaceIdentity()),summaryScope) :
+  const resolveOrg = rolling && marketplaceOrgResolver(marketplaceIdentity());
+  const readyAccounts = rolling ?
+    readySummaryOrderAccounts(settings,resolveOrg,orderScope || {}) :
     activeAccounts(settings).filter(account=>!connectionReadiness(settings,account));
   const accounts = readyAccounts.filter(selected);
   if (!accounts.length || syncing) return;
-  const syncDay = window.today();
-  const run = queue = {controller:new AbortController()};
+  const run = queue = {controller:new AbortController(),rolling,scope:orderScope};
   const {signal} = run.controller;
   const config = {...settings,accounts:readyAccounts};
   const isClosed = month=>Boolean(window.db.locked?.[month]);
   const wbStatuses = createWbStatusLoader(config,{signal,...marketplaceRequestDependencies});
   const retrying = new Map(), retried = new Set(), refreshed = new Set();
-  const failed = new Map(), extraIssues = new Map(), attemptedSupplements = new Set(), attemptedWbStock = new Set();
+  const failed = new Map(), extraIssues = new Map(), attemptedSupplements = new Set(), attemptedStock = new Set();
   const savedByAccount = new Map();
   let runError = '';
   let retryAt = 0;
   const defer = (until = 0)=>{
     retryAt = Math.min(retryAt || Infinity,Math.max(Date.now()+autoSyncRetryDelay,until));
   };
-  let done = 0, financeDone = 0, financeEmpty = 0, financeMatched = 0, financeReplaced = 0, financeReview = 0;
+  let done = 0, orderWindows = 0, financeDone = 0, financeEmpty = 0, financeMatched = 0, financeReplaced = 0, financeReview = 0;
   let stockUpdates = 0, statusUpdates = 0, ozonUpdates = 0, paymentUpdates = 0, localOnly = false;
   let lastSaved;
   syncing = true;
   queueView = {};
-  setQueueView({detail:'Проверяем сохранённые месяцы…'});
+  setQueueView({detail:rolling ? 'Проверяем историю заказов с '+rollingOrderStart(syncDay)+' по '+syncDay+'…' : 'Проверяем сохранённые месяцы…'});
   const isWbStatusNeeded = (task,cached,today,key)=>{
     if (attemptedSupplements.has(key) || window.db.locked?.[task.month] ||
         !wbStatuses.canLoad(task.account,task.through,today)) return false;
@@ -1416,12 +1411,36 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
       (task.through>=wbFbsArchiveBoundary(today) && saved.checked!==today);
   };
   const isWbStockNeeded = (task,cached,today,key)=>task.month===today.slice(0,7) && cached?.stockDay!==today &&
-    !attemptedWbStock.has(key);
+    !attemptedStock.has(key);
+  let dailyTasks;
+  const dailyKey = task=>JSON.stringify([accountKey(task.account),task.from,task.through]);
+  const stockMonth = syncDay.slice(0,7);
+  function dailySupplementTasks() {
+    if (skipFinance || isClosed(stockMonth)) return [];
+    return accounts.flatMap(account=>{
+      const key = accountKey(account), cached = live().accounts?.[key];
+      if (!cached || failed.has(key) || !marketplaceMonthInPeriod(account,stockMonth)) return [];
+      const task = {account,month:stockMonth,from:stockMonth+'-01',through:syncDay,onlySupplement:true};
+      const attempt = key+'/'+stockMonth;
+      if (account.market==='WB' && isWbStatusNeeded(task,cached,syncDay,attempt)) {
+        return [{...task,dailySupplement:'status'}];
+      }
+      if (!attemptedStock.has(attempt) && cached.stockDay!==syncDay && cached.fboApplicable!==false) {
+        return [{...task,dailySupplement:'stock',onlyStock:true}];
+      }
+      return [];
+    });
+  }
   function nextTask() {
     const today = window.today();
     const candidates = marketplaceQueueAccounts(accounts.filter(account=>!failed.has(accountKey(account))),today,selectedMonth);
-    const tasks = planMarketplaceMonths(candidates,
-      live().accounts || {},today,(task,cached)=>{
+    let tasks;
+    if (rolling) {
+      dailyTasks ||= planDailyOrderTasks(accounts,
+        normalizeMarketplaceOrderCache(live().accounts || {},resolveOrg,{recoverSeparateDates:true}),syncDay,!automatic);
+      const remaining = dailyTasks.filter(task=>!failed.has(accountKey(task.account)) && !refreshed.has(dailyKey(task)));
+      tasks = [...remaining.filter(task=>task.priority<2),...dailySupplementTasks(),...remaining.filter(task=>task.priority>=2)];
+    } else tasks = planMarketplaceMonths(candidates,live().accounts || {},today,(task,cached)=>{
         const key = accountKey(task.account)+'/'+task.month;
         if (task.account.market==='WB') return isWbStatusNeeded(task,cached,today,key) || isWbStockNeeded(task,cached,today,key);
         if (attemptedSupplements.has(key)) return false;
@@ -1448,7 +1467,8 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
     const publish = () => {
       signal.throwIfAborted();
       failure = null;
-      setQueueView({compact:'API · облако · '+marker.month,detail:'Отправляем в облако · '+marker.label,until:0});
+      setQueueView({compact:marker.ordersOnly ? 'API · заказы · облако' : rolling ? 'API · облако' : 'API · облако · '+marker.month,
+        detail:'Отправляем в облако · '+marker.label,until:0});
       return window.publishSkosMarketplaceCheckpoint(checkpoint,reason=>{failure = reason;});
     };
     let status = await publish();
@@ -1461,7 +1481,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
     if (status==='pending') {
       setQueueView({last:localNotice});
       throw new Error((failure?.message || 'Облако пока не подтвердило отправку.')+
-        ' При следующем запуске очередь начнёт с сохранённого месяца.');
+          ' При следующем запуске очередь продолжит с сохранённого периода.');
     }
     demo = null;
     demoAbc = null;
@@ -1484,7 +1504,8 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
       else if (marker.financeState==='review') financeReview++;
       else if (marker.empty) financeEmpty++;
       else if (!['unverified','payments-only'].includes(marker.financeState)) financeDone++;
-    } else if (marker.stockOnly) stockUpdates++;
+    } else if (marker.ordersOnly) orderWindows++;
+    else if (marker.stockOnly) stockUpdates++;
     else if (marker.statusOnly) statusUpdates++;
     else if (marker.supplementOnly) ozonUpdates++;
     else done++;
@@ -1494,8 +1515,136 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
     const prepared = await window.readSkosMarketplaceCheckpoint();
     signal.throwIfAborted();
     if (prepared) await persist(prepared);
+    const loadDailyOrders = rolling && createMarketplaceMonthLoader(config,{...marketplaceRequestDependencies,signal,ordersOnly:true});
+    async function syncDailySupplement(task,loadMonth) {
+      const {account,month,dailySupplement} = task, key = accountKey(account), attempt = key+'/'+month;
+      const stockOnly = dailySupplement==='stock';
+      if (isClosed(month)) return;
+      const attempted = stockOnly ? attemptedStock : attemptedSupplements;
+      const retryKey = attempt+'/daily-'+dailySupplement;
+      attempted.add(attempt);
+      const retrySupplement = errors=>{
+        const temporary = errors.filter(isTemporaryMarketplaceError);
+        if (!temporary.length) return false;
+        const until = Math.max(0,...temporary.map(issue=>issue.retryAt || 0));
+        if (retried.has(retryKey)) {
+          defer(until);
+          return false;
+        }
+        retried.add(retryKey);
+        attempted.delete(attempt);
+        retrying.set(key,{until:Math.max(Date.now()+temporaryRetryDelay,until)});
+        return true;
+      };
+      const base = window.db, baseline = live(), revision = baseline.revision ?? null;
+      const label = (stockOnly ? 'Остатки FBO' : 'Статусы WB')+' · '+marketNames[account.market]+' / '+orgName(account.org);
+      const progress = message=>setQueueView({compact:'API · '+(stockOnly ? 'остатки FBO' : 'статусы WB'),detail:message+' · '+label,until:0});
+      progress('Загружаем');
+      let next = baseline.accounts;
+      try {
+        if (stockOnly) {
+          next = await loadMonth(next,task,syncDay,progress);
+        } else {
+          const result = await wbStatuses.load(account,task,syncDay,next[key].wbStatusMonths,progress);
+          if (result.issues.length) {
+            if (!result.updated && retrySupplement(result.issues)) return;
+            extraIssues.set(attempt+'/statuses',label+' · '+result.issues.map(issue=>issue.message).join(' / '));
+            const temporary = result.issues.filter(isTemporaryMarketplaceError);
+            if (temporary.length) defer(Math.max(0,...temporary.map(issue=>issue.retryAt || 0)));
+          }
+          if (result.updated) next = {...next,[key]:{...next[key],wbStatusMonths:result.months}};
+        }
+      } catch (error) {
+        signal.throwIfAborted();
+        if (retrySupplement([error])) return;
+        retrying.delete(key);
+        extraIssues.set(attempt+(stockOnly ? '/stock' : '/statuses'),label+' · '+error.message);
+        return;
+      }
+      retrying.delete(key);
+      signal.throwIfAborted();
+      if (next===baseline.accounts || isClosed(month)) return;
+      if (!canManage() || window.db!==base || (live().revision ?? null)!==revision) {
+        throw new Error('База изменилась во время загрузки. Откройте текущую версию и запустите очередь снова.');
+      }
+      try {
+        const patch = monthlyApiPatch(baseline,next,config,managedConnections(settings),task,syncDay);
+        const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month,account:key,label,
+          stockOnly,statusOnly:!stockOnly});
+        await persist(checkpoint);
+      } catch (error) {
+        if (!error.marketplaceMonthClosed) throw error;
+      }
+    }
+    async function syncDailyOrderTask(task) {
+      const {account,month,from,through} = task, key = accountKey(account), attempt = dailyKey(task);
+      const today = syncDay, base = window.db, baseline = live(), revision = baseline.revision ?? null;
+      const label = dailyOrderLabel(task);
+      setQueueView({compact:'API · заказы',detail:'Загружаем · '+label,until:0});
+      let next;
+      try {
+        const saved = baseline.accounts || {};
+        const related = Object.fromEntries(Object.entries(saved).filter(([id,row])=>id===key ||
+          accountKey(canonicalSummaryOrderAccount(row,resolveOrg))===key));
+        const hasAliases = Object.keys(related).some(id=>id!==key);
+        const cached = hasAliases ? {...saved,[key]:normalizeMarketplaceOrderCache(related,resolveOrg,{recoverSeparateDates:true})[key]} : saved;
+        next = await loadDailyOrders(cached,task,today,(from,through)=>{
+          const interval = through && through!==from ? from+' — '+through : from;
+          setQueueView({detail:'Загружаем · '+label+(interval ? ' · '+interval : '')});
+        });
+      } catch (error) {
+        signal.throwIfAborted();
+        if (isTemporaryMarketplaceError(error) && !retried.has(attempt)) {
+          retried.add(attempt);
+          retrying.set(key,{until:Math.max(Date.now()+temporaryRetryDelay,error.retryAt || 0)});
+          setQueueView({error:'Отложено до повтора · '+label+' · '+error.message});
+          return;
+        }
+        refreshed.add(attempt);
+        retrying.delete(key);
+        const note = label+' · '+error.message;
+        if ([401,403].includes(error.status) || error.workerOperationUnavailable) failed.set(key,note);
+        else extraIssues.set(key+'/'+month+'/orders/'+from,note);
+        if (isTemporaryMarketplaceError(error)) defer(error.retryAt);
+        setQueueView({error:'Ошибка · '+note});
+        return;
+      }
+      if (retrying.delete(key)) setQueueView({error:''});
+      const entry = next[key], observed = entry.lastOrderRequest;
+      const issues = observed?.postingIssues || [];
+      if (issues.length) extraIssues.set(key+'/'+month+'/orders/'+from,label+' · '+issues.join(' / '));
+      if (observed && !observed.postingPartial) {
+        const ranges = entry.dailyOrderCheck?.date===today ? entry.dailyOrderCheck.ranges : [];
+        entry.dailyOrderCheck = {date:today,ranges:[...new Set([...ranges,dailyOrderRangeKey(task)])]};
+      }
+      const monthEnd = window.stockMonthEnd(month);
+      const returnTask = {...task,through:monthEnd<today ? monthEnd : today};
+      const returnKey = key+'/'+month+'/daily-returns';
+      if (!attemptedSupplements.has(returnKey) && summaryOzonReturnsNeeded(returnTask,entry,today,rollingOrderStart(today))) {
+        attemptedSupplements.add(returnKey);
+        try {
+          setQueueView({detail:'Обновляем возвраты · '+label});
+          const result = await loadOzonOrderReturns(config,account,month,today,entry,{...marketplaceRequestDependencies,signal});
+          entry.orders = result.facts;
+          entry.ozonReturnMonths = {...entry.ozonReturnMonths,[month]:{...result.summary,checked:today}};
+        } catch (error) {
+          signal.throwIfAborted();
+          extraIssues.set(returnKey,'Возвраты Ozon · '+label+' · '+error.message);
+          if (isTemporaryMarketplaceError(error)) defer(error.retryAt);
+        }
+      }
+      signal.throwIfAborted();
+      if (!canManage() || window.db!==base || (live().revision ?? null)!==revision) {
+        throw new Error('База изменилась во время загрузки заказов. Откройте текущую версию и запустите очередь снова.');
+      }
+      const patch = {...baseline,accounts:next,revision:crypto.randomUUID()};
+      const checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,{month,account:key,from,through,
+        label,ordersOnly:true});
+      await persist(checkpoint);
+      refreshed.add(attempt);
+    }
     const financeToday = syncDay;
-    const financeTasks = planMarketplaceFinanceMonths(accounts,live().financeChecks || {},financeToday,selectedMonth,{automatic,isClosed})
+    const financeTasks = skipFinance ? [] : planMarketplaceFinanceMonths(accounts,live().financeChecks || {},financeToday,selectedMonth,{automatic,isClosed})
       .filter(task=>selectedPeriod(task.month));
     const financeAttempts = new Set(), financeBlocked = new Set(), financeRetries = new Map();
     function nextFinancePlan() {
@@ -1534,7 +1683,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
         return;
       }
       const previous = window.skosClone(scope.previous);
-      setQueueView({compact:'API · '+month,detail:'Загружаем · '+label,until:0});
+      setQueueView({compact:rolling ? 'API · финансы' : 'API · '+month,detail:'Загружаем · '+label,until:0});
       let finance, sourceIssue = '', oldReportRejected = false;
       const progress = message=>setQueueView({detail:label+' · '+message});
       try {
@@ -1634,7 +1783,6 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
       const patch = {...baseline,financeChecks,revision:crypto.randomUUID()};
       let checkpoint;
       try {
-        summaryOrderFinanceRevision = {base,before:baseline.revision,after:patch.revision};
         checkpoint = await window.saveSkosMarketplaceCheckpoint(patch,revision,
           {month,account:key,label:label+(descriptions[state] || ''),financeOnly:true,financeState:state,empty,paymentsUpdated},reconciled.finance);
       } catch (error) {
@@ -1657,10 +1805,11 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
     let preferFinance = true;
     const loadMonth = createMarketplaceMonthLoader(config,{signal,...marketplaceRequestDependencies});
     while (!signal.aborted && canManage()) {
-      const nextTaskPlan = financeOnly ? null : nextTask();
+      const nextTaskPlan = nextTask();
       const operationsReady = nextTaskPlan && nextTaskPlan.until<=Date.now();
-      const currentOrdersReady = !selectedMonth && operationsReady && !nextTaskPlan.task.onlySupplement &&
-        nextTaskPlan.task.month===window.today().slice(0,7);
+      const readyTask = operationsReady && nextTaskPlan.task;
+      const currentOrdersReady = !selectedMonth && readyTask && !readyTask.onlySupplement &&
+        (rolling ? readyTask.priority<2 : readyTask.month===window.today().slice(0,7));
       const financePlan = !currentOrdersReady && (preferFinance || !operationsReady) ? nextFinancePlan() : null;
       if (financePlan && financePlan.until<=Date.now()) {
         await syncFinanceTask(financePlan.task);
@@ -1675,6 +1824,11 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
       }
       const {task} = nextTaskPlan;
       preferFinance = true;
+      if (rolling) {
+        if (task.dailySupplement) await syncDailySupplement(task,loadMonth);
+        else await syncDailyOrderTask(task);
+        continue;
+      }
       const key = accountKey(task.account), attempt = key+'/'+task.month;
       const baseline = live(), today = window.today(), base = window.db;
       const wbStatusTask = task.account.market==='WB' && task.onlySupplement &&
@@ -1784,7 +1938,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
         }
       }
       if (task.account.market!=='WB' || wbStatusTask) attemptedSupplements.add(attempt);
-      if (wbStockTask) attemptedWbStock.add(attempt);
+      if (wbStockTask) attemptedStock.add(attempt);
       if (signal.aborted) break;
       if (isClosed(task.month)) continue;
       if (!canManage() || window.db!==base || (live().revision ?? null)!==revision) {
@@ -1826,7 +1980,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
       await persist(checkpoint);
       if (!task.onlySupplement) refreshed.add(key);
     }
-    const noWork = selectedMonth
+    const noWork = rolling ? 'Доступные заказы за последние 90 дней уже проверены.' : selectedMonth
       ? isClosed(selectedMonth) ? 'Месяц '+selectedMonth+' закрыт. Для загрузки исправления откройте этот месяц.'
         : 'За '+selectedMonth+' нет доступных данных для загрузки. Проверьте периоды активных кабинетов и глубину истории API.'
       : 'Доступные данные в периодах активных кабинетов уже проверены. Для повторной загрузки выберите месяц.';
@@ -1840,6 +1994,7 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
       financeReplaced ? 'Отчётов заменено после сверки: '+financeReplaced+'.' : '',
       financeReview ? 'Отчётов с расхождением для сверки: '+financeReview+'.' : '',
       paymentUpdates ? 'Отчётов о платежах Маркета: '+paymentUpdates+'.' : '',
+      orderWindows ? 'Сохранено интервалов заказов по кабинетам: '+orderWindows+'.' : '',
       done ? 'Месяцев с обновлёнными операциями по кабинетам: '+done+'.' : '',
       stockUpdates ? 'Обновлено складских отчётов WB: '+stockUpdates+'.' : '',
       statusUpdates ? 'Обновлено месяцев со статусами WB: '+statusUpdates+'.' : '',
@@ -1866,7 +2021,9 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
       }
       localStorage.setItem(syncResultsKey,JSON.stringify(results));
     } catch {}
-    if (!summaryScope && (!selectedMonth || signal.aborted) && canManage()) rememberAutomaticSync(signal.aborted ? 0 : retryAt,syncDay);
+    if (rolling && !orderScope && canManage()) {
+      rememberAutomaticSync(signal.aborted ? Date.now()+autoSyncRetryDelay : retryAt,syncDay);
+    }
     syncing = false;
     queue = null;
     setQueueView({compact:'',until:0,nextMonth:''});
@@ -1875,34 +2032,25 @@ async function syncMarketplaceMonths(settings,selectedMonth,{automatic = false,o
 }
 
 async function checkAutomaticSync() {
-  const ready = ()=>canManage() && !syncing && !marketplaceSettingsBusy() &&
+  const ready = ()=>canManage() && !isDemo() && !syncing && !pendingSummaryOrderSync && !marketplaceSettingsBusy() &&
     navigator.onLine!==false && automaticSyncEnabled() && automaticSyncDue();
   if (autoStarting || !ready()) return;
   const settings = getSettings();
-  if (!activeAccounts(settings).some(account=>marketplaceWorker(settings,account.market))) return;
+  if (!readySummaryOrderAccounts(settings,marketplaceOrgResolver(marketplaceIdentity()),{}).length) return;
   autoStarting = true;
+  let started = false;
   try {
     await withMarketplaceQueue(()=>{
-      if (ready()) return syncMarketplaceMonths(settings,undefined,{automatic:true});
+      if (!ready()) return;
+      started = true;
+      return syncMarketplaceMonths(settings,undefined,{automatic:true,rolling:true});
     });
   } catch {
     rememberAutomaticSync(Date.now()+autoSyncRetryDelay);
   } finally {
     autoStarting = false;
+    if (started && window.db.tab==='dash') window.renderDashTab?.();
   }
-}
-
-function cancelSummaryOrderRead() {
-  const read = activeSummaryOrderRead;
-  if (read?.controller) {
-    read.controller.abort();
-    read.interrupted = true;
-    read.status = 'Загрузка заказов остановлена при смене периода.';
-    const pending = pendingSummaryOrderCancel = read.promise;
-    pending?.finally(()=>{if (pendingSummaryOrderCancel===pending) pendingSummaryOrderCancel = undefined;});
-  }
-  activeSummaryOrderRead = undefined;
-  return pendingSummaryOrderCancel;
 }
 
 const canonicalSummaryOrderAccount = (account,resolveOrg)=>({...account,org:resolveOrg(account.org),
@@ -1925,69 +2073,6 @@ window.summaryOrderHistoryScope = request=>{
   if (![from,end].every(summaryISODate) || (from>through && !request.includeToday)) return null;
   return {...request,year,month,from,through,includeToday:Boolean(request.includeToday)};
 };
-
-window.summaryOrderHistoryStatus = request=>{
-  const selection = window.summaryOrderHistoryScope(request);
-  const read = selection && summaryOrderReads.get(summaryOrderReadKey(marketScope(selection)));
-  const today = window.today();
-  const canLoadSelection = Boolean(selection && [...summaryOrderWindows(selection,today,shiftDays(today,-89)).values()]
-    .some(slices=>slices.some(slice=>!slice.todayOnly)));
-  return {loading:Boolean(read?.controller && !read.controller.signal.aborted),text:read?.status || '',canLoadSelection};
-};
-
-const summaryMonthSelected = (scope,month)=>
-  (scope.year==='ALL' || month.slice(0,4)===scope.year) && (scope.month==='ALL' || month.slice(5)===scope.month);
-
-function summaryOrderWindows(scope,today,earliest) {
-  const windows = new Map();
-  const from = scope.from>earliest ? scope.from : earliest;
-  for (let first = from.slice(0,7)+'-01';first<=scope.through;) {
-    const month = first.slice(0,7), end = window.stockMonthEnd(month);
-    const through = end<scope.through ? end : scope.through;
-    if (from<=through && summaryMonthSelected(scope,month)) {
-      windows.set(month,[{from:first>from ? first : from,through}]);
-    }
-    first = shiftDays(end,1);
-  }
-  if (scope.includeToday && !(scope.from<=today && scope.through>=today && summaryMonthSelected(scope,today.slice(0,7)))) {
-    const month = today.slice(0,7);
-    windows.set(month,[...(windows.get(month) || []),{from:today,through:today,todayOnly:true}]);
-  }
-  return windows;
-}
-
-function planSummaryOrderTasks(accounts,cache,scope,windows,today,earliest) {
-  return [...windows].flatMap(([month,slices])=>planMarketplaceMonths(accounts,cache,today,undefined,{month}).flatMap(task=>{
-    const {account} = task, key = accountKey(account);
-    const incomplete = (from,through)=>{
-      const selection = {...scope,year:'ALL',month:'ALL',from,through};
-      const source = summaryOrderAccountForScope(cache,key,selection);
-      return marketplaceOrderCoverage([account],source ? {[key]:source} : {},selection,today).missing>0;
-    };
-    const requested = slices.map(slice=>({...slice,from:slice.from>task.from ? slice.from : task.from,
-      through:slice.through<task.through ? slice.through : task.through})).filter(slice=>slice.from<=slice.through);
-    if (account.market==='OZON' && month+'-01'>=earliest && requested.some(slice=>!slice.todayOnly)) {
-      const enriched = {...task,enrichOzonReturns:true};
-      if (requested.some(slice=>incomplete(slice.from,slice.through))) return [enriched];
-      if (summaryOzonReturnsNeeded(task,summaryOrderAccounts[key] || cache[key],today,earliest)) {
-        return [{...enriched,onlyReturns:true}];
-      }
-      return scope.force ? [enriched] : [];
-    }
-    if (account.market!=='WB') {
-      return requested.filter(slice=>(scope.force && !slice.todayOnly) || incomplete(slice.from,slice.through))
-        .map(({from,through,todayOnly})=>({...task,from,through,todayOnly}));
-    }
-    const days = [];
-    for (const slice of requested) {
-      for (let day=slice.through;day>=slice.from;day=shiftDays(day,-1)) {
-        if (incomplete(day,day)) days.push({...task,from:day,through:day,todayOnly:slice.todayOnly});
-      }
-    }
-    return days;
-  })).sort((a,b)=>Number(a.account.market==='WB')-Number(b.account.market==='WB') ||
-    Number(Boolean(a.todayOnly))-Number(Boolean(b.todayOnly)) || b.from.localeCompare(a.from));
-}
 
 function readySummaryOrderAccounts(settings,resolveOrg,scope) {
   const accounts = new Map();
@@ -2019,227 +2104,69 @@ function summaryOzonReturnsNeeded(task,account,today,earliest) {
   return !returns || returns.postingPartial || (month>=recentStart(today).slice(0,7) && returns.checked!==today);
 }
 
-async function loadSummaryOrderHistory(read,controller,settings,tasks,cache,today,earliest,oldDates) {
-  const {signal} = controller;
-  const dependencies = {signal,...marketplaceRequestDependencies,retries:0,ordersOnly:true};
-  const load = createMarketplaceMonthLoader(settings,dependencies);
-  const current = ()=>{
-    syncSummaryOrderSource(live(),window.today());
-    return activeSummaryOrderRead===read && !signal.aborted && canManage() && window.db.tab==='dash';
-  };
-  const issues = [], blocked = new Set();
-  const cannotContinue = error=>[401,403,404,429].includes(error.status) || error.workerOperationUnavailable || error.retryAt>0;
-  let started = false;
-  const work = async()=>{
-    if (!current()) return;
-    started = true;
-    let accounts = {...cache,...summaryOrderAccounts};
-    for (const [index,task] of tasks.entries()) {
-      if (!current()) return;
-      const {account,month} = task, key = accountKey(account);
-      if (blocked.has(key)) continue;
-      const label = marketNames[account.market]+' · '+month;
-      read.status = (task.onlyReturns ? 'Загружаем возвраты' : 'Загружаем заказы')+
-        ' · '+label+' · '+(index+1)+' из '+tasks.length+'.';
-      if (index>0) window.renderDashTab?.();
-      let next;
-      try {
-        next = task.onlyReturns ? accounts : await load(accounts,task,today);
-      } catch (error) {
-        if (signal.aborted) return;
-        issues.push(label+' · '+error.message);
-        if (cannotContinue(error)) blocked.add(key);
-        continue;
-      }
-      if (!current()) return;
-      let entry = next[key];
-      const coverage = entry.syncedMonths[month];
-      if (coverage.postingIssues?.length) issues.push(coverage.postingIssues.join(' / '));
-      if (task.enrichOzonReturns && summaryOzonReturnsNeeded(task,entry,today,earliest)) {
-        try {
-          const returns = await loadOzonOrderReturns(settings,account,month,today,entry,dependencies);
-          if (!current()) return;
-          entry = {...entry,orders:returns.facts,
-            ozonReturnMonths:{...entry.ozonReturnMonths,[month]:{...returns.summary,checked:today}}};
-        } catch (error) {
-          if (signal.aborted) return;
-          issues.push('Возвраты Ozon · '+month+' · '+error.message);
-          if (cannotContinue(error)) blocked.add(key);
-        }
-      }
-      accounts = {...next,[key]:entry};
-      if (!task.onlyReturns) {
-        if (!summaryOrderRanges.has(key)) summaryOrderRanges.set(key,new Map());
-        const months = summaryOrderRanges.get(key), ranges = months.get(month) || [];
-        const observed = {...coverage,from:task.from,through:task.through,
-          postingPartial:Boolean(coverage.postingIssues?.length)};
-        const duplicate = range=>range.from===observed.from && range.through===observed.through &&
-          JSON.stringify(range.postingIssues)===JSON.stringify(observed.postingIssues);
-        months.set(month,[...ranges.filter(range=>!duplicate(range)),observed]);
-      }
-      summaryOrderAccounts = {...summaryOrderAccounts,[key]:entry};
-    }
-    if (!current()) return;
-    const scoped = summaryOrdersForScope(cache,read.scope);
-    const coverage = marketplaceOrderCoverage(read.connections,scoped,read.scope,today);
-    read.status = [issues[0],oldDates,coverage.missing && 'По части выбранных дат заказов из API пока нет.']
-      .filter(Boolean).join(' ');
-  };
-  try {
-    if (navigator.locks || (!syncing && !buyoutRun && !autoStarting)) await withMarketplaceQueue(work,async()=>{
-      if (!current()) return;
-      read.status = 'API занят другой загрузкой. Заказы загрузятся после неё.';
-      window.renderDashTab?.();
-      await navigator.locks.request(marketplaceQueueLock,{signal},work);
-    });
-    if (!started && current()) {
-      read.interrupted = true;
-      read.status = 'API занят другой загрузкой. Повторите загрузку заказов после её завершения.';
-    }
-  } catch (error) {
-    if (current()) read.status = error.message || 'Не удалось загрузить заказы за выбранные даты.';
-  } finally {
-    if (read.controller===controller) {
-      read.controller = undefined;
-      if (window.db.tab!=='dash') {
-        read.interrupted = true;
-        read.status = 'Загрузка заказов остановлена при смене раздела.';
-        if (activeSummaryOrderRead===read) activeSummaryOrderRead = undefined;
-      }
-    }
-    if (current()) window.renderDashTab?.();
+let pendingSummaryOrderSync, summaryOrderStatus = '';
+
+function includesRollingDate(selection,today) {
+  if (!selection) return false;
+  const earliest = marketplaceMarket(selection.market)==='WB' ? wbAvailableFrom(today) : rollingOrderStart(today);
+  const from = [selection.from,earliest,startDate].sort().at(-1);
+  for (let start=from.slice(0,7)+'-01';start<=selection.through;) {
+    const month = start.slice(0,7);
+    const end = window.stockMonthEnd(month);
+    if (end>=from && (selection.year==='ALL' || month.slice(0,4)===selection.year) &&
+        (selection.month==='ALL' || month.slice(5)===selection.month)) return true;
+    start = shiftDays(end,1);
   }
+  return false;
 }
+
+window.summaryOrderHistoryStatus = request=>{
+  const selection = window.summaryOrderHistoryScope(request);
+  const canLoadSelection = includesRollingDate(selection,window.today());
+  const loading = Boolean(queue?.rolling || autoStarting || pendingSummaryOrderSync);
+  const text = !selection ? '' : !canLoadSelection ? 'За этот период показана сохранённая история заказов.' :
+    loading ? (queue?.rolling ? queueView.detail : '') || 'Запускаем ежедневное обновление заказов…' :
+    navigator.onLine===false ? 'Нет подключения к сети. Показаны сохранённые заказы.' : summaryOrderStatus;
+  return {loading,text,canLoadSelection};
+};
 
 window.refreshSummaryOrderHistory = request=>{
-  const selection = window.summaryOrderHistoryScope(request);
-  if (!selection) {
-    cancelSummaryOrderRead();
-    return '';
-  }
-  const api = live(), today = window.today(), earliest = shiftDays(today,-89);
-  const scope = marketScope(selection), windows = summaryOrderWindows(scope,today,earliest);
-  syncSummaryOrderSource(api,today);
-  const key = summaryOrderReadKey(scope);
-  let read = summaryOrderReads.get(key);
-  const changed = activeSummaryOrderRead!==read;
-  const wait = changed ? cancelSummaryOrderRead() : pendingSummaryOrderCancel;
-  if ((read?.controller && !read.controller.signal.aborted) ||
-      (read?.attempted && !request.force && !(changed && read.interrupted))) {
-    activeSummaryOrderRead = read;
-    return read.status;
-  }
-  const settings = getSettings();
-  const resolveOrg = marketplaceOrgResolver(marketplaceIdentity());
-  const connections = marketplaceQueueAccounts(managedConnections(settings),today)
-    .map(account=>canonicalSummaryOrderAccount(account,resolveOrg));
-  if (!read) {
-    if (summaryOrderReads.size>=4) summaryOrderReads.delete(summaryOrderReads.keys().next().value);
-    read = {scope,status:''};
-    summaryOrderReads.set(key,read);
-  }
-  read.connections = connections;
-  activeSummaryOrderRead = read;
-  const cache = normalizeMarketplaceOrderCache(api.accounts || {},resolveOrg,{recoverSeparateDates:true});
-  const cached = summaryOrdersForScope(cache,scope);
-  const coverage = marketplaceOrderCoverage(connections,cached,scope,today);
-  const oldDates = scope.from<earliest ? 'Даты старше 90 дней доступны по сохранённой истории заказов.' : '';
-  const complete = coverage.total>0 && !coverage.missing;
-  if (!windows.size) return read.status = oldDates;
-  if (!canManage() || isDemo()) return read.status = complete ? oldDates : 'Загрузка заказов из API доступна владельцу базы.';
-  if (!request.force && !automaticSyncEnabled()) return read.status = complete ? oldDates : 'Автоматическая загрузка API отключена.';
-  if (navigator.onLine===false) return read.status = 'Нет подключения к сети. Показаны сохранённые заказы.';
-  const accounts = readySummaryOrderAccounts(settings,resolveOrg,scope);
-  if (!accounts.length) return read.status = complete ? oldDates : 'Для выбранных кабинетов нет готового подключения API в этом браузере.';
-
-  const tasks = planSummaryOrderTasks(accounts,cached,scope,windows,today,earliest);
-  if (!tasks.length) return read.status = complete ? oldDates : oldDates || 'По выбранным датам нет доступных периодов для загрузки из API.';
-  const controller = read.controller = new AbortController();
-  read.interrupted = false;
-  read.attempted = true;
-  read.status = 'Загружаем заказы по выбранным датам…';
-  read.promise = Promise.resolve(wait).then(()=>loadSummaryOrderHistory(read,controller,settings,tasks,cache,today,earliest,oldDates));
-  return read.status;
-};
-
-const automaticSummaryAttempts = new Map();
-let summaryRefreshTimer, pendingSummaryRefresh;
-
-function scheduleSummaryRefresh(delay) {
-  clearTimeout(summaryRefreshTimer);
-  summaryRefreshTimer = setTimeout(runSummaryRefresh,delay);
-}
-
-async function runSummaryRefresh() {
-  const pending = pendingSummaryRefresh;
-  if (!pending || window.db.tab!=='dash' || !canManage() || isDemo() || !automaticSyncEnabled() || navigator.onLine===false) return;
-  if (syncing || buyoutRun || autoStarting || marketplaceSettingsBusy()) return scheduleSummaryRefresh(2000);
-  const {scope,key,dateRange} = pending;
-  if (automaticSummaryAttempts.has(key)) return;
-  const settings = getSettings();
-  const ready = readySummaryOrderAccounts(settings,marketplaceOrgResolver(marketplaceIdentity()),scope);
-  if (!ready.length) {
-    pendingSummaryRefresh = undefined;
-    return;
-  }
-  let started = false;
-  try {
-    await withMarketplaceQueue(async()=>{
-      started = true;
-      if (automaticSummaryAttempts.size>=80) automaticSummaryAttempts.delete(automaticSummaryAttempts.keys().next().value);
-      automaticSummaryAttempts.set(key,true);
-      await syncMarketplaceMonths(settings,undefined,{automatic:true,summaryScope:scope,financeOnly:true});
-      const period = scope.year+'-'+scope.month;
-      if (pendingSummaryRefresh?.key===key && window.db.tab==='dash' && isMarketplaceMonth(period) &&
-          window.db.locked?.[period] && scope.market!=='WB' && scope.market!=='YM') {
-        const through = window.stockMonthEnd(period);
-        for (const account of ready) {
-          if (account.market!=='OZON' || !marketplaceMonthInPeriod(account,period)) continue;
-          const id = accountKey(account), state = live().accounts?.[id];
-          const saved = summaryClosedOzonBalances.get(id)?.[period] || state?.ozonBalanceMonths?.[period];
-          if ((saved?.paid!=null && saved.through>=through) || !canManage() || window.db.tab!=='dash' ||
-              pendingSummaryRefresh?.key!==key) continue;
-          try {
-            const day = window.today();
-            const result = await readOzonBalanceDetails(settings,account,period,day,{...marketplaceRequestDependencies,signal:AbortSignal.timeout(30000)});
-            if (canManage() && live().accounts?.[id]===state && result.paid!=null) {
-              summaryClosedOzonBalances.set(id,{...summaryClosedOzonBalances.get(id),[period]:{...result,checked:day}});
-            }
-          } catch (error) {
-            setQueueView({error:error.message});
-          }
+  if (!request) return '';
+  if (request.force && canManage() && !isDemo() && navigator.onLine!==false && !pendingSummaryOrderSync) {
+    const base = window.db, selection = marketScope({...request,scheme:'ALL'});
+    const settings = getSettings(), resolveOrg = marketplaceOrgResolver(marketplaceIdentity());
+    if (!readySummaryOrderAccounts(settings,resolveOrg,selection).length) {
+      summaryOrderStatus = 'Для выбранных кабинетов нет готового подключения API в этом браузере.';
+    } else if (queue?.rolling && !queue.scope) {
+      return window.summaryOrderHistoryStatus(request).text;
+    } else if (!navigator.locks && syncing) {
+      summaryOrderStatus = 'API занят другой загрузкой. Повторите после её завершения.';
+    } else {
+      summaryOrderStatus = '';
+      const run = ()=>{
+        if (canManage() && window.db===base) {
+          return syncMarketplaceMonths(getSettings(),undefined,{rolling:true,orderScope:selection,skipFinance:true});
         }
-        if (window.db.tab==='dash') window.renderDashTab?.();
-      }
-    });
-    if (started && !dateRange && pendingSummaryRefresh?.key===key && window.db.tab==='dash' && scope.year!=='ALL') {
-      await syncBuyoutHistory(scope,scope.year,{closedOnly:true});
+      };
+      const controller = new AbortController();
+      const promise = Promise.resolve().then(()=>navigator.locks ?
+        navigator.locks.request(marketplaceQueueLock,{signal:controller.signal},run) : run());
+      pendingSummaryOrderSync = controller;
+      promise.catch(()=>{
+        if (!controller.signal.aborted) summaryOrderStatus='Не удалось запустить загрузку заказов.';
+      }).finally(()=>{
+        if (pendingSummaryOrderSync===controller) pendingSummaryOrderSync = undefined;
+        if (window.db===base && window.db.tab==='dash') window.renderDashTab?.();
+      });
     }
-  } catch (error) {
-    setQueueView({error:error.message});
+  } else if (!request.force && !pendingSummaryOrderSync) {
+    checkAutomaticSync();
   }
-  if (!started && pendingSummaryRefresh?.key===key) scheduleSummaryRefresh(2000);
-}
-
-window.refreshSummaryMarketplace = request=>{
-  if (!request || !canManage() || isDemo() || !automaticSyncEnabled()) return;
-  const {year,month,org,orgIds,market,shop,scheme:fulfillment} = marketScope(request);
-  const today = window.today();
-  const {from,through} = request;
-  const dateRange = Boolean(from || through);
-  if (dateRange && (![from,through].every(summaryISODate) || from>through || from>today)) return;
-  const annual = month==='ALL';
-  const exact = year!=='ALL' && !annual ? year+'-'+month : '';
-  const previous = exact ? (request.comparison==='YOY' ? String(Number(year)-1)+'-'+month : shiftDays(exact+'-01',-1).slice(0,7)) : '';
-  const previousYear = year!=='ALL' && annual ? String(Number(year)-1) : '';
-  const includes = dateRange ? period=>period>=from.slice(0,7) && period<=through.slice(0,7) :
-    period=>previous===period || previousYear && period.startsWith(previousYear+'-') ||
-    (year==='ALL' || period.startsWith(year+'-')) && (annual || period.endsWith('-'+month));
-  const key = JSON.stringify([today,year,month,org,orgIds,market,shop,fulfillment,previous,from?.slice(0,7),through?.slice(0,7)]);
-  if (pendingSummaryRefresh?.key===key) return;
-  pendingSummaryRefresh = {scope:{year,month,org,orgIds,market,shop,scheme:fulfillment,includes},key,dateRange};
-  if (!automaticSummaryAttempts.has(key)) scheduleSummaryRefresh(350);
+  return window.summaryOrderHistoryStatus(request).text;
 };
+
+// Summary and Settings share the daily queue. Changing Summary filters does not start historical import jobs.
+window.refreshSummaryMarketplace = ()=>checkAutomaticSync();
 
 function openSettings(startSync = false) {
   if (!canManage() || document.getElementById('skos-api-dialog')) return;
@@ -3103,7 +3030,7 @@ function openSettings(startSync = false) {
     renderAccounts();
     tell('');
     try {
-      await withMarketplaceQueue(()=>syncMarketplaceMonths(settings,selectedMonth,{onlyAccount}),
+      await withMarketplaceQueue(()=>syncMarketplaceMonths(settings,selectedMonth,{onlyAccount,rolling:!selectedMonth}),
         ()=>tell('Очередь уже запущена в другой вкладке браузера.'));
     } catch {
       tell('Не удалось запустить очередь. Повторите попытку.');
@@ -3128,12 +3055,18 @@ document.getElementById('skos-api-settings').addEventListener('click',()=>openSe
 document.getElementById('report-api-sync').addEventListener('click',()=>openSettings(true));
 document.addEventListener('skos-section-change',updateStatus);
 document.addEventListener('skos-cloud-role-change',()=>{
-  if (!canManage()) queue?.controller.abort();
+  if (!canManage()) {
+    queue?.controller.abort();
+    pendingSummaryOrderSync?.abort();
+    summaryOrderStatus = '';
+  }
+  else checkAutomaticSync();
   updateStatus();
 });
 
 document.addEventListener('visibilitychange',checkAutomaticSync);
 window.addEventListener('online',checkAutomaticSync);
 setInterval(checkAutomaticSync,60000);
+checkAutomaticSync();
 if (window.db.tab==='dash' && window.skosSummaryReconciliation) window.renderDashTab?.();
 if (window.db.tab==='balance') window.renderBalanceTab?.();

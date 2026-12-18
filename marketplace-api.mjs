@@ -2,8 +2,8 @@ import {accountKey, marketplaceOrderScheme, mergeAccount, number, ozonFunnelLine
   from './marketplace-operations.mjs?v=20261218-order-filters';
 import {reconcileFbsReturns} from './marketplace-fbs-fifo.mjs?v=20261212-api-recovery';
 import './marketplace-colors.js?v=20261216-color-aliases';
-import {coverageBounds,marketplaceMonthInPeriod,recentStart,syncedMonthRanges,yandexOrderSourceVersion}
-  from './marketplace-months.mjs?v=20261218-order-filters';
+import {coverageBounds,marketplaceMonthInPeriod,recentStart,rememberMarketplaceOrderRange,syncedMonthRanges,yandexOrderSourceVersion}
+  from './marketplace-months.mjs?v=20261220-order-ranges';
 
 const gatewayStatuses = new Set([502,503,504]);
 const transientStatuses = new Set([408,429,500,...gatewayStatuses]);
@@ -622,23 +622,24 @@ async function fetchOzon({account,request,from,through,liveStock,onProgress,wait
   if (postingIssues.size===readers.length && !orders.length) {
     throw new Error([...postingIssues.values()].join(' / '));
   }
+  const warehouse = liveStock ? await fetchOzonStock(account,request) : {};
+  return {orders,empty:empty && !postingIssues.size,postingIssues:[...postingIssues.values()],...warehouse};
+}
+
+async function fetchOzonStock(account,request) {
   const limit = 100;
-  let raw, stockIssue;
-  if (liveStock) {
-    try {
-      raw = await offsetPages(offset=>request(account,'ozon-stock',{},{limit,offset,warehouse_type:'ALL'}),payload=>{
-        const items = check(payload.result?.rows,'остатки Ozon');
-        return {items,more:items.length===limit};
-      },limit);
-    } catch (error) {
-      if (!ozonSourceDenied(error)) throw error;
-      stockIssue = error.message;
-    }
+  try {
+    const raw = await offsetPages(offset=>request(account,'ozon-stock',{},{limit,offset,warehouse_type:'ALL'}),payload=>{
+      const items = check(payload.result?.rows,'остатки Ozon');
+      return {items,more:items.length===limit};
+    },limit);
+    return {stock:raw.flatMap(row=>row.sku && row.warehouse_name ? [{sku:code(row.sku),art:code(row.item_code),
+      title:code(row.item_name),...colorFields(row),warehouse:code(row.warehouse_name),qty:positive(row.free_to_sell_amount),
+      inWayToClient:null,inWayFromClient:null}] : [])};
+  } catch (error) {
+    if (!ozonSourceDenied(error)) throw error;
+    return {stockIssue:error.message};
   }
-  const stock = raw?.flatMap(row=>row.sku && row.warehouse_name ? [{sku:code(row.sku),art:code(row.item_code),
-    title:code(row.item_name),...colorFields(row),warehouse:code(row.warehouse_name),qty:positive(row.free_to_sell_amount),
-    inWayToClient:null,inWayFromClient:null}] : []);
-  return {orders,stock,empty:empty && !postingIssues.size,postingIssues:[...postingIssues.values()],stockIssue};
 }
 
 function ymPrice(prices) {
@@ -731,17 +732,7 @@ async function fetchYandex({account,request,from,through,liveStock,recent,active
       }
     }
   }
-  let stock;
-  if (liveStock && fboApplicable) {
-    const raw = await tokenPages(
-      token=>request(account,'ym-stock',{limit:200,pageToken:token || undefined},{}),
-      payload=>[check(payload.result?.warehouses,'остатки Яндекс Маркета'),payload.result.paging?.nextPageToken]
-    );
-    stock = raw.flatMap(warehouse=>check(warehouse.offers,'остатки Яндекс Маркета').flatMap(row=>row.offerId ? [{
-      sku:code(row.offerId),art:code(row.offerId),...colorFields(row),warehouse:code(warehouse.warehouseId),
-      qty:sum(check(row.stocks,'тип остатка').filter(stock=>stock.type==='FIT'),stock=>positive(stock.count)),inWayToClient:null,inWayFromClient:null
-    }] : []));
-  }
+  const stock = liveStock && fboApplicable ? await fetchYandexStock(account,request) : undefined;
   if (recent && campaign.placementType==='FBS' && (orders.some(row=>row.fbsReturnQty>0) || cached?.fbsReturnBuffer?.length)) {
     // The relay's returns query has an open-ended range and is only used for active cabinets.
     if (!activeNow) return {orders,stock,fboApplicable,orderScheme,empty:false};
@@ -779,6 +770,17 @@ async function fetchYandex({account,request,from,through,liveStock,recent,active
     }
   }
   return {orders,stock,fboApplicable,orderScheme,empty};
+}
+
+async function fetchYandexStock(account,request) {
+  const raw = await tokenPages(
+    token=>request(account,'ym-stock',{limit:200,pageToken:token || undefined},{}),
+    payload=>[check(payload.result?.warehouses,'остатки Яндекс Маркета'),payload.result.paging?.nextPageToken]
+  );
+  return raw.flatMap(warehouse=>check(warehouse.offers,'остатки Яндекс Маркета').flatMap(row=>row.offerId ? [{
+    sku:code(row.offerId),art:code(row.offerId),...colorFields(row),warehouse:code(warehouse.warehouseId),
+    qty:sum(check(row.stocks,'тип остатка').filter(stock=>stock.type==='FIT'),stock=>positive(stock.count)),inWayToClient:null,inWayFromClient:null
+  }] : []));
 }
 
 const connectors = {WB:fetchWb,OZON:fetchOzon,YM:fetchYandex};
@@ -977,44 +979,61 @@ export function createMarketplaceMonthLoader(config,dependencies) {
     campaigns.set(key,campaign);
     return campaign;
   }
-  return async (previous,{account,month,from,through,onlySupplement},today,onProgress = ()=>{}) => {
+  return async (previous,{account,month,from,through,onlySupplement,onlyStock},today,onProgress = ()=>{}) => {
     const key = accountKey(account), cached = previous[key];
     const currentMonth = today.slice(0,7);
     const activeNow = marketplaceMonthInPeriod(account,currentMonth);
     const liveStock = !ordersOnly && month===currentMonth, recent = through>=recentStart(today);
-    if (account.market==='WB' && onlySupplement && !ordersOnly) {
-      const stock = await fetchWbWarehouseStock({account,request,onProgress,wbStockTasks,
-        signal:dependencies?.signal,wait:dependencies?.wait || sleep,now:dependencies?.now || Date.now});
-      const next = {...previous,[key]:{...cached,stock,stockDay:today}};
-      reconcileFbsReturns(previous,next,new Map([[key,[]]]),today);
+    if (!ordersOnly && (onlyStock || account.market==='WB' && onlySupplement)) {
+      const {org,market,store} = account;
+      let stock, fboApplicable;
+      if (market==='WB') {
+        stock = await fetchWbWarehouseStock({account,request,onProgress,wbStockTasks,
+          signal:dependencies?.signal,wait:dependencies?.wait || sleep,now:dependencies?.now || Date.now});
+      } else if (market==='OZON') {
+        const result = await fetchOzonStock(account,request);
+        if (result.stockIssue) throw new Error(result.stockIssue);
+        stock = result.stock;
+      } else {
+        const campaign = await yandexCampaign(account);
+        fboApplicable = campaign.placementType ? campaign.placementType==='FBY' : undefined;
+        if (fboApplicable) stock = await fetchYandexStock(account,request);
+      }
+      if (!stock && fboApplicable==null) return previous;
+      const next = {...previous,[key]:{org,market,store:store || '',...cached,
+        ...(fboApplicable!=null && {fboApplicable}),...(stock && {stock,stockDay:today})}};
+      if (stock) reconcileFbsReturns(previous,next,new Map([[key,[]]]),today);
       return next;
     }
-    const result = await connectors[account.market]({account,request,from,through,cached,liveStock,recent,activeNow,yandexCampaign,
+    const result = await connectors[account.market]({account,request,from,through,cached,liveStock,recent:recent && !ordersOnly,activeNow,yandexCampaign,
       signal:dependencies?.signal,wait:dependencies?.wait,now:dependencies?.now,wbStockTasks,onProgress});
-    const orders = result.orders.filter(row=>row.date>=startDate);
+    const orders = result.orders.filter(row=>row.date>=startDate && row.date>=from && row.date<=through);
     const syncedMonths = {...syncedMonthRanges(cached)};
-    let prior = syncedMonths[month];
-    if (ordersOnly && prior && (prior.through<shiftDays(from,-1) || prior.from>shiftDays(through,1))) prior = null;
+    const prior = syncedMonths[month];
     const previousFullMonth = prior && !prior.postingPartial && prior.from<=from && prior.through>=through &&
-      (ordersOnly || month!==currentMonth);
-    syncedMonths[month] = {
-      from:prior && prior.from<from ? prior.from : from,
-      through:prior && prior.through>through ? prior.through : through,
-      checked:today,
+      month!==currentMonth;
+    const observed = {
+      from,through,checked:today,
       ...(account.market==='YM' && {sourceVersion:yandexOrderSourceVersion}),
-      ...(result.postingIssues?.length && {postingIssues:result.postingIssues,postingPartial:!previousFullMonth}),
-      ...(result.postingIssues?.length && {postingsChecked:{from,through}}),
+      ...(result.postingIssues?.length && {postingIssues:result.postingIssues,postingPartial:true,postingsChecked:{from,through}}),
       ...(result.orderScheme && {orderScheme:result.orderScheme}),
       ...(result.stockIssue && {stockIssue:result.stockIssue}),
-      empty:false
+      empty:result.empty===true
+    };
+    const remembered = ordersOnly ? rememberMarketplaceOrderRange(prior,cached?.separateOrderRanges?.[month],observed,account.market) : null;
+    syncedMonths[month] = remembered ? {...remembered.primary} : {
+      ...observed,from:prior && prior.from<from ? prior.from : from,
+      through:prior && prior.through>through ? prior.through : through,
+      ...(observed.postingPartial && previousFullMonth && {postingPartial:false})
     };
     const {org,market,store} = account;
     const catalog = market==='YM' ? account.business : market==='OZON' ? account.client : '';
     const updated = mergeAccount(cached,{...cached,org,market,store:store || '',...(catalog ? {catalog} : {}),
       orders,syncedMonths,...coverageBounds(syncedMonths),
+      ...(remembered && {lastOrderRequest:observed,separateOrderRanges:{...cached?.separateOrderRanges,[month]:remembered.ranges}}),
       stock:result.stock ?? cached?.stock ?? null,stockDay:result.stock ? today : cached?.stockDay || ''});
     if (result.fboApplicable!=null) updated.fboApplicable = result.fboApplicable;
-    updated.returnCoverage = false;
+    updated.returnCoverage = ordersOnly && Boolean(cached?.returnCoverage);
     if (market==='WB') {
       const recentFrom = shiftDays(today,-29);
       const hasRecentOp = row=>row.wbOps?.some(([,date])=>date>=recentFrom && date<=today);

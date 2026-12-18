@@ -1,7 +1,8 @@
 import {accountKey} from './marketplace-operations.mjs?v=20261211-wb-status';
-import './marketplace-finance-period.js?v=20261217-finance-period';
+import './marketplace-finance-period.js?v=20261220-daily-pipeline';
 
 const reportPeriod = globalThis.marketplaceFinanceReportPeriod;
+const scopeValues = globalThis.marketplaceFinanceScope;
 
 export function makeFinanceReport(account,org,month,files) {
   const shop = accountKey(account);
@@ -21,46 +22,40 @@ export function makeFinanceReport(account,org,month,files) {
 }
 
 const financeId = (shop,month) => 'api-finance:'+JSON.stringify([shop,month]);
-const itemReportId = row => row.repId || row.rId || row.reportId;
+const itemReportId = row => [row.repId,row.rId,row.reportId]
+  .map(value=>String(value ?? '').trim()).find(Boolean);
+
+export const isPriorityFinanceRegistryReport = scopeValues.priorityRegistry;
 
 function financeReportScope(data,market,org,month,shop) {
   const id = financeId(shop,month);
-  const reports = (data.reports || []).filter(row=>row.org===org && row.mp===market &&
+  const entity = scopeValues.legalEntities(data.orgs || []);
+  const owner = entity(org);
+  const reports = (data.reports || []).filter(row=>entity(row.org)===owner && scopeValues.marketplace(row.mp)===market &&
     reportPeriod(row)===month && (!row.marketplaceShop || row.marketplaceShop===shop));
   const linked = new Set((data.itemSales || []).filter(row=>row.lotCosts?.length).map(itemReportId));
-  const conflicts = reports.filter(row=>row.id!==id);
-  const api = reports.find(row=>row.id===id);
-  const frozen = linked.has(id) || Boolean(api?.apiEdited || api?.ymPdfProof || api?.ymShops?.length);
-  return {conflicts,linked,frozen,api};
-}
-
-function canReplaceManual(row,linked) {
-  return typeof row.id==='string' && row.id && row.source!=='marketplace-api' && !linked.has(row.id) &&
-    !row.scheme && !row.ymPdfProof && !row.ymShops?.length &&
-    row.wbPayoutReference==null && row.marketplacePayoutReference==null;
+  const conflicts = reports.filter(row=>String(row.id ?? '').trim()!==id);
+  const api = reports.find(row=>String(row.id ?? '').trim()===id);
+  const frozen = linked.has(id) || Boolean(api && isPriorityFinanceRegistryReport(api));
+  return {conflicts,frozen,api};
 }
 
 export function planFinanceReportImport(data,account,org,month,{allowReplacement = false,unscoped = false,auditProtected = false} = {}) {
-  const {conflicts,linked,frozen,api} = financeReportScope(data,account.market,org,month,accountKey(account));
-  let reason = '';
-  if ((frozen || conflicts.length) && !allowReplacement) reason = 'сверка сохранённого отчёта доступна после окончания месяца';
-  else if (!unscoped && conflicts.some(row=>!row.marketplaceShop)) reason = 'сохранённый отчёт требует уточнения магазина';
-  else if (frozen || conflicts.some(row=>!canReplaceManual(row,linked))) {
-    const previous = frozen ? (api && !conflicts.length ? [api] : []) : conflicts;
-    if (auditProtected && previous.length && previous.every(row=>!row.scheme)) {
-      return {blocked:false,previous,auditOnly:true};
-    }
-    reason = 'сохранённый отчёт требует уточнения состава или связи с партиями';
+  const {conflicts,frozen,api} = financeReportScope(data,account.market,org,month,accountKey(account));
+  const blocked = reason=>({blocked:true,previous:[],reason});
+  if (!frozen && !conflicts.length) return {blocked:false,previous:[]};
+  if (!allowReplacement) return blocked('сверка сохранённого отчёта доступна после окончания месяца');
+  if (!unscoped && conflicts.some(row=>!row.marketplaceShop)) return blocked('сохранённый отчёт требует уточнения магазина');
+  if (!auditProtected) return blocked('сохранённый отчёт доступен для сверки');
+  const previous = frozen ? (api && !conflicts.length ? [api] : []) : conflicts;
+  if (previous.length && previous.every(row=>!scopeValues.scheme(row.scheme) || scopeValues.scheme(row.scheme)==='ALL')) {
+    return {blocked:false,previous,auditOnly:true};
   }
-  return reason ? {blocked:true,previous:[],reason} : {blocked:false,previous:conflicts};
+  return blocked('сохранённый отчёт требует уточнения состава или связи с партиями');
 }
 
 export function financeReportCovered(data,account,org,month) {
   return planFinanceReportImport(data,account,org,month).blocked;
-}
-
-function reportFingerprint(report) {
-  return JSON.stringify(Object.keys(report).sort().map(key=>[key,report[key]]));
 }
 
 function payoutCents(report) {
@@ -72,7 +67,7 @@ function payoutCents(report) {
   return Number.isSafeInteger(cents) ? (Number(value)<0 ? -cents : cents) : null;
 }
 
-export function reconcileFinanceReport(finance,previous,{auditOnly = false} = {}) {
+export function reconcileFinanceReport(finance,previous) {
   if (!previous.length) return {finance,state:finance ? 'loaded' : 'empty'};
   const oldAmounts = previous.map(payoutCents);
   const oldTotal = oldAmounts.reduce((sum,amount)=>sum+amount,0);
@@ -81,9 +76,7 @@ export function reconcileFinanceReport(finance,previous,{auditOnly = false} = {}
     return {finance:null,state:'unverified'};
   }
   if (Math.abs(oldTotal-apiTotal)<=1) return {finance:null,state:'matched'};
-  if (auditOnly) return {finance:null,state:'review',payout:{saved:oldTotal,api:apiTotal}};
-  const replaces = previous.map(report=>({id:report.id,fingerprint:reportFingerprint(report)}));
-  return {finance:{...finance,replaces},state:'replaced'};
+  return {finance:null,state:'review',payout:{saved:oldTotal,api:apiTotal}};
 }
 
 function reportConflict(message) {
@@ -116,24 +109,20 @@ export function applyFinanceReport(data,patch) {
   const month = reportPeriod(report);
   if (!month) throw reportConflict('В финансовом отчёте указан некорректный месяц.');
   if (data.locked?.[month]) throw reportConflict('Месяц '+month+' закрыт для изменений.');
-  const {conflicts,linked,frozen,api} = financeReportScope(data,report.mp,report.org,month,report.marketplaceShop);
-  const expected = new Map(replaces.map(row=>[row.id,row.fingerprint]));
-  const scoped = new Set(conflicts);
-  const moved = (data.reports || []).some(row=>expected.has(row.id) && !scoped.has(row));
-  if (frozen || moved || conflicts.some(row=>!canReplaceManual(row,linked) ||
-      expected.get(row.id)!==reportFingerprint(row))) {
+  const id = String(report.id ?? '').trim();
+  const {conflicts,frozen,api} = financeReportScope(data,report.mp,report.org,month,report.marketplaceShop);
+  const misplaced = (data.reports || []).some(row=>row!==api && String(row.id ?? '').trim()===id);
+  if (!id || replaces.length || frozen || conflicts.length || misplaced) {
     throw reportConflict('За '+report.per+' уже есть финансовый отчёт, покрывающий этот кабинет, или данные изменились во время сверки.');
   }
-  const replacedIds = new Set([report.id,...conflicts.map(row=>row.id)]);
-  if (report.mp === 'OZON' && (api || conflicts.length)) {
-    const previous = api ? [api,...conflicts] : conflicts;
-    const previousItems = (data.itemSales || []).filter(row=>replacedIds.has(itemReportId(row)));
-    if (losesOzonQuantities(report,items,previous,previousItems)) {
+  if (report.mp === 'OZON' && api) {
+    const previousItems = (data.itemSales || []).filter(row=>itemReportId(row)===id);
+    if (losesOzonQuantities(report,items,[api],previousItems)) {
       throw reportConflict('Прежний отчёт Ozon сохранён: в новых начислениях нет количества для сверки продаж, возвратов или себестоимости.');
     }
   }
-  data.reports = [report,...(data.reports || []).filter(row=>!replacedIds.has(row.id))];
-  data.itemSales = [...(data.itemSales || []).filter(row=>!replacedIds.has(itemReportId(row))),...items];
+  data.reports = [report,...(data.reports || []).filter(row=>String(row.id ?? '').trim()!==id)];
+  data.itemSales = [...(data.itemSales || []).filter(row=>itemReportId(row)!==id),...items];
 }
 
 function yandexFinanceOrderNumber(value) {

@@ -10,8 +10,16 @@ function isDate(value) {
 
 export function summaryDateRange(input,today) {
   const {from,through} = input || {};
-  return isDate(from) && isDate(through) && from>=firstSummaryDate && through>=from && through<=today ?
+  return isDate(today) && isDate(from) && isDate(through) && from>=firstSummaryDate && through>=from && through<=today ?
     {from,through} : null;
+}
+
+export function summaryLast90Days(today) {
+  if (!isDate(today) || today<firstSummaryDate) return null;
+  const start = new Date(today+'T00:00:00Z');
+  start.setUTCDate(start.getUTCDate()-90);
+  const first = start.toISOString().slice(0,10);
+  return {from:first<firstSummaryDate ? firstSummaryDate : first,through:today};
 }
 
 function monthEnd(year,month) {
@@ -49,6 +57,7 @@ const metricFields = ['netRevenue','grossSales','returns','marketplaceExpenses',
   'cost','tax','taxReserve','operatingExpenses','netProfit','commission','storage','penalties',
   'otherExpenses','feeAdjustments','marketplaceServiceGroup','expectedPayout'];
 const sourceExpenses = ['logistics','advertising'];
+const confirmedZeroSubtotals = new Set(['cost','netProfit']);
 
 function finite(value) {
   return Number.isFinite(value) ? value : null;
@@ -71,11 +80,11 @@ function sumUnits(values) {
   return values.length ? total : null;
 }
 
-function knownSubtotal(values,sum,sourcePartial=false) {
+function knownSubtotal(values,sum,sourcePartial=false,preserveKnownZero=false) {
   const known = values.filter(Number.isFinite);
   const value = sum(known);
   const partial = sourcePartial || known.length!==values.length || value==null;
-  return {value:partial && value===0 ? null : value,partial};
+  return {value:partial && value===0 && !preserveKnownZero ? null : value,partial};
 }
 
 export function summaryFinancials(metric,coverage,payout) {
@@ -86,24 +95,33 @@ export function summaryFinancials(metric,coverage,payout) {
     [id,Boolean(sourceParts[index]?.sourcePartial)]));
   const payoutPartial = Boolean(payout?.partial);
   const payoutValue = payout && typeof payout==='object' ? payout.value : payout;
+  const costIncomplete = Boolean(metric?.costIncomplete);
+  const cost = costIncomplete && metric.cost===0 && metric.costKnown!==true ? null : metric?.cost;
+  const calculatedProfit = finite(metric?.netProfit);
+  const profitBeforeCharges = finite(metric?.profitBeforeUnallocatedCharges);
+  const netProfit = calculatedProfit ?? profitBeforeCharges;
+  const chargeIncomplete = Boolean(metric?.chargeIncomplete || calculatedProfit==null && profitBeforeCharges!=null);
   const values = {...metric,commission:expense('commission','Комиссия'),storage:expense('storage'),
     penalties:expense('penalties'),otherExpenses:expense('other'),feeAdjustments:expense('adjustment'),
-    marketplaceServiceGroup:expense('commission','Комиссия и услуги'),expectedPayout:payoutPartial && payoutValue===0 ? null : payoutValue};
+    marketplaceServiceGroup:expense('commission','Комиссия и услуги'),expectedPayout:payoutPartial && payoutValue===0 ? null : payoutValue,
+    cost,netProfit};
   for (const [index,id] of sourceExpenses.entries()) {
     if (expensePartial[id]) values[id] = sourceParts[index]?.value || null;
   }
   const coverageMissing = Boolean(metric?.partial || coverage?.missing || coverage?.schemeUnknown);
   const financePending = Boolean(coverage?.financePending);
+  const reportReview = Boolean(coverage?.reportReview);
   const schemeUnknown = Boolean(coverage?.schemeUnknown);
-  const fieldPartial = {...expensePartial,expectedPayout:payoutPartial,marketplaceExpenses:Boolean(metric?.feesIncomplete)};
+  const fieldPartial = {...expensePartial,expectedPayout:payoutPartial,marketplaceExpenses:Boolean(metric?.feesIncomplete),
+    cost:costIncomplete,netProfit:chargeIncomplete};
   return {
     ...Object.fromEntries(metricFields.map(key=>[key,finite(values[key])])),
     available:Boolean(metric?.available),
-    provisional:coverageMissing || financePending,
-    coverageMissing,financePending,schemeUnknown,expensePartial,fieldPartial,reportedNetUnits:null,reportedNetUnitsPartial:false,
+    provisional:coverageMissing || financePending || reportReview,
+    coverageMissing,financePending,reportReview,schemeUnknown,expensePartial,fieldPartial,reportedNetUnits:null,reportedNetUnitsPartial:false,
     feesIncomplete:Boolean(metric?.feesIncomplete),
-    profitProvisional:Boolean(metric?.costIncomplete || metric?.allocationEstimated || metric?.taxReserveMonths),
-    costIncomplete:Boolean(metric?.costIncomplete),
+    profitProvisional:Boolean(costIncomplete || chargeIncomplete || metric?.allocationEstimated || metric?.taxReserveMonths),
+    costIncomplete,chargeIncomplete,
     expensesAllocated:Boolean(metric?.expensesAllocated),
     allocationEstimated:Boolean(metric?.allocationEstimated),
     taxReserveMonths:metric?.taxReserveMonths ?? 0
@@ -113,28 +131,30 @@ export function summaryFinancials(metric,coverage,payout) {
 export function combineSummaryFinancials(months) {
   const available = months.filter(month=>month.available);
   const coverageMissing = months.some(month=>!month.available || month.coverageMissing || month.schemeUnknown ||
-    (month.provisional && !month.financePending));
+    (month.provisional && !month.financePending && !month.reportReview));
   const financePending = months.some(month=>month.financePending);
+  const reportReview = months.some(month=>month.reportReview);
   const schemeUnknown = months.some(month=>month.schemeUnknown);
-  const provisional = coverageMissing || financePending || schemeUnknown;
+  const provisional = coverageMissing || financePending || reportReview || schemeUnknown;
   const sum = key=>{
     const sourcePartial = available.some(month=>month.fieldPartial?.[key] || month.expensePartial?.[key]);
-    return knownSubtotal(available.map(month=>month[key]),sumMoney,sourcePartial);
+    return knownSubtotal(available.map(month=>month[key]),sumMoney,sourcePartial,confirmedZeroSubtotals.has(key));
   };
   const amounts = Object.fromEntries(metricFields.map(key=>[key,sum(key)]));
   const fieldPartial = Object.fromEntries(metricFields.map(key=>[key,amounts[key].partial]));
   const totals = Object.fromEntries(metricFields.map(key=>
-    [key,provisional && amounts[key].value===0 ? null : amounts[key].value]));
+    [key,provisional && amounts[key].value===0 && !confirmedZeroSubtotals.has(key) ? null : amounts[key].value]));
   const reported = knownSubtotal(available.map(month=>month.reportedNetUnits),sumUnits,
     provisional || available.some(month=>month.reportedNetUnitsPartial));
   const feesIncomplete = available.some(month=>month.feesIncomplete);
   const costIncomplete = available.some(month=>month.costIncomplete);
-  if (provisional || feesIncomplete || costIncomplete || fieldPartial.netProfit) totals.netProfit = null;
+  const chargeIncomplete = available.some(month=>month.chargeIncomplete);
   return {
-    ...totals,available:available.length>0,provisional,coverageMissing,financePending,schemeUnknown,
+    ...totals,available:available.length>0,provisional,coverageMissing,financePending,reportReview,schemeUnknown,
     reportedNetUnits:reported.value,reportedNetUnitsPartial:reported.partial,fieldPartial,
+    preferReportedSales:available.some(month=>month.preferReportedSales && Number.isFinite(month.reportedNetUnits)),
     expensePartial:Object.fromEntries(sourceExpenses.map(id=>[id,fieldPartial[id]])),
-    feesIncomplete,costIncomplete,
+    feesIncomplete,costIncomplete,chargeIncomplete,
     profitProvisional:available.some(month=>month.profitProvisional),
     expensesAllocated:available.some(month=>month.expensesAllocated),
     allocationEstimated:available.some(month=>month.allocationEstimated),
@@ -198,28 +218,33 @@ export function summaryMetricCards(finance,orders,financeNote) {
   const facts = orders?.totals ?? {};
   const fieldGap = key=>Boolean(finance.fieldPartial?.[key] || finance.expensePartial?.[key]);
   const fieldProvisional = key=>finance.provisional || fieldGap(key);
-  const profitUnavailable = finance.costIncomplete || finance.provisional || finance.feesIncomplete ||
-    fieldGap('netProfit') || !Number.isFinite(finance.netProfit);
-  const shownAmount = key=>(key==='cost' && finance.costIncomplete) || (key==='netProfit' && profitUnavailable) ?
-    null : finance[key];
+  const profitAvailable = Number.isFinite(finance.netProfit);
+  const expenseGap = finance.costIncomplete || finance.feesIncomplete || finance.chargeIncomplete;
+  const profitSubtotal = finance.coverageMissing || fieldGap('netProfit');
+  const profitCaption = !profitAvailable ? 'Чистая прибыль' : expenseGap ? 'Остаток после учтённых расходов' :
+    profitSubtotal ? 'Прибыль по доступным отчётам' :
+    finance.financePending || finance.reportReview || finance.profitProvisional ? 'Предварительная чистая прибыль' : 'Чистая прибыль';
+  const costCaption = finance.costIncomplete ? 'Учтённая себестоимость' : 'Себестоимость чистых продаж';
   const financeRate = (key,base,label,partial=fieldProvisional(key))=>
-    percentage(label,fieldGap(key) || fieldGap(base) ? null : percent(shownAmount(key),finance[base]),partial || fieldProvisional(base));
+    percentage(label,fieldGap(key) || fieldGap(base) ? null : percent(finance[key],finance[base]),partial || fieldProvisional(base));
   const financialStatus = key=>{
-    if (key==='cost' && finance.costIncomplete) return 'Себестоимость не подтверждена';
-    if (key==='netProfit' && finance.feesIncomplete) return 'Не все расходы МП';
-    if (key==='netProfit' && profitUnavailable) return 'Прибыль не подтверждена';
     if (!finance.available) return 'Нет финансового отчёта';
+    if (key==='cost' && finance.costIncomplete) return Number.isFinite(finance.cost) ? costCaption : 'Нет подтверждённой себестоимости';
+    if (key==='netProfit' && !profitAvailable) return 'Недостаточно данных для расчёта';
+    if (key==='netProfit' && (expenseGap || profitSubtotal)) return profitCaption;
     if (key==='tax' && finance.taxReserveMonths && Number.isFinite(finance.tax)) {
       return cents(finance.tax)===cents(finance.taxReserve) ? 'Налоговый резерв' : 'Налоги и резерв';
     }
     if (key==='commission' && !Number.isFinite(finance.commission) && Number.isFinite(finance.marketplaceServiceGroup)) {
       return 'Комиссия входит в услуги';
     }
-    if (!Number.isFinite(shownAmount(key))) return 'Нет данных в отчётах';
+    if (!Number.isFinite(finance[key])) return 'Нет данных в отчётах';
+    if (finance.reportReview) return 'Отчёт на проверке';
     if (finance.coverageMissing || fieldGap(key)) return 'Часть отчётов';
     if (finance.financePending || key==='netProfit' && finance.profitProvisional) return 'Предварительный расчёт';
     if (key==='tax' && finance.expensesAllocated && finance.tax!==0) return 'Распределено по выручке';
     if (key==='tax') return finance.tax===0 ? 'Начислений в учёте нет' : 'По учёту юрлица';
+    if (finance.dated) return 'По датированным операциям';
     return key==='expectedPayout' ? 'Начислено по финотчётам' : 'По финотчётам';
   };
   const orderMetric = (id,label,amount,quantity,extra,rows,rate,headlineCaption,detailNote='') => {
@@ -231,22 +256,20 @@ export function summaryMetricCards(finance,orders,financeNote) {
         .filter(Boolean).join(' · '),rows,note:orders?.coverage?.notes?.join(' ') || 'Нет заказов по этому фильтру в загруженной истории.'};
   };
   const moneyMetric = (id,label,key,headlineCaption,rate,rows,extraNote='',partial=fieldProvisional(key)) => ({
-    id,label,...measure(shownAmount(key),'rub',partial),
-    headline:measure(shownAmount(key),'rub',partial),headlineCaption,rate,status:financialStatus(key),
+    id,label,...measure(finance[key],'rub',partial),
+    headline:measure(finance[key],'rub',partial),headlineCaption,rate,status:financialStatus(key),
     meta:labelRate(key==='expectedPayout' ? null : rate.value,
       key==='netProfit' ? ' маржа' : key==='returns' ? ' от продаж' : ' от выручки'),rows,
-    note:[financeNote,extraNote].filter(Boolean).join(' ')
+    note:[financeNote,finance.reportReview ? 'В расчёте учтены отчёты на проверке.' : '',extraNote].filter(Boolean).join(' ')
   });
   const taxPartial = Boolean(fieldProvisional('tax') || finance.allocationEstimated || finance.taxReserveMonths);
-  const financeValue = (label,key)=>line(label,shownAmount(key),'rub',fieldProvisional(key) ||
-    (key==='cost' && finance.costIncomplete) || (key==='netProfit' && finance.profitProvisional) ||
-    (key==='marketplaceExpenses' && finance.feesIncomplete) || (key==='tax' && taxPartial));
+  const profitPartial = fieldProvisional('netProfit') || finance.profitProvisional || expenseGap;
+  const financeValue = (label,key)=>line(label,finance[key],'rub',fieldProvisional(key) ||
+    (key==='netProfit' && profitPartial) || (key==='tax' && taxPartial));
   const revenue = financeValue('Выручка по финотчётам','netRevenue');
-  const knownCost = finance.costIncomplete && Number.isFinite(finance.cost) && finance.cost!==0 ?
-    [line('Учтённая себестоимость',finance.cost,'rub',true)] : [];
   const byRevenue = (id,label,key,headlineCaption,extraNote='',partial=fieldProvisional(key)) => {
     const rate = financeRate(key,'netRevenue',key==='advertising' ? 'ДРР от чистой выручки' : 'Доля от чистой выручки',partial);
-    const rows = key==='cost' && finance.costIncomplete ? knownCost : [financeValue(headlineCaption,key)];
+    const rows = [financeValue(headlineCaption,key)];
     if (key==='commission' && Number.isFinite(finance.marketplaceServiceGroup)) {
       rows.push(financeValue('Комиссия и услуги','marketplaceServiceGroup'));
     }
@@ -279,8 +302,8 @@ export function summaryMetricCards(finance,orders,financeNote) {
     cancelled?.value>=0 && cancelled.value<=orderUnits?.value ? percent(cancelled.value,orderUnits.value) : null,
     cancelled?.partial || orderUnits?.partial);
   const buyoutRate = factLine('Доля выкупа',buyout,'rate');
-  const profitPartial = fieldProvisional('netProfit') || finance.profitProvisional || finance.costIncomplete || finance.feesIncomplete;
-  const margin = financeRate('netProfit','netRevenue','Маржа',profitPartial);
+  const margin = expenseGap || profitSubtotal ? percentage('Маржа',null,true) :
+    financeRate('netProfit','netRevenue','Маржа',profitPartial);
   const returnRate = financeRate('returns','grossSales','Доля возвратов');
   const taxRate = financeRate('tax','netRevenue','Доля налогов от чистой выручки',taxPartial);
   const payoutRate = financeRate('expectedPayout','netRevenue','Доля начислений от чистой выручки');
@@ -310,10 +333,9 @@ export function summaryMetricCards(finance,orders,financeNote) {
   const profitNote = [
     finance.costIncomplete ? 'В отчётах не хватает подтверждённой себестоимости.' : '',
     finance.feesIncomplete ? 'Полная сумма расходов маркетплейсов не подтверждена.' : '',
-    finance.provisional ? 'Финансовые отчёты за выбранный период неполные.' : '',
-    profitUnavailable && (finance.costIncomplete || finance.feesIncomplete || finance.provisional) ?
-      'Чистая прибыль и маржа пока недоступны.' :
-      finance.profitProvisional ? 'Прибыль включает расчётное распределение расходов или налоговый резерв.' : '',
+    finance.chargeIncomplete ? 'В расчёт вошли доступные начисления налогов и расходы юрлица.' : '',
+    finance.coverageMissing ? 'Финансовые отчёты за выбранный период неполные.' : '',
+    (finance.allocationEstimated || finance.taxReserveMonths) ? 'Расчёт включает распределение расходов или налоговый резерв.' : '',
     finance.expensesAllocated ? 'Налоги и расходы юрлица распределены пропорционально выручке.' : ''
   ].filter(Boolean).join(' ');
   return [
@@ -337,20 +359,19 @@ export function summaryMetricCards(finance,orders,financeNote) {
     byRevenue('commission','Комиссия','commission','Комиссия по финотчётам',
       Number.isFinite(finance.commission) ? '' : 'В финотчётах может отсутствовать отдельная сумма комиссии.'),
     byRevenue('logistics','Логистика','logistics','Логистика по финотчётам'),
-    byRevenue('cost','Себестоимость','cost','Себестоимость чистых продаж',finance.costIncomplete ? 'Полная себестоимость по отчётам недоступна.' : '',
-      fieldProvisional('cost') || finance.costIncomplete),
+    byRevenue('cost','Себестоимость','cost',costCaption,finance.costIncomplete ? 'Полная себестоимость по отчётам недоступна.' : ''),
     byRevenue('advertising','Реклама','advertising','Расходы на продвижение'),
     moneyMetric('tax','Налоги','tax',taxCaption,taxRate,
       [financeValue(taxCaption,'tax'),...taxBreakdown,revenue,taxRate],taxNote,taxPartial),
     moneyMetric('payout','К выплате','expectedPayout','Начислено к перечислению',payoutRate,
       [financeValue('Начислено к перечислению','expectedPayout'),revenue,payoutRate],
       'Сумма начислений по финотчётам. Зачисления на счёт отражаются в ДДС.'),
-    moneyMetric('profit','Чистая прибыль','netProfit','Чистая прибыль',margin,[
+    moneyMetric('profit','Чистая прибыль','netProfit',profitCaption,margin,[
       revenue,financeValue(finance.feesIncomplete ? 'Учтённые расходы площадок' : 'Итого расходы площадок','marketplaceExpenses'),
       ...expenseBreakdown,
-      ...(finance.costIncomplete ? knownCost : [financeValue('Себестоимость','cost')]),
+      financeValue(finance.costIncomplete ? costCaption : 'Себестоимость','cost'),
       financeValue('Налоги','tax'),financeValue('Расходы юрлица','operatingExpenses'),
-      ...(profitUnavailable ? [] : [financeValue('Чистая прибыль','netProfit'),margin])],
+      ...(profitAvailable ? [financeValue(profitCaption,'netProfit'),margin] : [])],
       profitNote,profitPartial)
   ];
 }

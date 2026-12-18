@@ -1,5 +1,5 @@
-import {firstSummaryDate,summaryDateRange,presetSummaryDates,summaryMetricCards}
-  from './summary-period-data.mjs?v=20261218-summary-sources';
+import {firstSummaryDate,summaryDateRange,summaryLast90Days,presetSummaryDates,summaryMetricCards}
+  from './summary-period-data.mjs?v=20261218-daily-sources';
 import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261218-ledger-audit';
 
 const exact = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
@@ -61,12 +61,6 @@ function showText(node,text) {
   node.hidden = !text;
 }
 
-function last90Days(today) {
-  const start = new Date(today+'T00:00:00Z');
-  start.setUTCDate(start.getUTCDate()-89);
-  return {from:start.toISOString().slice(0,10),through:today};
-}
-
 export function createSummaryPeriodView() {
   const key = 'summary-date-range';
   const element = id=>document.getElementById(id);
@@ -93,7 +87,7 @@ export function createSummaryPeriodView() {
   const historyControls = historyLoad.parentElement;
   const saved = window.loadViewFilter(key,null);
   let range = saved?.days===90 ? saved : summaryDateRange(saved,window.today());
-  const selectedDates = ()=>range?.days===90 ? last90Days(window.today()) : range;
+  const selectedDates = ()=>range?.days===90 ? summaryLast90Days(window.today()) : range;
   let cards = [], heading = '', financialHeading = '', previousHeading = '', changes = new Map();
   let activeMetric = '', monthlyCards, readMonths, historyScope, monthShortcut, reportedSales;
 
@@ -202,19 +196,29 @@ export function createSummaryPeriodView() {
     activeMetric = '';
   });
 
-  function paintToday(orders) {
+  function paintToday(orders,finance) {
     const today = window.today(), time = element('summary-today-date');
     time.dateTime = today;
     time.textContent = dateLabel(today);
-    const facts = todayColumns.map(([key,unit])=>{
-      const fact = orders?.totals?.[key];
-      return {...fact,unit,value:fact?.partial && fact.value===0 ? null : fact?.value};
-    });
-    dailyBody.innerHTML = '<tr>'+facts.map(fact=>'<td class="num">'+display(fact)+'</td>').join('')+'</tr>';
-    const available = facts.some(fact=>Number.isFinite(fact.value));
-    const partial = facts.some(fact=>fact.partial || !Number.isFinite(fact.value));
-    showText(dayNote,!available ? 'Данные за сегодня пока недоступны.' :
-      partial ? 'Показаны доступные данные API за сегодня. * Показатель неполный или предварительный.' : '');
+    const facts = todayColumns.map(([key,unit])=>({...orders?.totals?.[key],unit}));
+    const financialFacts = finance?.available ? summaryMetricCards(finance).filter(card=>
+      (card.id==='cost' || card.id==='profit') && Number.isFinite(card.value)) : [];
+    const header = dailyReport.querySelector('thead tr');
+    header.querySelectorAll('[data-today-finance]').forEach(cell=>cell.remove());
+    for (const card of financialFacts) {
+      const cell = document.createElement('th');
+      cell.scope = 'col';
+      cell.className = 'num';
+      cell.dataset.todayFinance = card.id;
+      cell.textContent = card.partial ? card.headlineCaption : card.label;
+      header.append(cell);
+    }
+    dailyBody.innerHTML = '<tr>'+[...facts,...financialFacts].map(fact=>'<td class="num">'+display(fact)+'</td>').join('')+'</tr>';
+    const ordersAvailable = facts.some(fact=>Number.isFinite(fact.value));
+    const partial = [...facts,...financialFacts].some(fact=>fact.partial || !Number.isFinite(fact.value));
+    const source = financialFacts.length ? 'Финансы по операциям за сегодня.' : '';
+    const note = ordersAvailable ? '' : financialFacts.length ? 'Заказы за сегодня пока недоступны.' : 'Данные за сегодня пока недоступны.';
+    showText(dayNote,[source,note,partial && (ordersAvailable || financialFacts.length) ? '* По доступным данным.' : ''].filter(Boolean).join(' '));
   }
 
   historyLoad.onclick = ()=>{
@@ -222,7 +226,7 @@ export function createSummaryPeriodView() {
     render();
   };
 
-  function paint({finance,orders,todayOrders,scope,financeNote='',prior,readMonths:monthReader,orderHistory='',
+  function paint({finance,orders,todayOrders,todayFinance,scope,financeNote='',prior,readMonths:monthReader,orderHistory='',
     historyScope:orderRequest,ordersLoading=false,fullMonth='',financeBasis,taxPaid=null,archive}) {
     const dates = selectedDates();
     const dateMode = Boolean(dates);
@@ -232,30 +236,39 @@ export function createSummaryPeriodView() {
     periodButton.title = range?.days===90 ? 'Последние 90 дней' : '';
     periodButton.classList.toggle('summary-period-active',dateMode);
     heading = dates ? periodLabel(dates) : calendarLabel(scope);
-    financialHeading = 'Финотчёты за '+(financeBasis ? periodLabel(financeBasis) : calendarLabel(scope));
+    const datedFinance = financeBasis?.dated===true && !financeBasis.mixed;
+    financialHeading = (financeBasis?.mixed ? 'Финотчёты и датированные операции за ' :
+      datedFinance ? 'Датированные финансовые операции за ' : 'Финотчёты за ')+
+      (financeBasis ? periodLabel(financeBasis) : calendarLabel(scope));
     showText(financePeriodNode,dates && financeBasis ? 'Заказы и выкуп за '+heading+' · '+financialHeading : '');
     schemeContext.hidden = scope.scheme==='ALL' || !finance.schemeUnknown;
     financeContext.hidden = financePeriodNode.hidden && schemeContext.hidden;
     previousHeading = prior ? calendarLabel(prior.scope) : '';
-    cards = summaryMetricCards(finance,orders,financeNote).map(card=>withTaxPayment(card,taxPaid));
+    cards = summaryMetricCards(datedFinance ? {...finance,dated:true} : finance,orders,financeNote).map(card=>withTaxPayment(card,taxPaid));
     reportedSales = {value:finance.reportedNetUnits,partial:finance.reportedNetUnitsPartial,unit:'qty'};
     for (const card of cards.filter(card=>activityIds.has(card.id))) {
       const missingStatus = card.id==='buyout' && Number.isFinite(orders?.totals?.orderedUnits?.value) ?
         'В API пока нет итогов выкупа' : 'Нет данных в истории заказов';
       card.status = !Number.isFinite(card.headline.value) ? missingStatus :
         card.partial || card.headline.partial || orders?.coverage?.missing ? 'Доступная часть истории API' : 'По истории заказов API';
-      if (Number.isFinite(card.headline.value)) continue;
-      const fromReports = card.id==='buyout' && Number.isFinite(reportedSales.value);
+      const apiAvailable = Number.isFinite(card.headline.value);
+      const fromReports = card.id==='buyout' && Number.isFinite(reportedSales.value) &&
+        (finance.preferReportedSales || !apiAvailable);
+      if (apiAvailable && !fromReports) continue;
       const archived = card.id==='orders' ? archive?.orderedUnits : archive?.boughtUnits;
       if (!fromReports && !Number.isFinite(archived?.value)) continue;
       const shown = fromReports ? reportedSales : {...archived,unit:'qty'};
-      const caption = fromReports ? 'Продажи после возвратов по финотчётам' :
+      const caption = fromReports ? datedFinance ? 'Продажи после возвратов по датированным операциям' :
+        'Продажи после возвратов по финотчётам' :
         card.id==='orders' ? 'Заказано товаров за полные месяцы' : 'Выкуп до возвратов за полные месяцы';
+      const apiRows = fromReports ? card.rows.filter(row=>Number.isFinite(row.value)).map(row=>
+        ({...row,label:'По заказам API · '+row.label})) : [];
       Object.assign(card,shown,{headline:shown,headlineCaption:caption,rate:{value:null},
         source:fromReports ? 'reports' : 'archive',
-        status:fromReports ? 'По финотчётам, шт.' : card.id==='orders' ? 'Из архива API' : 'До возвратов · архив API',
-        rows:[{...shown,label:caption}],
-        detailNote:fromReports ? 'Количество продаж за вычетом возвратов по данным финотчётов. Доля выкупа рассчитывается по истории заказов.' :
+        status:fromReports ? datedFinance ? 'По датированным операциям, шт.' : 'По финотчётам, шт.' :
+          card.id==='orders' ? 'Из архива API' : 'До возвратов · архив API',
+        rows:[{...shown,label:caption},...apiRows],
+        detailNote:fromReports ? [card.detailNote,'Количество продаж за вычетом возвратов по данным финотчётов. Доля выкупа рассчитывается по истории заказов.'].filter(Boolean).join(' ') :
           'Месяцы в архиве — '+archive.periods.map(value=>dateLabel(value+'-01').slice(3)).join(', ')+'.',
         note:''});
     }
@@ -263,15 +276,11 @@ export function createSummaryPeriodView() {
     changes = new Map(cards.map(card=>[card.id,card.source ? null : cardChange(card,priorCards.find(other=>other.id===card.id))]));
     readMonths = monthReader;
     monthlyCards = null;
-    const orderTotal = orders?.totals?.orderedUnits;
-    const confirmedEmpty = orderTotal?.value===0 && !orderTotal.partial;
     historyScope = orderRequest;
-    const buyoutTotal = orders?.totals?.netUnits;
-    const needsOrders = !confirmedEmpty && (!Number.isFinite(orderTotal?.value) || orders?.coverage?.missing ||
-      buyoutTotal?.partial || !Number.isFinite(buyoutTotal?.value));
-    historyLoad.hidden = !historyScope || !needsOrders || typeof window.refreshSummaryOrderHistory!=='function' ||
+    historyLoad.hidden = !historyScope || typeof window.refreshSummaryOrderHistory!=='function' ||
       window.isSkosCloudOwner?.()!==true;
     historyLoad.disabled = ordersLoading;
+    historyLoad.title = 'Обновить заказы за последние 90 дней';
     showText(historyNote,orderHistory);
     historyControls.hidden = historyLoad.hidden && historyNote.hidden;
     monthShortcut = fullMonth && [...element('f-yr').options].some(option=>option.value===fullMonth.slice(0,4)) ? fullMonth : '';
@@ -301,12 +310,11 @@ export function createSummaryPeriodView() {
       const rate = Number.isFinite(card.rate.value) ? display(card.rate) : '';
       const meta = activityIds.has(card.id) ? [card.unit==='rub' && Number.isFinite(card.headline.value) ? display(card.headline) : '',rate]
         .filter(Boolean).join(' · ') : rate ? rate+(card.id==='profit' ? ' маржа' : '') : '';
-      const knownCost = card.id==='cost' && finance.costIncomplete ? card.rows.find(row=>row.label==='Учтённая себестоимость') : null;
       const bookedTax = card.bookedTax;
       const bookedCaption = card.bookedTaxCaption==='Расчётный налоговый резерв' ? 'Резерв' :
         card.bookedTaxCaption==='Начисленные налоги и резерв' ? 'Начислено с резервом' : 'Начислено';
       const taxMeta = Number.isFinite(bookedTax?.value) && bookedTax.value!==0 ? bookedCaption+' '+display(bookedTax) : '';
-      showText(button.querySelector('.summary-kpi-meta'),meta || (knownCost ? 'Учтено '+display(knownCost) : taxMeta));
+      showText(button.querySelector('.summary-kpi-meta'),meta || taxMeta);
       const status = button.querySelector('.summary-kpi-status');
       status.dataset.evidence = !Number.isFinite(card.value) ? 'missing' : card.partial ? 'partial' : 'source';
       showText(status,card.status);
@@ -323,15 +331,14 @@ export function createSummaryPeriodView() {
     rangeNotice.querySelector('button').hidden = !monthShortcut;
     const footnote = cardsHost.querySelector('.summary-kpi-note');
     footnote.hidden = !(Number.isFinite(reportedSales.value) && reportedSales.partial) &&
-      !(finance.costIncomplete && Number.isFinite(finance.cost) && finance.cost!==0) &&
-      !cards.some(card=>card.bookedTax?.partial && Number.isFinite(card.bookedTax.value) && card.bookedTax.value!==0) &&
+      !cards.some(card=>card.bookedTax?.partial && Number.isFinite(card.bookedTax.value)) &&
       !cards.some(card=>[card,card.rate,card.headline].some(fact=>fact.partial && Number.isFinite(fact.value)));
     footnote.textContent = '* Показатель предварительный или рассчитан по доступной части данных.';
     if (metricDialog.open) {
       const card = cards.find(item=>item.id===activeMetric);
       if (card) paintMetric(card);
     }
-    paintToday(todayOrders);
+    paintToday(todayOrders,todayFinance);
   }
 
   return {get range() {return selectedDates();},paint};

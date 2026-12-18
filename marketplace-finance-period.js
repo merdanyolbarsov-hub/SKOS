@@ -73,6 +73,9 @@
     month:value=>token(value)==='ALL' ? 'ALL' : calendarMonth('2026',text(value)).slice(5) || text(value),
     marketplace:value=>marketplaces.get(token(value)) ?? text(value),
     scheme:value=>schemes.get(token(value)) ?? text(value),
+    priorityRegistry:report=>report.source!=='marketplace-api' ||
+      Boolean(report.apiEdited || report.ymPdfProof || report.ymShops?.length ||
+        report.ymDocuments || report.marketDocumentAmounts),
     legalEntities
   });
 })();

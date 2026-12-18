@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {summaryDatedFinancials} from '../summary-dated-finance.mjs';
+
+const registry = {
+  registry:true, totals:{period:'2026-12',netRevenue:18.54,grossSales:30.88,returns:12.34,
+    cost:3.45,marketplaceExpenses:1.80,logistics:0.30,advertising:0.20,commission:1.30,
+    expectedPayout:16.74,sold:2,returned:1},
+  items:[
+    {operationDate:'2026-12-17T23:30:00-08:00',rev:30.88,sQty:2,rQty:0,cogs:4.60,hasCost:true,
+      fee:2.05,log:0.30,com:1.55,ads:0.20},
+    {operationDate:'18.12.2026',rev:-12.34,sQty:0,rQty:1,cogs:-1.15,hasCost:true,
+      fee:-0.25,log:0,com:-0.25,ads:0}
+  ]
+};
+
+test('exact report slices preserve written days and signed kopecks',()=>{
+  const report = summaryDatedFinancials([registry],{from:'2026-12-17',through:'2026-12-17'},{companyCosts:false});
+  assert.equal(report.netRevenue,30.88);
+  assert.equal(report.expectedPayout,28.83);
+  assert.equal(report.netProfit,24.23);
+  assert.equal(report.logistics,0.30);
+  assert.equal(report.cost,4.60);
+  assert.equal(report.reportedNetUnits,2);
+  assert.equal(report.preferReportedSales,true);
+  assert.equal(report.profitProvisional,false);
+  const returned = summaryDatedFinancials([registry],{from:'2026-12-18',through:'2026-12-18'});
+  assert.equal(returned.reportedNetUnits,-1);
+  assert.equal(returned.cost,-1.15);
+  assert.equal(returned.expectedPayout,-12.09);
+  assert.equal(returned.profitProvisional,true);
+  const noOperations = summaryDatedFinancials([registry],{from:'2026-12-16',through:'2026-12-16'},{companyCosts:false});
+  assert.equal(noOperations.cost,0);
+  assert.equal(noOperations.netProfit,0);
+});
+
+test('undated values and unexplained discrepancies never fall on a selected day',()=>{
+  const range = {from:'2026-12-17',through:'2026-12-17'};
+  const withoutDetail = summaryDatedFinancials([{...registry,items:[]}],range);
+  assert.equal(withoutDetail.available,false);
+  const undated = {...registry,items:[registry.items[0],{...registry.items[1],operationDate:''}]};
+  const res = summaryDatedFinancials([undated],range);
+  assert.equal(res.netRevenue,null);
+  assert.equal(res.cost,null);
+  assert.equal(res.netProfit,null);
+  const unmatched = summaryDatedFinancials([{...registry,totals:{...registry.totals,expectedPayout:1000}}],range);
+  assert.equal(unmatched.netRevenue,30.88);
+  assert.equal(unmatched.expectedPayout,null);
+});
+
+test('a recorded cost or a known zero can remain visible with explicit partial coverage',()=>{
+  const partial = {...registry,totals:{...registry.totals,cost:null,costIncomplete:true},partial:true};
+  const res = summaryDatedFinancials([partial],{from:'2026-12-17',through:'2026-12-17'});
+  assert.equal(res.cost,4.60);
+  assert.equal(res.fieldPartial.cost,true);
+  assert.equal(res.netProfit,24.23);
+  assert.equal(res.fieldPartial.netProfit,true);
+  assert.equal(res.reportedNetUnitsPartial,true);
+});
