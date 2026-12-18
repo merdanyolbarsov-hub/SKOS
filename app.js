@@ -448,9 +448,9 @@
     }
     document.getElementById('skos-cloud-button').hidden = id !== 'dash';
     if (previous !== id) document.getElementById('skos-management').open = false;
-    if ((previous === 'help') !== (id === 'help')) document.querySelector('.content').scrollTop = 0;
+    if (previous !== id && ['help','dot-reports'].some(view => previous === view || id === view)) document.querySelector('.content').scrollTop = 0;
     updateModeControls();
-    ['dash', 'abc', 'unit', 'sold', 'rep', 'sku', 'stk', 'finished', 'fbo', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance', 'help'].forEach(t => {
+    ['dash', 'abc', 'unit', 'sold', 'rep', 'sku', 'stk', 'finished', 'fbo', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance', 'help', 'dot-reports'].forEach(t => {
       document.getElementById(t==='unit' ? 'page-unit' : 'tab-'+t)?.classList.toggle('hidden',t!==id);
       const button = document.getElementById('nav-' + t);
       const selected = t === (id === 'sku' ? 'dict' : id);
@@ -541,7 +541,7 @@
   }
 
   const accountingViews = { dash: 'renderDashTab', abc: 'renderAbcTab', unit: 'renderUnitTab', sold: 'renderSoldGoods', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', finished: 'renderFinishedStockReport', fbo: 'renderMarketplaceStock', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab' };
-  const viewRenderers = {...accountingViews,trade:'renderTradeTab',help:'renderSkosGuide'};
+  const viewRenderers = {...accountingViews,trade:'renderTradeTab',help:'renderSkosGuide','dot-reports':'renderDotReports'};
   let queuedRender, paintingAccounting = false;
   function scheduleRender(afterTabPaint,accountingState) {
     if (queuedRender) {
@@ -6428,7 +6428,8 @@
     }
     window.fillAllSelects();
     restoreSummaryFilters();
-    window.tab(new URLSearchParams(location.search).get('view')==='help' ? 'help' : 'dash');
+    const requestedView = new URLSearchParams(location.search).get('view');
+    window.tab(['help','dot-reports'].includes(requestedView) ? requestedView : 'dash');
     window.onPerChange();
   });
     /* === Финал (Часть 1/2): Google Облако, Бэкап и Шаблон ШК === */

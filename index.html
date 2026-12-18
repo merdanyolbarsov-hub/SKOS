@@ -52,6 +52,7 @@
         <div class="nav-group" role="group" aria-labelledby="nav-group-0">
           <div class="nav-label" id="nav-group-0">Руководителю</div>
           <button type="button" class="nav-btn active" id="nav-dash" aria-current="page" onclick="tab('dash')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-overview"/></svg><span>Сводка</span></button>
+          <button type="button" class="nav-btn" id="nav-dot-reports" onclick="tab('dot-reports')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-report"/></svg><span>Отчёты DOT</span></button>
           <button type="button" class="nav-btn" id="nav-abc" onclick="tab('abc')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-abc"/></svg><span>ABC-XYZ анализ</span></button>
           <button type="button" class="nav-btn" id="nav-unit" onclick="tab('unit')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-calculator"/></svg><span>Юнит-экономика</span></button>
           <button type="button" class="nav-btn" id="nav-sold" onclick="tab('sold')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-sold"/></svg><span>Проданные товары</span></button>
@@ -140,6 +141,7 @@
     </div>
     <main class="content">
       <section id="tab-help" class="hidden" aria-label="Инструкция SKOS Finance"></section>
+      <section id="tab-dot-reports" class="hidden" aria-label="Отчёты DOT"></section>
       <section id="tab-dash" aria-labelledby="summary-overview-title">
         <div class="summary-overview-heading"><h1 id="summary-overview-title">Сводка</h1></div>
         <div class="filters-box summary-filters" role="group" aria-label="Фильтры сводки">
@@ -659,8 +661,9 @@
   <script src="marketplace-finance-period.js?v=20261220-summary-kernel"></script>
   <script src="summary-marketplace.js?v=20261220-marketplace-kpis"></script>
   <script src="report-quantities.js?v=20261222-return-reasons"></script>
-  <script src="app.js?v=20261222-return-reasons"></script>
+  <script src="app.js?v=dot-reports-1"></script>
   <script type="module" src="summary-dashboard.mjs?v=20261222-return-reasons"></script>
+  <script type="module" src="dot-reports.mjs?v=dot-reports-1"></script>
   <script type="module" src="marketplace-workspace.mjs?v=20261222-return-reasons"></script>
   <script src="unit.js?v=20261220-linked-ledgers"></script>
   <script src="directory-folders.js?v=20261215-size-order"></script>
@@ -694,8 +697,9 @@
   <script src="guide.js?v=20261220-daily-pipeline" defer></script>
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=20261207-cloud-parts" defer></script>
+  <script src="dot-report-store.js?v=dot-reports-1" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>
-  <script src="cloud-sync.js?v=20261220-summary-kernel" defer></script>
+  <script src="cloud-sync.js?v=dot-reports-1" defer></script>
 </body>
 </html>
 

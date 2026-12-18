@@ -1126,7 +1126,8 @@
     ]);
     const app = appSdk.initializeApp(config.firebase);
     const auth = authSdk.getAuth(app);
-    firestore = window.makeSkosFirestore(databaseSdk, databaseSdk.getFirestore(app), config, () => user?.uid);
+    const database = databaseSdk.getFirestore(app);
+    firestore = window.makeSkosFirestore(databaseSdk, database, config, () => user?.uid);
     await auth.authStateReady();
     const persistenceModes = [authSdk.browserLocalPersistence,authSdk.browserSessionPersistence,authSdk.inMemoryPersistence];
     for (const mode of persistenceModes.filter(Boolean)) {
@@ -1194,6 +1195,8 @@
       stopWatching = undefined;
       pendingVersion = '';
       role = null;
+      window.skosDotReportStore = undefined;
+      if (window.db.tab === 'dot-reports') window.renderDotReports?.();
       ownerLatest = null;
       openedArchive = false;
       draftBaseVersion = null;
@@ -1229,6 +1232,10 @@
         if (active !== session) return;
         if (result.role === 'owner' || result.role === 'viewer') {
           role = result.role;
+          window.skosDotReportStore = window.makeSkosDotReportStore?.(databaseSdk, database, {
+            currentRole: () => active === session ? role : null
+          });
+          if (window.db.tab === 'dot-reports') window.renderDotReports?.();
           changePassword.hidden = !account.email;
           if (role === 'viewer') {
             window.applyGuestRestrictions();
