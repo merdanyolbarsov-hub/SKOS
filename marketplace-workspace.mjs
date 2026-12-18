@@ -5,7 +5,7 @@ import {createMarketplaceBuyoutLoader,createMarketplaceMonthLoader,isTemporaryMa
   from './marketplace-api.mjs?v=20261220-daily-pipeline';
 import {historyFunnelInputs,planBuyoutHistory,summarizeMarketplaceBuyoutArchive}
   from './marketplace-buyout-history.mjs?v=20261218-summary-sources';
-import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261218-summary-filters';
+import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261220-summary-kernel';
 import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,ozonFinanceSourceVersion,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,syncedMonthRanges,wbAvailableFrom,yandexFinanceSourceVersion,yandexOrderSourceVersion}
   from './marketplace-months.mjs?v=20261220-order-ranges';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,ozonBalanceSourceVersion,readOzonBalanceDetails,readOzonFinanceTable}
@@ -15,9 +15,9 @@ import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from '.
 import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexBusinessCampaigns,readYandexFinanceStatus,readYandexReportIdentity,readYandexReportOrderStores,requestYandexFinanceMonth}
   from './marketplace-finance-sources.mjs?v=20261212-ym-sellers';
 import {wbFinanceTable} from './marketplace-finance-tables.mjs?v=20261211-finance';
-import {summarizeYandexPayments,yandexPaymentSellers} from './marketplace-yandex-payments.mjs?v=20261220-daily-pipeline';
-import {yandexServicesTable} from './marketplace-yandex-services.mjs?v=20261220-daily-pipeline';
-import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261220-daily-pipeline';
+import {summarizeYandexPayments,yandexPaymentSellers} from './marketplace-yandex-payments.mjs?v=20261220-summary-kernel';
+import {yandexServicesTable} from './marketplace-yandex-services.mjs?v=20261220-summary-kernel';
+import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261220-summary-kernel';
 import {buildPayoutReconciliation} from './summary-reconciliation-payouts.mjs?v=20261217-ozon-balance';
 
 const {esc,fmtReportRub:rub} = window;
@@ -533,17 +533,20 @@ window.marketplaceOrderReconciliation = scope => {
   }
   const useSummary = requested.summaryHistory || requested.summaryRead;
   const totalsOnly = requested.includeRows===false;
+  const partitions = (Array.isArray(scope.partitions) ? scope.partitions : []).map(({key,from,through,year,month,includeRows=false})=>
+    ({key,from,through,year:String(year || 'ALL'),month:month && month!=='ALL' ? String(month).padStart(2,'0') : 'ALL',includeRows}));
   const cache = useSummary ? summaryOrderReconciliationScopes : totalsOnly ? orderTotalScopes : orderReconciliationScopes;
   const limit = totalsOnly ? 64 : 12;
   const key = JSON.stringify([requested.year,requested.month,requested.org,requested.orgIds,requested.market,requested.scheme,
-    requested.shop,requested.from,requested.through,totalsOnly]);
+    requested.shop,requested.from,requested.through,totalsOnly,partitions]);
   if (!cache.has(key)) {
     const {normalized,linked,orderMonths} = reconciliationInputs;
     const scoped = useSummary ? (reconciliationInputs.summaryNormalized ||=
       normalizeMarketplaceOrderCache(cached,resolveOrg,{recoverSeparateDates:true})) : normalized;
     const accounts = useSummary ? Object.values(scoped) : reconciliationInputs.accounts;
     const coverage = marketplaceOrderCoverage(linked,scoped,requested,today);
-    const result = reconcileMarketplaceOrders(accounts,requested,today,coverage,orderMonths);
+    const result = reconcileMarketplaceOrders(accounts,requested,today,{...coverage,partitions:partitions.map(partition=>
+      ({...partition,...marketplaceOrderCoverage(linked,scoped,{...requested,...partition},today)}))},orderMonths);
     if (cache.size>=limit) cache.delete(cache.keys().next().value);
     cache.set(key,result);
   }

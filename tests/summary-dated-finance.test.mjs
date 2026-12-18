@@ -45,7 +45,9 @@ test('undated values and unexplained discrepancies never fall on a selected day'
   assert.equal(res.netProfit,null);
   const unmatched = summaryDatedFinancials([{...registry,totals:{...registry.totals,expectedPayout:1000}}],range);
   assert.equal(unmatched.netRevenue,30.88);
-  assert.equal(unmatched.expectedPayout,null);
+  assert.equal(unmatched.expectedPayout,28.83);
+  assert.equal(unmatched.fieldPartial.expectedPayout,true);
+  assert.equal(unmatched.payoutAdjustments,null);
 });
 
 test('a recorded cost or a known zero can remain visible with explicit partial coverage',()=>{
@@ -56,4 +58,22 @@ test('a recorded cost or a known zero can remain visible with explicit partial c
   assert.equal(res.netProfit,24.23);
   assert.equal(res.fieldPartial.netProfit,true);
   assert.equal(res.reportedNetUnitsPartial,true);
+});
+
+test('booked taxes remain available inside an exact range even without dated sales',()=>{
+  const range = {from:'2026-12-17',through:'2026-12-17'};
+  const entry = {...registry,items:[]};
+  const result = summaryDatedFinancials([entry],range,{charges:{tax:109,operatingExpenses:13}});
+  assert.equal(result.available,true);
+  assert.equal(result.tax,1.09);
+  assert.equal(result.operatingExpenses,0.13);
+  assert.equal(result.netProfit,null);
+});
+
+test('registry revenue remains authoritative when only its money reconciles',()=>{
+  const entry = {...registry,totals:{...registry.totals,sold:null,returned:null}};
+  const result = summaryDatedFinancials([entry],{from:'2026-12-17',through:'2026-12-17'});
+  assert.equal(result.reportedNetRevenue,30.88);
+  assert.equal(result.reportedNetUnits,null);
+  assert.equal(result.preferReportedSales,true);
 });

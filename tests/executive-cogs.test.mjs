@@ -7,20 +7,23 @@ const app = readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const section = (start,end)=>app.slice(app.indexOf(start),app.indexOf(end,app.indexOf(start)+start.length));
 const report = {id:'report-1',per:'2026-11',mp:'OZON',source:'marketplace-api',rev:600,ret:100,sQty:2,rQty:1,cogs:0};
 
-function costs(items,overrides = {}) {
+function costReader(items,resolveImportedMarketplaceItem = ()=>({})) {
   const window = {
     db:{itemSales:items},reportPeriod:row=>row.per,
     num:value=>Number(value)||0,buildSkuIndex:()=>({}),
-    resolveImportedMarketplaceItem:()=>({}),getAccountingRate:()=>80
+    resolveImportedMarketplaceItem,getAccountingRate:()=>80
   };
   const declarations = `const reportDocumentAmounts = ()=>({});
     const verificationCents = value=>Math.round(value*100);
   `;
-  const readCosts = runInNewContext(declarations+
+  return runInNewContext(declarations+
     section('  const reportItemId','  window.reportQuantities')+
     section('  const executiveAmount','  function executiveReportStats')+
     '\nexecutiveReportCosts()', {window});
-  const {value,incomplete} = readCosts({...report,...overrides});
+}
+
+function costs(items,overrides = {}) {
+  const {value,incomplete} = costReader(items)({...report,...overrides});
   return {value,incomplete};
 }
 
@@ -51,6 +54,16 @@ test('unpriced remaining sales and returns do not establish a complete lot cost 
     {kind:'sale',qty:1,unitRub:70},{kind:'return',qty:1,unitRub:30}
   ]};
   assert.deepEqual(costs([item],{rQty:2,partialDetails:['cogs']}),{value:4000,incomplete:true});
+});
+
+test('dated cost repeats the priced booked row and does not distribute an unmatched monthly total',()=>{
+  const item = {rId:' report-1 ',sQty:2,rQty:1,cogs:0};
+  const read = costReader([item],()=>({rub:120}));
+  assert.equal(read(report).value,12000);
+  assert.equal(read.dated(report,item),12000);
+  const archive = {...report,source:'sheets-2026',cogs:90};
+  assert.equal(read(archive).value,9000);
+  assert.equal(read.dated(archive,item),null);
 });
 
 test('model costs fall back to the canonical dated price without replacing the original dated price',()=>{

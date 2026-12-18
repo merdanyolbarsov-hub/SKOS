@@ -1,32 +1,14 @@
-import {cents,rubles} from './summary-chart-data.mjs?v=20261218-ledger-audit';
+import {parseSummaryMoney as money,summaryRubles as rubles,sumSummaryCents as total}
+  from './summary-accounting.mjs?v=20261220-summary-kernel';
+import './marketplace-finance-period.js?v=20261220-summary-kernel';
 
-function number(value) {
-  if (typeof value!=='number' && (typeof value!=='string' || !value.trim())) return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-const money = value=>cents(number(value));
 const units = value=>{
-  const parsed = number(value);
-  return Number.isSafeInteger(parsed) && parsed>=0 ? parsed : null;
+  if (typeof value!=='string' && typeof value!=='number') return null;
+  const text = String(value).replace(/\s/gu,'').replace(/^−/u,'-');
+  if (!/^[+-]?\d+(?:[.,]0+)?$/u.test(text)) return null;
+  const parsed = Number(text.replace(',', '.'));
+  return Number.isSafeInteger(parsed) ? Math.abs(parsed) : null;
 };
-const total = amounts=>{
-  if (amounts.some(value=>!Number.isSafeInteger(value))) return null;
-  const sum = amounts.reduce((result,amount)=>result+amount,0);
-  return Number.isSafeInteger(sum) ? sum : null;
-};
-
-function localDay(value) {
-  const source = String(value ?? '').trim();
-  const iso = /^(\d{4})-(\d\d)-(\d\d)(?:$|[T ])/u.exec(source);
-  const written = /^(\d{1,2})[.-](\d{1,2})[.-](\d{4})(?:$|[T ])/u.exec(source);
-  if (!iso && !written) return '';
-  const parts = iso ? iso.slice(1) : [written[3],written[2].padStart(2,'0'),written[1].padStart(2,'0')];
-  const day = parts.join('-'), calendar = new Date(day+'T00:00:00Z');
-  return Number.isFinite(+calendar) && calendar.toISOString().slice(0,10)===day ? day : '';
-}
-
 const gross = line=>{
   if (!line.rev) return line.rev;
   if (line.sold>0 && line.returned===0) return line.rev;
@@ -34,7 +16,7 @@ const gross = line=>{
 };
 const refunds = line=>{
   if (!line.rev) return line.rev;
-  if (line.sold===0 && line.returned>0 && line.rev<=0) return -line.rev;
+  if (line.sold===0 && line.returned>0) return Math.abs(line.rev);
   return line.returned===0 ? 0 : null;
 };
 
@@ -46,17 +28,20 @@ const datedFields = {
   logistics:line=>line.log,
   advertising:line=>line.ads,
   commission:line=>line.com,
+  marketplaceServiceGroup:line=>line.com ?? total([line.fee,line.log==null ? null : -line.log,line.ads==null ? null : -line.ads]),
   cost:line=>line.cost,
-  expectedPayout:line=>total([line.rev,line.fee==null ? null : -line.fee])
+  expectedPayout:line=>line.payout ?? total([line.rev,line.fee==null ? null : -line.fee])
 };
 
 function bookedLine(item) {
   const sold = item.missingQuantity ? null : units(item.sQty);
   const returned = item.missingQuantity ? null : units(item.rQty);
-  const cost = money(item.cogs ?? item.cost);
-  return {date:localDay(item.operationDate),sold,returned,rev:money(item.rev),fee:money(item.fee),
+  const cost = money(item.cogs) ?? money(item.cost);
+  return {date:globalThis.marketplaceFinanceScope.localDay(item.operationDate),sold,returned,rev:money(item.rev),fee:money(item.fee),
+    payout:money(item.expectedPayout ?? item.payout),
     log:money(item.log),ads:money(item.ads),com:money(item.com ?? item.comm),
-    cost:cost===0 && (!item.hasCost || item.source==='sheets-2026') && (sold!==0 || returned!==0) ? null : cost};
+    cost:item.bookedCostCents ?? (cost===0 && (!item.hasCost || item.source==='sheets-2026') &&
+      (sold!==0 || returned!==0) ? null : cost)};
 }
 
 function matchedValue(rows,select,expected,range) {
@@ -69,9 +54,14 @@ function matchedValue(rows,select,expected,range) {
 
 // Monthly totals are slicing controls. Only dated components reconciled to those
 // totals can contribute money to an exact interval.
-export function summaryDatedFinancials(entries,range,{coverageMissing=false,companyCosts=true,schemeUnknown=false}={}) {
+export function summaryDatedFinancials(entries,range,{
+  coverageMissing=false,companyCosts=true,schemeUnknown=false,charges
+}={}) {
   const parts = entries.map(({items,totals,partial=false,through,registry=false})=>{
-    const rows = items.map(bookedLine).map(row=>({...row,date:row.date.startsWith(totals.period+'-') ? row.date : ''}));
+    const sign = totals.expenseSign===-1 ? -1 : 1;
+    const signed = value=>value==null ? null : value*sign;
+    const rows = items.map(bookedLine).map(row=>({...row,date:row.date.startsWith(totals.period+'-') ? row.date : '',
+      fee:signed(row.fee),com:signed(row.com),log:signed(row.log),ads:signed(row.ads)}));
     const fields = Object.fromEntries(Object.entries(datedFields).map(([field,select])=>
       [field,matchedValue(rows,select,money(totals[field]),range)]));
     const sold = matchedValue(rows,line=>line.sold,units(totals.sold),range);
@@ -81,10 +71,15 @@ export function summaryDatedFinancials(entries,range,{coverageMissing=false,comp
       const recorded = rows.filter(row=>row.date>=range.from && row.date<=range.through && Number.isSafeInteger(row.cost));
       if (recorded.length) fields.cost = total(recorded.map(row=>row.cost));
     }
-    const expensesKnown = fields.marketplaceExpenses!=null || fields.cost!=null;
-    fields.netProfit = fields.netRevenue!=null && expensesKnown ? total([fields.netRevenue,
-      -(fields.marketplaceExpenses ?? 0),-(fields.cost ?? 0)]) : null;
-    return {fields,costPartial,netUnits:sold==null || returned==null ? null : sold-returned,
+    const calculatedPayout = fields.netRevenue!=null && fields.marketplaceExpenses!=null ?
+      total([fields.netRevenue,-fields.marketplaceExpenses]) : null;
+    fields.payoutAdjustments = fields.expectedPayout!=null && calculatedPayout!=null ?
+      total([fields.expectedPayout,-calculatedPayout]) : null;
+    const payoutPartial = fields.expectedPayout==null;
+    fields.expectedPayout ??= calculatedPayout;
+    fields.netProfit = fields.expectedPayout==null ? null : total([fields.expectedPayout,-(fields.cost ?? 0)]);
+    const netUnits = sold==null || returned==null ? null : sold-returned;
+    return {fields,costPartial,payoutPartial,netUnits,returnUnits:returned,
       partial:partial || Boolean(through && through<range.through),registry};
   });
   const amount = (values,partial=false)=>{
@@ -94,16 +89,38 @@ export function summaryDatedFinancials(entries,range,{coverageMissing=false,comp
   };
   const feesIncomplete = !parts.length || parts.some(row=>row.fields.marketplaceExpenses==null);
   const costIncomplete = !parts.length || parts.some(row=>row.costPartial || row.fields.cost==null);
-  const measurements = Object.fromEntries([...Object.keys(datedFields),'netProfit'].map(field=>[field,
-    amount(parts.map(row=>row.fields[field]),field==='cost' && costIncomplete ||
-      field==='netProfit' && (companyCosts || feesIncomplete || costIncomplete))]));
-  const values = Object.fromEntries(Object.entries(measurements).map(([field,fact])=>[field,rubles(fact.value)]));
+  const payoutIncomplete = parts.some(row=>row.payoutPartial);
+  const tax = companyCosts ? charges?.tax ?? null : 0;
+  const operating = companyCosts ? charges?.operatingExpenses ?? null : 0;
+  const chargeIncomplete = companyCosts && (tax==null || operating==null ||
+    Boolean(charges?.fieldPartial?.tax || charges?.fieldPartial?.operatingExpenses));
+  const measurements = Object.fromEntries([...Object.keys(datedFields),'payoutAdjustments','netProfit'].map(field=>[field,
+    amount(parts.map(row=>row.fields[field]),field==='cost' && costIncomplete || field==='expectedPayout' && payoutIncomplete ||
+      field==='netProfit' && (chargeIncomplete || feesIncomplete || costIncomplete || payoutIncomplete))]));
+  if (measurements.netProfit.value!=null) {
+    measurements.netProfit.value = total([measurements.netProfit.value,-(tax ?? 0),-(operating ?? 0)]);
+  }
+  const values = {...Object.fromEntries(Object.entries(measurements).map(([field,fact])=>[field,rubles(fact.value)])),
+    tax:rubles(tax),operatingExpenses:rubles(operating)};
   const fieldPartial = Object.fromEntries(Object.entries(measurements).map(([field,fact])=>[field,fact.partial]));
   const reported = amount(parts.map(row=>row.netUnits));
-  const available = Object.values(values).some(Number.isFinite) || reported.value!=null;
-  return {...values,available,coverageMissing,schemeUnknown,fieldPartial,feesIncomplete,costIncomplete,
+  const returns = amount(parts.map(row=>row.returnUnits));
+  const chargesKnown = (tax!=null && tax!==0) || (operating!=null && operating!==0);
+  const available = chargesKnown || Object.values(measurements).some(fact=>fact.value!=null) ||
+    reported.value!=null || returns.value!=null;
+  const reportedRevenueMatched = parts.some(row=>row.netUnits!=null) &&
+    parts.every(row=>(row.netUnits!=null)===(row.fields.netRevenue!=null));
+  return {...values,available,coverageMissing,schemeUnknown,fieldPartial:{...fieldPartial,
+    tax:tax==null || Boolean(charges?.fieldPartial?.tax),
+    operatingExpenses:operating==null || Boolean(charges?.fieldPartial?.operatingExpenses)},
+    feesIncomplete,costIncomplete,knownZeros:Object.keys(values).filter(key=>values[key]===0),
+    taxReserve:rubles(charges?.taxReserve),taxReserveMonths:charges?.taxReserveMonths ?? 0,
+    expensesAllocated:Boolean(charges?.expensesAllocated),allocationEstimated:Boolean(charges?.allocationEstimated),
     costKnown:Number.isFinite(values.cost),provisional:coverageMissing || parts.some(row=>row.partial),financePending:parts.some(row=>row.partial),
-    chargeIncomplete:companyCosts,profitProvisional:fieldPartial.netProfit,
+    chargeIncomplete,profitProvisional:fieldPartial.netProfit,
     reportedNetUnits:reported.value,reportedNetUnitsPartial:reported.partial,
-    preferReportedSales:parts.some(row=>row.registry && row.netUnits!=null)};
+    reportedReturnUnits:returns.value,reportedReturnUnitsPartial:returns.partial,
+    reportedNetRevenue:values.netRevenue,reportedNetRevenuePartial:fieldPartial.netRevenue,
+    reportedNetRevenueMatched:reportedRevenueMatched,
+    preferReportedSales:parts.some(row=>row.registry && (row.netUnits!=null || row.fields.netRevenue!=null))};
 }

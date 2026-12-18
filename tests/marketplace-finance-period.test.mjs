@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
 import '../marketplace-finance-period.js';
 import {applyFinanceReport,makeFinanceReport,planFinanceReportImport,reconcileFinanceReport} from '../marketplace-finance-reports.mjs';
+import {parseSummaryMoney} from '../summary-accounting.mjs';
 
 const periodOf = globalThis.marketplaceFinanceReportPeriod;
 const scopeOf = globalThis.marketplaceFinanceScope;
@@ -88,6 +89,38 @@ test('a legacy October report is audited in place and the canonical lock still a
   assert.deepEqual(data.itemSales,[{repId:old.id}]);
 });
 
+test('executive report retains localized signed fees and the recorded accrual adjustment',()=>{
+  const app = readFileSync(new URL('../app.js',import.meta.url),'utf8');
+  const read = runInNewContext('const reportDocumentAmounts = row=>row.marketDocumentAmounts || {};'+
+    app.slice(app.indexOf('  const executiveAmount'),app.indexOf('  function executiveReportCosts'))+
+    '\nexecutiveReportMoney',{window:{skosSummaryPeriod:{parseSummaryMoney}}});
+  const report = {mp:'OZON',rev:'1\u202f000,01',ret:'−60,03',com:'208,04',log:'60,06',ads:'−20,00',
+    expectedPayout:'760,72',commission:'200',sQty:'1 222',rQty:'−2'};
+  const row = read(report);
+  assert.equal(row.net,100001);
+  assert.equal(row.gross,106004);
+  assert.equal(row.returned,6003);
+  assert.equal(row.fees,24810);
+  assert.equal(row.ads,-2000);
+  assert.equal(row.commissionServices,20804);
+  assert.equal(row.commission,20000);
+  assert.equal(row.payout,76072);
+  assert.equal(row.adjustments,881);
+  assert.equal(row.soldUnits,1222);
+  assert.equal(row.returnUnits,2);
+  const inferred = read({...report,expectedPayout:null});
+  assert.equal(inferred.payout,75191);
+  assert.equal(inferred.payoutComputed,true);
+  assert.equal(read({...report,expectedPayout:null,log:null}).payout,null);
+  const split = {...report,com:null,expectedPayout:null,storage:5,penalties:0,otherExpenses:-1};
+  assert.equal(read(split).commissionServices,20400);
+  assert.equal(read(split).payout,75595);
+  const subtotal = read({...split,otherExpenses:null});
+  assert.equal(subtotal.commissionServices,20500);
+  assert.equal(subtotal.feesIncomplete,true);
+  assert.equal(subtotal.payout,null);
+});
+
 test('the financial reader uses the archived record once and retains its provisional amounts',()=>{
   const app = readFileSync(new URL('../app.js',import.meta.url),'utf8');
   const section = (start,end)=>app.slice(app.indexOf(start),app.indexOf(end,app.indexOf(start)+start.length));
@@ -99,7 +132,7 @@ test('the financial reader uses the archived record once and retains its provisi
     db:{reports:[overlapping,archive,separate],orgs:[{name:org},{name:separate.org}]},
     marketplaceFinanceScope:scopeOf,reportPeriod:periodOf,today:()=>'2026-12-18',stockMonthEnd:month=>month+'-31',
     directoryRows:()=>[],num:value=>Number(value)||0,
-    marketplaceReportFinance:report=>({revenue:report.rev*100,recorded:report.expectedPayout!=null}),
+    marketplaceReportFinance:()=>({discounts:0,ads:0,com:0}),
     marketplaceReportAvailability:()=> (_year,_month,_org,_market,reports)=>{
       const rows = reports.map(report=>({key:JSON.stringify([periodOf(report),report.org,report.mp]),
         name:report.org,period:periodOf(report),mp:report.mp,reports:[report],missing:0}));
@@ -112,7 +145,7 @@ test('the financial reader uses the archived record once and retains its provisi
     const hasReportPayout = ()=>false;
     const executiveAmount = value=>value==null ? null : value*100;
     const closedReportSales = report=>({net:report.rev*100});
-    const marketplaceSalesAmounts = (_report,booked)=>({net:booked.revenue});
+    const reportDocumentAmounts = ()=>({});
     const executiveReportCosts = ()=>()=>({incomplete:false});
     const directorReportChecks = (_reports,_year,_month,_org,_market,coverage)=>coverage.rows.map(row=>({
       ...row,status:row.reports[0].id==='archive' ? 'attention' : 'loaded',notes:'Сверка начисления'
@@ -125,6 +158,7 @@ test('the financial reader uses the archived record once and retains its provisi
   `;
   const read = runInNewContext(declarations+
     section('  function filterMarketplaceReports','  const isHistoricalWb')+
+    section('  function executiveReportMoney','  function executiveReportCosts')+
     section('  function createExecutiveFinance','  window.createExecutiveFinanceReader')+
     `\nregistryHistoryFrom=>createExecutiveFinance({org:'ALL',scheme:'ALL',registryHistoryFrom}).raw('2026','10','OZON')`,{window});
   const raw = read('');

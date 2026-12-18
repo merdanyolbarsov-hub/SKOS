@@ -32,6 +32,13 @@ test('open months with zero booked tax reserve 6 percent, while closed months re
   assert.equal(closed.netProfit,200);
 });
 
+test('the summary can use only recorded taxes and omit an unbooked reserve',()=>{
+  const open = executive([charge({closed:false,taxRecorded:false,bookedTaxesOnly:true})]);
+  assert.equal(open.tax,0);
+  assert.equal(open.taxReserve,0);
+  assert.equal(open.netProfit,200);
+});
+
 test('an explicitly verified report subset remains visible under incomplete period coverage',()=>{
   const metric = finance({}, {coverage:{available:true,missing:1,financeSubset:true}});
   const data = buildSummaryChartData({current:metric,previous:finance()});
@@ -153,6 +160,26 @@ test('waterfall reconciles revenue adjustments, signed costs, and missing commis
   assert.equal(stage(legacy,'commission').value,null);
   assert.equal(stage(legacy,'otherExpenses').value,-250);
   assert.equal(stage(legacy,'taxAndExpenses').to,138);
+});
+
+test('booked payout reconciles independently of sales and retains signed fees and charges',()=>{
+  const row = executive([charge({closed:true,tax:20.01,expenses:5.02})],finance({
+    mpFee:100.02,com:50.02,log:60,ads:-10,cogs:300.03,expectedPayout:810,payoutAdjustments:10.02
+  }));
+  assert.equal(row.netRevenue,900);
+  assert.equal(stage(row,'advertising').value,10);
+  assert.equal(stage(row,'payoutAdjustments').to,810);
+  assert.equal(stage(row,'expectedPayout').to,810);
+  assert.equal(row.netProfit,484.94);
+  assert.equal(stage(row,'taxAndExpenses').to,row.netProfit);
+  const incomplete = executive([charge({closed:true})],finance({expectedPayout:810,payoutPartial:true}));
+  assert.equal(incomplete.expectedPayout,810);
+  assert.equal(incomplete.netProfit,null);
+  const paired = executive([charge({closed:true,tax:20})],finance({expectedPayout:810,payoutPartial:true,partialPayoutProfit:70}));
+  assert.equal(paired.marginalProfit,70);
+  assert.equal(paired.profitBeforeUnallocatedCharges,70);
+  assert.equal(paired.netProfit,null);
+  assert.equal(paired.chargeIncomplete,true);
 });
 
 test('unknown itemized fees stay in the known marketplace expenses residual',()=>{

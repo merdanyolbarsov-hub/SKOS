@@ -207,13 +207,16 @@
     const categories = new Set([...store.dictTaxTypes.map(row=>row.name),...store.taxDebts.map(row=>row.tax),
       ...(window.db.taxes || []).map(row=>row.type)].map(taxCategory).filter(Boolean));
     const movements = [];
+    const parseCents = window.skosSummaryPeriod?.parseSummaryMoney || (amount=>window.reportCents(num(amount)));
     for (const row of window.db.dds || []) {
       if (!categories.has(taxCategory(row.cat))) continue;
-      const date = window.ddsDateKey(row.date || row.dt);
+      const date = (window.marketplaceFinanceScope.localDay || window.ddsDateKey)(row.date || row.dt);
       if (!date) continue;
       const usd = row.cur==='USD' || currency.get(row.wal)==='USD';
-      const amount = num(row.amt)*(usd ? window.getAccountingRate(date.slice(0,7)) : 1);
-      movements.push({date,wallet:row.wal,cents:window.reportCents(amount)});
+      const amount = parseCents(row.amt);
+      if (amount==null) continue;
+      const cents = usd ? parseCents(amount/100*window.getAccountingRate(date.slice(0,7))) : amount;
+      if (cents!=null) movements.push({date,wallet:row.wal,cents});
     }
     return movements;
   };

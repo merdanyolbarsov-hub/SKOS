@@ -1,5 +1,5 @@
 import {accountKey} from './marketplace-operations.mjs?v=20261211-wb-status';
-import './marketplace-finance-period.js?v=20261220-daily-pipeline';
+import './marketplace-finance-period.js?v=20261220-summary-kernel';
 
 const reportPeriod = globalThis.marketplaceFinanceReportPeriod;
 const scopeValues = globalThis.marketplaceFinanceScope;

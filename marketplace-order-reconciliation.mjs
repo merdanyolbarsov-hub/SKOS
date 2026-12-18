@@ -1,4 +1,4 @@
-import {accountKey,marketplaceAccountInScope,marketplaceOrderScheme,shiftDays,startDate}
+import {accountKey,marketplaceAccountInScope,marketplaceMarket,marketplaceOrderScheme,shiftDays,startDate}
   from './marketplace-operations.mjs?v=20261218-buyout-scope';
 
 const fields = ['orders','orderedUnits','orderedSellerRub','orderedBuyerRub','marketplaceDiscountRub',
@@ -46,19 +46,25 @@ function inPeriod(date,{year,month,from,through}) {
 }
 
 function ordersInPeriod(orders,period,orderMonths) {
-  if (!orderMonths || period.month==='ALL') return orders;
-  let index = orderMonths.get(orders);
+  let index = orderMonths?.get(orders);
   if (index?.length!==orders.length) {
-    const months = new Map();
+    const unique = new Map();
     for (const order of orders) {
+      const line = order.id && order.sku ? JSON.stringify([order.id,order.sku,order.line || '']) : order;
+      if (order.ordered!=null || unique.get(line)?.ordered==null) unique.set(line,order);
+    }
+    const rows = [...unique.values()];
+    const months = new Map();
+    for (const order of rows) {
       const month = typeof order.date==='string' ? order.date.slice(0,7) : '';
       if (!month) continue;
       if (!months.has(month)) months.set(month,[]);
       months.get(month).push(order);
     }
-    index = {length:orders.length,months};
-    orderMonths.set(orders,index);
+    index = {length:orders.length,rows,months};
+    orderMonths?.set(orders,index);
   }
+  if (period.month==='ALL') return index.rows;
   if (period.year!=='ALL') return index.months.get(period.year+'-'+period.month) || [];
   return [...index.months].flatMap(([month,rows])=>month.endsWith('-'+period.month) ? rows : []);
 }
@@ -71,11 +77,13 @@ function wbFactsInPeriod(months,period) {
         (period.year!=='ALL' && !month.startsWith(period.year+'-')) ||
         (period.month!=='ALL' && !month.endsWith('-'+period.month)))) continue;
     for (const fact of record.facts || []) {
-      if (inPeriod(fact.date,period)) facts.set(fact.id,fact);
+      if (inPeriod(fact.date,period)) facts.set(wbIdentity(fact),fact);
     }
   }
   return facts;
 }
+
+const wbIdentity = row=>JSON.stringify([row.id,row.date]);
 
 function wbStates(order,fact) {
   const operations = Array.isArray(order.wbOps) ? order.wbOps : [];
@@ -188,7 +196,9 @@ function record(target,facts) {
       target.incomplete[i] = true;
       continue;
     }
-    target.sums[i] = (target.sums[i] ?? 0)+value;
+    const total = (target.sums[i] ?? 0)+value;
+    target.sums[i] = known(total) ? total : NaN;
+    if (!known(total)) target.incomplete[i] = true;
     if (facts.estimated && value!==0 && estimateMetrics[i] || facts.statusesPartial && minimumMetrics[i]) {
       target.incomplete[i] = true;
     }
@@ -227,9 +237,9 @@ function putOrder(target,id) {
   else target.incomplete[0] = true;
 }
 
-function metrics(target,periodIncomplete,knownZero,schemesIncomplete = false) {
+function metrics(target,periodIncomplete,knownZero,schemesIncomplete = false,assignedOrders = false) {
   const fallback = knownZero ? 0 : null;
-  const count = target.ids.size || (target.incomplete[0] ? null : fallback);
+  const count = target.ids.size || (target.incomplete[0] ? null : assignedOrders && !periodIncomplete && !schemesIncomplete ? 0 : fallback);
   return Object.fromEntries(fields.map((field,i)=>{
     const value = i===0 ? count : target.sums[i] ?? fallback;
     const partial = periodIncomplete || schemesIncomplete || Boolean(target.incomplete[i]);
@@ -249,88 +259,60 @@ function selectedBounds(scope,today) {
     through:[today,last,scope.through || today].sort()[0]};
 }
 
-export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {},orderMonths) {
-  const period = selectedBounds(scope,today);
-  const freshFrom = shiftDays(today,-13);
-  const across = bucket(), groups = new Map();
-  const scheme = marketplaceOrderScheme(scope.scheme || 'ALL');
-  const selected = accounts.filter(account=>marketplaceAccountInScope(account,scope));
-  let count = 0, schemesIncomplete = false, usedEstimates = false;
-  let conflict = false, completeObserved = true;
-  let observedEligible = 0, observedNet = 0;
-  let observedBuyerCents = 0, observedBuyerPartial = false, hasObservedBuyerPrice = false;
-  for (const account of selected) {
-    const scoped = ordersInPeriod(account.orders || [],period,orderMonths).filter(order=>validQty(order.ordered,Number.MAX_SAFE_INTEGER) && order.ordered>0 &&
-      order.recon?.status!=='cancelled_from_split_pending' && inPeriod(order.date,period));
-    const key = accountKey(account);
-    const wbFacts = account.market==='WB' ? wbFactsInPeriod(account.wbStatusMonths,period) : null;
-    const wbIds = new Map();
-    if (wbFacts?.size) {
-      for (const row of scoped) wbIds.set(row.id,(wbIds.get(row.id) || 0)+1);
-    }
-    for (const order of scoped) {
-      const orderScheme = marketplaceOrderScheme(order.scheme);
-      const fact = wbFacts?.get(order.id);
-      const factScheme = marketplaceOrderScheme(fact?.scheme);
-      const matched = fact && !fact.conflict && wbIds.get(order.id)===1 && fact.date===order.date &&
-        (!factScheme || !orderScheme || factScheme===orderScheme) ? fact : null;
-      const inferred = account.market==='YM' &&
-        (marketplaceOrderScheme(account.syncedMonths?.[order.date.slice(0,7)]?.orderScheme) || (account.fboApplicable ? 'FBO' : ''));
-      const resolvedScheme = orderScheme || (matched && factScheme) || inferred;
-      if (scheme!=='ALL' && scheme!==resolvedScheme) {
-        if (!resolvedScheme) schemesIncomplete = true;
-        continue;
-      }
-      const facts = sourceFacts(account,order,matched,freshFrom);
-      const partition = outcomePartition(facts.orderedUnits,key=>facts[key]);
-      const classified = partition.complete && !facts.statusesPartial;
-      conflict ||= partition.conflict;
-      completeObserved &&= classified;
-      if (classified) {
-        observedEligible += facts.orderedUnits-facts.cancelledBeforeDispatch-facts.inProgressUnits;
-        observedNet += facts.netUnits;
-        if (known(facts.netBuyerRub)) {
-          const total = observedBuyerCents+facts.netBuyerRub;
-          observedBuyerCents = known(total) ? total : NaN;
-          hasObservedBuyerPrice ||= facts.netUnits>0;
-          observedBuyerPartial ||= facts.estimated===true && facts.netBuyerRub!==0;
-        } else observedBuyerPartial = true;
-      }
-      record(across,facts);
-      const orderId = facts.orderId && JSON.stringify([key,facts.orderId]);
-      putOrder(across,orderId);
-      if (scope.includeRows!==false) {
-        const date = order.date, groupKey = JSON.stringify([date,key]);
-        if (!groups.has(groupKey)) groups.set(groupKey,{date,market:account.market,org:account.org,store:account.store,
-          values:bucket()});
-        const group = groups.get(groupKey).values;
-        record(group,facts);
-        putOrder(group,orderId);
-      }
-      usedEstimates ||= facts.estimated && facts.netBuyerRub!==0 && known(facts.netBuyerRub);
-      count++;
-    }
+function orderView(period,{total=0,missing=0},assignOrders=false) {
+  return {period,total,missing,assignOrders,across:bucket(),groups:new Map(),count:0,schemesIncomplete:false,
+    usedEstimates:false,conflict:false,completeObserved:true,observedEligible:0,observedNet:0,
+    observedBuyerCents:0,observedBuyerPartial:false,hasObservedBuyerPrice:false};
+}
+
+function recordViewOrder(view,account,key,date,facts,orderId,partition) {
+  const {across,groups,period} = view;
+  const classified = partition.complete && !facts.statusesPartial;
+  view.conflict ||= partition.conflict;
+  view.completeObserved &&= classified;
+  if (classified) {
+    view.observedEligible += facts.orderedUnits-facts.cancelledBeforeDispatch-facts.inProgressUnits;
+    view.observedNet += facts.netUnits;
+    if (known(facts.netBuyerRub)) {
+      const total = view.observedBuyerCents+facts.netBuyerRub;
+      view.observedBuyerCents = known(total) ? total : NaN;
+      view.hasObservedBuyerPrice ||= facts.netUnits>0;
+      view.observedBuyerPartial ||= facts.estimated===true && facts.netBuyerRub!==0;
+    } else view.observedBuyerPartial = true;
   }
-  const total = ranges.total ?? 0, missing = ranges.missing ?? 0;
+  record(across,facts);
+  if (!view.assignOrders || !orderId) putOrder(across,orderId);
+  if (period.includeRows!==false) {
+    const groupKey = JSON.stringify([date,key]);
+    if (!groups.has(groupKey)) groups.set(groupKey,{date,market:account.market,org:account.org,store:account.store,values:bucket()});
+    const group = groups.get(groupKey).values;
+    record(group,facts);
+    putOrder(group,orderId);
+  }
+  view.usedEstimates ||= facts.estimated && facts.netBuyerRub!==0 && known(facts.netBuyerRub);
+  view.count++;
+}
+
+function finishOrderView(view,markets) {
+  const {period,across,groups,count,schemesIncomplete,usedEstimates,conflict,completeObserved,observedEligible,
+    observedNet,observedBuyerCents,observedBuyerPartial,hasObservedBuyerPrice,total,missing,assignOrders} = view;
   const incomplete = missing>0;
   const knownZero = count===0 && total>0 && !incomplete && !schemesIncomplete;
-  const totals = metrics(across,incomplete,knownZero,schemesIncomplete);
+  const totals = metrics(across,incomplete,knownZero,schemesIncomplete,assignOrders && Boolean(count));
   const coverage = {total,missing,schemeIncomplete:schemesIncomplete,estimated:usedEstimates,complete:total>0 && !incomplete && !schemesIncomplete &&
     Object.values(totals).every(value=>value.value!=null && !value.partial),
     comparisonPartial:usedEstimates || incomplete || totals.netBuyerRub.value==null || totals.netBuyerRub.partial,
     notes:[notes.period,notes.dedup,
-      ...(selected.some(account=>account.market==='OZON') ? [notes.ozon] : []),
-      ...(selected.some(account=>account.market==='WB') ? [notes.wb] : []),
-      ...(selected.some(account=>account.market==='YM') ? [notes.discount] : []),...(usedEstimates ? [notes.amounts] : []),
+      ...(markets.has('OZON') ? [notes.ozon] : []),...(markets.has('WB') ? [notes.wb] : []),
+      ...(markets.has('YM') ? [notes.discount] : []),...(usedEstimates ? [notes.amounts] : []),
       ...(incomplete ? [notes.incomplete] : []),...(schemesIncomplete ? [notes.schemes] : []),
       ...(!total || Object.values(totals).some(value=>value.value==null || value.partial) ? [notes.unavailable] : [])]};
   const rows = [...groups.values()].sort((a,b)=>a.date.localeCompare(b.date))
     .map(({values,...row})=>({...row,totals:metrics(values,false,false)}));
   const priceNote = [
-    ...(selected.some(account=>account.market==='WB') ? [notes.wb] : []),
-    ...(selected.some(account=>account.market==='OZON') ? [notes.ozon] : []),
+    ...(markets.has('WB') ? [notes.wb] : []),...(markets.has('OZON') ? [notes.ozon] : []),
     ...(usedEstimates ? [notes.amounts] : []),
-    ...(selected.some(account=>account.market==='YM') ? [notes.discount] : [])
+    ...(markets.has('YM') ? [notes.discount] : [])
   ].join(' ');
   const useObserved = period.month==='ALL' && incomplete && !schemesIncomplete && count>0 && completeObserved;
   const rateFacts = useObserved ? metrics(across,false,false) : totals;
@@ -349,5 +331,85 @@ export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {},orde
     partial:true,eligibleUnits:observedCountsKnown ? observedEligible : null,netUnits:observedCountsKnown ? observedNet : null,
     netBuyerRub:{value:observedMoneyKnown ? observedBuyerCents/100 : null,partial:!observedMoneyKnown || observedBuyerPartial}};
   return {from:period.from,through:period.through,basis:'order-date',rows,totals,coverage,priceNote,
-    honestBuyoutRate,observedBuyoutRate};
+    honestBuyoutRate,observedBuyoutRate,...(assignOrders && {orderCountBasis:'first-admitted-date'})};
+}
+
+export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {},orderMonths) {
+  const main = orderView(selectedBounds(scope,today),ranges);
+  const partitions = new Map();
+  for (const {key,from,through,year,month,includeRows=false,total,missing} of ranges.partitions || []) {
+    if (typeof key!=='string' || !key) continue;
+    const period = selectedBounds({...scope,year,month,from,through,includeRows},today);
+    const parent = main.period;
+    const assignOrders = key===period.year+'-'+period.month && /^\d{4}-\d{2}$/.test(key) &&
+      period.from>=parent.from && period.through<=parent.through &&
+      (parent.year==='ALL' || parent.year===period.year) && (parent.month==='ALL' || parent.month===period.month);
+    partitions.set(key,orderView(period,{total,missing},assignOrders));
+  }
+  const views = [main,...partitions.values()];
+  const scan = partitions.size ? {year:'ALL',month:'ALL',from:views.map(({period})=>period.from).sort()[0],
+    through:views.map(({period})=>period.through).sort().at(-1)} : main.period;
+  const dateViews = new Map(), firstOrderDates = new Map();
+  const assignsOrders = views.some(view=>view.assignOrders);
+  const selectedForDate = date=>{
+    if (!dateViews.has(date)) {
+      const valid = typeof date==='string' && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+        Number.isFinite(Date.parse(date)) && new Date(date+'T00:00:00Z').toISOString().slice(0,10)===date;
+      dateViews.set(date,valid ? views.filter(({period})=>inPeriod(date,period)) : []);
+    }
+    return dateViews.get(date);
+  };
+  const freshFrom = shiftDays(today,-13);
+  const scheme = marketplaceOrderScheme(scope.scheme || 'ALL');
+  const selected = accounts.map(account=>{
+    const market = marketplaceMarket(account.market);
+    return market===account.market ? account : {...account,market};
+  }).filter(account=>marketplaceAccountInScope(account,scope));
+  for (const account of selected) {
+    const scoped = ordersInPeriod(account.orders || [],scan,orderMonths).filter(order=>validQty(order.ordered,Number.MAX_SAFE_INTEGER) &&
+      order.ordered>0 && order.recon?.status!=='cancelled_from_split_pending' && selectedForDate(order.date).length);
+    const key = accountKey(account);
+    const wbFacts = account.market==='WB' ? wbFactsInPeriod(account.wbStatusMonths,scan) : null;
+    const wbIds = new Map();
+    if (wbFacts?.size) for (const row of scoped) {
+      const identity = wbIdentity(row);
+      wbIds.set(identity,(wbIds.get(identity) || 0)+1);
+    }
+    for (const order of scoped) {
+      const date = order.date, targets = selectedForDate(date);
+      const orderScheme = marketplaceOrderScheme(order.scheme);
+      const identity = wbFacts?.size ? wbIdentity(order) : '';
+      const fact = wbFacts?.get(identity);
+      const factScheme = marketplaceOrderScheme(fact?.scheme);
+      const matched = fact && !fact.conflict && wbIds.get(identity)===1 &&
+        (!factScheme || !orderScheme || factScheme===orderScheme) ? fact : null;
+      const inferred = account.market==='YM' &&
+        (marketplaceOrderScheme(account.syncedMonths?.[date.slice(0,7)]?.orderScheme) || (account.fboApplicable ? 'FBO' : ''));
+      const resolvedScheme = orderScheme || (matched && factScheme) || inferred;
+      if (scheme!=='ALL' && scheme!==resolvedScheme) {
+        if (!resolvedScheme) for (const view of targets) view.schemesIncomplete = true;
+        continue;
+      }
+      const facts = sourceFacts(account,order,matched,freshFrom);
+      const rawId = facts.orderId;
+      const normalizedId = typeof rawId==='string' ? rawId.trim() : Number.isSafeInteger(rawId) ? String(rawId) : '';
+      const orderId = normalizedId && JSON.stringify([key,normalizedId]);
+      const outcome = outcomePartition(facts.orderedUnits,field=>facts[field]);
+      for (const view of targets) recordViewOrder(view,account,key,date,facts,orderId,outcome);
+      // Monthly order counts are additive. Line quantities and amounts stay on their own dates.
+      if (assignsOrders && orderId && targets.includes(main)) {
+        const first = firstOrderDates.get(orderId);
+        if (!first || date<first) firstOrderDates.set(orderId,date);
+      }
+    }
+  }
+  for (const [orderId,date] of firstOrderDates) {
+    for (const view of selectedForDate(date)) if (view.assignOrders) putOrder(view.across,orderId);
+  }
+  if (!main.total || main.missing || main.schemesIncomplete || main.across.incomplete[0]) {
+    for (const view of partitions.values()) if (view.assignOrders && view.count) view.across.incomplete[0] = true;
+  }
+  const markets = new Set(selected.map(account=>account.market));
+  const result = finishOrderView(main,markets);
+  return partitions.size ? {...result,partitions:Object.fromEntries([...partitions].map(([key,view])=>[key,finishOrderView(view,markets)]))} : result;
 }

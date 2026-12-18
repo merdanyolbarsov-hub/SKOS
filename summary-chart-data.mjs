@@ -1,14 +1,13 @@
+import {parseSummaryMoney,sumSummaryCents,summaryRubles} from './summary-accounting.mjs?v=20261220-summary-kernel';
+
 const moneyFields = ['grossSales','returns','netRevenue','marketplaceExpenses','advertising','cost','marginalProfit'];
 const percentFields = ['netShare','returnRate','expenseRate','advertisingRate','costRate','margin'];
 
 function cents(value) {
-  if (!Number.isFinite(value)) return null;
-  const scaled = Math.abs(value)*100;
-  const rounded = Math.round(scaled+Number.EPSILON*scaled);
-  return Number.isSafeInteger(rounded) ? (value<0 ? -rounded : rounded) || 0 : null;
+  return Number.isFinite(value) ? parseSummaryMoney(value) : null;
 }
 
-const rubles = value => value==null ? null : value/100;
+const rubles = summaryRubles;
 const money = value => rubles(cents(value));
 const sum = values => values.reduce((total,value)=>total+value,0);
 
@@ -74,11 +73,20 @@ function chartMetric(raw) {
   ].map(read);
   const incomplete = available && !empty && (Boolean(costIncomplete) || reportedCost==null);
   const cost = available ? reportedCost ?? 0 : null;
-  const marginalProfit = netRevenue==null || marketplaceExpenses==null || cost==null ? null :
-    rubles(cents(netRevenue)-cents(marketplaceExpenses)-cents(cost));
+  const payoutBasis = Object.hasOwn(stats,'expectedPayout');
+  const payoutPartial = !empty && Boolean(stats.payoutPartial);
+  const expectedPayout = read(stats.expectedPayout);
+  const payoutAdjustments = read(stats.payoutAdjustments);
+  const afterMarketplace = payoutBasis ? payoutPartial ? null : expectedPayout :
+    netRevenue==null || marketplaceExpenses==null ? null : rubles(sumSummaryCents([cents(netRevenue),-cents(marketplaceExpenses)]));
+  const marginalProfit = payoutPartial ? read(stats.partialPayoutProfit) : afterMarketplace==null || cost==null ? null :
+    rubles(sumSummaryCents([cents(afterMarketplace),-cents(cost)]));
   const row = {id:id ?? market,market:market ?? id,label,fullLabel,period,year:raw.year ?? period?.slice(0,4),
     month:raw.month ?? period?.slice(5,7),future:Boolean(future),selected:Boolean(selected),available,empty,partial,
     financeSubset:Boolean(coverage.financeSubset),costIncomplete:incomplete,grossSales,returns,netRevenue,marketplaceExpenses,advertising,logistics,services,cost,marginalProfit,
+    payoutBasis,expectedPayout,payoutAdjustments,payoutPartial,payoutComputed:!empty && Boolean(stats.payoutComputed),
+    payoutAdjustmentsPartial:!empty && Boolean(stats.payoutAdjustmentsPartial),
+    feesIncomplete:!empty && Boolean(stats.feesIncomplete),
     compensation:read(stats.compensation),discounts:read(stats.discounts),reconciliation:read(stats.reconciliation),
     revenue:netRevenue,profit:marginalProfit,netShare:percent(netRevenue,grossSales),returnRate:percent(returns,grossSales),
     expenseRate:percent(marketplaceExpenses,netRevenue),advertisingRate:percent(advertising,netRevenue),

@@ -1,5 +1,5 @@
-import {scopedYandexPartner,yandexReportDay} from './marketplace-finance-reports.mjs?v=20261220-daily-pipeline';
-import {yandexMoneyCents} from './marketplace-yandex-payments.mjs?v=20261220-daily-pipeline';
+import {scopedYandexPartner,yandexReportDay} from './marketplace-finance-reports.mjs?v=20261220-summary-kernel';
+import {yandexMoneyCents} from './marketplace-yandex-payments.mjs?v=20261220-summary-kernel';
 
 const normalize = value=>String(value ?? '').toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const columns = {

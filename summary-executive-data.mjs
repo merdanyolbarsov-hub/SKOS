@@ -1,11 +1,10 @@
-import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261218-ledger-audit';
+import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261220-summary-kernel';
+import {roundSummaryFraction,sumSummaryCents} from './summary-accounting.mjs?v=20261220-summary-kernel';
 
 const TAX_RESERVE_RATE = 0.06;
 
 function totalCents(values) {
-  if (!values.length || values.some(value=>value==null)) return null;
-  const sum = values.reduce((total,value)=>total+value,0);
-  return Number.isSafeInteger(sum) ? sum : null;
+  return values.length ? sumSummaryCents(values) : null;
 }
 
 function allocateCharge(value,record) {
@@ -25,7 +24,7 @@ function allocateCharge(value,record) {
     if (before==null || weight==null || before<previousEnd || weight<0 || weight>total-before) return {amount:null,estimated:false};
     previousEnd = before+weight;
     weightSum += weight;
-    const end = cents(rubles(value)*previousEnd/total), start = cents(rubles(value)*before/total);
+    const end = roundSummaryFraction(value,previousEnd,total), start = roundSummaryFraction(value,before,total);
     if (end==null || start==null) return {amount:null,estimated:false};
     amount += end-start;
   }
@@ -35,10 +34,10 @@ function allocateCharge(value,record) {
 function calculateCharges(record) {
   const revenue = cents(record.scopedRevenue);
   const booked = record.taxRecorded ? cents(record.tax) : record.taxRecorded===false ? 0 : null;
-  const needsReserve = !record.closed && booked===0 && record.revenueComplete!==false && revenue!=null;
+  const needsReserve = !record.bookedTaxesOnly && !record.closed && booked===0 && record.revenueComplete!==false && revenue!=null;
   const reserveBase = record.fullScope ? revenue : cents(record.totalRevenue);
   const pooledReserve = needsReserve && reserveBase!=null ? cents(rubles(Math.max(0,reserveBase))*TAX_RESERVE_RATE) : null;
-  const tax = allocateCharge(needsReserve ? pooledReserve : record.closed || booked ? booked : null,record);
+  const tax = allocateCharge(needsReserve ? pooledReserve : record.bookedTaxesOnly || record.closed || booked ? booked : null,record);
   const hasReserve = needsReserve && tax.amount!=null;
   const reserve = hasReserve ? tax.amount : 0;
   const expenses = allocateCharge(cents(record.expenses),record);
@@ -72,6 +71,8 @@ function waterfall(row,charges) {
   const includedInOther = value=>value==null && otherKnown;
   const otherLabel = [commission,logistics,advertising].some(includedInOther) ? 'Услуги и прочие расходы МП' : 'Прочие расходы МП';
   const cost = cents(row.cost);
+  const payout = row.payoutPartial ? null : cents(row.expectedPayout);
+  const payoutAdjustment = cents(row.payoutAdjustments);
   const taxesAndExpenses = totalCents([charges.tax,charges.expenses]);
   const subtract = amount=>amount==null ? null : -amount || 0;
   let previous = null;
@@ -93,6 +94,8 @@ function waterfall(row,charges) {
     step('advertising','Реклама и продвижение','delta',subtract(advertising),revenue,
       includedInOther(advertising) ? 'Включено в услуги и прочие расходы МП.' : '',includedInOther(advertising)),
     step('otherExpenses',otherLabel,'delta',subtract(other),revenue),
+    ...(payoutAdjustment ? [step('payoutAdjustments','Корректировка начислений','delta',payoutAdjustment,revenue)] : []),
+    ...(row.payoutBasis ? [step('expectedPayout','К перечислению','total',payout,revenue)] : []),
     step('cost','Себестоимость','delta',subtract(cost),revenue,
       row.costIncomplete ? 'Неуказанная себестоимость учтена как 0 ₽.' : ''),
     step('taxAndExpenses','Налоги и расходы юрлица','delta',subtract(taxesAndExpenses),revenue,
@@ -104,16 +107,16 @@ function calculateRow(metric,readChargeRows) {
   if (!metric) return null;
   const rows = metric.available && !metric.future ? readChargeRows(metric) || [] : [];
   const charges = scopeCharges(rows,metric);
-  const finance = [cents(metric.netRevenue),cents(metric.marketplaceExpenses),cents(metric.cost)];
   const verified = !metric.partial || metric.financeSubset;
-  const base = metric.available && verified && !metric.future && finance.every(amount=>amount!=null) ?
-    totalCents([finance[0],-finance[1],-finance[2]]) : null;
-  const netProfit = base!=null && !charges.incomplete ? rubles(totalCents([base,-charges.tax,-charges.expenses])) : null;
-  const profitBeforeUnallocatedCharges = base!=null && charges.incomplete && charges.revenueMatches &&
-    charges.knownCosts!=null ? rubles(totalCents([base,-charges.knownCosts])) : null;
+  const base = metric.available && verified && !metric.future ? cents(metric.marginalProfit) : null;
+  const netProfit = base!=null && !charges.incomplete && !metric.payoutPartial ?
+    rubles(totalCents([base,-charges.tax,-charges.expenses])) : null;
+  const profitBeforeUnallocatedCharges = metric.payoutPartial ? rubles(base) :
+    base!=null && charges.incomplete && charges.revenueMatches && charges.knownCosts!=null ?
+      rubles(totalCents([base,-charges.knownCosts])) : null;
   const row = {...metric,netProfit,netMargin:percent(netProfit,metric.netRevenue),tax:rubles(charges.tax),
     taxReserve:rubles(charges.taxReserve),taxReserveMonths:charges.taxReserveMonths,operatingExpenses:rubles(charges.expenses),
-    chargeIncomplete:charges.incomplete,expensesAllocated:charges.allocated,allocationEstimated:charges.estimated,
+    chargeIncomplete:charges.incomplete || metric.payoutPartial,expensesAllocated:charges.allocated,allocationEstimated:charges.estimated,
     profitBeforeUnallocatedCharges};
   return {...row,waterfall:waterfall(row,charges)};
 }

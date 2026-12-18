@@ -334,6 +334,68 @@ test('month indexing across all years matches a fresh per-snapshot selection',()
   assert.equal(reconcileMarketplaceOrders([account],view,today,knownCoverage).totals.orderedUnits.value,13);
 });
 
+test('calendar partitions assign an order to its first admitted date and keep Today independent',()=>{
+  const delivered = (id,date,ordered,buyer,orderId,scheme='FBS')=>line({id,date,ordered,sold:ordered,scheme,
+    recon:{orderId,status:'delivered',buyer},ozonFunnel:{ordered,sold:ordered,partial:0,refunded:0,refused:0}});
+  const december = delivered('b','2026-12-02',3,31500,'41');
+  const shop = {market:'Озон',org:'ORG',store:'one',orders:[
+    december,delivered('future',today,2,24000,'41'),delivered('a','2026-11-30',2,21000,41),
+    delivered('c','2026-12-14',1,10500,'new'),{...december},delivered('invalid','2026-11-31',55,550000,'bad'),
+    delivered('fbo','2026-11-29',5,null,'new','FBO')
+  ]};
+  const sibling = {...shop,market:'OZON',store:'two',orders:[delivered('d','2026-12-08',1,22000,'41')]};
+  const main = {...scope,from:'2026-11-29',through:'2026-12-16',market:'OZON',scheme:'FBS'};
+  const periods = [
+    {key:'2026-11',year:'2026',month:'11',from:'2026-11-29',through:'2026-11-30',total:2,missing:0},
+    {key:'2026-12',year:'2026',month:'12',from:'2026-12-01',through:main.through,total:2,missing:0},
+    {key:'today',from:today,through:today,includeRows:true,total:2,missing:0}
+  ];
+  const result = reconcileMarketplaceOrders([shop,sibling],main,today,{total:4,missing:0,partitions:periods});
+  const november = result.partitions['2026-11'], month = result.partitions['2026-12'], current = result.partitions.today;
+  const measured = (value,partial=false)=>({value,partial});
+  assert.deepEqual(result.totals.orders,measured(3));
+  assert.deepEqual(result.totals.orderedUnits,measured(7));
+  assert.deepEqual(result.totals.orderedBuyerRub,measured(850));
+  assert.deepEqual(november.totals.orders,measured(1));
+  assert.deepEqual(month.totals.orders,measured(2));
+  assert.deepEqual(month.totals.orderedUnits,measured(5));
+  assert.deepEqual(month.totals.orderedBuyerRub,measured(640));
+  assert.deepEqual(month.totals.netBuyerRub,measured(640,true));
+  assert.equal(month.orderCountBasis,'first-admitted-date');
+  assert.deepEqual(month.rows,[]);
+  assert.deepEqual(current.totals.orders,measured(1));
+  assert.deepEqual(current.totals.orderedUnits,measured(2));
+  assert.deepEqual(current.rows.map(row=>row.date),[today]);
+  assert.equal(current.orderCountBasis,undefined);
+  const {totals,honestBuyoutRate,observedBuyoutRate} = reconcileMarketplaceOrders([shop,sibling],
+    {...main,...periods[1]},today,{total:2,missing:0});
+  assert.deepEqual(totals.orders,measured(3));
+  assert.deepEqual({...month.totals,orders:totals.orders},totals);
+  assert.deepEqual(month.honestBuyoutRate,honestBuyoutRate);
+  assert.deepEqual(month.observedBuyoutRate,observedBuyoutRate);
+});
+
+test('missing main history qualifies assigned counts without changing local quantities or standalone day coverage',()=>{
+  const outcome = {bought:2,returned:0,refused:0,preDispatch:0,open:0,buyer:40000,orderId:'same'};
+  const accounts = [{market:'YM',org:'ORG',store:'shop',orders:[
+    line({id:'first',date:'2026-11-30',scheme:'FBY',ordered:2,recon:outcome}),
+    line({id:'next',date:'2026-12-01',scheme:'FBY',ordered:2,recon:outcome})
+  ]}];
+  const periods = [
+    {key:'2026-12',year:'2026',month:'12',total:1,missing:0},
+    {key:'day',from:'2026-12-01',through:'2026-12-01',total:1,missing:0},
+    {key:'unfetched',from:'2026-12-02',through:'2026-12-02',total:1,missing:1}
+  ];
+  const full = reconcileMarketplaceOrders(accounts,scope,today,{total:2,missing:0,partitions:periods});
+  assert.deepEqual(full.partitions['2026-12'].totals.orders,{value:0,partial:false});
+  const partial = reconcileMarketplaceOrders(accounts,scope,today,{total:2,missing:1,partitions:periods});
+  const {partitions} = partial;
+  assert.deepEqual(partitions['2026-12'].totals.orders,{value:null,partial:true});
+  assert.deepEqual(partitions['2026-12'].totals.orderedUnits,{value:2,partial:false});
+  assert.deepEqual(partitions.day.totals.orders,{value:1,partial:false});
+  assert.deepEqual(partitions.unfetched.totals.orders,{value:null,partial:true});
+});
+
 test('a shared legal name includes linked wallet records while explicit IDs stay scoped',()=>{
   const org = 'Одна организация';
   const resolve = marketplaceOrgResolver([{id:'a',name:org},{id:'b',name:org},{id:'c',name:'Другая организация'}]);
