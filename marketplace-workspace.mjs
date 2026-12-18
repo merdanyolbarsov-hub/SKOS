@@ -2,15 +2,15 @@ import {accountKey, funnel, marketplaceAccountInScope, marketplaceMarket, market
   marketNames, normalizeMarketplaceOrderCache, number, reportStock, shiftDays, startDate, sum, tracking, wbTransactionSummary}
   from './marketplace-operations.mjs?v=20261218-summary-saved-orders';
 import {createMarketplaceBuyoutLoader,createMarketplaceMonthLoader,isTemporaryMarketplaceError,marketplacePauseUntil,marketplaceWorker,testMarketplaceConnection,testMarketplaceFinance}
-  from './marketplace-api.mjs?v=20261220-daily-pipeline';
+  from './marketplace-api.mjs?v=20261222-return-reasons';
 import {historyFunnelInputs,planBuyoutHistory,summarizeMarketplaceBuyoutArchive}
   from './marketplace-buyout-history.mjs?v=20261220-operating-profit';
-import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261220-summary-source';
+import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261222-return-reasons';
 import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,ozonFinanceSourceVersion,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,syncedMonthRanges,wbAvailableFrom,yandexFinanceSourceVersion,yandexOrderSourceVersion}
   from './marketplace-months.mjs?v=20261220-order-ranges';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,ozonBalanceSourceVersion,readOzonBalanceDetails,readOzonFinanceTable}
-  from './marketplace-ozon-finance.mjs?v=20261220-daily-pipeline';
-import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from './marketplace-wb-status.mjs?v=20261217-order-reconciliation';
+  from './marketplace-ozon-finance.mjs?v=20261222-return-reasons';
+import {createWbStatusLoader,wbFbsArchiveBoundary,wbStatusSourceVersion} from './marketplace-wb-status.mjs?v=20261222-return-reasons';
 
 import {downloadYandexFinanceFile,readWbFinanceMonth,readYandexBusinessCampaigns,readYandexFinanceStatus,readYandexReportIdentity,readYandexReportOrderStores,requestYandexFinanceMonth}
   from './marketplace-finance-sources.mjs?v=20261212-ym-sellers';
@@ -653,23 +653,42 @@ window.marketplaceOrderReconciliation = scope => {
   const totalsOnly = requested.includeRows===false;
   const partitions = (Array.isArray(scope.partitions) ? scope.partitions : []).map(({key,from,through,year,month,includeRows=false})=>
     ({key,from,through,year:String(year || 'ALL'),month:month && month!=='ALL' ? String(month).padStart(2,'0') : 'ALL',includeRows}));
-  const financeCoverage = summary && Array.isArray(scope.financeCoverage) ? scope.financeCoverage.map(rule=>{
+  const orderRules = rules=>summary && Array.isArray(rules) ? rules.map(rule=>{
     const owner = summary.identity.scope({org:rule.org,market:rule.market,scheme:rule.scheme});
     return {...rule,org:owner.org,orgIds:owner.orgIds};
   }) : undefined;
+  const financeCoverage = orderRules(scope.financeCoverage);
+  const expectedOrderScopes = orderRules(scope.expectedOrderScopes);
   const cache = useSummary ? summaryOrderReconciliationScopes : totalsOnly ? orderTotalScopes : orderReconciliationScopes;
   const limit = totalsOnly ? 64 : 12;
   const key = JSON.stringify([requested.year,requested.month,requested.org,requested.orgIds,requested.market,requested.scheme,
-    requested.shop,requested.from,requested.through,totalsOnly,partitions,financeCoverage]);
+    requested.shop,requested.from,requested.through,totalsOnly,partitions,financeCoverage,expectedOrderScopes]);
   if (!cache.has(key)) {
     const {normalized,linked,orderMonths} = reconciliationInputs;
     const scoped = summary ? summary.accounts : useSummary ? (reconciliationInputs.summaryNormalized ||=
       normalizeMarketplaceOrderCache(cached,resolveOrg,{recoverSeparateDates:true})) : normalized;
     const connections = summary ? summary.linked : linked;
     const accounts = useSummary ? Object.values(scoped) : reconciliationInputs.accounts;
-    const coverage = marketplaceOrderCoverage(connections,scoped,requested,today);
+    const configured = [...accounts,...connections];
+    const coverageFor = selected=>{
+      const coverage = marketplaceOrderCoverage(connections,scoped,selected,today);
+      if (!expectedOrderScopes?.length) return coverage;
+      // A financial report may belong to a cabinet with no order history at all.
+      const gaps = new Set();
+      for (const rule of expectedOrderScopes) {
+        const [year,month] = rule.from.split('-');
+        if (rule.through<(selected.from || startDate) || rule.from>(selected.through || today) ||
+            (selected.year!=='ALL' && year!==selected.year) || (selected.month!=='ALL' && month!==selected.month)) continue;
+        if (!configured.some(account=>marketplaceAccountInScope(account,rule) &&
+            (rule.store==null || String(account.store || '')===rule.store))) {
+          gaps.add(JSON.stringify([rule.org,rule.market,rule.store,year,month]));
+        }
+      }
+      return {total:coverage.total+gaps.size,missing:coverage.missing+gaps.size};
+    };
+    const coverage = coverageFor(requested);
     const result = reconcileMarketplaceOrders(accounts,requested,today,{...coverage,financeCoverage,partitions:partitions.map(partition=>
-      ({...partition,...marketplaceOrderCoverage(connections,scoped,{...requested,...partition},today)}))},orderMonths);
+      ({...partition,...coverageFor({...requested,...partition})}))},orderMonths);
     if (cache.size>=limit) cache.delete(cache.keys().next().value);
     cache.set(key,result);
   }

@@ -1507,6 +1507,16 @@
     .replace(/^0*OZN(?:[-_:])?(?=\d)/i,'').replace(/^0+(?=\d)/u,'');
   const summaryCostName = value=>summaryCostText(value).normalize('NFKC').replace(/\s+/gu,' ').toLocaleLowerCase('ru');
   const summaryCostArt = value=>window.marketplaceModelKey?.(value) ?? summaryCostName(value);
+  const syntheticOzonBarcode = value=>/^0*OZN(?:[-_:])?\d+$/iu.test(value);
+  const positiveCatalogAmount = (...values)=>{
+    for (const value of values) {
+      const written = summaryCostText(value).replace(/[\s\u200e\u200f]/gu,'').replace(',','.');
+      if (!/^\+?(?:\d+(?:\.\d+)?|\.\d+)$/u.test(written)) continue;
+      const amount = Number(written);
+      if (Number.isFinite(amount) && amount>0) return amount;
+    }
+    return null;
+  };
 
   window.createSummaryCatalogCostReader = () => {
     const indices = new Map(), prices = new Map(), ozonCatalogs = new Map(), modelsByPeriod = new Map();
@@ -1515,8 +1525,10 @@
 
     function ozonCatalog(row) {
       const shop = summaryCostText(row.marketplaceShop);
-      let parts;
-      try { if (shop) parts = JSON.parse(shop); } catch { return null; }
+      const shopParts = key=>{
+        try { return JSON.parse(key); } catch { return null; }
+      };
+      const parts = shop ? shopParts(shop) : null;
       if (shop && (!Array.isArray(parts) || parts.length!==3 || marketplaceOf(parts[1])!=='OZON')) return null;
       const org = resolveOrg(summaryCostText(row.org,parts?.[0]));
       if (!org || org==='ALL' || parts && resolveOrg(parts[0])!==org) return null;
@@ -1533,13 +1545,16 @@
         if (!articles.has(code)) articles.set(code,{art,name:summaryCostText(item.title,item.name)});
       }
       for (const [key,account] of Object.entries(window.db.erp?.marketplaceApi?.accounts || {})) {
-        if (marketplaceOf(account.market ?? account.mp)!=='OZON' ||
-            key!==shop && (resolveOrg(account.org)!==org || parts && summaryCostText(account.store)!==store)) continue;
+        const identity = shopParts(key);
+        if (marketplaceOf(account.market ?? account.mp ?? identity?.[1])!=='OZON' ||
+            resolveOrg(account.org ?? identity?.[0])!==org ||
+            parts && summaryCostText(account.store,identity?.[2])!==store) continue;
         for (const item of account.orders || []) {
           const sku = summaryCostBarcode(item.sku);
           if (!/^\d+$/.test(sku)) continue;
           add(bySku,sku,item);
-          if (item.id) add(byPosting,JSON.stringify([String(item.id),sku]),item);
+          const posting = summaryCostText(item.id,item.postingNumber,item.posting_number);
+          if (posting) add(byPosting,JSON.stringify([posting,sku]),item);
         }
         for (const item of account.stock || []) {
           const sku = summaryCostBarcode(item.sku);
@@ -1552,11 +1567,11 @@
     }
 
     const ozonArticle = (row,barcodes)=>{
-      const candidates = summaryCostKeys([row.ozonSku,row.productSku,row.sku,...barcodes.filter(barcode=>/^OZN/i.test(barcode))]);
+      const candidates = summaryCostKeys([row.ozonSku,row.productSku,row.sku,...barcodes.filter(syntheticOzonBarcode)]);
       if (!candidates.length) return null;
       const catalog = ozonCatalog(row);
       if (!catalog) return null;
-      const posting = summaryCostText(row.operationRef,row.postingNumber,row.posting_number,row.id);
+      const posting = summaryCostText(row.operationRef,row.postingNumber,row.posting_number,row.orderKey,row.id);
       for (const candidate of candidates) {
         const sku = summaryCostBarcode(candidate);
         if (!/^\d+$/.test(sku)) continue;
@@ -1588,17 +1603,18 @@
       if (!row || !period) return null;
       const marketplace = marketplaceOf(market ?? row.mp);
       const barcodes = summaryCostKeys([row.bc,row.barcode,row.bar_code]);
-      const articles = summaryCostKeys([row.art,row.article,row.sellerSku,row.vendorCode,row.offerId,row.offer_id,row.sku]);
+      const explicitArticles = summaryCostKeys([row.art,row.article,row.sellerSku,row.vendorCode,row.offerId,row.offer_id]);
+      const sku = summaryCostText(row.sku);
+      const articles = marketplace==='OZON' && /^\d+$/u.test(sku)
+        ? explicitArticles : summaryCostKeys([...explicitArticles,sku]);
       const modelCodes = summaryCostKeys([row.folderArt,row.modelArt,row.modelArticle]);
       const names = summaryCostKeys([row.productName,row.itemName,row.modelName,row.model,row.name,row.title]);
       const size = summaryCostText(row.size,row.siz);
       if (!indices.has(period)) indices.set(period,window.buildSkuIndex(period));
       const index = indices.get(period);
       const convert = (rub,usd)=>{
-        rub = Number(rub);
-        if (rub>0 && Number.isFinite(rub)) return rub;
-        usd = Number(usd);
-        if (!(usd>0) || !Number.isFinite(usd)) return null;
+        if (rub!=null) return rub;
+        if (usd==null) return null;
         const unit = usd*Number(window.getAccountingRate(period));
         return unit>0 && Number.isFinite(unit) ? unit : null;
       };
@@ -1606,12 +1622,15 @@
         const key = JSON.stringify([period,marketplace,bc,art,name,folderArt,size]);
         if (prices.has(key)) return prices.get(key);
         const meta = window.resolveImportedMarketplaceItem(index,{bc,art,name,folderArt,size,per:period},marketplace);
-        let cost = convert(meta?.rub,meta?.usd);
+        let cost = convert(positiveCatalogAmount(meta?.rub),positiveCatalogAmount(meta?.usd));
         if (cost==null) {
-          const barcode = bc && (index.byExact?.get(bc) || index.byClean?.get(summaryCostBarcode(bc)));
+          const barcode = bc && (index.byExact?.get(bc) ||
+            (!(marketplace==='OZON' && syntheticOzonBarcode(bc)) && index.byClean?.get(summaryCostBarcode(bc))));
           const variants = art && (index.byYmVariant?.get(summaryCostArt(art)) ?? index.byYmModel?.get(summaryCostArt(art)));
           const catalog = barcode || (variants?.count===1 ? variants.first : null);
-          if (catalog) cost = convert(catalog.costRub ?? catalog.rub,catalog.usd || catalog.costUsd);
+          if (catalog) {
+            cost = convert(positiveCatalogAmount(catalog.costRub,catalog.rub),positiveCatalogAmount(catalog.usd,catalog.costUsd));
+          }
         }
         prices.set(key,cost);
         return cost;
@@ -1623,7 +1642,11 @@
         }
         return null;
       };
-      let cost = firstCost(summaryCostKeys(barcodes.flatMap(barcode=>[barcode,summaryCostBarcode(barcode)])),barcode=>price(barcode));
+      const physicalBarcodes = barcodes.flatMap(barcode=>{
+        if (marketplace!=='OZON' || !syntheticOzonBarcode(barcode)) return [barcode,summaryCostBarcode(barcode)];
+        return [barcode,'OZN'+summaryCostBarcode(barcode)].filter(value=>index.byExact?.has(value));
+      });
+      let cost = firstCost(summaryCostKeys(physicalBarcodes),barcode=>price(barcode));
       if (cost==null) cost = firstCost(articles,art=>price('',art));
       const native = cost==null && marketplace==='OZON' ? ozonArticle(row,barcodes) : null;
       if (cost==null && native) cost = price('',native.art);
@@ -1683,9 +1706,14 @@
       return sold>sales || returned>returns ? null : {amount,sold,returned};
     }
 
-    function bookedItem(line,report,period,sales,returns,explicit) {
+    function bookedItem(line,report,period,sales,returns,net,explicit) {
       if (explicit) return {cost:explicit,resolved:true,known:true,explicit:true};
-      if (sales==null || returns==null) return {cost:null,resolved:false,known:false};
+      if (sales==null || returns==null) {
+        if (net==null || line.lotCosts?.length) return {cost:null,resolved:false,known:false};
+        const unit = lookupUnitCost(line,report,period);
+        const cost = unit==null ? null : executiveAmount(net*unit);
+        return {cost,resolved:cost!=null,known:cost!=null,estimated:cost!=null};
+      }
       if (!sales && !returns) return {cost:0,resolved:true,known:false};
       const lots = recognizedLots(line.lotCosts || [],sales,returns);
       const remainingSales = sales-(lots?.sold ?? 0), remainingReturns = returns-(lots?.returned ?? 0);
@@ -1708,21 +1736,27 @@
     function quantities(line,recorded) {
       const returnText = text(line.rQty,line.rq,line.retQty);
       const returns = returnText ? units(returnText,true) : 0;
-      const soldText = text(line.sQty), legacyText = text(line.sold,line.q,line.qty);
+      const soldText = text(line.sQty), legacyText = text(line.netQty,line.netQuantity,line.sold,line.q,line.qty);
       const legacy = integer(legacyText);
       const sales = soldText ? units(soldText) : legacyText ? (legacy==null || returns==null ? null : legacy+returns) : 0;
       const hasUnits = Boolean(soldText || legacyText || returnText);
+      const revenue = executiveAmount(line.rev);
+      const placeholder = sales===0 && returns===0 && !line.omitFromProducts && line.missingQuantity!==false && Boolean(revenue);
+      const netOnly = !line.missingQuantity && legacy!=null &&
+        (placeholder && legacy!==0 || !soldText && !returnText && legacy!==0);
       const unavailable = Boolean(line.missingQuantity || !Number.isSafeInteger(sales) || sales<0 || returns==null ||
-        !hasUnits && !line.omitFromProducts && (executiveAmount(line.rev) || recorded));
-      return {line,recorded,sales,returns,unavailable};
+        placeholder || !hasUnits && !line.omitFromProducts && (revenue || recorded));
+      return {line,recorded,sales,returns,unavailable,net:netOnly ? legacy : unavailable ? null : sales-returns,netOnly};
     }
 
     function fillLastQuantity(lines,report,reportSold,reportReturns) {
       const missing = lines.filter(line=>line.unavailable);
-      if (missing.length!==1 || missing[0].line.missingQuantity!==true) return;
+      if (missing.length!==1 || lines.some(line=>line.netOnly)) return;
       const [row] = missing;
       const revenue = executiveAmount(row.line.rev);
-      if (!revenue || row.sales || row.returns) return;
+      const identity = product(row.line);
+      if (!revenue || row.sales || row.returns || row.line.omitFromProducts ||
+          !(identity.bc || identity.art || identity.folderArt || identity.name)) return;
       const sale = revenue>0;
       const side = sale ? 'sales' : 'returns';
       const booked = sale ? reportSold : reportReturns;
@@ -1730,7 +1764,8 @@
       const known = lines.filter(line=>line!==row).reduce((sum,line)=>sum+line[side],0);
       const remainder = booked-known;
       if (!Number.isSafeInteger(remainder) || remainder<=0) return;
-      Object.assign(row,{sales:sale ? remainder : 0,returns:sale ? 0 : remainder,unavailable:false});
+      Object.assign(row,{sales:sale ? remainder : 0,returns:sale ? 0 : remainder,
+        net:sale ? remainder : -remainder,unavailable:false});
     }
 
     function get(report) {
@@ -1740,22 +1775,31 @@
       const reportSales = closedReportSales(report);
       const period = window.reportPeriod(report);
       const quantityPartial = report.partialDetails?.some(field=>field==='sQty' || field==='rQty');
-      const reportSold = units(text(report.sQty,report.soldQty,report.sold));
-      const reportReturns = units(text(report.rQty,report.returnedQty,report.retQty),true);
+      const qtyProof = window.skosReportQuantities?.readHeader(report,{
+        grossSales:reportSales.gross==null ? undefined : reportSales.gross/100,
+        returns:reportSales.returned==null ? undefined : reportSales.returned/100
+      });
+      const reportSold = qtyProof && !qtyProof.soldPartial ? qtyProof.sold :
+        units(text(qtyProof ? null : report.sQty,report.soldQty,report.sold));
+      const reportReturns = qtyProof && !qtyProof.returnedPartial ? qtyProof.returned :
+        units(text(qtyProof ? null : report.rQty,report.returnedQty,report.retQty),true);
       fillLastQuantity(lines,report,reportSold,reportReturns);
       const amounts = new Map(), exact = new Map();
-      let sold = 0, returned = 0, original = 0n, booked = 0n;
-      let unresolved = false, quantityGap = false, repriced = false, known = false, representedProducts = false;
-      for (const {line,recorded,sales,returns,unavailable} of lines) {
+      let sold = 0, returned = 0, netItems = 0, original = 0n, booked = 0n;
+      let unresolved = false, quantityGap = false, netOnly = false, repriced = false, known = false, representedProducts = false;
+      for (const {line,recorded,sales,returns,net,netOnly:onlyNet,unavailable} of lines) {
         const operationDay = window.marketplaceFinanceScope?.localDay?.(line.operationDate);
         const costPeriod = operationDay ? operationDay.slice(0,7) : period;
-        const item = bookedItem(line,report,costPeriod,unavailable ? null : sales,unavailable ? null : returns,recorded);
+        const item = bookedItem(line,report,costPeriod,unavailable || onlyNet ? null : sales,
+          unavailable || onlyNet ? null : returns,net,recorded);
         original += BigInt(recorded ?? 0);
-        if (unavailable) quantityGap = true;
-        else {
+        quantityGap ||= unavailable && !onlyNet;
+        netOnly ||= onlyNet;
+        if (!unavailable && !onlyNet) {
           sold += sales;
           returned += returns;
         }
+        netItems += net ?? 0;
         representedProducts ||= Boolean(unavailable || sales || returns || item.explicit);
         unresolved ||= !item.resolved;
         repriced ||= Boolean(item.estimated);
@@ -1766,8 +1810,11 @@
           if (item.explicit) exact.set(line,item.cost);
         }
       }
-      const noQuantityMismatch = (reportSold==null || sold===reportSold) && (reportReturns==null || returned===reportReturns);
-      const completeDetail = !quantityGap && !unresolved && Boolean(sold || returned) && noQuantityMismatch && !quantityPartial;
+      const noQuantityMismatch = netOnly ?
+        (reportSold==null || sold<=reportSold) && (reportReturns==null || returned<=reportReturns) &&
+          (reportSold==null || reportReturns==null || netItems===reportSold-reportReturns) :
+        (reportSold==null || sold===reportSold) && (reportReturns==null || returned===reportReturns);
+      const completeDetail = !quantityGap && !unresolved && Boolean(sold || returned || netOnly) && noQuantityMismatch && !quantityPartial;
       const originalTotal = centsTotal(original), bookedTotal = centsTotal(booked);
       const officialTotal = sourceCost && !sourceIncomplete && (report.source==='sheets-2026' ||
         sourceCost!==originalTotal || !quantityGap && !repriced);
@@ -1782,7 +1829,7 @@
       if (sourceCost && (!bookedTotal || !originalTotal)) return finish(sourceCost,sourceIncomplete);
       if (completeDetail && bookedTotal!=null) return finish(bookedTotal,false);
       const noSales = reportSales.gross===0 && reportSales.returned===0 && !reportSold && !reportReturns &&
-        !sold && !returned && !quantityGap;
+        !sold && !returned && !netOnly && !quantityGap;
       if (noSales) return finish(sourceCost ?? 0,false);
 
       const identity = product(report);
@@ -2357,6 +2404,8 @@
     const todayScope = {...scope,year:'ALL',month:'ALL',from:today,through:today};
     const reportsFor = selected=>finance.scopedReports(selected.year,selected.month,selected.market,selected.org,selected.scheme);
     const reportQuantities = window.skosReportQuantities;
+    const returnReasons = reportQuantities.returnReasons;
+    const apiReturnReasons = (orders,returned)=>returnReasons?.forItem({returnReasons:orders.financeReturnReasons},returned) || [];
     const catalogCost = window.createSummaryCatalogCostReader?.();
     function sourceFor(reports) {
       const registry = reports.filter(keys.priorityRegistry).length;
@@ -2407,13 +2456,15 @@
       const reportedNetRevenueMatched = booked.length>0 && booked.every(({sales,quantity})=>
         Number.isSafeInteger(quantity.net) && !quantity.netPartial &&
         Number.isSafeInteger(sales.net) && !sales.fieldPartial.netRevenue);
-      const recordedOrders = period.combineRecordedSummaryOrders(booked.map(({sales,quantity})=>{
+      const recordedOrders = period.combineRecordedSummaryOrders(booked.map(({report,sales,quantity})=>{
         const fact = period.recordedSummaryGrossOrders({...sales,soldUnits:quantity.sold,
           fieldPartial:{...sales.fieldPartial,soldUnits:quantity.soldPartial}});
-        return {...fact,reportedGrossOrderRubMatched:fact.reportedGrossOrderRubMatched &&
+        return {...period.recordedSummaryOrders(report),...fact,reportedGrossOrderRubMatched:fact.reportedGrossOrderRubMatched &&
           !quantity.soldPartial && !sales.fieldPartial.grossSales};
       }),normalized.provisional);
       let monthFinance = coherentFinance({...normalized,...recordedOrders,
+        returnReasons:returnReasons?.combine(booked.map(({report,quantity})=>
+          returnReasons.forReport(report,linkedItems(report),{returned:quantity.returned}))) || [],
         manualBuyoutPercent:reports.length===1 ? booked[0].sales.manualBuyoutPercent : null,
         reportedNetUnits:coverage.empty ? 0 : qty.net,
         reportedNetUnitsPartial:!coverage.empty && (qty.netPartial || normalized.provisional),
@@ -2422,7 +2473,7 @@
         reportedNetRevenue:booked.length ? normalized.netRevenue : null,
         reportedNetRevenueMatched,reportedNetRevenuePartial:normalized.provisional || normalized.fieldPartial?.netRevenue
       },sourceFor(reports));
-      if (reports.length && (monthFinance.feesIncomplete || monthFinance.costIncomplete)) {
+      if (reports.length && (monthFinance.feesIncomplete || monthFinance.costIncomplete || !Number.isFinite(monthFinance.netProfit))) {
         monthFinance = period.summaryOperatingFinance(monthFinance,{mode,source:monthFinance.summaryActivitySource});
       }
       monthFinance.accountingIssues = period.auditSummaryAccounting(monthFinance);
@@ -2463,7 +2514,7 @@
         coverageMissing:Boolean(coverage.missing || coverage.schemeUnknown),companyCosts:mode!=='MP',
         schemeUnknown:Boolean(coverage.schemeUnknown),charges
       }),reportReview:coverage.reportReview || 0},sourceFor(included.map(({report})=>report)));
-      if (included.length && (result.feesIncomplete || result.costIncomplete)) {
+      if (included.length && (result.feesIncomplete || result.costIncomplete || !Number.isFinite(result.netProfit))) {
         result = period.summaryOperatingFinance(result,{mode,source:result.summaryActivitySource});
       }
       result.accountingIssues = period.auditSummaryAccounting(result);
@@ -2510,29 +2561,27 @@
       const activity = rows.filter(row=>row.summaryActivitySource);
       const sources = [...new Set(activity.map(row=>row.summaryActivitySource))];
       const source = sources.length>1 ? 'mixed' : sources[0] || '';
+      const returnSources = [...new Set(rows.filter(row=>Number.isFinite(row.reportedReturnUnits)).map(row=>
+        row.returnUnitsSource || row.summaryActivitySource).filter(Boolean))];
       const archiveUnits = rows.map(row=>row.summaryArchiveGrossUnits?.value).filter(Number.isSafeInteger);
       return coherentFinance({...period.combineSummaryFinancials(rows),
         ...period.combineRecordedSummaryOrders(rows,rows.some(row=>row.coverageMissing)),
+        actualOrders:period.combineSummaryActualOrders(rows.map(row=>row.actualOrders)),
+        returnReasons:returnReasons?.combine(rows.map(row=>row.returnReasons || [])) || [],
+        returnUnitsSource:returnSources.length>1 ? 'mixed' : returnSources[0],
         manualBuyoutPercent:activity.length===1 ? activity[0].manualBuyoutPercent : null,
         summaryArchiveGrossUnits:archiveUnits.length ? {value:period.sumSummaryCents(archiveUnits),
           partial:rows.some(row=>row.summaryArchiveGrossUnits?.partial)} : null},source);
     }
-    function withArchive(booked,selected) {
+    function withArchive(booked,archive) {
       if (booked.summaryActivitySource) return booked;
-      const archive = window.summaryMarketplaceArchive?.(selected);
       if (!archive) return booked;
-      const {orderedBuyerRub,orderedUnits,boughtUnits} = archive;
-      const matched = Number.isFinite(orderedUnits.value) && (!Number.isFinite(orderedBuyerRub.value) ||
-        archive.coverage.ordered===archive.coverage.orderedBuyer);
-      return coherentFinance({...booked,available:true,provisional:Boolean(booked.provisional || orderedUnits.partial),
-        reportedGrossOrderRub:orderedBuyerRub.value,reportedGrossOrderRubPartial:orderedBuyerRub.partial,
-        reportedGrossOrderUnits:orderedUnits.value,reportedGrossOrderUnitsPartial:orderedUnits.partial,
-        reportedGrossOrderRubMatched:matched,summaryArchiveGrossUnits:boughtUnits},'archive');
+      return coherentFinance({...booked,available:true,provisional:Boolean(booked.provisional || archive.orderedUnits.partial),
+        summaryArchiveGrossUnits:archive.boughtUnits},'archive');
     }
     function withUncoveredOrders(booked,orders) {
       if (!Array.isArray(orders?.financeActivity)) return booked;
       const totals = orders.totals;
-      const orderMoney = Number.isFinite(totals.orderedBuyerRub.value) ? totals.orderedBuyerRub : totals.orderedSellerRub;
       const netMoney = Number.isFinite(totals.netBuyerRub.value) ? totals.netBuyerRub : totals.netSellerRub;
       const costs = orders.financeActivity.map(item=>{
         if (!Number.isSafeInteger(item.quantity) || item.partial && !item.quantity) return null;
@@ -2555,9 +2604,7 @@
         reportedNetUnitsPartial:totals.netUnits.partial,
         reportedNetRevenueMatched:Number.isFinite(netMoney.value) && Number.isFinite(totals.netUnits.value),
         reportedReturnUnits:totals.returnedAfterBuyout.value,reportedReturnUnitsPartial:totals.returnedAfterBuyout.partial,
-        reportedGrossOrderRub:orderMoney.value,reportedGrossOrderRubPartial:true,
-        reportedGrossOrderUnits:totals.orderedUnits.value,reportedGrossOrderUnitsPartial:totals.orderedUnits.partial,
-        reportedGrossOrderRubMatched:Number.isFinite(orderMoney.value) && Number.isFinite(totals.orderedUnits.value)
+        returnReasons:apiReturnReasons(orders,totals.returnedAfterBuyout.value)
       },'api');
       // Corporate accruals already belong to the month's booked slice.
       const estimated = period.summaryOperatingFinance(api,{mode,source:'api'});
@@ -2568,8 +2615,8 @@
     const slices = calendarSlices(selection,primaryOrders);
     const priorPeriod = !range && priorSummaryPeriod(year,month,comparison);
     const priorScope = priorPeriod && {...scope,year:priorPeriod[0],month:priorPeriod[1]};
-    const priorSlices = priorScope ? calendarSlices(priorScope) : [];
     const priorOrders = priorScope && operationalScope(priorScope);
+    const priorSlices = priorScope ? calendarSlices(priorScope,priorOrders) : [];
     const monthRequests = slices.map(slice=>operationalScope({...scope,year:slice.year,month:slice.month,
       from:slice.from,through:slice.through}));
     const partitions = [{...todayScope,key:'today'}];
@@ -2587,18 +2634,45 @@
       return {...summaryReportWindow(report),org:report.org,market:report.mp,scheme:report.scheme,
         store:store==null || report.mp==='WB' ? store : store.replace(/^0+(?=\d+$)/,'')};
     }));
-    const operational = window.marketplaceOrderReconciliation?.({
-      ...(primaryOrders || todayScope),includeRows:false,summaryHistory:true,summaryRead:true,partitions,financeCoverage
-    });
-    const orders = primaryOrders ? clipStatus(operational,selection,primaryOrders) : null;
-    const todayOrders = operational?.partitions?.today;
-    const todayFinance = withUncoveredOrders(datedFinancials(readMonth(todayMonth),today,today),todayOrders);
+    const orderRequest = {...(primaryOrders || todayScope),includeRows:false,summaryHistory:true,summaryRead:true,partitions};
+    const operational = window.marketplaceOrderReconciliation?.({...orderRequest,financeCoverage});
+    // Financial coverage removes overlapping sales from the API projection, not placed orders.
+    const placedOrders = financeCoverage.length ? window.marketplaceOrderReconciliation?.({...orderRequest,financeCoverage:[],
+      expectedOrderScopes:financeCoverage}) : operational;
+    const orders = primaryOrders ? clipStatus(placedOrders,selection,primaryOrders) : null;
+    const todayOrders = placedOrders?.partitions?.today;
+    function withPlacedEvidence(financials,placed,recorded,archive) {
+      const result = {...financials,actualOrders:period.summaryActualOrders(placed,recorded,archive)};
+      const known = (value,partial)=>Number.isFinite(value) && (value!==0 || !partial);
+      if (!known(result.reportedNetUnits,result.reportedNetUnitsPartial) &&
+          known(placed?.totals?.netUnits?.value,placed?.totals?.netUnits?.partial)) {
+        result.reportedNetUnits = placed.totals.netUnits.value;
+        result.reportedNetUnitsPartial = true;
+        result.reportedNetRevenueMatched = false;
+      }
+      if (!known(result.reportedReturnUnits,result.reportedReturnUnitsPartial) &&
+          known(placed?.totals?.returnedAfterBuyout?.value,placed?.totals?.returnedAfterBuyout?.partial)) {
+        result.reportedReturnUnits = placed.totals.returnedAfterBuyout.value;
+        result.reportedReturnUnitsPartial = true;
+        result.returnUnitsSource = 'api';
+        result.returnReasons = apiReturnReasons(placed,result.reportedReturnUnits);
+      }
+      return result;
+    }
+    const todayFinance = withPlacedEvidence(withUncoveredOrders(datedFinancials(readMonth(todayMonth),today,today),
+      operational?.partitions?.today),todayOrders);
+    function selectedFinance(slice,selected,request,key) {
+      const archive = window.summaryMarketplaceArchive?.(selected);
+      const placed = request ? clipStatus(placedOrders?.partitions?.[key],selected,request) : null;
+      const uncovered = request ? clipStatus(operational?.partitions?.[key],selected,request) : null;
+      return withPlacedEvidence(withArchive(withUncoveredOrders(slice.finance,uncovered),archive),placed,slice.finance,archive);
+    }
     const monthly = slices.flatMap((slice,index)=>{
       const request = monthRequests[index];
       const selectedMonth = {...scope,year:slice.year,month:slice.month,from:slice.from,through:slice.through};
       const orders = request ? clipStatus(operational?.partitions?.[slice.key],selectedMonth,request) : null;
-      const hasOrders = Object.values(orders?.totals || {}).some(fact=>Number.isFinite(fact?.value));
-      const financials = withArchive(withUncoveredOrders(slice.finance,orders),selectedMonth);
+      const financials = selectedFinance(slice,selectedMonth,request,slice.key);
+      const hasOrders = Boolean(financials.actualOrders.source);
       return !slice.ordersOnly || hasOrders || financials.summaryActivitySource ? [{...slice,orders,finance:financials}] : [];
     });
     const metrics = combineFinancialRows(monthly.map(row=>row.finance));
@@ -2619,9 +2693,10 @@
         'Финансовая история за выбранный период берётся из реестра.' : historyText,
       fullMonth:range && monthly.length===1 && monthly[0].exact ? monthly[0].key : '',
       financeBasis:range && {...range,dated:partialDates,mixed:partialDates && monthly.some(row=>!row.exact)},
-      prior:priorScope && {finance:combineFinancialRows(priorSlices.map(row=>withArchive(withUncoveredOrders(row.finance,
-        operational?.partitions?.['prior-'+row.key]),{...priorScope,year:row.year,month:row.month,from:row.from,through:row.through}))),
-        orders:operational?.partitions?.prior,
+      prior:priorScope && {finance:combineFinancialRows(priorSlices.map(row=>{
+        const selected = {...priorScope,year:row.year,month:row.month,from:row.from,through:row.through};
+        return selectedFinance(row,selected,priorOrders && operationalScope(selected),'prior-'+row.key);
+      })),orders:placedOrders?.partitions?.prior,
         scope:priorScope,taxPaid:taxPaidFor(priorScope)}});
   };
 
@@ -3305,6 +3380,14 @@
       for (const field of totals) {
         if (item[field] != null) group[field] = (group[field] || 0) + item[field];
       }
+      if (item.returnReasons?.length) {
+        const reasons = new Map((group.returnReasons || []).map(fact=>[fact.reason,fact.qty]));
+        for (const {reason,qty} of item.returnReasons) reasons.set(reason,(reasons.get(reason) || 0)+qty);
+        group.returnReasons = Array.from(reasons,([reason,qty])=>({reason,qty}));
+      }
+      if (group.returnReasons?.length===1 && group.returnReasons[0].qty===group.rQty) {
+        group.returnReason = group.returnReasons[0].reason;
+      } else delete group.returnReason;
     }
     return groups.values();
   }
@@ -6739,6 +6822,21 @@
   const normalizeReportHeading = value => value.toLowerCase().replace(/ё/g, 'е')
     .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
+  const returnReasonHeadings = new Set(['причина возврата','причина возврата товара','причина возврата покупателем',
+    'причина возврата покупателя','причина возврата или отмены','return reason','return reason name']);
+  const generalReasonHeadings = new Set(['причина','статус причина','reason','status reason']);
+  function importedReturnReason(row,columns,quantity) {
+    if (!Number.isSafeInteger(quantity) || quantity<=0) return {};
+    const read = indices=>new Set(indices.map(index=>String(row[index] ?? '').trim().replace(/\s+/gu,' '))
+      .filter(reason=>/\p{L}/u.test(reason) && !/^(?:n\/?a|нет данных|не указано|не указана|неизвестно|unknown|возврат|returned)$/iu.test(reason) &&
+        !/^(?:отмен[а-яё]*|cancel\w*)(?:[^\p{L}\p{N}]|$)/iu.test(reason)));
+    const explicit = read(columns.explicit);
+    const reasons = explicit.size ? explicit : read(columns.general);
+    if (reasons.size!==1) return {};
+    const [reason] = reasons;
+    return {returnReason:reason,returnReasons:[{reason,qty:quantity}]};
+  }
+
   function detectReportColumns(lines, selectedMP, selectedOnly = false, automatic = false) {
     let best;
     const saved = automatic ? {} : window.loadViewFilter('mp_report_columns', {});
@@ -7050,6 +7148,9 @@
     const canonicalColumns = headers.map((header, index) => ({
       field: mappedFields.get(index) || normalizeReportHeading(header), index
     })).filter(column => column.field && !/^(номер строки|порядковый номер)$/.test(column.field));
+    const reasonColumns = headings=>headers.flatMap((header,index)=>
+      headings.has(normalizeReportHeading(header).replace(/^информация о товарах /u,'')) ? [index] : []);
+    const returnReasonColumns = {explicit:reasonColumns(returnReasonHeadings),general:reasonColumns(generalReasonHeadings)};
     const hashSignature = async signature => {
       const occurrence = (rowOccurrences.get(signature) || 0) + 1;
       rowOccurrences.set(signature, occurrence);
@@ -7229,7 +7330,7 @@
           if (out.ymCash != null) out.ymCash += payment;
           out.items.push({bc,art,name,size,color,source:'marketplace-csv',sQty:sold,rQty:returned,rev,
             fee:0,log:0,com:0,ads:0,cogs,hasCost:!!(meta && meta.usd > 0),orderKey,importKey:key,operationRef,operationDate,
-            ymPoints:points,ymCash:payment});
+            ymPoints:points,ymCash:payment,...importedReturnReason(row,returnReasonColumns,returned)});
         }
         continue;
       }
@@ -7254,6 +7355,7 @@
       if (out.expectedPayout != null) out.expectedPayout += payout;
       out.items.push({bc, art, name, size, color, source: 'marketplace-csv', sQty: sold, rQty: returned, rev, fee: log + com + ads, log, com, ads, cogs, hasCost: !!(meta && meta.usd > 0 && !missingQuantity), orderKey, importKey,
         ...(missingQuantity!=null && {missingQuantity}),
+        ...importedReturnReason(row,returnReasonColumns,returned),
         operationDate,operationRef, ...((ozon || (wb && marketplacePoints)) ? {marketplacePoints} : {})});
     }
     if (ozonMonths.size === 1 && !ozonUndated && !ozonMonths.has(skuIdx.period)) {

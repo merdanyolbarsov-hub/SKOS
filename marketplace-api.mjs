@@ -506,7 +506,9 @@ function ozonOrderFacts(order,product,scheme,quantity,financial) {
   const reliableId = Number.isSafeInteger(order.order_id) && order.order_id>0 ||
     typeof order.order_id==='string' && /^[1-9]\d*$/.test(order.order_id);
   const orderId = reliableId ? code(order.order_id) : code(order.order_number);
+  const cancelReason = cancelled && typeof order.cancellation?.cancel_reason==='string' ? order.cancellation.cancel_reason.trim() : '';
   return {orderId,status:code(status),seller:unitTotal(seller,quantity),buyer:unitTotal(buyer,quantity),
+    ...(cancelReason && {cancelReason}),
     open:open ? quantity : cancelled || status==='delivered' ? 0 : null,
     preDispatch:cancelled ? (order.cancellation?.cancelled_after_ship===false && !order.delivering_date ? quantity : null)
       : status==='delivered' ? 0 : null};
@@ -678,6 +680,7 @@ function ymOrderFacts(order,states) {
   const refusedUnits = allUnitsReported ? units('REJECTED') : validCounts && units('REJECTED') || null;
   const net = bought!=null && returnedUnits!=null ? bought-returnedUnits : null;
   return {status:code(order.status),buyer,orderId:code(order.orderId),
+    ...(order.status==='CANCELLED' && typeof order.substatus==='string' && order.substatus.trim() && {cancelReason:order.substatus.trim()}),
     open:knownOpen ?? (open && reported===0 ? quantity : explicitlyFinished || ymClosedStatuses.has(order.status) ? 0 : null),
     preDispatch:preDispatch ? quantity : sold===quantity ||
       allUnitsReported && !units('CANCELLED') && !units('LOST') ? 0 : null,

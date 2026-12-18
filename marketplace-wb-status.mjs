@@ -44,7 +44,8 @@ function evidence(refused = null,sold = null,returned = null,open = null,preDisp
 function feedEvidence({status,cancelType}) {
   if (status==='created') return evidence(null,null,null,1,0);
   if (status==='buyout') return evidence(0,1,null,0,0);
-  if (status==='return' || status==='returnDefective') return evidence(0,1,1,0,0);
+  if (status==='returnDefective') return {...evidence(0,1,1,0,0),returnReason:'Возврат по браку'};
+  if (status==='return') return evidence(0,1,1,0,0);
   if (status==='cancel' && ['receipt','expire'].includes(cancelType)) return evidence(1,0,0,0,0);
   // Cancellation in the app is before receipt, which does not establish whether it shipped.
   if (status==='cancel' && cancelType==='app') return evidence(0,0,0,0);
@@ -60,7 +61,8 @@ function fbsEvidence(status) {
   if (status==='declined_by_client') return evidence(0,0,0,0,1);
   if (status==='sold') return evidence(0,1,null,0,0);
   if (openFbsStatuses.has(status)) return evidence(null,null,null,1,0);
-  if (status==='canceled' || status==='defect') return evidence(null,null,null,0);
+  if (status==='defect') return {...evidence(null,null,null,0),cancelReason:'Отмена по браку'};
+  if (status==='canceled') return evidence(null,null,null,0);
   return evidence();
 }
 
@@ -175,7 +177,7 @@ function combine(left,right) {
   const differs = field=>left[field]!=null && right[field]!=null && left[field]!==right[field];
   const conflict = left.conflict || left.date!==right.date || (left.scheme && right.scheme && left.scheme!==right.scheme) ||
     ['refused','sold','returned'].some(differs);
-  if (conflict) return {...right,scheme:'',...evidence(),conflict:true};
+  if (conflict) return {id:right.id,date:right.date,scheme:'',...evidence(),conflict:true};
   const stateConflict = differs('open') || differs('preDispatch');
   return {...right,scheme:right.scheme || left.scheme,
     ...evidence(right.refused ?? left.refused,right.sold ?? left.sold,right.returned ?? left.returned,

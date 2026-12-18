@@ -31,6 +31,27 @@ test('summary API orders exclude only dates, cabinets and schemes represented by
     [['local-SKU',2],['local-SKU',1],['local-SKU',1]]);
 });
 
+test('masked finance projection keeps verified return reasons for fully returned product lines',()=>{
+  const order = (id,date,reason)=>line({id,date,art:'local-SKU',sold:1,
+    returnReasons:[{reason,qty:1}],recon:{buyer:10000,status:'delivered'},
+    ozonFunnel:{ordered:1,sold:1,partial:0,refunded:1,refused:0}});
+  const account = {org:'ORG',market:'OZON',store:'101',orders:[order('closed','2026-12-10','Закрытая строка'),
+    order('known','2026-12-11','Не подошёл размер'),{...order('overstated','2026-12-12','Лишнее'),
+      returnReasons:[{reason:'Лишнее',qty:2}]}, {...order('cancel','2026-12-13','Из причины отмены'),
+      sold:0,recon:{status:'cancelled',preDispatch:1,cancelReason:'Отклонён продавцом'},
+      ozonFunnel:{ordered:1,sold:0,partial:0,refunded:0,refused:0}}]};
+  const wb = {org:'ORG',market:'WB',store:'wb',orders:[line({id:'defect',date:'2026-12-11',art:'WB-SKU'})],
+    wbStatusMonths:{'2026-12':{facts:[{id:'defect',date:'2026-12-11',scheme:'FBS',sold:1,returned:1,
+      refused:0,preDispatch:0,open:0,returnReason:'Возврат по браку'}]}}};
+  const result = reconcileMarketplaceOrders([account,wb],scope,today,{...knownCoverage,
+    financeCoverage:[{org:'ORG',market:'OZON',store:'101',scheme:'ALL',from:'2026-12-01',through:'2026-12-10'}]});
+  assert.equal(result.totals.returnedAfterBuyout.value,3);
+  assert.deepEqual(result.financeActivity,[]);
+  assert.deepEqual(result.financeReturnReasons.map(({market,art,reason,qty})=>[market,art,reason,qty]),
+    [['OZON','local-SKU','Не подошёл размер',1],['WB','WB-SKU','Возврат по браку',1]]);
+  assert.equal(reconcileMarketplaceOrders([account],scope,today,knownCoverage).financeReturnReasons,undefined);
+});
+
 test('keeps purchases in the chosen calendar scope and counts recent and stale open orders',()=>{
   const wb = {market:'WB',org:'ORG',store:'wb',orders:[
     line({date:'2026-11-30',recon:{orderId:'checkout-1',seller:13000,buyer:10000}}),
@@ -96,7 +117,8 @@ test('loads matching Ozon FBS price pairs and counts distinct customer orders ac
     const postings = operation==='ozon-fbs' ? [
       posting({}),posting({posting_number:'a-2',status:'delivering'}),
       posting({posting_number:'p-3',status:'cancelled_from_split_pending'}),
-      posting({order_id:982,posting_number:'b-1',status:'cancelled',cancellation:{cancelled_after_ship:false}}),
+      posting({order_id:982,posting_number:'b-1',status:'cancelled',cancellation:{cancelled_after_ship:false,
+        cancel_reason:'Товар закончился на складе'}}),
       posting({order_id:983,posting_number:'c-1',status:'cancelled',cancellation:{cancelled_after_ship:true}}),
       posting({order_id:984,posting_number:'d-1',status:'delivered',
         financial_data:{products:[{product_id:10,quantity:1,price:125.50,customer_price:{amount:'107.25',currency:'RUB'}}]}})
@@ -107,6 +129,8 @@ test('loads matching Ozon FBS price pairs and counts distinct customer orders ac
   const data = saved[accountKey(account)];
   assert.ok(calls.every(([,body])=>body.with.financial_data));
   assert.equal(data.orders.length,7);
+  assert.equal(data.orders.find(row=>row.id==='b-1').recon.cancelReason,'Товар закончился на складе');
+  assert.ok(data.orders.every(order=>!Object.hasOwn(order,'returnReason')));
   const bought = data.orders.find(row=>row.id==='a-1');
   bought.ozonFunnel = {ordered:2,sold:2,partial:0,refunded:1,refused:0};
   const refused = data.orders.find(row=>row.id==='c-1');
@@ -149,7 +173,10 @@ test('Yandex distinguishes checkout cancellation, refused items and returned buy
     ]});
   });
   const saved = await load({}, {account,month:'2026-12',from:'2026-12-01',through:'2026-12-01'},today);
-  const {totals,honestBuyoutRate} = reconcileMarketplaceOrders([saved[accountKey(account)]],scope,today,knownCoverage);
+  const data = saved[accountKey(account)];
+  assert.equal(data.orders.find(row=>row.id==='1').recon.cancelReason,'USER_NOT_PAID');
+  assert.ok(data.orders.every(row=>!Object.hasOwn(row,'returnReason')));
+  const {totals,honestBuyoutRate} = reconcileMarketplaceOrders([data],scope,today,knownCoverage);
   assert.deepEqual(totals.cancelledBeforeDispatch,{value:2,partial:false});
   assert.deepEqual(totals.notRedeemed,{value:2,partial:false});
   assert.deepEqual(totals.returnedAfterBuyout,{value:1,partial:false});

@@ -104,7 +104,8 @@ test('month aggregation adds signed kopecks and distinguishes known subtotals fr
     const cards = Object.fromEntries(summaryMetricCards(subtotal,null,'').map(card=>[card.id,card]));
     assert.deepEqual(cards.commission.headline,{value:10.23,unit:'rub',partial:true});
     assert.deepEqual(cards.profit.headline,{value:subtotal.netProfit,unit:'rub',partial:true});
-    assert.equal(cards.profit.rate.value,null);
+    assert.equal(cards.profit.rate.value,missing.available ? -100/30 : 19990);
+    assert.equal(cards.profit.rate.partial,true);
   }
 });
 
@@ -158,7 +159,8 @@ test('a missing month keeps the known expense, payout, and document units with e
     assert.deepEqual(cards[id].headline,{value,unit:'rub',partial:true});
   }
   assert.deepEqual(cards.profit.headline,{value:700,unit:'rub',partial:true});
-  assert.equal(cards.profit.rate.value,null);
+  assert.equal(cards.profit.rate.value,70);
+  assert.equal(cards.profit.rate.partial,true);
   assert.ok(cards.profit.rows.some(row=>row.label==='Прибыль по доступным отчётам' && row.value===700 && row.partial));
 });
 
@@ -311,6 +313,32 @@ test('a zero amount and an unavailable ruble basis have different evidence', () 
   assert.equal(summaryScopeRates([{...orders,value:0,unit:'qty'}]).get('orders').partial,false);
 });
 
+test('coherent purchase rates use real order amounts and show a separate quantity ratio for incomplete prices',()=>{
+  const finance = {coherentSources:true};
+  const orders = {id:'orders',unit:'rub',value:1000,quantity:{value:20,unit:'qty'}};
+  const buyout = {id:'buyout',unit:'rub',value:400,quantity:{value:12,unit:'qty'},
+    referenceRate:{value:51,unit:'rate',basis:'manual'}};
+  const returns = {id:'returns',unit:'rub',value:-50,quantity:{value:2,unit:'qty'}};
+  const complete = summaryScopeRates([orders,buyout,returns],finance);
+  assert.deepEqual(complete.get('buyout'),{
+    label:'От суммы заказов',value:40,unit:'rate',partial:false,basis:'money',quantityRate:null
+  });
+  assert.equal(complete.get('returns').value,5);
+  const partial = summaryScopeRates([{...orders,partial:true},buyout,returns],finance);
+  assert.equal(partial.get('buyout').value,40);
+  assert.equal(partial.get('buyout').partial,true);
+  assert.equal(partial.get('buyout').quantityRate.value,60);
+  assert.equal(partial.get('buyout').quantityRate.basis,'units');
+  const absent = summaryScopeRates([{...orders,value:null},buyout,returns],finance);
+  assert.equal(absent.get('buyout').value,60);
+  assert.equal(absent.get('buyout').basis,'units');
+  assert.equal(absent.get('returns').value,null);
+  const beforeReturns = summaryScopeRates([{...orders,value:null},{...buyout,quantityBeforeReturns:true}],finance);
+  assert.equal(beforeReturns.get('buyout').basis,'manual');
+  const unknown = summaryScopeRates([{...orders,value:null,quantity:null},{...buyout,referenceRate:null}],finance);
+  assert.equal(unknown.get('buyout').value,null);
+});
+
 test('expense cards show the magnitude of the signed totals and keep profit reconciliation signed', () => {
   const finance = summaryFinancials({available:true,grossSales:350,netRevenue:460,returns:-10,
     marketplaceExpenses:-16.23,services:-7.17,advertising:-4.01,logistics:-5.05,cost:-34.02,tax:9.18,
@@ -390,10 +418,11 @@ test('API operating result subtracts canonical signed fees once and excludes cor
   assert.equal(mp.netProfit,649.96);
 });
 
-test('uncovered API revenue does not borrow fees or create a margin on booked subtotals', () => {
+test('mixed finance uses all available net revenue and deductions once in preliminary profit', () => {
   const api = summaryOperatingFinance({netRevenue:1000,reportedNetRevenue:1000,cost:120,feesIncomplete:true});
-  assert.equal(api.netProfit,null);
-  assert.equal(api.profitUnavailable,true);
+  assert.equal(api.netProfit,880);
+  assert.equal(api.marketplaceExpenses,null);
+  assert.equal(api.profitUnavailable,false);
   assert.equal(api.expectedPayout,undefined);
   const report = {available:true,netRevenue:1000,reportedNetRevenue:1000,marketplaceExpenses:200,cost:350,
     operatingExpenses:50,tax:40,netProfit:360,afterMarketplace:800,marginalProfit:450};
@@ -401,11 +430,13 @@ test('uncovered API revenue does not borrow fees or create a margin on booked su
   const cards = Object.fromEntries(summaryMetricCards(blend).map(card=>[card.id,card]));
   assert.equal(blend.netRevenue,2000);
   assert.equal(blend.marketplaceExpenses,200);
-  assert.equal(blend.netProfit,360);
-  assert.equal(blend.profitUnavailable,true);
-  assert.equal(cards.profit.status,'Прибыль по доступным финотчётам');
+  assert.equal(blend.netProfit,1240);
+  assert.equal(blend.profitUnavailable,false);
+  assert.equal(cards.profit.status,'Остаток после учтённых расходов');
   const rates = summaryScopeRates([cards.profit,{id:'buyout',unit:'rub',value:2000}],blend);
-  assert.equal(rates.get('profit').value,null);
+  assert.equal(rates.get('profit').value,62);
+  assert.equal(rates.get('profit').partial,true);
+  assert.equal(summaryScopeRates([cards.profit,{id:'buyout',unit:'rub',value:1200}],blend).get('profit').value,null);
 });
 
 test('API amounts with an unknown zero expense or cost preserve only the proven steps', () => {
@@ -415,11 +446,29 @@ test('API amounts with an unknown zero expense or cost preserve only the proven 
   assert.equal(incomplete.marketplaceExpenses,35);
   assert.equal(incomplete.cost,null);
   assert.equal(incomplete.afterMarketplace,465);
-  assert.equal(incomplete.netProfit,null);
-  const confirmed = summaryOperatingFinance({...raw,knownZeros:['cost']},{mode:'MP'});
+  assert.equal(incomplete.netProfit,465);
+  assert.equal(incomplete.profitProvisional,true);
+  const confirmed = summaryOperatingFinance({...raw,costKnown:true},{mode:'MP'});
   assert.equal(confirmed.cost,0);
   assert.equal(confirmed.netProfit,465);
   assert.equal(confirmed.fieldPartial.netProfit,true);
+});
+
+test('partial operating profit uses known signed expense lines while keeping absent charges unknown', () => {
+  const report = summaryOperatingFinance({netRevenue:500.10,expectedPayout:41,tax:30.15,
+    commission:50.01,logistics:12.10,advertising:-4.45,storage:7.11,feeAdjustments:-1.10,
+    cost:-15.06,costIncomplete:true,reportReview:true},{source:'reports'});
+  assert.equal(report.marketplaceExpenses,63.67);
+  assert.equal(report.afterMarketplace,436.43);
+  assert.equal(report.marginalProfit,451.49);
+  assert.equal(report.netProfit,421.34);
+  assert.equal(report.operatingExpenses,null);
+  assert.equal(report.expectedPayout,41);
+  const profit = summaryMetricCards(report).find(card=>card.id==='profit');
+  assert.equal(profit.partial,true);
+  assert.match(profit.note,/Полная прибыль и маржа могут отличаться/u);
+  assert.equal(summaryOperatingFinance({netRevenue:0,operatingExpenses:2.5}).netProfit,-2.5);
+  assert.equal(summaryOperatingFinance({netRevenue:null,expectedPayout:900}).netProfit,undefined);
 });
 
 test('combined report-sales money keeps its cohort evidence across months', () => {
@@ -493,12 +542,13 @@ test('incomplete cost uses known booked expense and labels the calculated residu
     assert.equal(finance.cost,known);
     assert.equal(finance.netProfit,400);
     const cards = Object.fromEntries(summaryMetricCards(finance,null,'').map(card=>[card.id,card]));
-    assert.equal(cards.cost.status,known==null ? 'Нет подтверждённой себестоимости' : 'Учтённая себестоимость');
+    assert.equal(cards.cost.status,known==null ? 'Нужны количество и цена товара' : 'Учтённая себестоимость');
     assert.equal(cards.profit.status,'Остаток после учтённых расходов');
     assert.deepEqual(cards.cost.headline,{value:known,unit:'rub',partial:true});
     assert.deepEqual(cards.profit.headline,{value:400,unit:'rub',partial:true});
     assert.equal(cards.cost.rate.value,null);
-    assert.equal(cards.profit.rate.value,null);
+    assert.equal(cards.profit.rate.value,40);
+    assert.equal(cards.profit.rate.partial,true);
     assert.deepEqual(cards.cost.rows.find(row=>row.label==='Учтённая себестоимость'),
       {label:'Учтённая себестоимость',value:known,unit:'rub',partial:true});
     assert.ok(!cards.profit.rows.some(row=>row.label==='Чистая прибыль' && Number.isFinite(row.value)));
@@ -512,7 +562,8 @@ test('profit remains empty without evidence and shows a subtotal when report cov
     const cards = Object.fromEntries(summaryMetricCards(finance,null,'').map(card=>[card.id,card]));
     assert.equal(cards.profit.value,finance.available ? 400 : null);
     assert.equal(cards.profit.headline.value,finance.available ? 400 : null);
-    assert.equal(cards.profit.rate.value,null);
+    assert.equal(cards.profit.rate.value,finance.available ? 40 : null);
+    assert.equal(cards.profit.rate.partial,finance.available);
     assert.ok(!cards.profit.rows.some(row=>row.label==='Чистая прибыль' && Number.isFinite(row.value)));
   }
 });
@@ -522,7 +573,8 @@ test('incomplete marketplace expenses keep the known residual separate from full
   const cards = Object.fromEntries(summaryMetricCards(finance,null,'').map(card=>[card.id,card]));
   assert.equal(cards.profit.status,'Остаток после учтённых расходов');
   assert.deepEqual(cards.profit.headline,{value:400,unit:'rub',partial:true});
-  assert.equal(cards.profit.rate.value,null);
+  assert.equal(cards.profit.rate.value,40);
+  assert.equal(cards.profit.rate.partial,true);
   assert.equal(cards.cost.headline.value,230);
   assert.equal(cards.payout.headline.value,550);
 });
@@ -551,7 +603,8 @@ test('scope charges that are still unallocated keep only the verified signed res
   const profit = summaryMetricCards(accumulated).find(card=>card.id==='profit');
   assert.deepEqual(profit.headline,{value:0,partial:true,unit:'rub'});
   assert.equal(profit.headlineCaption,'Остаток после учтённых расходов');
-  assert.equal(profit.rate.value,null);
+  assert.equal(profit.rate.value,0);
+  assert.equal(profit.rate.partial,true);
   const unknown = summaryFinancials({available:true,chargeIncomplete:true,cost:0});
   assert.equal(summaryMetricCards(unknown).find(card=>card.id==='profit').value,null);
 });

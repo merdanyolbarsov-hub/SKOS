@@ -93,7 +93,68 @@
     return result;
   }
 
-  const api = Object.freeze({reportId,readItem,readHeader,readReport,combine});
+  const untoldReason = 'Причина не указана в отчёте';
+  const reasonText = value=>typeof value==='string' ? value.normalize('NFC').replace(/\s+/gu,' ').trim() : '';
+  const reasonKey = value=>reasonText(value).toLocaleLowerCase('ru');
+  const unknownReasons = new Set([reasonKey(untoldReason),'—','-','0','unknown','n/a','na',
+    'нет данных','не указано','не указана','неизвестно','без причины']);
+
+  function reasonBuckets(rows) {
+    const groups = new Map();
+    for (const row of rows) {
+      const reason = reasonText(row?.reason), units = count(row?.quantity ?? row?.qty);
+      if (!reason || !units) continue;
+      const key = reasonKey(reason);
+      const known = groups.get(key);
+      if (known) known.quantity += units;
+      else groups.set(key,{reason,quantity:units});
+    }
+    return [...groups.values()];
+  }
+
+  function completeReasons(rows,returned) {
+    returned = count(returned);
+    if (!returned) return [];
+    const explicit = reasonBuckets(rows).filter(row=>!unknownReasons.has(reasonKey(row.reason)));
+    const covered = explicit.reduce((sum,row)=>sum+row.quantity,0);
+    const verified = covered<=returned ? explicit : [];
+    const unmatched = covered<=returned ? returned-covered : returned;
+    verified.sort((a,b)=>b.quantity-a.quantity || a.reason.localeCompare(b.reason,'ru'));
+    if (unmatched) verified.push({reason:untoldReason,quantity:unmatched});
+    return verified.map(row=>({...row,share:row.quantity*100/returned}));
+  }
+
+  function reasonsForItem(item,returned=readItem(item).returned) {
+    if (!item) return completeReasons([],returned);
+    const details = Array.isArray(item.returnReasons) && item.returnReasons.length ? item.returnReasons :
+      [{reason:item.returnReason,quantity:returned}];
+    return completeReasons(details,returned);
+  }
+
+  function combineReasons(groups) {
+    const rows = groups.flat();
+    const returned = rows.reduce((sum,row)=>sum+(count(row?.quantity) ?? 0),0);
+    return completeReasons(rows,returned);
+  }
+
+  function reasonsForReport(report,linkedItems=[],{fullReport=true,returned,grossSales,returns}={}) {
+    if (returned===undefined) ({returned} = readReport(report,linkedItems,{fullReport,grossSales,returns}));
+    returned = count(returned);
+    if (!returned) return [];
+    const id = report?.id==null ? '' : String(report.id).trim();
+    const items = linkedItems.filter(item=>!id || !reportId(item) || reportId(item)===id);
+    const known = rows=>rows.filter(row=>reasonKey(row.reason)!==reasonKey(untoldReason));
+    const header = fullReport ? known(reasonsForItem(report,returned)) : [];
+    const detail = known(combineReasons(items.map(item=>reasonsForItem(item))));
+    const units = rows=>rows.reduce((sum,row)=>sum+row.quantity,0);
+    const detailUnits = units(detail);
+    const recorded = detailUnits>units(header) && detailUnits<=returned ? detail : header;
+    return completeReasons(recorded,returned);
+  }
+
+  const returnReasons = Object.freeze({forItem:reasonsForItem,forReport:reasonsForReport,combine:combineReasons,
+    unreported:untoldReason});
+  const api = Object.freeze({reportId,readItem,readHeader,readReport,combine,returnReasons});
   globalThis.skosReportQuantities = api;
   if (typeof module==='object' && module.exports) module.exports = api;
 })();

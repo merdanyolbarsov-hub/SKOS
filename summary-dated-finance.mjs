@@ -1,8 +1,8 @@
 import {operatingResultCents,parseSummaryMoney as money,summaryRubles as rubles,sumSummaryCents as total}
   from './summary-accounting.mjs?v=20261220-operating-profit';
 import './marketplace-finance-period.js?v=20261220-summary-kernel';
-import './report-quantities.js?v=20261220-shared-quantities';
-import {combineRecordedSummaryOrders,recordedSummaryGrossOrders} from './summary-recorded-orders.mjs?v=20261220-summary-order-cost';
+import './report-quantities.js?v=20261222-return-reasons';
+import {combineRecordedSummaryOrders,recordedSummaryGrossOrders} from './summary-recorded-orders.mjs?v=20261222-return-reasons';
 
 const units = value=>{
   if (typeof value!=='string' && typeof value!=='number') return null;
@@ -60,6 +60,8 @@ function matchedValue(rows,select,expected,range) {
 export function summaryDatedFinancials(entries,range,{
   coverageMissing=false,companyCosts=true,schemeUnknown=false,charges
 }={}) {
+  const reasons = globalThis.skosReportQuantities.returnReasons;
+  const inside = row=>row.date>=range.from && row.date<=range.through;
   const parts = entries.map(({items,totals,partial=false,through,registry=false,coherent=false})=>{
     const sign = totals.expenseSign===-1 ? -1 : 1;
     const signed = value=>value==null ? null : value*sign;
@@ -71,8 +73,7 @@ export function summaryDatedFinancials(entries,range,{
     const exactSold = matchedValue(rows,line=>line.quantity.sold,totals.soldPartial ? null : units(totals.sold),range);
     const exactReturned = matchedValue(rows,line=>line.quantity.returned,
       totals.returnedPartial ? null : units(totals.returned),range);
-    const observed = globalThis.skosReportQuantities.combine(rows.filter(row=>row.date>=range.from &&
-      row.date<=range.through).map(row=>row.quantity));
+    const observed = globalThis.skosReportQuantities.combine(rows.filter(inside).map(row=>row.quantity));
     const sold = exactSold ?? observed.sold, returned = exactReturned ?? observed.returned;
     const soldPartial = exactSold==null, returnedPartial = exactReturned==null;
     const costPartial = Boolean(totals.costIncomplete);
@@ -92,6 +93,7 @@ export function summaryDatedFinancials(entries,range,{
     Object.assign(fields,operatingResultCents(fields));
     const netUnits = soldPartial || returnedPartial ? observed.net : sold-returned;
     return {fields,costPartial,feesPartial,payoutPartial,netUnits,soldUnits:sold,returnUnits:returned,
+      returnReasons:reasons.forReport(null,items.filter((_item,index)=>inside(rows[index])),{returned,fullReport:false}),
       soldPartial,returnedPartial,netUnitsPartial:soldPartial || returnedPartial,
       partial:partial || Boolean(through && through<range.through),registry,coherent};
   });
@@ -132,7 +134,8 @@ export function summaryDatedFinancials(entries,range,{
     } : null);
     return {...fact,reportedGrossOrderRubMatched:fact.reportedGrossOrderRubMatched && !row.soldPartial};
   }),coverageMissing);
-  return {...values,...recordedOrders,available,coverageMissing,schemeUnknown,fieldPartial:{...fieldPartial,
+  return {...values,...recordedOrders,returnReasons:reasons.combine(parts.map(row=>row.returnReasons)),
+    available,coverageMissing,schemeUnknown,fieldPartial:{...fieldPartial,
     tax:tax==null || Boolean(charges?.fieldPartial?.tax),
     operatingExpenses:operating==null || Boolean(charges?.fieldPartial?.operatingExpenses)},
     feesIncomplete,costIncomplete,knownZeros:Object.keys(values).filter(key=>values[key]===0),

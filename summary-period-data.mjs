@@ -141,29 +141,35 @@ export function summaryOperatingFinance(finance,{mode='FULL',source='api'} = {})
   if (netRevenue==null) return finance;
   const reportedFields = finance.fieldPartial ?? {};
   const knownZeros = new Set(finance.knownZeros || []);
+  if (finance.costKnown && finance.cost===0) knownZeros.add('cost');
   const isKnown = (key,value,incomplete)=>value!=null && (value!==0 || !incomplete || knownZeros.has(key));
-  const expenseFields = ['marketplaceServiceGroup','logistics','advertising'];
-  const expenseParts = expenseFields.map(key=>cents(finance[key]));
-  const knownExpenseParts = expenseParts.filter((value,index)=>isKnown(expenseFields[index],value,reportedFields[expenseFields[index]]));
+  const observedExpense = key=>{
+    const value = cents(finance[key]);
+    return isKnown(key,value,reportedFields[key] || finance.expensePartial?.[key]) ? value : null;
+  };
+  const group = observedExpense('marketplaceServiceGroup');
+  const groupedFields = ['marketplaceServiceGroup','logistics','advertising'];
+  const expenseFields = group!=null ? groupedFields : ['commission','storage','penalties','otherExpenses','feeAdjustments','logistics','advertising'];
+  const knownExpenseParts = expenseFields.map(observedExpense).filter(Number.isSafeInteger);
   const canonicalExpenses = cents(finance.marketplaceExpenses);
   const canonicalPartial = Boolean(finance.feesIncomplete || reportedFields.marketplaceExpenses);
   const useCanonicalExpenses = isKnown('marketplaceExpenses',canonicalExpenses,canonicalPartial);
   const marketplaceExpenses = useCanonicalExpenses ? canonicalExpenses :
     knownExpenseParts.length ? sumSummaryCents(knownExpenseParts) : null;
-  const expensePartsComplete = knownExpenseParts.length===expenseFields.length &&
-    expenseFields.every(key=>!reportedFields[key]);
-  const feesIncomplete = marketplaceExpenses==null || (useCanonicalExpenses ? canonicalPartial : !expensePartsComplete);
-  const cost = cents(finance.cost);
-  const costIncomplete = cost==null || Boolean(finance.costIncomplete || reportedFields.cost);
+  const expensePartsComplete = group!=null && knownExpenseParts.length===groupedFields.length &&
+    groupedFields.every(key=>!(reportedFields[key] || finance.expensePartial?.[key]));
+  const feesIncomplete = marketplaceExpenses==null || canonicalPartial || !useCanonicalExpenses && !expensePartsComplete;
+  const sourceCost = cents(finance.cost);
+  const costIncomplete = sourceCost==null || Boolean(finance.costIncomplete || reportedFields.cost);
+  const cost = isKnown('cost',sourceCost,costIncomplete) ? sourceCost : null;
   const tax = mode==='MP' ? 0 : cents(finance.tax);
   const operatingExpenses = mode==='MP' ? 0 : cents(finance.operatingExpenses);
   const chargeIncomplete = mode!=='MP' && (tax==null || operatingExpenses==null ||
     Boolean(finance.chargeIncomplete || reportedFields.tax || reportedFields.operatingExpenses));
-  const feesKnown = isKnown('marketplaceExpenses',marketplaceExpenses,feesIncomplete) || knownExpenseParts.length>0;
-  const costKnown = isKnown('cost',cost,costIncomplete);
-  const profitUnavailable = !feesKnown || !costKnown;
   const operatingSource = source==='reports' || source==='mixed' ? source : 'api';
   const usesApi = operatingSource!=='reports';
+  // Unknown deductions remain unavailable as input evidence. The calculated
+  // residual includes the available revenue and only the deductions observed.
   const result = operatingResultCents({netRevenue,marketplaceExpenses,cost,tax,operatingExpenses});
   if (mode==='MP') {
     knownZeros.add('tax');
@@ -172,13 +178,11 @@ export function summaryOperatingFinance(finance,{mode='FULL',source='api'} = {})
   const netIncomplete = Boolean(reportedFields.netRevenue);
   return {...finance,available:true,operatingSource,
     provisional:Boolean(finance.provisional || usesApi),financePending:Boolean(finance.financePending || usesApi),
-    marketplaceExpenses:rubles(marketplaceExpenses),cost:costKnown ? rubles(cost) : null,
+    marketplaceExpenses:rubles(marketplaceExpenses),cost:rubles(cost),
     tax:rubles(tax),operatingExpenses:rubles(operatingExpenses),
     ...(mode==='MP' && {taxReserve:0,taxReserveMonths:0,expensesAllocated:false,allocationEstimated:false}),
-    afterMarketplace:feesKnown ? rubles(result.afterMarketplace) : null,
-    marginalProfit:profitUnavailable ? null : rubles(result.marginalProfit),
-    netProfit:profitUnavailable ? null : rubles(result.netProfit),
-    feesIncomplete,costIncomplete,chargeIncomplete,profitUnavailable,
+    afterMarketplace:rubles(result.afterMarketplace),marginalProfit:rubles(result.marginalProfit),netProfit:rubles(result.netProfit),
+    feesIncomplete,costIncomplete,chargeIncomplete,profitUnavailable:result.netProfit==null,
     profitProvisional:Boolean(finance.profitProvisional || usesApi || feesIncomplete || costIncomplete || chargeIncomplete),
     knownZeros:[...knownZeros],
     fieldPartial:{...reportedFields,marketplaceExpenses:feesIncomplete,cost:costIncomplete,
@@ -222,7 +226,7 @@ export function combineSummaryFinancials(months) {
   const feesIncomplete = available.some(month=>month.feesIncomplete);
   const costIncomplete = available.some(month=>month.costIncomplete);
   const chargeIncomplete = available.some(month=>month.chargeIncomplete);
-  const profitUnavailable = available.some(month=>month.profitUnavailable);
+  const profitUnavailable = totals.netProfit==null && available.some(month=>month.profitUnavailable);
   const usesApi = available.some(month=>month.operatingSource==='api' || month.operatingSource==='mixed');
   const usesReports = available.some(month=>month.operatingSource==='mixed' ||
     (month.operatingSource!=='api' && Number.isFinite(month.netRevenue)));
@@ -302,16 +306,34 @@ export function summaryScopeRates(cards,finance={}) {
   return new Map(cards.map(card=>{
     if (card.id==='orders') {
       if (Number.isFinite(card.rate?.value)) return [card.id,card.rate];
+      if (finance.coherentSources) return [card.id,{...percentage('Доля отмен до отгрузки',null,true),unavailable:true}];
       const quantity = [card.headline,card.quantity,card].find(fact=>fact?.unit==='qty' && Number.isFinite(fact.value));
       const empty = !card.source && quantity?.value===0 && !quantity.partial;
       return [card.id,{...percentage('Доля отмен до отгрузки',0,!empty),unavailable:!empty,
-        note:empty ? 'Заказано 0 товаров.' : 'Доля отмен недоступна. Показано 0,0%.'}];
+        note:empty ? 'Заказано 0 товаров.' : 'Доля отмен недоступна. Показано 0,00%.'}];
     }
     const againstOrders = card.id==='buyout' || card.id==='returns';
     const profit = card.id==='profit';
     const base = byId.get(againstOrders ? 'orders' : 'buyout');
     const numerator = money(card), denominator = money(base);
     const label = profit ? 'Маржа от чистого выкупа' : againstOrders ? 'От суммы заказов' : 'От суммы выкупа';
+    if (finance.coherentSources && againstOrders) {
+      const purchased = card.quantity, ordered = base?.quantity;
+      const quantityRate = card.id==='buyout' && !card.quantityBeforeReturns &&
+        Number.isSafeInteger(purchased?.value) && Number.isSafeInteger(ordered?.value) && ordered.value>0 ?
+        {...percentage('От количества заказанных товаров',purchased.value*100/ordered.value,purchased.partial || ordered.partial),
+          basis:'units'} : null;
+      if (denominator>0 && numerator!=null) {
+        const value = card.id==='returns' ? Math.abs(numerator) : numerator;
+        return [card.id,{...percentage(base.partial ? 'От доступной суммы заказов' : label,value*100/denominator,card.partial || base.partial),
+          basis:'money',quantityRate:base.partial ? quantityRate : null,
+          ...(base.partial && {note:'Сумма заказов доступна только за часть выбранного объёма либо представлена в ценах продавца.'})}];
+      }
+      if (quantityRate) return [card.id,{...quantityRate,note:'Доля в рублях недоступна для выбранных заказов.'}];
+      if (card.referenceRate && Number.isFinite(card.referenceRate.value)) return [card.id,card.referenceRate];
+      return [card.id,{...percentage(label,null,true),unavailable:true,
+        note:denominator===0 ? 'Сумма заказов равна нулю.' : 'Для доли нужны сумма реальных заказов и сумма в рублях за выбранный период.'}];
+    }
     if (profit) {
       if (finance.coherentSources && !finance.summaryActivitySource && !finance.profitUnavailable &&
           (numerator==null || numerator===0) && (denominator==null || denominator===0)) {
@@ -319,13 +341,13 @@ export function summaryScopeRates(cards,finance={}) {
       }
       const financeBase = cents(finance.netRevenue);
       const sameBasis = financeBase!=null && financeBase===denominator;
-      const incomplete = finance.profitUnavailable || finance.feesIncomplete || finance.costIncomplete ||
-        finance.chargeIncomplete || finance.fieldPartial?.netProfit || finance.fieldPartial?.netRevenue;
-      if (incomplete || !sameBasis || numerator==null || !denominator) {
+      if (!sameBasis || numerator==null || !denominator) {
         return [card.id,{...percentage(label,null,true),unavailable:true,
-          note:denominator===0 ? 'Сумма выкупа равна нулю.' : 'Для маржи нужны чистый выкуп и подтверждённые расходы за тот же период.'}];
+          note:denominator===0 ? 'Сумма выкупа равна нулю.' : 'Для маржи нужны прибыль и чистый выкуп за тот же период.'}];
       }
-      return [card.id,percentage(label,numerator*100/denominator,card.partial || base.partial || finance.provisional)];
+      return [card.id,percentage(label,numerator*100/denominator,card.partial || base.partial || finance.provisional ||
+        finance.feesIncomplete || finance.costIncomplete || finance.chargeIncomplete ||
+        finance.fieldPartial?.netProfit || finance.fieldPartial?.netRevenue)];
     }
     if (denominator===0) {
       const note = againstOrders ? 'Сумма заказов равна нулю.' : 'Сумма выкупа равна нулю.';
@@ -334,7 +356,7 @@ export function summaryScopeRates(cards,finance={}) {
     const value = numerator!=null && denominator!=null ? numerator/denominator*100 : null;
     if (!Number.isFinite(value)) {
       return [card.id,{...percentage(label,0,true),unavailable:true,
-        note:'Для доли нужны обе суммы в рублях. Показано 0,0%.'}];
+        note:'Для доли нужны обе суммы в рублях. Показано 0,00%.'}];
     }
     return [card.id,percentage(label,value || 0,card.partial || base.partial)];
   }));
@@ -350,7 +372,6 @@ export function summaryMetricCards(finance,orders,financeNote) {
   const expenseGap = finance.costIncomplete || finance.chargeIncomplete || finance.feesIncomplete;
   const profitSubtotal = finance.coverageMissing || fieldGap('netProfit');
   const profitCaption = !profitAvailable ? 'Чистая прибыль' :
-    finance.profitUnavailable && finance.operatingSource==='mixed' ? 'Прибыль по доступным финотчётам' :
     expenseGap ? 'Остаток после учтённых расходов' :
     profitSubtotal ? 'Прибыль по доступным отчётам' :
     finance.financePending || finance.reportReview || finance.profitProvisional || requiresReview('netProfit') ?
@@ -360,8 +381,7 @@ export function summaryMetricCards(finance,orders,financeNote) {
     percentage(label,fieldGap(key) || fieldGap(base) ? null : percent(expenseAmount(key),finance[base]),partial || fieldProvisional(base));
   const financialStatus = key=>{
     if (!finance.available) return 'Нет финансового отчёта';
-    if (key==='cost' && finance.costIncomplete) return Number.isFinite(finance.cost) ? costCaption : 'Нет подтверждённой себестоимости';
-    if (key==='netProfit' && finance.profitUnavailable && !profitAvailable) return 'Нет подтверждённых расходов или себестоимости';
+    if (key==='cost' && finance.costIncomplete) return Number.isFinite(finance.cost) ? costCaption : 'Нужны количество и цена товара';
     if (key==='netProfit' && !profitAvailable) return 'Недостаточно данных для расчёта';
     if (requiresReview(key)) return 'Требует сверки';
     if (key==='netProfit' && (expenseGap || profitSubtotal)) return profitCaption;
@@ -398,7 +418,7 @@ export function summaryMetricCards(finance,orders,financeNote) {
       extraNote].filter(Boolean).join(' ')
   });
   const taxPartial = Boolean(fieldProvisional('tax') || finance.allocationEstimated || finance.taxReserveMonths);
-  const profitPartial = fieldProvisional('netProfit') || finance.profitProvisional || expenseGap;
+  const profitPartial = fieldProvisional('netProfit') || fieldGap('netRevenue') || finance.profitProvisional || expenseGap;
   const financeValue = (label,key,magnitude=false)=>line(label,magnitude ? expenseAmount(key) : finance[key],'rub',fieldProvisional(key) ||
     (key==='netProfit' && profitPartial) || (key==='tax' && taxPartial));
   const revenue = financeValue(finance.operatingSource==='api' ? 'Чистый выкуп по API' :
@@ -439,10 +459,14 @@ export function summaryMetricCards(finance,orders,financeNote) {
     cancelled?.partial || orderUnits?.partial);
   const buyoutRate = factLine('Доля выкупа среди товаров с известным исходом',buyout,'rate');
   const netCents = cents(finance.netRevenue), profitCents = cents(finance.netProfit);
-  const margin = percentage('Маржа от чистого выкупа',expenseGap || profitSubtotal || !netCents || profitCents==null ?
+  const margin = percentage('Маржа от чистого выкупа',!netCents || profitCents==null ?
     null : profitCents*100/netCents,profitPartial);
   const returnRate = financeRate('returns','grossSales','Доля возвратов');
-  const returnedGoods = line(finance.dated ? 'Возвращено по датированным операциям' : 'Возвращено по финотчётам',
+  const returnUnitsSource = finance.returnUnitsSource || finance.summaryActivitySource;
+  const returnQuantitySource = returnUnitsSource==='api' ? 'Возвращено по данным API' :
+    returnUnitsSource==='mixed' ? 'Возвращено по отчётам и API' :
+    finance.dated ? 'Возвращено по датированным операциям' : 'Возвращено по финотчётам';
+  const returnedGoods = line(returnQuantitySource,
     finance.reportedReturnUnits,'qty',finance.reportedReturnUnitsPartial);
   const taxRate = financeRate('tax','netRevenue','Доля налогов от чистой выручки',taxPartial);
   const payoutRate = financeRate('expectedPayout','netRevenue','Доля начислений от чистой выручки');
@@ -475,8 +499,7 @@ export function summaryMetricCards(finance,orders,financeNote) {
   const payout = financeValue('Начислено к перечислению','expectedPayout');
   const feeTotal = financeValue(finance.feesIncomplete ? 'Учтённые расходы площадок' : 'Итого расходы площадок','marketplaceExpenses');
   const profitNote = [
-    finance.profitUnavailable && finance.operatingSource==='mixed' ?
-      'В прибыль вошли только периоды с подтверждёнными расходами и себестоимостью. Часть выкупа не участвует в расчёте.' : '',
+    expenseGap && profitAvailable ? 'Остаток рассчитан за вычетом известных расходов, себестоимости и начислений. Полная прибыль и маржа могут отличаться.' : '',
     finance.operatingSource==='api' || finance.operatingSource==='mixed' ? 'Суммы по API предварительные до сверки с финотчётами.' : '',
     finance.costIncomplete ? 'В отчётах не хватает подтверждённой себестоимости.' : '',
     finance.feesIncomplete ? 'Полная сумма расходов маркетплейсов не подтверждена.' : '',

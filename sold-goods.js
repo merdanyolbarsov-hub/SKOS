@@ -4,7 +4,9 @@
   const markets = {WB:'Wildberries',OZON:'Ozon',YM:'Яндекс Маркет'};
   const labels = new Intl.DateTimeFormat('ru-RU',{month:'long',timeZone:'UTC'});
   const quantity = new Intl.NumberFormat('ru-RU');
+  const percentage = new Intl.NumberFormat('ru-RU',{minimumFractionDigits:1,maximumFractionDigits:1});
   const reportQuantities = window.skosReportQuantities;
+  const {returnReasons} = reportQuantities;
   const sizeKey = value => String(value || '').trim().toUpperCase().replace(/[ХМ]/g, char => char === 'Х' ? 'X' : 'M').replace('–','-');
   const historical = value => value && !['—','Базовый','0'].includes(value) ? String(value).trim() : '';
   const costRub = value => window.fmtR(value);
@@ -78,14 +80,16 @@
       list.push({period,org:report?.org || row.org || '',mp:report?.mp || row.mp || '',folder,name,articleCode,match,
         reportId,
         barcode:row.bc || '',color:row.omitFromProducts ? '' : color,size:row.omitFromProducts ? '' : size,
-        sold,returned,net,rub,priced,issues,lotQty,source:report?.sources?.map(source=>source.name).filter(Boolean) || []});
+        sold,returned,net,rub,priced,issues,lotQty,reasons:returnReasons.forItem(row,returned),
+        source:report?.sources?.map(source=>source.name).filter(Boolean) || []});
     }
     const rubles = value=>Number.isSafeInteger(value) ? value/100 : null;
-    const reportsWithQuantities = sources.map(({report,sales})=>({
-      period:window.reportPeriod(report),org:report.org || '',mp:report.mp || '',
-      ...reportQuantities.readReport(report,itemsByReport.get(reportKey(report)),
-        {grossSales:rubles(sales?.gross),returns:rubles(sales?.returned)})
-    })).filter(row=>row.period);
+    const reportsWithQuantities = sources.map(({report,sales})=>{
+      const items = itemsByReport.get(reportKey(report));
+      const counts = reportQuantities.readReport(report,items,{grossSales:rubles(sales?.gross),returns:rubles(sales?.returned)});
+      return {period:window.reportPeriod(report),org:report.org || '',mp:report.mp || '',...counts,
+        reasons:returnReasons.forReport(report,items,{returned:counts.returned})};
+    }).filter(row=>row.period);
     const unique = values => [...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru',{numeric:true}));
     const saveKey = 'sold-good-filters';
     const fields = [
@@ -97,6 +101,7 @@
       ['color','Цвет',[]],
       ['size','Размер',[]]
     ];
+    const oldReasonsOpen = root.querySelector('[data-sold-return-reasons]')?.open;
     root.innerHTML = `<div class="card"><div class="card-header"><div class="card-title">Проданные товары</div></div>
       <p class="section-hint">Журнал заполняется из отчётов маркетплейсов. Данные по моделям, цветам и размерам доступны там, где отчёт содержит товарные строки.</p>
       <div class="form-grid" data-view-filters></div>
@@ -167,17 +172,28 @@
       const total = aggregate(rows), qty = value => quantity.format(value);
       const productScope = Boolean(values.folder || values.color || values.size || terms.length || review.checked);
       const scopedReports = productScope ? [] : reportsWithQuantities.filter(scopeMatch);
-      const counts = scopedReports.length ? reportQuantities.combine([...scopedReports,...rows.filter(row=>!row.reportId)]) : total;
+      const quantityRows = scopedReports.length ? [...scopedReports,...rows.filter(row=>!row.reportId)] : rows;
+      const counts = scopedReports.length ? reportQuantities.combine(quantityRows) : total;
+      const reasons = returnReasons.combine(quantityRows.map(row=>row.reasons));
       const hasCounts = ['sold','returned','net'].some(key=>Number.isSafeInteger(counts[key]));
       const hasPartial = ['sold','returned','net'].some(key=>Number.isSafeInteger(counts[key]) && counts[key+'Partial']);
       const separate = scopedReports.length && ['sold','returned','net'].some(key=>counts[key]!==total[key]);
-      root.querySelector('[data-sold-totals]').innerHTML = rows.length || hasCounts ? `<div class="sold-totals">
+      const totalsHost = root.querySelector('[data-sold-totals]');
+      const reasonsOpen = totalsHost.querySelector('[data-sold-return-reasons]')?.open ?? oldReasonsOpen;
+      const reasonsTable = reasons.length ? `<details class="journal-details" data-sold-return-reasons ${reasonsOpen ? 'open' : ''}>
+        <summary>Причины возвратов · ${formatQuantity(counts,'returned')} шт.</summary>
+        <div class="bank-review-table"><table><thead><tr><th>Причина</th><th>Возвраты, шт.</th>
+          <th>${counts.returnedPartial ? 'Доля доступного количества' : 'Доля возвратов'}</th></tr></thead>
+          <tbody>${reasons.map(row=>`<tr><td>${esc(row.reason)}</td><td class="num">${qty(row.quantity)}</td>
+            <td class="num">${percentage.format(row.share)} %</td></tr>`).join('')}</tbody></table></div>
+        </details>` : '';
+      totalsHost.innerHTML = rows.length || hasCounts ? `<div class="sold-totals">
         <span>Продано <strong>${formatQuantity(counts,'sold')}</strong></span>
         <span>Возвраты <strong>${formatQuantity(counts,'returned')}</strong></span>
         <span>После возвратов <strong>${formatQuantity(counts,'net')}</strong></span>
         <span>Себестоимость <strong>${rows.length ? formatCost(total.rub,total.unknown) : '—'}</strong></span></div>
         ${separate ? '<p class="section-hint">Итоги по количеству включают отчёты без полной разбивки по товарам.</p>' : ''}
-        ${hasPartial ? '<p class="section-hint">* По доступным данным.</p>' : ''}` : '';
+        ${hasPartial ? '<p class="section-hint">* По доступным данным.</p>' : ''}${reasonsTable}` : '';
       out.replaceChildren();
       if (!rows.length) {
         out.textContent = review.checked ? 'По выбранным условиям позиций на проверку нет.' :

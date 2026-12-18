@@ -36,6 +36,20 @@ test('WB accepts a single feed page and a terminal FBS page without cursors',asy
   assert.deepEqual(result.months[task.month].facts.map(row=>[row.id,row.sold,row.returned]),[['2',1,null],['1',1,1]]);
 });
 
+test('WB maps the explicit defective-return status separately from ordinary returns and cancellations',async ()=>{
+  const feed = (id,status,cancelType)=>({srid:id,createdAt:'2026-12-07',status,cancelType,isMp:false});
+  const loader = fromRelay(({operation})=>operation==='wb-order-feed' ? {data:{orders:[
+    feed('a','returnDefective'),feed('b','return'),feed('c','cancel','receipt')
+  ]}} : {orders:[]});
+  const result = await loader.load(account,task,today);
+  const records = result.months[task.month].facts;
+  assert.equal(records[0].returnReason,'Возврат по браку');
+  assert.equal(records[0].returned,1);
+  assert.equal(records[1].returned,1);
+  assert.equal(records[2].refused,1);
+  assert.ok(records.slice(1).every(record=>!Object.hasOwn(record,'returnReason')));
+});
+
 test('WB pins every feed request to the first snapshot and compares equivalent timestamps',async ()=>{
   const order = id=>({srid:String(id),createdAt:'2026-12-05',status:'buyout'});
   const first = '2026-12-12T14:00:00.123000+03:00';

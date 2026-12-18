@@ -124,8 +124,13 @@ function summarizeReturns(returns,orders,period) {
     const type = code(row.type).toLowerCase();
     const kind = returnKind(row,status,type);
     const order = matching[0];
-    const counts = matched.get(order) || {refunded:0,refused:0,partial:0,cancelled:0,unclassified:0,rows:0};
+    const counts = matched.get(order) || {refunded:0,refused:0,partial:0,cancelled:0,unclassified:0,rows:0,returnReasons:[]};
     counts[kind] += quantity;
+    const reason = typeof row.return_reason_name==='string' ? row.return_reason_name.trim() : '';
+    if (kind==='refunded' && /\p{L}/u.test(reason) && !/^(?:unknown|неизвестно|не указана)$/iu.test(reason)) {
+      const returnDate = /^\d{4}-\d{2}-\d{2}(?=T|$)/u.exec(code(row.logistic?.return_date))?.[0];
+      counts.returnReasons.push({reason,qty:quantity,...(returnDate && {returnDate})});
+    }
     if (kind==='refused' && type==='partialreturn' && order.sold>0) counts.partial += quantity;
     counts.rows++;
     matched.set(order,counts);
@@ -153,7 +158,9 @@ function summarizeReturns(returns,orders,period) {
       refunded:valid && !ambiguousSale ? counts?.refunded ?? 0 : null,
       refused:valid && !counts?.unclassified ? counts?.refused ?? 0 : null,
       ...(valid && counts?.unclassified && counts.refused>0 ? {confirmedRefused:counts.refused} : {})};
-    return {...order,ozonFunnel};
+    const {returnReasons,returnReason,...current} = order;
+    return {...current,ozonFunnel,
+      ...(ozonFunnel.refunded>0 && counts.returnReasons.length && {returnReasons:counts.returnReasons})};
   })};
 }
 

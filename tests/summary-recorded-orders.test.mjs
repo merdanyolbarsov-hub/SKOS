@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {recordedSummaryOrders,recordedSummaryGrossOrders,combineRecordedSummaryOrders} from '../summary-recorded-orders.mjs';
+import {recordedSummaryOrders,recordedSummaryGrossOrders,combineRecordedSummaryOrders,summaryActualOrders,combineSummaryActualOrders}
+  from '../summary-recorded-orders.mjs';
 
 test('recorded order totals use order fields and preserve known money and quantity independently',()=>{
   const covered = recordedSummaryOrders({ordersRub:'5 251,35',orderedUnits:'24',rev:4200,sQty:19});
@@ -31,4 +32,31 @@ test('booked gross sales and gross units stay separate from actual orders',()=>{
   assert.equal(result.reportedGrossOrderRubMatched,true);
   const unrelatedQuantity = combineRecordedSummaryOrders([first,recordedSummaryGrossOrders({soldUnits:8})]);
   assert.equal(unrelatedQuantity.reportedGrossOrderRubMatched,false);
+});
+
+test('actual orders retain placed API prices and units even when the registry records larger gross sales',()=>{
+  const api = {totals:{orderedBuyerRub:{value:125.19,partial:false},orderedUnits:{value:11,partial:false},
+    cancelledBeforeDispatch:{value:2,partial:false}}};
+  const financials = {...recordedSummaryOrders({ordersRub:91.17}),...recordedSummaryGrossOrders({gross:88100,soldUnits:81})};
+  const actual = summaryActualOrders(api,financials);
+  assert.deepEqual(actual.amount,{value:125.19,partial:false});
+  assert.deepEqual(actual.units,{value:11,partial:false});
+  assert.equal(actual.cancellationRate.value,200/11);
+  const onlyFinancialGross = summaryActualOrders(null,recordedSummaryGrossOrders({gross:88100,soldUnits:81}));
+  assert.equal(onlyFinancialGross.amount.value,null);
+  assert.equal(onlyFinancialGross.units.value,null);
+});
+
+test('per-month placed sources prefer covered archives to partial prices and preserve other partial evidence',()=>{
+  const partial = {totals:{orderedBuyerRub:{value:20.40,partial:true},orderedUnits:{value:2,partial:true}}};
+  const archive = {orderedBuyerRub:{value:93.01,partial:false},orderedUnits:{value:13,partial:false}};
+  const complete = summaryActualOrders(partial,null,archive);
+  assert.equal(complete.source,'archive');
+  const seller = summaryActualOrders({totals:{orderedSellerRub:{value:21.09,partial:false},orderedUnits:{value:4,partial:false}}});
+  assert.equal(seller.priceBasis,'seller');
+  assert.equal(seller.amount.partial,true);
+  const combined = combineSummaryActualOrders([complete,seller,null]);
+  assert.deepEqual(combined.amount,{value:114.10,partial:true});
+  assert.deepEqual(combined.units,{value:17,partial:true});
+  assert.equal(combined.source,'mixed');
 });

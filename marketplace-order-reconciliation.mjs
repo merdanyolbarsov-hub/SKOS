@@ -1,5 +1,6 @@
 import {accountKey,marketplaceAccountInScope,marketplaceMarket,marketplaceOrderScheme,shiftDays,startDate}
   from './marketplace-operations.mjs?v=20261218-buyout-scope';
+import './report-quantities.js?v=20261222-return-reasons';
 
 const fields = ['orders','orderedUnits','orderedSellerRub','orderedBuyerRub','marketplaceDiscountRub',
   'cancelledBeforeDispatch','notRedeemed','returnedAfterBuyout','boughtUnits','netUnits',
@@ -262,10 +263,11 @@ function selectedBounds(scope,today) {
 function orderView(period,{total=0,missing=0},assignOrders=false,finance=false) {
   return {period,total,missing,assignOrders,across:bucket(),groups:new Map(),count:0,schemesIncomplete:false,
     usedEstimates:false,conflict:false,completeObserved:true,observedEligible:0,observedNet:0,
-    observedBuyerCents:0,observedBuyerPartial:false,hasObservedBuyerPrice:false,financeItems:finance ? new Map() : null};
+    observedBuyerCents:0,observedBuyerPartial:false,hasObservedBuyerPrice:false,
+    financeItems:finance ? new Map() : null,financeReasons:finance ? new Map() : null};
 }
 
-function recordViewOrder(view,account,key,date,facts,orderId,partition,order) {
+function recordViewOrder(view,account,key,date,facts,orderId,partition,order,matched) {
   const {across,groups,period} = view;
   const classified = partition.complete && !facts.statusesPartial;
   view.conflict ||= partition.conflict;
@@ -281,14 +283,30 @@ function recordViewOrder(view,account,key,date,facts,orderId,partition,order) {
     } else view.observedBuyerPartial = true;
   }
   record(across,facts);
-  if (view.financeItems && facts.netUnits!==0) {
+  const returned = facts.returnedAfterBuyout;
+  const attributedReturn = !partition.conflict && known(returned) && returned>0;
+  if (view.financeItems && (facts.netUnits!==0 || attributedReturn)) {
     const product = {market:account.market,org:account.org,marketplaceShop:key,month:date.slice(0,7),sku:order.sku,art:order.art,
       bc:order.bc ?? order.barcode,name:order.title ?? order.name,model:order.model};
     const id = JSON.stringify(Object.values(product));
-    const item = view.financeItems.get(id) ?? {...product,quantity:0,partial:false};
-    if (known(facts.netUnits)) item.quantity += facts.netUnits;
-    else item.partial = true;
-    view.financeItems.set(id,item);
+    if (facts.netUnits!==0) {
+      const item = view.financeItems.get(id) ?? {...product,quantity:0,partial:false};
+      if (known(facts.netUnits)) item.quantity += facts.netUnits;
+      else item.partial = true;
+      view.financeItems.set(id,item);
+    }
+    if (attributedReturn && (order.returnReason || order.returnReasons?.length || matched?.returnReason)) {
+      const reasons = globalThis.skosReportQuantities.returnReasons;
+      const evidence = matched?.returnReason && matched.returned===returned && !order.returnReasons?.length ?
+        {...order,returnReason:matched.returnReason} : order;
+      for (const {reason,quantity} of reasons.forItem(evidence,returned)) {
+        if (reason===reasons.unreported) continue;
+        const reasonId = JSON.stringify([id,reason]);
+        const item = view.financeReasons.get(reasonId) ?? {...product,reason,qty:0};
+        item.qty += quantity;
+        view.financeReasons.set(reasonId,item);
+      }
+    }
   }
   if (!view.assignOrders || !orderId) putOrder(across,orderId);
   if (period.includeRows!==false) {
@@ -341,7 +359,8 @@ function finishOrderView(view,markets) {
     netBuyerRub:{value:observedMoneyKnown ? observedBuyerCents/100 : null,partial:!observedMoneyKnown || observedBuyerPartial}};
   return {from:period.from,through:period.through,basis:'order-date',rows,totals,coverage,priceNote,
     honestBuyoutRate,observedBuyoutRate,...(assignOrders && {orderCountBasis:'first-admitted-date'}),
-    ...(view.financeItems && {financeActivity:count ? [...view.financeItems.values()] : null})};
+    ...(view.financeItems && {financeActivity:count ? [...view.financeItems.values()] : null,
+      financeReturnReasons:[...view.financeReasons.values()]})};
 }
 
 export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {},orderMonths) {
@@ -415,7 +434,7 @@ export function reconcileMarketplaceOrders(accounts,scope,today,ranges = {},orde
       const normalizedId = typeof rawId==='string' ? rawId.trim() : Number.isSafeInteger(rawId) ? String(rawId) : '';
       const orderId = normalizedId && JSON.stringify([key,normalizedId]);
       const outcome = outcomePartition(facts.orderedUnits,field=>facts[field]);
-      for (const view of targets) recordViewOrder(view,account,key,date,facts,orderId,outcome,order);
+      for (const view of targets) recordViewOrder(view,account,key,date,facts,orderId,outcome,order,matched);
       // Monthly order counts are additive. Line quantities and amounts stay on their own dates.
       if (assignsOrders && orderId && targets.includes(main)) {
         const first = firstOrderDates.get(orderId);

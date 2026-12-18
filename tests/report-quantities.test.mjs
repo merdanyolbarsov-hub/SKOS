@@ -40,3 +40,44 @@ test('proof of individual fields stays visible when the report does not establis
     sold:0,returned:0,net:0,soldPartial:false,returnedPartial:false,netPartial:false,source:'report'
   });
 });
+
+test('return reasons account for the same units as the report without duplicating the details',()=>{
+  const {forItem,forReport,combine} = quantities.returnReasons;
+  const report = {id:'report',sQty:25,rQty:8,
+    returnReasons:[{reason:' Брак ',qty:3},{reason:'Не подошёл размер',qty:2}]};
+  const items = [
+    {repId:'report',rQty:2,returnReason:'брак'},
+    {repId:'report',rQty:1,cancelReason:'Отказ при вручении'},
+    {repId:'another',rQty:99,returnReason:'Другое'}
+  ];
+  const unknown = 'Причина не указана в отчёте';
+  assert.deepEqual(forReport(report,items),[
+    {reason:'Брак',quantity:3,share:37.5},
+    {reason:'Не подошёл размер',quantity:2,share:25},
+    {reason:unknown,quantity:3,share:37.5}
+  ]);
+  assert.deepEqual(forReport(report,items,{fullReport:false,returned:3}),[
+    {reason:'брак',quantity:2,share:2*100/3},
+    {reason:unknown,quantity:1,share:100/3}
+  ]);
+  assert.deepEqual(combine([forReport(report,items),forItem({returnReason:'брак'},2)]),[
+    {reason:'Брак',quantity:5,share:50},
+    {reason:'Не подошёл размер',quantity:2,share:20},
+    {reason:unknown,quantity:3,share:30}
+  ]);
+});
+
+test('invalid or unproven detail never invents a reason or converts an order cancellation into a return',()=>{
+  const {forItem,forReport} = quantities.returnReasons;
+  const unknown = 'Причина не указана в отчёте';
+  assert.deepEqual(forItem({cancelReason:'Отказ при вручении',cancelQuantity:4}),[]);
+  assert.deepEqual(forItem({returnReason:'Брак',missingQuantity:true,rQty:0}),[]);
+  assert.deepEqual(forReport({rQty:5,returnReason:'Брак'},[],{returned:null}),[]);
+  assert.deepEqual(forItem({rQty:2,returnReasons:[{reason:'Брак',qty:3}]}),[
+    {reason:unknown,quantity:2,share:100}
+  ]);
+  assert.deepEqual(forItem({returnReason:'Брак'},'1 000'),[{reason:'Брак',quantity:1000,share:100}]);
+  assert.deepEqual(forReport({rQty:2},[{rQty:2,returnReason:'Не подошёл размер'}]),[
+    {reason:'Не подошёл размер',quantity:2,share:100}
+  ]);
+});

@@ -51,3 +51,50 @@ export function combineRecordedSummaryOrders(rows,coverageMissing=false) {
   };
   return {...combine('reportedOrder'),...combine('reportedGrossOrder'),reportedOrderBasis:'orders'};
 }
+
+const unknown = {value:null,partial:true};
+
+function detectedSource(...sources) {
+  const present = [...new Set(sources.filter(Boolean))];
+  return present.length>1 ? 'mixed' : present[0] || '';
+}
+
+export function summaryActualOrders(api,recorded,archive) {
+  const totals = api?.totals || {};
+  const pick = candidates=>{
+    const known = candidates.filter(({fact})=>Number.isFinite(fact?.value));
+    return known.find(({fact})=>!fact.partial) || known.find(({fact})=>fact.value>0) || known[0] || {fact:unknown,source:''};
+  };
+  // The seller price is useful when the marketplace has not provided a buyer price.
+  const seller = totals.orderedSellerRub && {...totals.orderedSellerRub,partial:true};
+  const amount = pick([
+    {fact:totals.orderedBuyerRub,source:'api',priceBasis:'buyer'},
+    {fact:{value:recorded?.reportedOrderRub,partial:recorded?.reportedOrderRubPartial},source:'reports',priceBasis:'declared'},
+    {fact:archive?.orderedBuyerRub,source:'archive',priceBasis:'buyer'},
+    {fact:seller,source:'api',priceBasis:'seller'}
+  ]);
+  const units = pick([
+    {fact:totals.orderedUnits,source:'api'},
+    {fact:{value:recorded?.reportedOrderUnits,partial:recorded?.reportedOrderUnitsPartial},source:'reports'},
+    {fact:archive?.orderedUnits,source:'archive'}
+  ]);
+  const {cancelledBeforeDispatch,orderedUnits} = totals;
+  const cancellationRate = units.source==='api' && orderedUnits?.value>0 && Number.isFinite(cancelledBeforeDispatch?.value) ?
+    {value:cancelledBeforeDispatch.value*100/orderedUnits.value,partial:orderedUnits.partial || cancelledBeforeDispatch.partial} : null;
+  return {amount:amount.fact,units:units.fact,source:detectedSource(amount.source,units.source),
+    priceBasis:amount.priceBasis,count:totals.orders || unknown,cancellationRate};
+}
+
+export function combineSummaryActualOrders(rows) {
+  const subtotal = (key,read,write)=>{
+    const facts = rows.map(row=>row?.[key] || unknown);
+    const values = facts.map(fact=>read(fact.value)).filter(Number.isSafeInteger);
+    const value = values.length ? write(sumSummaryCents(values)) : null;
+    return {value,partial:value==null || values.length!==facts.length || facts.some(fact=>fact.partial)};
+  };
+  const priceBasis = [...new Set(rows.map(row=>row?.priceBasis).filter(Boolean))];
+  const amount = subtotal('amount',parseSummaryMoney,summaryRubles);
+  if (priceBasis.length>1) amount.partial = true;
+  return {amount,units:subtotal('units',itemCount,value=>value),
+    source:detectedSource(...rows.map(row=>row?.source)),priceBasis:priceBasis.length>1 ? 'mixed' : priceBasis[0]};
+}

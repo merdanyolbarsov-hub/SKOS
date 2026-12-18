@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
 import '../marketplace-finance-period.js';
+import '../report-quantities.js';
 import {parseSummaryMoney} from '../summary-accounting.mjs';
 
 const app = readFileSync(new URL('../app.js',import.meta.url),'utf8');
@@ -14,6 +15,7 @@ function costReader(items,resolveImportedMarketplaceItem = ()=>({}),getAccountin
     db:{...db,itemSales:items},reportPeriod:row=>row.per,
     num:value=>Number(value)||0,buildSkuIndex,
     resolveImportedMarketplaceItem,getAccountingRate,marketplaceFinanceScope:globalThis.marketplaceFinanceScope,
+    skosReportQuantities:globalThis.skosReportQuantities,
     skosSummaryPeriod:{parseSummaryMoney}
   };
   const declarations = `const reportDocumentAmounts = ()=>({});
@@ -220,6 +222,42 @@ test('legacy negative net quantity and signed returns preserve the return cost d
   const read = costReader([item],()=>({rub:120}));
   assert.equal(read(entry).value,-12000);
   assert.equal(read(entry).incomplete,false);
+});
+
+test('checked financial reports price verified net quantities despite legacy gross and return zero placeholders',()=>{
+  const sale = Object.freeze({repId:'report-1',article:'SALE',sQty:0,rQty:0,sold:3,rev:800,cogs:0,operationDate:'2026-10-31'});
+  const refund = Object.freeze({repId:'report-1',sellerSku:'RETURN',netQuantity:-1,rev:-200,cogs:0,operationDate:'2026-11-01'});
+  const read = costReader([sale,refund],(_index,row)=>row.art ? {usd:'2,125'} : {},
+    month=>month==='2026-10' ? 80 : 100);
+  for (const mp of ['WB','OZON','YM']) {
+    const entry = Object.freeze({...report,mp,sQty:3,rQty:1,checked:true,source:'marketplace-csv'});
+    assert.equal(read(entry).value,29750);
+    assert.equal(read(entry).incomplete,false);
+    assert.equal(read.dated(entry,sale),51000);
+    assert.equal(read.dated(entry,refund),-21250);
+    assert.equal(read({...entry,sQty:4}).incomplete,true);
+  }
+});
+
+test('positive realization does not turn legacy empty quantity into a genuine zero-cost line',()=>{
+  const priced = (_index,row)=>row.art ? {rub:200} : {};
+  const item = {repId:'report-1',article:'ONE',sQty:0,rQty:0,rev:600,cogs:0,hasCost:true};
+  const read = costReader([item],priced);
+  assert.equal(read({...report,sQty:null,rQty:0,ret:0}).incomplete,true);
+  const exact = {...report,sQty:2,rQty:0,ret:0};
+  assert.equal(read(exact).value,40000);
+  assert.equal(read(exact).incomplete,false);
+  assert.equal(read.dated(exact,item),40000);
+});
+
+test('native Ozon SKU matches a scoped marketplace article before any unrelated physical barcode',()=>{
+  const account = {orders:[{posting_number:'p-1',sku:'123',offerId:'OZ-ARTICLE'}]};
+  const read = costReader([],(_index,row)=>row.art==='OZ-ARTICLE' ? {rub:'1 200,50'} :
+    row.bc==='123' ? {rub:7} : {},()=>80,{erp:{marketplaceApi:{accounts:{'["org","OZON","77"]':account}}}});
+  const item = {bc:'00OZN123',sku:'123',operationRef:'p-1',org:'org',marketplaceShop:'["org","OZON","77"]'};
+  assert.equal(read.catalogue(item,'2026-11','OZON'),1200.5);
+  assert.equal(read.catalogue({...item,marketplaceShop:'["org","OZON","88"]'},'2026-11','OZON'),null);
+  assert.equal(read.catalogue({bc:'123'},'2026-11','WB'),7);
 });
 
 test('model costs fall back to the canonical dated price without replacing the original dated price',()=>{

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {readOzonFinanceTable} from '../marketplace-ozon-finance.mjs';
+import {loadOzonOrderReturns,readOzonFinanceTable} from '../marketplace-ozon-finance.mjs';
 
 const config = {proxy:'https://relay.example',relayKey:'test'};
 const account = {org:'org',market:'OZON',store:'12',client:'12',token:'test',syncFrom:'2026-12'};
@@ -19,6 +19,32 @@ function item(sku,type,amount,quantity,price,date = day+'T00:00:00Z') {
   return {sku,type_id:type,accrued:money(amount),seller_price:money(price),accrual_date:date,quantity};
 }
 const posting = (id,accruals)=>({posting_number:id,accruals});
+
+test('Ozon saves explicit customer return reasons only on uniquely matched return quantities',async ()=>{
+  const line = (id,sku,ordered,sold,extra={})=>({id,sku,date:day,ordered,sold,scheme:'FBS',...extra});
+  const orders = [line('p1','101',3,3),line('p2','102',1,0),line('p3','103',1,1,
+    {returnReasons:[{reason:'Старые данные',qty:1}]}),line('p4','104',1,1),line('p4','104',1,1)];
+  const input = (id,posting,sku,quantity,type,reason,date='2026-12-02')=>({id,posting_number:posting,
+    schema:'FBS',type,return_reason_name:reason,product:{sku,quantity},visual:{status:{sys_name:'Returned'}},
+    logistic:{return_date:date+'T12:00:00Z'}});
+  const returns = [input(1,'p1',101,1,'ClientReturn','Не подошёл размер'),
+    input(2,'p1',101,1,'ClientReturn','Брак','2026-12-03'),
+    input(3,'p1',101,1,'ClientReturn','—'),
+    input(4,'p2',102,1,'Cancellation','Вы отменили заказ'),
+    input(5,'p4',104,1,'ClientReturn','Несопоставимая строка')];
+  const result = await loadOzonOrderReturns(config,account,'2026-12','2026-12-04',
+    {orders,syncedMonths:{'2026-12':{from:day,through:'2026-12-04'}}},
+    {retries:0,fetcher:async (_,options)=>{
+      assert.equal(JSON.parse(options.body).operation,'ozon-returns');
+      return Response.json({returns,has_next:false});
+    }});
+  assert.equal(result.facts[0].ozonFunnel.refunded,3);
+  assert.deepEqual(result.facts[0].returnReasons,[{reason:'Не подошёл размер',qty:1,returnDate:'2026-12-02'},
+    {reason:'Брак',qty:1,returnDate:'2026-12-03'}]);
+  assert.equal(result.summary.cancelled,1);
+  assert.equal(result.summary.unmatched,1);
+  assert.ok(result.facts.slice(1).every(order=>!Object.hasOwn(order,'returnReasons')));
+});
 
 async function read(rows,details,{signal} = {}) {
   let clock = 0;

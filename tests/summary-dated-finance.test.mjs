@@ -59,6 +59,14 @@ test('undated values and unexplained discrepancies never fall on a selected day'
   assert.equal(unmatched.payoutAdjustments,null);
 });
 
+test('return reasons follow the dated return rather than the gross report period',()=>{
+  const items = registry.items.map((item,index)=>({...item,returnReason:index===1 ? 'Повреждение' : 'Отменено'}));
+  const selected = {...registry,items};
+  assert.deepEqual(summaryDatedFinancials([selected],{from:'2026-12-17',through:'2026-12-17'}).returnReasons,[]);
+  assert.deepEqual(summaryDatedFinancials([selected],{from:'2026-12-18',through:'2026-12-18'}).returnReasons,
+    [{reason:'Повреждение',quantity:1,share:100}]);
+});
+
 test('a recorded cost or a known zero can remain visible with explicit partial coverage',()=>{
   const partial = {...registry,totals:{...registry.totals,cost:null,costIncomplete:true},partial:true};
   const res = summaryDatedFinancials([partial],{from:'2026-12-17',through:'2026-12-17'});
