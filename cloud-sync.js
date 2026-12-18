@@ -1196,6 +1196,7 @@
       pendingVersion = '';
       role = null;
       window.skosDotReportStore = undefined;
+      window.skosDotSummary?.source.reset();
       if (window.db.tab === 'dot-reports') window.renderDotReports?.();
       ownerLatest = null;
       openedArchive = false;

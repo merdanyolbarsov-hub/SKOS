@@ -453,7 +453,7 @@
     ['dash', 'abc', 'unit', 'sold', 'rep', 'sku', 'stk', 'finished', 'fbo', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance', 'help', 'dot-reports'].forEach(t => {
       document.getElementById(t==='unit' ? 'page-unit' : 'tab-'+t)?.classList.toggle('hidden',t!==id);
       const button = document.getElementById('nav-' + t);
-      const selected = t === (id === 'sku' ? 'dict' : id);
+      const selected = t === (id === 'sku' ? 'dict' : id === 'rep' ? 'dot-reports' : id);
       button?.classList.toggle('active',selected);
       if (selected) button?.setAttribute('aria-current','page');
       else button?.removeAttribute('aria-current');
@@ -2397,9 +2397,33 @@
     const scope = {year,month,org,market,scheme};
     const today = window.today(), rollingRange = period.summaryLast90Days(today);
     const mode = window.db.mode;
-    const finance = createSummaryFinance(scope,rollingRange);
     const range = keys.range(period.view.range);
     const selection = range ? {...scope,...range,year:'ALL',month:'ALL'} : scope;
+    const priorPeriod = !range && priorSummaryPeriod(year,month,comparison);
+    const priorScope = priorPeriod && {...scope,year:priorPeriod[0],month:priorPeriod[1]};
+    const dot = window.skosDotSummary;
+    let dotToday, dotStatus;
+    if (dot && window.skosDotReportStore?.listRange) {
+      const moscowDay = dot.today();
+      const state = dot.source.read(window.skosDotReportStore,moscowDay);
+      const entities = window.skosSummaryMarketplace.legalEntities(window.db.orgs || []);
+      const options = {today:moscowDay,mode,resolveOrg:(value,_per,market)=>entities(value,market),
+        reasons:window.skosReportQuantities.returnReasons};
+      const snapshot = dot.build(state.snapshots,{...options,scope:selection,priorScope});
+      if (snapshot) {
+        document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(market);
+        period.view.paint({...snapshot,todayDate:moscowDay,financeBasis:range && {...range,dated:true},
+          financeNote:[snapshot.financeNote,state.status==='loading' ? 'Загружаются остальные отчёты DOT.' :
+            state.stale ? 'Не удалось обновить данные DOT. Показаны последние полученные значения.' : '']
+            .filter(Boolean).join(' ')});
+        return;
+      }
+      const dayScope = {...scope,year:'ALL',month:'ALL',from:moscowDay,through:moscowDay};
+      const daily = dot.build(state.snapshots,{...options,scope:dayScope});
+      if (daily) dotToday = {finance:daily.todayFinance,date:moscowDay};
+      if (state.status==='error') dotStatus = 'DOT пока недоступен. Показаны данные из прежних источников.';
+    }
+    const finance = createSummaryFinance(scope,rollingRange);
     const todayMonth = today.slice(0,7);
     const todayScope = {...scope,year:'ALL',month:'ALL',from:today,through:today};
     const reportsFor = selected=>finance.scopedReports(selected.year,selected.month,selected.market,selected.org,selected.scheme);
@@ -2613,8 +2637,6 @@
 
     const primaryOrders = operationalScope(selection);
     const slices = calendarSlices(selection,primaryOrders);
-    const priorPeriod = !range && priorSummaryPeriod(year,month,comparison);
-    const priorScope = priorPeriod && {...scope,year:priorPeriod[0],month:priorPeriod[1]};
     const priorOrders = priorScope && operationalScope(priorScope);
     const priorSlices = priorScope ? calendarSlices(priorScope,priorOrders) : [];
     const monthRequests = slices.map(slice=>operationalScope({...scope,year:slice.year,month:slice.month,
@@ -2686,8 +2708,8 @@
     const historyText = window.refreshSummaryOrderHistory?.(requestedHistory);
     const historyStatus = window.summaryOrderHistoryStatus?.(requestedHistory);
     document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(market);
-    period.view.paint({finance:metrics,orders,todayFinance,todayOrders,
-      scope:selection,financeNote:note,readMonths:()=>monthly,taxPaid:taxPaidFor(selection),
+    period.view.paint({finance:metrics,orders,todayFinance:dotToday?.finance ?? todayFinance,todayDate:dotToday?.date,todayOrders,
+      scope:selection,financeNote:[dotStatus,note].filter(Boolean).join(' '),readMonths:()=>monthly,taxPaid:taxPaidFor(selection),
       historyScope:{...selection,...rollingRange,year:'ALL',month:'ALL'},ordersLoading:Boolean(historyStatus?.loading),
       orderHistory:historyStatus?.canLoadSelection===false ?
         'Финансовая история за выбранный период берётся из реестра.' : historyText,

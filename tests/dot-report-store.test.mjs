@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
+import schema from '../dot-marketplace-schema.js';
 
 const source = readFileSync(new URL('../dot-report-store.js',import.meta.url),'utf8');
 const accessPath = 'skosDotSettings/access';
@@ -11,8 +12,22 @@ const report = {date:'2027-01-02',slot:3,body:'Отчёт DOT\nЗаказано 
 function harness(role='owner') {
   const records = new Map();
   const queryFields = [];
+  let watcher;
   const snapshot = id=>({id:id.split('/').at(-1),exists:()=>records.has(id),data:()=>records.get(id)});
   const put = (path,data)=>{ records.set(path,data); };
+  function querySnapshot({path,filters},fromCache=false,hasPendingWrites=false) {
+    const order = filters.find(item=>item.direction);
+    const limit = filters.find(item=>item.limit)?.limit;
+    const bounds = filters.filter(item=>item.operation);
+    const keys = [...records.keys()].filter(key=>{
+      if (!key.startsWith(path+'/')) return false;
+      const data = records.get(key);
+      return bounds.every(({field,operation,value})=>operation==='==' ? data[field]===value :
+        operation==='>=' ? data[field]>=value : data[field]<=value);
+    });
+    if (order?.direction==='desc') keys.sort((a,b)=>records.get(b)[order.field].localeCompare(records.get(a)[order.field]));
+    return {docs:keys.slice(0,limit).map(snapshot),metadata:{fromCache,hasPendingWrites}};
+  }
   const sdk = {
     collection:(_db,path)=>path,
     doc:(_base,...parts)=>typeof _base==='string' ? [_base,...parts].join('/') : parts.join('/'),
@@ -21,14 +36,11 @@ function harness(role='owner') {
     limit:value=>({limit:value}),
     query:(path,...filters)=>{ queryFields.push(...filters); return {path,filters}; },
     getDocFromServer:async path=>snapshot(path),
-    getDocsFromServer:async ({path,filters})=>{
-      const filter = filters.find(item=>item.operation==='==');
-      const order = filters.find(item=>item.direction);
-      const limit = filters.find(item=>item.limit)?.limit;
-      const keys = [...records.keys()].filter(key=>key.startsWith(path+'/') &&
-        (!filter || records.get(key)[filter.field]===filter.value));
-      if (order?.direction==='desc') keys.sort((a,b)=>records.get(b)[order.field].localeCompare(records.get(a)[order.field]));
-      return {docs:keys.slice(0,limit).map(snapshot)};
+    getDocsFromServer:async target=>querySnapshot(target),
+    onSnapshot:(target,options,onNext,onError)=>{
+      assert.equal(options.includeMetadataChanges,true);
+      watcher = {target,onNext,onError};
+      return ()=>{ watcher = undefined; };
     },
     setDoc:async (path,data)=>put(path,data),
     runTransaction:async (_db,operation)=>{
@@ -39,10 +51,12 @@ function harness(role='owner') {
     },
     serverTimestamp:()=>({toDate:()=>new Date(stamp)})
   };
-  const window = {};
+  const window = {skosDotMarketplaceSchema:schema};
   runInNewContext(source,{window});
   const store = window.makeSkosDotReportStore(sdk,{},{currentRole:()=>role});
-  return {store,records,queryFields,setRole:value=>{ role = value; }};
+  return {store,records,queryFields,setRole:value=>{ role = value; },
+    emit:(fromCache,pending)=>watcher?.onNext(querySnapshot(watcher.target,fromCache,pending)),
+    reject:failure=>watcher?.onError(failure)};
 }
 
 const access = (canSubmit,viewerCanSubmit,canManage)=>({canSubmit,viewerCanSubmit,canManage});
@@ -99,4 +113,61 @@ test('DOT validates real dates and text, and lists snapshots latest-first within
   assert.deepEqual(Array.from(await store.list(),row=>row.id),['2028-02-29_00']);
   assert.deepEqual(Array.from(await store.list(report.date),row=>[row.slot,row.receivedAt]),[[21,stamp],[3,stamp]]);
   assert.deepEqual(queryFields,[{field:'date',direction:'desc'},{limit:8},{field:'date',operation:'==',value:report.date}]);
+});
+
+const structured = (...values)=>({rows:values.map(value=>({mp:value.mp,org:value.org || 'ООО «Скос»',values:value.values}))});
+
+test('structured DOT writes use deterministic encoding and leave legacy text readable and immutable',async ()=>{
+  const {store} = harness();
+  await store.submit(report);
+  const a = {mp:'WB',values:{rev:12.34,sQty:2}};
+  const b = {mp:'YM',values:{orderedUnits:0,pay:-7.01}};
+  await assert.rejects(store.submit({date:report.date,slot:report.slot,payload:structured(a,b)}),{status:409});
+  await assert.rejects(store.submit({...report,slot:6,payload:structured(a,b)}),{status:400});
+  const saved = await store.submit({date:report.date,slot:6,payload:structured(a,b)});
+  assert.equal(saved.payload.rows[0].values.rev,12.34);
+  assert.equal((await store.submit({date:report.date,slot:6,payload:structured(b,a)})).duplicate,true);
+  const rows = await store.list(report.date);
+  assert.equal(rows[0].payload.rows[1].values.orderedUnits,0);
+  assert.equal(rows[1].body,report.body);
+  assert.equal(Object.hasOwn(rows[1],'payload'),false);
+  await assert.rejects(store.submit({date:report.date,slot:9,payload:structured({mp:'WB',org:'я'.repeat(24_000),values:{orders:1}})}),
+    {status:400,code:'dot-report-body'});
+});
+
+test('DOT range readings select only the latest valid structured snapshot for each scoped day',async ()=>{
+  const {store,records,queryFields,setRole,emit,reject} = harness();
+  const save = (date,slot,orders)=>store.submit({date,slot,payload:structured({mp:'WB',values:{orders}})});
+  await save('2026-12-31',21,99);
+  await save('2027-01-01',3,2);
+  await save('2027-01-01',6,3);
+  await store.submit({date:'2027-01-01',slot:21,body:'Текст без числовых данных'});
+  await save('2027-01-02',3,4);
+  records.set('skosDotReports/2027-01-02_21',{
+    date:'2027-01-02',slot:21,body:'{"type":"skos-dot-marketplace","version":1,"rows":[null]}'
+  });
+  await save('2027-01-03',21,22);
+  const from = '2027-01-01', through = '2027-01-02';
+  const totals = rows=>Array.from(rows,row=>[row.date,row.slot,row.payload.rows[0].values.orders]);
+  const selected = [['2027-01-02',3,4],['2027-01-01',6,3]];
+  assert.deepEqual(totals(await store.listRange(from,through)),selected);
+  assert.deepEqual(queryFields,[{field:'date',operation:'>=',value:from},{field:'date',operation:'<=',value:through},
+    {field:'date',direction:'desc'}]);
+  await assert.rejects(store.listRange(through,from),{status:400});
+  const updates = [], errors = [];
+  const stop = store.watchRange(from,through,rows=>updates.push(totals(rows)),error=>errors.push(error.message));
+  emit(true);
+  emit(false,true);
+  assert.deepEqual(updates,[]);
+  emit(false);
+  await save('2027-01-02',9,5);
+  emit(false);
+  reject(new Error('live read failed'));
+  assert.deepEqual(updates,[selected,[['2027-01-02',9,5],['2027-01-01',6,3]]]);
+  assert.deepEqual(errors,['live read failed']);
+  setRole(null);
+  emit(false);
+  assert.equal(updates.length,2);
+  await assert.rejects(store.listRange(from,through),{status:403});
+  stop();
 });

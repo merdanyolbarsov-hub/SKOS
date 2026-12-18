@@ -355,6 +355,7 @@ export function summaryScopeRates(cards,finance={}) {
     }
     const value = numerator!=null && denominator!=null ? numerator/denominator*100 : null;
     if (!Number.isFinite(value)) {
+      if (finance.summaryActivitySource==='dot') return [card.id,{...percentage(label,null,true),unavailable:true}];
       return [card.id,{...percentage(label,0,true),unavailable:true,
         note:'Для доли нужны обе суммы в рублях. Показано 0,00%.'}];
     }
@@ -364,6 +365,7 @@ export function summaryScopeRates(cards,finance={}) {
 
 export function summaryMetricCards(finance,orders,financeNote) {
   const facts = orders?.totals ?? {};
+  const dot = finance.summaryActivitySource==='dot';
   const fieldGap = key=>Boolean(finance.fieldPartial?.[key] || finance.expensePartial?.[key]);
   const requiresReview = key=>Boolean(finance.accountingIssues?.includes(key));
   const fieldProvisional = key=>finance.provisional || fieldGap(key) || requiresReview(key);
@@ -380,7 +382,7 @@ export function summaryMetricCards(finance,orders,financeNote) {
   const financeRate = (key,base,label,partial=fieldProvisional(key))=>
     percentage(label,fieldGap(key) || fieldGap(base) ? null : percent(expenseAmount(key),finance[base]),partial || fieldProvisional(base));
   const financialStatus = key=>{
-    if (!finance.available) return 'Нет финансового отчёта';
+    if (!finance.available) return dot ? 'Нет данных DOT по фильтру' : 'Нет финансового отчёта';
     if (key==='cost' && finance.costIncomplete) return Number.isFinite(finance.cost) ? costCaption : 'Нужны количество и цена товара';
     if (key==='netProfit' && !profitAvailable) return 'Недостаточно данных для расчёта';
     if (requiresReview(key)) return 'Требует сверки';
@@ -388,7 +390,8 @@ export function summaryMetricCards(finance,orders,financeNote) {
     if (key==='tax' && finance.taxReserveMonths && Number.isFinite(finance.tax)) {
       return cents(finance.tax)===cents(finance.taxReserve) ? 'Налоговый резерв' : 'Налоги и резерв';
     }
-    if (!Number.isFinite(finance[key])) return 'Нет данных в отчётах';
+    if (!Number.isFinite(finance[key])) return dot ? 'DOT не передал показатель' : 'Нет данных в отчётах';
+    if (dot) return fieldProvisional(key) ? 'По доступным данным DOT' : 'По данным DOT';
     if (finance.reportReview) return 'Отчёт на проверке';
     if (finance.coverageMissing || fieldGap(key)) return 'Часть отчётов';
     if (finance.financePending || key==='netProfit' && finance.profitProvisional) return 'Предварительный расчёт';
@@ -421,7 +424,7 @@ export function summaryMetricCards(finance,orders,financeNote) {
   const profitPartial = fieldProvisional('netProfit') || fieldGap('netRevenue') || finance.profitProvisional || expenseGap;
   const financeValue = (label,key,magnitude=false)=>line(label,magnitude ? expenseAmount(key) : finance[key],'rub',fieldProvisional(key) ||
     (key==='netProfit' && profitPartial) || (key==='tax' && taxPartial));
-  const revenue = financeValue(finance.operatingSource==='api' ? 'Чистый выкуп по API' :
+  const revenue = financeValue(dot ? 'Чистая выручка по данным DOT' : finance.operatingSource==='api' ? 'Чистый выкуп по API' :
     finance.operatingSource==='mixed' ? 'Чистый выкуп по финотчётам и API' : 'Выручка по финотчётам','netRevenue');
   const byRevenue = (id,label,key,headlineCaption,extraNote='',partial=fieldProvisional(key)) => {
     const rate = financeRate(key,'netRevenue',key==='advertising' ? 'ДРР от чистой выручки' : 'Доля от чистой выручки',partial);
@@ -463,7 +466,7 @@ export function summaryMetricCards(finance,orders,financeNote) {
     null : profitCents*100/netCents,profitPartial);
   const returnRate = financeRate('returns','grossSales','Доля возвратов');
   const returnUnitsSource = finance.returnUnitsSource || finance.summaryActivitySource;
-  const returnQuantitySource = returnUnitsSource==='api' ? 'Возвращено по данным API' :
+  const returnQuantitySource = dot ? 'Возвращено по данным DOT' : returnUnitsSource==='api' ? 'Возвращено по данным API' :
     returnUnitsSource==='mixed' ? 'Возвращено по отчётам и API' :
     finance.dated ? 'Возвращено по датированным операциям' : 'Возвращено по финотчётам';
   const returnedGoods = line(returnQuantitySource,
@@ -496,6 +499,7 @@ export function summaryMetricCards(finance,orders,financeNote) {
   }
   const payoutAdjustment = cents(finance.payoutAdjustments);
   const payoutRows = payoutAdjustment ? [financeValue('Корректировки к перечислению','payoutAdjustments')] : [];
+  if (dot && Number.isFinite(finance.receivedPayout)) payoutRows.push(financeValue('Фактически поступило','receivedPayout'));
   const payout = financeValue('Начислено к перечислению','expectedPayout');
   const feeTotal = financeValue(finance.feesIncomplete ? 'Учтённые расходы площадок' : 'Итого расходы площадок','marketplaceExpenses');
   const profitNote = [
@@ -524,8 +528,8 @@ export function summaryMetricCards(finance,orders,financeNote) {
         factLine('Возвраты в ценах покупателя',returnedAmount,'rub')] : []),
       buyoutRate
     ],buyoutRate,'Выкуплено после возвратов',buyoutDetail),
-    {...moneyMetric('returns','Возвраты','returns','Возвраты по финотчётам',returnRate,
-      [financeValue('Продажи до возвратов','grossSales'),financeValue('Возвраты по финотчётам','returns',true),
+    {...moneyMetric('returns','Возвраты','returns',dot ? 'Возвраты по данным DOT' : 'Возвраты по финотчётам',returnRate,
+      [financeValue('Продажи до возвратов','grossSales'),financeValue(dot ? 'Возвраты по данным DOT' : 'Возвраты по финотчётам','returns',true),
         ...(Number.isFinite(returnedGoods.value) ? [returnedGoods] : []),returnRate]),quantity:returnedGoods},
     groupServices ? byRevenue('commission','Комиссия и услуги','marketplaceServiceGroup','Комиссия и услуги по финотчётам') :
       byRevenue('commission','Комиссия','commission','Комиссия по финотчётам',

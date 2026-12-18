@@ -11,11 +11,35 @@
     canSubmit:role==='owner' || role==='viewer' && viewerCanSubmit,
     viewerCanSubmit,canManage:role==='owner'
   });
+  const orderedReports = snapshot => snapshot.docs.filter(entry=>!entry.metadata?.hasPendingWrites)
+    .map(entry=>({id:entry.id,...entry.data()}))
+    .sort((a,b)=>b.date.localeCompare(a.date) || b.slot-a.slot);
+  function readReport({id,date,slot,body,receivedAt}) {
+    const payload = window.skosDotMarketplaceSchema?.decode(body);
+    return {id,date,slot,body,receivedAt:receivedAt?.toDate().toISOString() ?? null,...(payload && {payload})};
+  }
+  function latestStructured(snapshot) {
+    const seen = new Set(), rows = [];
+    for (const data of orderedReports(snapshot)) {
+      if (seen.has(data.date) || !data.receivedAt) continue;
+      const row = readReport(data);
+      if (!row.payload) continue;
+      rows.push(row);
+      seen.add(row.date);
+    }
+    return rows;
+  }
 
   window.makeSkosDotReportStore = function (sdk,db,{currentRole}) {
     const reports = sdk.collection(db,'skosDotReports');
     const settings = sdk.doc(db,'skosDotSettings','access');
     const viewerEnabled = snapshot => snapshot.exists() && snapshot.data().viewerCanSubmit===true;
+    const rangeQuery = (from,through) => {
+      if (!validDate(from) || !validDate(through) || from>through) {
+        throw error('Укажите правильный период отчётов DOT.',400,'dot-report-date');
+      }
+      return sdk.query(reports,sdk.where('date','>=',from),sdk.where('date','<=',through),sdk.orderBy('date','desc'));
+    };
 
     return {
       async list(date) {
@@ -25,17 +49,38 @@
         const target = latest ? sdk.query(reports,sdk.orderBy('date','desc'),sdk.limit(slots.size)) :
           sdk.query(reports,sdk.where('date','==',date));
         const snapshot = await sdk.getDocsFromServer(target);
-        const rows = snapshot.docs.map(entry=>{
-          const {date,slot,body,receivedAt} = entry.data();
-          return {id:entry.id,date,slot,body,receivedAt:receivedAt?.toDate().toISOString() ?? null};
-        }).sort((a,b)=>b.date.localeCompare(a.date) || b.slot-a.slot);
-        return latest ? rows.slice(0,1) : rows;
+        const rows = orderedReports(snapshot);
+        return (latest ? rows.slice(0,1) : rows).map(readReport);
       },
 
-      async submit({date,slot,body} = {}) {
+      async listRange(from,through) {
+        if (!roleAllowsRead(currentRole())) throw noAccess();
+        return latestStructured(await sdk.getDocsFromServer(rangeQuery(from,through)));
+      },
+
+      watchRange(from,through,onChange,onError) {
+        const role = currentRole();
+        if (!roleAllowsRead(role)) throw noAccess();
+        return sdk.onSnapshot(rangeQuery(from,through),{includeMetadataChanges:true},snapshot=>{
+          if (currentRole()===role && !snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites) {
+            onChange(latestStructured(snapshot));
+          }
+        },failure=>{
+          if (currentRole()===role) onError?.(failure);
+        });
+      },
+
+      async submit({date,slot,body,payload} = {}) {
         const role = currentRole();
         if (!roleAllowsRead(role)) throw noAccess();
         if (!validDate(date) || !slots.has(slot)) throw error('Проверьте дату и время отчёта.',400,'dot-report-slot');
+        const structured = payload!==undefined;
+        const schema = window.skosDotMarketplaceSchema;
+        if (structured) {
+          if (body!==undefined) throw error('Передайте текст или числовые строки отчёта.',400,'dot-report-body');
+          if (!schema) throw error('Формат числового отчёта DOT недоступен.',503,'dot-report-schema');
+          body = schema.encode(payload);
+        }
         if (typeof body!=='string' || !body.trim() || [...body].length>24000) {
           throw error('Введите текст отчёта длиной до 24 000 символов.',400,'dot-report-body');
         }
@@ -55,7 +100,7 @@
           transaction.set(ref,{...report,receivedAt:sdk.serverTimestamp()});
           return false;
         });
-        return {id,...report,duplicate};
+        return {id,...report,duplicate,...(structured && {payload:schema.decode(body)})};
       },
 
       async access() {

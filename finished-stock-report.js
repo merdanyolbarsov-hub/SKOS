@@ -473,7 +473,7 @@
       <p class="section-hint">Продажи без привязки к складу и возвраты без подтверждения приёмки в остатки не входят.</p>
       <div data-stock-pages></div><div class="director-table director-scroll"><table><thead><tr><th>Период</th><th>Площадка</th><th>Аккаунт</th><th>Продажи, шт.</th><th>Возвраты, шт.</th></tr></thead>
       <tbody></tbody></table></div>
-      <button type="button" class="btn" onclick="document.getElementById('nav-rep').click()">Открыть отчёты МП</button>`;
+      <button type="button" class="btn" onclick="tab('rep')">Открыть отчёты МП</button>`;
     const reports = [...byReport.values()].sort((a,b)=>window.reportPeriod(b.report).localeCompare(window.reportPeriod(a.report)));
     const body = host.querySelector('tbody');
     const pages = host.querySelector('[data-stock-pages]');

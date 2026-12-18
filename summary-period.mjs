@@ -1,5 +1,5 @@
 import {firstSummaryDate,summaryDateRange,summaryLast90Days,presetSummaryDates,summaryMetricCards,summaryScopeRates}
-  from './summary-period-data.mjs?v=20261222-return-reasons';
+  from './summary-period-data.mjs?v=dot-summary-2';
 import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261220-operating-profit';
 
 const exact = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
@@ -71,7 +71,7 @@ function actualOrderActivity(finance) {
   const quantity = Number.isSafeInteger(units?.value) && units.value>=0 ? {...units,unit:'qty'} : null;
   const orderCount = Number.isSafeInteger(count?.value) && count.value>=0 ? count : null;
   const available = hasMoney(amount) || quantity || orderCount;
-  const sources = {api:'По данным API',archive:'По архиву API',reports:'По отчётам о заказах',mixed:'По данным о заказах из нескольких источников'};
+  const sources = {api:'По данным API',archive:'По архиву API',reports:'По отчётам о заказах',mixed:'По данным о заказах из нескольких источников',dot:'По данным DOT'};
   const source = available && Object.hasOwn(sources,input) ? input : available ? 'reports' : 'none';
   const basisLabel = {seller:'цены продавца',mixed:'сумма по доступным ценам'}[priceBasis];
   const status = source==='none' ? 'Нет данных о реальных заказах' : sources[source]+
@@ -90,7 +90,7 @@ function coherentActivity(finance,buyout,dated=false) {
     reports:dated ? 'По датированным операциям' : 'По финотчётам',
     api:'По данным API',
     archive:'По архиву API',
-    mixed:'По финотчётам и API'
+    mixed:'По финотчётам и API',dot:'По данным DOT'
   };
   const source = Object.hasOwn(statusBySource,finance.summaryActivitySource) ? finance.summaryActivitySource : 'none';
   const {revenue,units} = reportedActivity(finance,true);
@@ -113,6 +113,9 @@ function coherentActivity(finance,buyout,dated=false) {
 function scopeCards({finance,orders,financeNote,taxPaid,archive},dated=Boolean(finance.dated)) {
   const cards = summaryMetricCards(dated ? {...finance,dated:true} : finance,finance.coherentSources ? null : orders,financeNote)
     .map(card=>withTaxPaymentDetail(card,taxPaid));
+  if (finance.summaryActivitySource==='dot') {
+    for (const card of cards) card.unavailableMoney = true;
+  }
   if (finance.coherentSources && finance.available) {
     for (const card of cards.filter(card=>['cost','profit'].includes(card.id))) card.unavailableMoney = true;
   }
@@ -391,8 +394,8 @@ export function createSummaryPeriodView() {
     activeMetric = '';
   });
 
-  function paintToday(orders,finance) {
-    const today = window.today(), time = element('summary-today-date');
+  function paintToday(orders,finance,today=window.today()) {
+    const time = element('summary-today-date');
     time.dateTime = today;
     time.textContent = dateLabel(today);
     const coherent = finance?.coherentSources===true;
@@ -425,7 +428,7 @@ export function createSummaryPeriodView() {
     const activitySource = facts.slice(3).some(fact=>Number.isFinite(fact.value)) ? {
       reports:'Продажи за сегодня по датированным строкам финотчётов.',
       api:'Выкуп за сегодня по API.',
-      mixed:'Выкуп и продажи за сегодня по финотчётам и API.'
+      mixed:'Выкуп и продажи за сегодня по финотчётам и API.',dot:'За сегодня по данным DOT.'
     }[source] : '';
     const note = ordersAvailable ? '' : financialFacts.length ? 'Заказы за сегодня пока недоступны.' : 'Данные за сегодня пока недоступны.';
     showText(dayNote,[activitySource,financialSource,note,ordered?.quantitySeparate || bought?.quantitySeparate ?
@@ -439,7 +442,7 @@ export function createSummaryPeriodView() {
   };
 
   function paint({finance,orders,todayOrders,todayFinance,scope,financeNote='',prior,readMonths:monthReader,orderHistory='',
-    historyScope:orderRequest,ordersLoading=false,fullMonth='',financeBasis,taxPaid=null,archive}) {
+    historyScope:orderRequest,ordersLoading=false,fullMonth='',financeBasis,taxPaid=null,archive,todayDate}) {
     const dates = selectedDates();
     const dateMode = Boolean(dates);
     element('summary-comparison-filter').hidden = dateMode;
@@ -449,7 +452,7 @@ export function createSummaryPeriodView() {
     periodButton.classList.toggle('summary-period-active',dateMode);
     heading = dates ? periodLabel(dates) : calendarLabel(scope);
     const datedFinance = financeBasis?.dated===true && !financeBasis.mixed;
-    financialHeading = (financeBasis?.mixed ? 'Финотчёты и датированные операции за ' :
+    financialHeading = (finance.summaryActivitySource==='dot' ? 'Данные DOT за ' : financeBasis?.mixed ? 'Финотчёты и датированные операции за ' :
       datedFinance ? 'Датированные финансовые операции за ' : 'Финотчёты за ')+
       (financeBasis ? periodLabel(financeBasis) : calendarLabel(scope));
     showText(financePeriodNode,dates && financeBasis ? 'Заказы и выкуп за '+heading+' · '+financialHeading : '');
@@ -459,7 +462,7 @@ export function createSummaryPeriodView() {
     cards = scopeCards({finance,orders,financeNote,taxPaid,archive},datedFinance);
     reportedSales = finance.coherentSources ? null : reportedActivity(finance,true).units;
     const priorCards = prior ? scopeCards(prior) : [];
-    changes = new Map(cards.map(card=>[card.id,!card.source || (card.coherentSources && card.source==='api') ?
+    changes = new Map(cards.map(card=>[card.id,!card.source || (card.coherentSources && ['api','dot'].includes(card.source)) ?
       cardChange(card,priorCards.find(other=>other.id===card.id)) : null]));
     readMonths = monthReader;
     monthlyCards = null;
@@ -530,7 +533,7 @@ export function createSummaryPeriodView() {
       const card = cards.find(item=>item.id===activeMetric);
       if (card) paintMetric(card);
     }
-    paintToday(todayOrders,todayFinance);
+    paintToday(todayOrders,todayFinance,todayDate);
   }
 
   return {get range() {return selectedDates();},paint};

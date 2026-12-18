@@ -1,0 +1,98 @@
+(() => {
+  'use strict';
+
+  const type = 'skos-dot-marketplace';
+  const version = 1;
+  const markets = new Set(['WB','OZON','YM']);
+  const schemes = new Set(['FBO','FBS']);
+  const fields = ['orders','orderedUnits','orderedBuyerRub','rev','ret','com','log','adv','cogs','pay','sQty','rQty',
+    'storage','other','tax','operatingExpenses','taxPaid','penalties','payoutAdjustments','receivedPayout'];
+  const quantities = new Set(['orders','orderedUnits','sQty','rQty']);
+  const nonnegativeMoney = new Set(['orderedBuyerRub','rev','ret','taxPaid','receivedPayout']);
+  const object = value => Object.prototype.toString.call(value)==='[object Object]';
+  const only = (value,keys) => object(value) && Object.keys(value).every(key=>keys.includes(key));
+  const label = value => typeof value==='string' ? value.normalize('NFC').trim().replace(/\s+/gu,' ') : '';
+  const orgKey = value => label(value.replace(/[«»„“”"]/gu,'')).toLocaleLowerCase('ru');
+  const compare = (a,b) => a===b ? 0 : a<b ? -1 : 1;
+  const fail = message => { throw Object.assign(new Error(message),{status:400,code:'dot-report-payload'}); };
+
+  function normalizeReasonRows(rows,returned,at) {
+    if (!Array.isArray(rows)) fail(at+'причины возврата должны быть списком.');
+    if (rows.length && !returned) fail(at+'для причин возврата укажите количество возвратов rQty.');
+    const reasons = new Map();
+    let total = 0;
+    for (const row of rows) {
+      if (!only(row,['reason','qty']) || !label(row.reason) || !Number.isSafeInteger(row.qty) || row.qty<=0) {
+        fail(at+'в каждой причине возврата нужны текст и целое положительное количество qty.');
+      }
+      const reason = label(row.reason);
+      total += row.qty;
+      if (!Number.isSafeInteger(total) || total>returned) fail(at+'сумма количества по причинам превышает rQty.');
+      reasons.set(reason,(reasons.get(reason) || 0)+row.qty);
+    }
+    return [...reasons].sort(([a],[b])=>compare(a,b)).map(([reason,qty])=>({reason,qty}));
+  }
+
+  function normalize(input) {
+    const envelope = Array.isArray(input) ? {rows:input} : input;
+    if (!only(envelope,['version','rows']) || (Object.hasOwn(envelope,'version') && envelope.version!==version) ||
+        !Array.isArray(envelope.rows) || !envelope.rows.length) fail('Укажите непустой список строк DOT версии 1.');
+    const scopes = new Map();
+    const rows = Array.from(envelope.rows,(row,index)=>{
+      const at = 'Строка '+(index+1)+' · ';
+      if (!only(row,['mp','org','shop','scheme','values','returnReasons'])) fail(at+'неизвестные поля отчёта.');
+      const {mp,scheme} = row;
+      const org = label(row.org), writtenShop = label(row.shop);
+      const shop = mp!=='WB' && /^\d+$/u.test(writtenShop) ? writtenShop.replace(/^0+(?=\d)/u,'') : writtenShop;
+      if (!markets.has(mp) || !org || !orgKey(org)) fail(at+'укажите площадку WB, OZON или YM и юрлицо.');
+      if (Object.hasOwn(row,'shop') && !shop) fail(at+'идентификатор кабинета shop должен быть непустым текстом.');
+      if (Object.hasOwn(row,'scheme') && !schemes.has(scheme)) fail(at+'схема поставки должна быть FBO или FBS.');
+      if (!only(row.values,fields) || !Object.keys(row.values).length) fail(at+'укажите известные числовые показатели в values.');
+      const values = {};
+      for (const key of fields) {
+        if (!Object.hasOwn(row.values,key)) continue;
+        const value = row.values[key];
+        if (!Number.isFinite(value)) fail(at+key+' должен быть числом.');
+        if (quantities.has(key)) {
+          if (!Number.isSafeInteger(value) || value<0) fail(at+key+' должен быть целым неотрицательным числом.');
+        } else {
+          const cents = Math.round(value*100);
+          if (!Number.isSafeInteger(cents) || value!==cents/100 || (nonnegativeMoney.has(key) && value<0)) {
+            fail(at+key+' должен быть суммой в рублях с точностью до копеек.'+(nonnegativeMoney.has(key) ? ' Сумма должна быть неотрицательной.' : ''));
+          }
+        }
+        values[key] = value || 0;
+      }
+      const returnReasons = Object.hasOwn(row,'returnReasons') ? normalizeReasonRows(row.returnReasons,values.rQty,at) : [];
+      const key = JSON.stringify([mp,orgKey(org)]);
+      const previous = scopes.get(key) || [];
+      if (previous.some(other=>(!other.shop || !shop || other.shop===shop) &&
+          (!other.scheme || !scheme || other.scheme===scheme))) fail(at+'площадка, юрлицо, кабинет и схема пересекаются с другой строкой.');
+      previous.push({shop,scheme});
+      scopes.set(key,previous);
+      return {mp,org,...(shop && {shop}),...(scheme && {scheme}),values,...(returnReasons.length && {returnReasons})};
+    });
+    rows.sort((a,b)=>compare(a.mp,b.mp) || compare(a.org,b.org) || compare(a.shop || '',b.shop || '') ||
+      compare(a.scheme || '',b.scheme || ''));
+    return {version,rows};
+  }
+
+  function encode(input) {
+    return JSON.stringify({type,...normalize(input)});
+  }
+
+  function decode(body) {
+    if (typeof body!=='string' || !body.trimStart().startsWith('{')) return null;
+    try {
+      const parsed = JSON.parse(body);
+      if (!only(parsed,['type','version','rows']) || parsed.type!==type || parsed.version!==version) return null;
+      return normalize({version:parsed.version,rows:parsed.rows});
+    } catch {
+      return null;
+    }
+  }
+
+  const schema = Object.freeze({normalize,encode,decode});
+  globalThis.skosDotMarketplaceSchema = schema;
+  if (typeof module==='object' && module.exports) module.exports = schema;
+})();
