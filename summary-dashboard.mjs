@@ -3,7 +3,7 @@ import {buildExecutiveSummary} from './summary-executive-data.mjs?v=20261220-ope
 import {buildSummaryStockData} from './summary-stock-data.mjs?v=20261217-summary-layout';
 import {buildSummaryReconciliation} from './summary-reconciliation-data.mjs?v=20261218-funnel-labels';
 import {renderSummaryReconciliation} from './summary-reconciliation.mjs?v=20261218-order-filters';
-import {createSummaryPeriodView} from './summary-period.mjs?v=dot-summary-2';
+import {createSummaryPeriodView} from './summary-period.mjs?v=dot-summary-3';
 import {buildDotSummary,dotBusinessDate} from './dot-summary-finance.mjs?v=dot-summary-2';
 import {createDotSummarySource} from './dot-summary-source.mjs?v=dot-summary-2';
 import {summaryOverlappingMonths,summaryLast90Days,summaryFinancials,summaryOperatingFinance,combineSummaryFinancials,

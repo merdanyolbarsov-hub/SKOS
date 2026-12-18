@@ -44,9 +44,10 @@ const signed = (value,unit)=>(value>0 ? '+' : '')+amount(value,unit);
 const detailRow = (label,value)=>'<tr><th scope="row">'+escape(label)+'</th><td class="num">'+escape(value)+'</td></tr>';
 const withUnit = (fact,unit)=>display({...fact,unit});
 
-function withTaxPaymentDetail(card,value) {
+function withTaxPaymentDetail(card,value,dot) {
   if (card.id!=='tax') return card;
-  return {...card,detailNote:'Оплата по ДДС приведена справочно по всем площадкам и схемам юрлица за выбранный период.',
+  return {...card,detailNote:dot ? 'Оплата по ДДС показана по данным DOT за выбранный период и фильтр.' :
+    'Оплата по ДДС приведена справочно по всем площадкам и схемам юрлица за выбранный период.',
     rows:[...card.rows,{label:'Оплачено по ДДС',value,unit:'rub',partial:false}]};
 }
 
@@ -111,9 +112,10 @@ function coherentActivity(finance,buyout,dated=false) {
 }
 
 function scopeCards({finance,orders,financeNote,taxPaid,archive},dated=Boolean(finance.dated)) {
+  const dot = finance.summaryActivitySource==='dot';
   const cards = summaryMetricCards(dated ? {...finance,dated:true} : finance,finance.coherentSources ? null : orders,financeNote)
-    .map(card=>withTaxPaymentDetail(card,taxPaid));
-  if (finance.summaryActivitySource==='dot') {
+    .map(card=>withTaxPaymentDetail(card,taxPaid,dot));
+  if (dot) {
     for (const card of cards) card.unavailableMoney = true;
   }
   if (finance.coherentSources && finance.available) {
