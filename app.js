@@ -2402,14 +2402,18 @@
     const priorPeriod = !range && priorSummaryPeriod(year,month,comparison);
     const priorScope = priorPeriod && {...scope,year:priorPeriod[0],month:priorPeriod[1]};
     const dot = window.skosDotSummary;
+    const dotSchema = window.skosDotMarketplaceSchema;
+    const pilotOrg = window.db.orgs?.find(row=>row.id===dotSchema?.pilot?.orgId)?.name;
+    const entities = dot && window.skosDotReportStore?.listRange && pilotOrg && market===dotSchema.pilot.mp && org!=='ALL' ?
+      window.skosSummaryMarketplace.legalEntities(window.db.orgs) : null;
     let dotToday, dotStatus;
-    if (dot && window.skosDotReportStore?.listRange) {
+    if (entities && dotSchema.inPilot({mp:market,org:entities(org,market)},pilotOrg)) {
       const moscowDay = dot.today();
       const state = dot.source.read(window.skosDotReportStore,moscowDay);
-      const entities = window.skosSummaryMarketplace.legalEntities(window.db.orgs || []);
+      const reports = state.snapshots.filter(batch=>dotSchema.pilotPayload(batch.payload,pilotOrg));
       const options = {today:moscowDay,mode,resolveOrg:(value,_per,market)=>entities(value,market),
         reasons:window.skosReportQuantities.returnReasons};
-      const snapshot = dot.build(state.snapshots,{...options,scope:selection,priorScope});
+      const snapshot = dot.build(reports,{...options,scope:selection,priorScope});
       if (snapshot) {
         document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(market);
         period.view.paint({...snapshot,todayDate:moscowDay,financeBasis:range && {...range,dated:true},
@@ -2419,7 +2423,7 @@
         return;
       }
       const dayScope = {...scope,year:'ALL',month:'ALL',from:moscowDay,through:moscowDay};
-      const daily = dot.build(state.snapshots,{...options,scope:dayScope});
+      const daily = dot.build(reports,{...options,scope:dayScope});
       if (daily) dotToday = {finance:daily.todayFinance,date:moscowDay};
       if (state.status==='error') dotStatus = 'DOT пока недоступен. Показаны данные из прежних источников.';
     }

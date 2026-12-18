@@ -4,7 +4,7 @@ import {buildSummaryStockData} from './summary-stock-data.mjs?v=20261217-summary
 import {buildSummaryReconciliation} from './summary-reconciliation-data.mjs?v=20261218-funnel-labels';
 import {renderSummaryReconciliation} from './summary-reconciliation.mjs?v=20261218-order-filters';
 import {createSummaryPeriodView} from './summary-period.mjs?v=dot-summary-3';
-import {buildDotSummary,dotBusinessDate} from './dot-summary-finance.mjs?v=dot-summary-2';
+import {buildDotSummary,dotBusinessDate} from './dot-summary-finance.mjs?v=dot-ozon-pilot-1';
 import {createDotSummarySource} from './dot-summary-source.mjs?v=dot-summary-2';
 import {summaryOverlappingMonths,summaryLast90Days,summaryFinancials,summaryOperatingFinance,combineSummaryFinancials,
   summaryPayoutSubtotal,summaryReportedSalesSubtotal} from './summary-period-data.mjs?v=dot-summary-2';

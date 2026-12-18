@@ -76,10 +76,13 @@ function jsonPayload(body,date,slot) {
   }
   const schema = window.skosDotMarketplaceSchema;
   if (!schema) throw new Error('Проверка формата пока недоступна. Обновите страницу.');
-  const payload = schema.normalize(input);
-  const entity = window.skosSummaryMarketplace?.legalEntities(window.db?.orgs || []);
-  if (!entity) return payload;
-  return schema.normalize({...payload,rows:payload.rows.map(row=>({...row,org:entity(row.org,row.mp)}))});
+  const orgs = window.db?.orgs || [];
+  const pilotOrg = orgs.find(row=>row.id===schema.pilot.orgId)?.name;
+  const entity = window.skosSummaryMarketplace.legalEntities(orgs);
+  const unmerged = schema.normalize(input);
+  const payload = schema.normalize({...unmerged,rows:unmerged.rows.map(row=>({...row,org:entity(row.org,row.mp)}))});
+  if (!pilotOrg || !schema.pilotPayload(payload,pilotOrg)) throw new Error('Пилот принимает только отчёты Ozon для ООО «Скос».');
+  return payload;
 }
 
 function buildView(root) {
@@ -93,6 +96,7 @@ function buildView(root) {
           <button type="button" class="btn" data-dot-archive>Архив и ручные отчёты</button>
         </div>
       </header>
+      <p class="section-hint">Пилот · ООО «Скос» · Ozon</p>
       <div class="form-grid hidden" data-view-filters data-dot-filters hidden>
         <label>Дата отчёта<input type="date" class="input" data-dot-date></label>
         <label>Интервал, МСК<select class="select" data-dot-slot>
@@ -136,10 +140,10 @@ function buildView(root) {
       <label class="section-hint" for="dot-report-text" style="display:block;margin-block:10px 4px">Данные отчёта в JSON</label>
       <textarea class="input" name="body" id="dot-report-text" rows="8" spellcheck="false" autocapitalize="off"
         aria-describedby="dot-json-help" required></textarea>
-      <p class="section-hint" id="dot-json-help">Вставьте JSON из DOT за выбранный интервал. Данные используются в «Сводке».</p>
+      <p class="section-hint" id="dot-json-help">Вставьте JSON из Ozon по ООО «Скос» за выбранный интервал. В «Сводке» выберите то же юрлицо и площадку.</p>
       <details class="section-hint">
         <summary>Формат JSON</summary>
-        <p>Для каждой площадки и юрлица укажите отдельную строку. Указывайте суммы в рублях, а количество в штуках.
+        <p>В примере условные цифры. Для каждого кабинета и схемы используйте отдельную строку. Указывайте суммы в рублях, а количество в штуках.
           Пропускайте поля, если значения отсутствуют. В поле rev укажите продажи до возвратов, в ret — сумму возвратов.</p>
         <pre class="input" style="font:inherit;white-space:pre-wrap;overflow-wrap:anywhere" data-dot-example></pre>
       </details>
@@ -167,7 +171,7 @@ function buildView(root) {
   const structured = get('[data-dot-structured]'), legacy = get('[data-dot-legacy]');
   const reportRows = get('[data-dot-report-rows]'), reasonRows = get('[data-dot-reason-rows]');
   const reportBody = get('[data-dot-report-body]'), rawJson = get('[data-dot-raw-json]');
-  const example = {version:1,rows:[{mp:'WB',org:'Название юрлица из SKOS',values:{
+  const example = {version:1,rows:[{mp:'OZON',org:'ООО «Скос»',values:{
     orders:12,orderedUnits:15,orderedBuyerRub:9000,rev:5400,ret:300,sQty:9,rQty:1,cogs:2300
   },returnReasons:[{reason:'Не подошёл размер',qty:1}]}]};
   get('[data-dot-example]').textContent = JSON.stringify(example,null,2);

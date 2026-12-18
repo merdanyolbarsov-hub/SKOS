@@ -100,7 +100,7 @@ export function buildDotSummary(snapshots,{scope,today,priorScope,mode='FULL',re
   // Historical reports before the first DOT delivery stay available by selecting that period.
   // A selection that reaches the DOT period uses a consistent source across its cards.
   const days = expectedDays(scope,first,today);
-  if (!days.length) return null;
+  if (!days.some(date=>latest.has(date))) return null;
   function project(selected,dates) {
     const rows = [], covered = new Set();
     let provisional = false, schemeUnknown = false;

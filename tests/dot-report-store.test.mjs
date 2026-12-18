@@ -9,7 +9,7 @@ const accessPath = 'skosDotSettings/access';
 const stamp = '2027-01-02T12:00:00.000Z';
 const report = {date:'2027-01-02',slot:3,body:'Отчёт DOT\nЗаказано 5 шт.'};
 
-function harness(role='owner') {
+function harness(role='owner',acceptPayload) {
   const records = new Map();
   const queryFields = [];
   let watcher;
@@ -53,7 +53,7 @@ function harness(role='owner') {
   };
   const window = {skosDotMarketplaceSchema:schema};
   runInNewContext(source,{window});
-  const store = window.makeSkosDotReportStore(sdk,{},{currentRole:()=>role});
+  const store = window.makeSkosDotReportStore(sdk,{},{currentRole:()=>role,acceptPayload});
   return {store,records,queryFields,setRole:value=>{ role = value; },
     emit:(fromCache,pending)=>watcher?.onNext(querySnapshot(watcher.target,fromCache,pending)),
     reject:failure=>watcher?.onError(failure)};
@@ -116,6 +116,28 @@ test('DOT validates real dates and text, and lists snapshots latest-first within
 });
 
 const structured = (...values)=>({rows:values.map(value=>({mp:value.mp,org:value.org || 'ООО «Скос»',values:value.values}))});
+
+test('Ozon pilot validates complete batches and filters before selecting the latest confirmed day',async ()=>{
+  const {store,records,emit} = harness('owner',schema.pilotPayload);
+  const pilot = {mp:'OZON',org:'ооо «СКОС»',values:{orders:5}};
+  const otherOrg = {mp:'OZON',org:'ИП Керимов',values:{orders:200}};
+  const otherMarket = {...pilot,mp:'WB'};
+  const date = report.date;
+  const saved = await store.submit({date,slot:3,payload:structured(pilot)});
+  assert.equal(saved.payload.rows[0].values.orders,5);
+  for (const row of [otherOrg,otherMarket]) {
+    await assert.rejects(store.submit({date,slot:6,payload:structured(pilot,row)}),{status:400,code:'dot-report-pilot'});
+    const body = schema.encode(structured(row));
+    await assert.rejects(store.submit({date,slot:6,body}),{status:400,code:'dot-report-pilot'});
+  }
+  records.set('skosDotReports/'+date+'_06',{date,slot:6,body:schema.encode(structured(otherOrg)),receivedAt:{toDate:()=>new Date(stamp)}});
+  assert.deepEqual(Array.from(await store.listRange(date,date),row=>row.slot),[3]);
+  let updates;
+  const stop = store.watchRange(date,date,rows=>{updates=Array.from(rows,row=>row.slot);});
+  emit(false);
+  assert.deepEqual(updates,[3]);
+  stop();
+});
 
 test('structured DOT writes use deterministic encoding and leave legacy text readable and immutable',async ()=>{
   const {store} = harness();

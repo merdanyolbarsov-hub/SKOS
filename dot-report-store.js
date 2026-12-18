@@ -18,19 +18,19 @@
     const payload = window.skosDotMarketplaceSchema?.decode(body);
     return {id,date,slot,body,receivedAt:receivedAt?.toDate().toISOString() ?? null,...(payload && {payload})};
   }
-  function latestStructured(snapshot) {
+  function latestStructured(snapshot,acceptPayload) {
     const seen = new Set(), rows = [];
     for (const data of orderedReports(snapshot)) {
       if (seen.has(data.date) || !data.receivedAt) continue;
       const row = readReport(data);
-      if (!row.payload) continue;
+      if (!row.payload || !acceptPayload(row.payload)) continue;
       rows.push(row);
       seen.add(row.date);
     }
     return rows;
   }
 
-  window.makeSkosDotReportStore = function (sdk,db,{currentRole}) {
+  window.makeSkosDotReportStore = function (sdk,db,{currentRole,acceptPayload=()=>true}) {
     const reports = sdk.collection(db,'skosDotReports');
     const settings = sdk.doc(db,'skosDotSettings','access');
     const viewerEnabled = snapshot => snapshot.exists() && snapshot.data().viewerCanSubmit===true;
@@ -55,7 +55,7 @@
 
       async listRange(from,through) {
         if (!roleAllowsRead(currentRole())) throw noAccess();
-        return latestStructured(await sdk.getDocsFromServer(rangeQuery(from,through)));
+        return latestStructured(await sdk.getDocsFromServer(rangeQuery(from,through)),acceptPayload);
       },
 
       watchRange(from,through,onChange,onError) {
@@ -63,7 +63,7 @@
         if (!roleAllowsRead(role)) throw noAccess();
         return sdk.onSnapshot(rangeQuery(from,through),{includeMetadataChanges:true},snapshot=>{
           if (currentRole()===role && !snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites) {
-            onChange(latestStructured(snapshot));
+            onChange(latestStructured(snapshot,acceptPayload));
           }
         },failure=>{
           if (currentRole()===role) onError?.(failure);
@@ -84,6 +84,10 @@
         if (typeof body!=='string' || !body.trim() || [...body].length>24000) {
           throw error('Введите текст отчёта длиной до 24 000 символов.',400,'dot-report-body');
         }
+        const decoded = schema?.decode(body);
+        if (decoded && !acceptPayload(decoded)) {
+          throw error('Пилот принимает только отчёты Ozon для ООО «Скос».',400,'dot-report-pilot');
+        }
         const id = date+'_'+String(slot).padStart(2,'0');
         const ref = sdk.doc(reports,id);
         const report = {date,slot,body};
@@ -100,7 +104,7 @@
           transaction.set(ref,{...report,receivedAt:sdk.serverTimestamp()});
           return false;
         });
-        return {id,...report,duplicate,...(structured && {payload:schema.decode(body)})};
+        return {id,...report,duplicate,...(structured && {payload:decoded})};
       },
 
       async access() {

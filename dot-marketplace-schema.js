@@ -5,6 +5,7 @@
   const version = 1;
   const markets = new Set(['WB','OZON','YM']);
   const schemes = new Set(['FBO','FBS']);
+  const pilot = Object.freeze({mp:'OZON',orgId:'o7',org:'ООО «Скос»'});
   const fields = ['orders','orderedUnits','orderedBuyerRub','rev','ret','com','log','adv','cogs','pay','sQty','rQty',
     'storage','other','tax','operatingExpenses','taxPaid','penalties','payoutAdjustments','receivedPayout'];
   const quantities = new Set(['orders','orderedUnits','sQty','rQty']);
@@ -13,6 +14,9 @@
   const only = (value,keys) => object(value) && Object.keys(value).every(key=>keys.includes(key));
   const label = value => typeof value==='string' ? value.normalize('NFC').trim().replace(/\s+/gu,' ') : '';
   const orgKey = value => label(value.replace(/[«»„“”"]/gu,'')).toLocaleLowerCase('ru');
+  const inPilot = (row,org=pilot.org) => row?.mp===pilot.mp && typeof row.org==='string' &&
+    Boolean(org) && orgKey(row.org)===orgKey(org);
+  const pilotPayload = (payload,org) => Array.isArray(payload?.rows) && payload.rows.length>0 && payload.rows.every(row=>inPilot(row,org));
   const compare = (a,b) => a===b ? 0 : a<b ? -1 : 1;
   const fail = message => { throw Object.assign(new Error(message),{status:400,code:'dot-report-payload'}); };
 
@@ -92,7 +96,7 @@
     }
   }
 
-  const schema = Object.freeze({normalize,encode,decode});
+  const schema = Object.freeze({normalize,encode,decode,pilot,inPilot,pilotPayload});
   globalThis.skosDotMarketplaceSchema = schema;
   if (typeof module==='object' && module.exports) module.exports = schema;
 })();

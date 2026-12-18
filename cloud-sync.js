@@ -1234,7 +1234,12 @@
         if (result.role === 'owner' || result.role === 'viewer') {
           role = result.role;
           window.skosDotReportStore = window.makeSkosDotReportStore?.(databaseSdk, database, {
-            currentRole: () => active === session ? role : null
+            currentRole: () => active === session ? role : null,
+            acceptPayload: payload => {
+              const schema = window.skosDotMarketplaceSchema;
+              const org = window.db.orgs?.find(row=>row.id===schema?.pilot?.orgId)?.name;
+              return Boolean(org && schema.pilotPayload(payload,org));
+            }
           });
           if (window.db.tab === 'dot-reports') window.renderDotReports?.();
           changePassword.hidden = !account.email;
