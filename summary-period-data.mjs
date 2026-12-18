@@ -232,6 +232,27 @@ const line = (label,value,unit='rub',partial=false)=>({label,...measure(value,un
 const factLine = (label,fact,unit)=>line(label,fact?.value,unit,fact?.partial);
 const percentage = (label,value,partial)=>line(label,value,'rate',partial);
 
+export function summaryScopeRates(cards) {
+  const byId = new Map(cards.map(card=>[card.id,card]));
+  const money = fact=>fact?.unit==='rub' ? cents(fact.value) : null;
+  return new Map(cards.filter(card=>card.id!=='orders').map(card=>{
+    const againstOrders = card.id==='buyout' || card.id==='returns';
+    const base = byId.get(againstOrders ? 'orders' : 'buyout');
+    const numerator = money(card), denominator = money(base);
+    const label = againstOrders ? 'От суммы заказов' : 'От суммы выкупа';
+    if (denominator===0) {
+      const note = againstOrders ? 'Сумма заказов равна нулю.' : 'Сумма выкупа равна нулю.';
+      return [card.id,{...percentage(label,0,base.partial),note}];
+    }
+    const value = numerator!=null && denominator!=null ? numerator/denominator*100 : null;
+    if (!Number.isFinite(value)) {
+      return [card.id,{...percentage(label,0,true),unavailable:true,
+        note:'Для доли нужны обе суммы в рублях. Показано 0,0%.'}];
+    }
+    return [card.id,percentage(label,value || 0,card.partial || base.partial)];
+  }));
+}
+
 export function summaryMetricCards(finance,orders,financeNote) {
   const facts = orders?.totals ?? {};
   const fieldGap = key=>Boolean(finance.fieldPartial?.[key] || finance.expensePartial?.[key]);
@@ -325,7 +346,7 @@ export function summaryMetricCards(finance,orders,financeNote) {
   const cancellationRate = percentage('Доля отмен до отгрузки',
     cancelled?.value>=0 && cancelled.value<=orderUnits?.value ? percent(cancelled.value,orderUnits.value) : null,
     cancelled?.partial || orderUnits?.partial);
-  const buyoutRate = factLine('Доля выкупа',buyout,'rate');
+  const buyoutRate = factLine('Доля выкупа среди товаров с известным исходом',buyout,'rate');
   const margin = expenseGap || profitSubtotal ? percentage('Маржа',null,true) :
     financeRate('netProfit','netRevenue','Маржа',profitPartial);
   const returnRate = financeRate('returns','grossSales','Доля возвратов');

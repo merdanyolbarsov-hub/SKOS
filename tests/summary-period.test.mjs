@@ -4,7 +4,7 @@ import {reconcileMarketplaceOrders} from '../marketplace-order-reconciliation.mj
 import {
   combineSummaryFinancials, fullSummaryMonths, presetSummaryDates, summaryDateRange, summaryLast90Days,
   summaryFinancials, summaryMetricCards, summaryOrderDays, summaryOverlappingMonths,
-  summaryPayout, summaryPayoutSubtotal, summaryReportedNetUnits, summaryReportedSalesSubtotal
+  summaryPayout, summaryPayoutSubtotal, summaryReportedNetUnits, summaryReportedSalesSubtotal, summaryScopeRates
 } from '../summary-period-data.mjs';
 
 const fact = (value, partial = false) => ({value, partial});
@@ -266,6 +266,46 @@ test('ten cards use the right denominators for order outcomes and financial rati
   assert.equal(cards.tax.rate.partial,false);
 });
 
+test('Summary card percentages use the displayed rubles for orders and buyout', () => {
+  const cards = Object.entries({orders:2500,buyout:1200,returns:130,commission:187.25,logistics:211.12,
+    cost:129.75,advertising:15,tax:0,payout:700.25,profit:-85.34}).map(([id,value])=>({id,unit:'rub',value}));
+  const rates = summaryScopeRates(cards);
+  assert.equal(rates.has('orders'),false);
+  assert.equal(rates.get('buyout').label,'От суммы заказов');
+  assert.equal(rates.get('returns').label,'От суммы заказов');
+  assert.equal(rates.get('profit').label,'От суммы выкупа');
+  const expected = {buyout:48,returns:5.2,commission:187.25/12,logistics:211.12/12,cost:129.75/12,
+    advertising:1.25,tax:0,payout:700.25/12,profit:-85.34/12};
+  for (const [id,value] of Object.entries(expected)) {
+    assert.ok(Math.abs(rates.get(id).value-value)<0.000001,id);
+    assert.equal(rates.get(id).partial,false,id);
+  }
+});
+
+test('a zero amount and an unavailable ruble basis have different evidence', () => {
+  const orders = {id:'orders',unit:'rub',value:100};
+  const buyout = {id:'buyout',unit:'rub',value:0};
+  const cost = {id:'cost',unit:'rub',value:50};
+  const rates = summaryScopeRates([orders,buyout,cost]);
+  assert.deepEqual(rates.get('buyout'),{label:'От суммы заказов',value:0,unit:'rate',partial:false});
+  assert.deepEqual(rates.get('cost'),{label:'От суммы выкупа',value:0,unit:'rate',partial:false,
+    note:'Сумма выкупа равна нулю.'});
+  const qty = summaryScopeRates([orders,{...buyout,unit:'qty',value:4},cost]);
+  const missing = summaryScopeRates([orders,{...buyout,value:null},cost]);
+  for (const result of [qty,missing]) {
+    for (const id of ['buyout','cost']) {
+      assert.equal(result.get(id).value,0);
+      assert.equal(result.get(id).partial,true);
+      assert.equal(result.get(id).unavailable,true);
+    }
+  }
+  const partial = summaryScopeRates([orders,{...buyout,value:80,partial:true},cost]);
+  assert.equal(partial.get('cost').value,62.5);
+  assert.equal(partial.get('cost').partial,true);
+  const rounded = summaryScopeRates([{...orders,value:0.004},buyout,cost]);
+  assert.equal(rounded.get('buyout').note,'Сумма заказов равна нулю.');
+});
+
 test('expense cards show the magnitude of the signed totals and keep profit reconciliation signed', () => {
   const finance = summaryFinancials({available:true,grossSales:350,netRevenue:460,returns:-10,
     marketplaceExpenses:-16.23,services:-7.17,advertising:-4.01,logistics:-5.05,cost:-34.02,tax:9.18,
@@ -454,7 +494,7 @@ test('order cards retain unknowns and label an observed buyout cohort as partial
   assert.deepEqual(buyout.rows[0],{label:'Чистый выкуп',value:5,unit:'qty',partial:true});
   assert.equal(buyout.rows[2].value,8);
   assert.deepEqual(buyout.rows.at(-1),{
-    label:'Доля выкупа',value:62.5,unit:'rate',partial:true
+    label:'Доля выкупа среди товаров с известным исходом',value:62.5,unit:'rate',partial:true
   });
   assert.equal(buyout.rows.some(row=>row.label==='Выкуплено до возвратов'||row.label==='Возвращено после выкупа'),false);
   assert.equal(buyout.note,'Часть истории недоступна.');

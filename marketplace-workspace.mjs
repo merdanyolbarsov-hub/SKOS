@@ -349,6 +349,82 @@ function marketScope(scope, resolveOrg = marketplaceOrgResolver(marketplaceIdent
     orgIds:scope.orgIds || resolveOrg.group(scope.org),market:marketplaceMarket(scope.market || 'ALL')};
 }
 
+function summaryOrderIdentity(identities,records) {
+  const rules = window.skosSummaryMarketplace;
+  const native = marketplaceOrgResolver(identities);
+  const legal = rules.legalEntities(identities);
+  const ids = new Set(identities.map(row=>row.id).filter(Boolean));
+  const legalIds = new Map();
+  for (const id of ids) {
+    const name = legal(id);
+    if (!legalIds.has(name)) legalIds.set(name,new Set());
+    legalIds.get(name).add(id);
+  }
+  const fields = (record,key)=>{
+    if (!record || typeof record!=='object') return null;
+    const stored = rules.shopParts(key) || rules.shopParts(record.marketplaceShop);
+    const market = rules.recordMarketplace(record,'market') || stored?.[1];
+    if (!market) return null;
+    const org = record.org || stored?.[0];
+    const rawStore = record.store || stored?.[2] || (market==='OZON' ? record.client ?? record.clientId :
+      market==='YM' ? record.campaignId : '');
+    const store = String(rawStore || '').trim();
+    return {org,market,store:market==='WB' ? store : store.replace(/^0+(?=\d+$)/,'')};
+  };
+  const cabinets = new Map();
+  const cabinet = ({org,market,store})=>accountKey({org:legal(org,market),market,store});
+  for (const [key,record] of records) {
+    const identity = fields(record,key);
+    if (!identity) continue;
+    const owner = native(identity.org);
+    if (!ids.has(owner)) continue;
+    const cabinetKey = cabinet(identity);
+    if (!cabinets.has(cabinetKey)) cabinets.set(cabinetKey,new Set());
+    cabinets.get(cabinetKey).add(owner);
+  }
+
+  const owner = (value,market)=>{
+    const name = legal(value,market);
+    const direct = native(value);
+    const group = legalIds.get(name);
+    return ids.has(direct) ? direct : group?.size===1 ? group.values().next().value : name || direct;
+  };
+  const account = (record,key='')=>{
+    const identity = fields(record,key);
+    if (!identity) return null;
+    let org = owner(identity.org,identity.market);
+    if (!org) return null;
+    if (!ids.has(org)) {
+      const matching = cabinets.get(cabinet(identity));
+      if (matching?.size>1) return null;
+      if (matching?.size===1) org = matching.values().next().value;
+    }
+    const {market,store} = identity;
+    return org===record.org && market===record.market && store===(record.store || '') ? record : {...record,org,market,store};
+  };
+  const scope = requested=>{
+    const market = rules.normalizeMarketplace(requested.market || 'ALL') || marketplaceMarket(requested.market);
+    const name = legal(requested.org,market);
+    const direct = native(requested.org);
+    const exactId = ids.has(direct) && String(direct)===String(requested.org);
+    const group = exactId ? undefined : legalIds.get(name);
+    const org = (group?.size>1 ? name : owner(requested.org,market)) || 'ALL';
+    const orgIds = requested.orgIds?.map(id=>owner(id,market)) || (group?.size>1 ? [...group] : undefined);
+    const shopParts = rules.shopParts(requested.shop);
+    const shop = shopParts && account({org:shopParts[0],market:shopParts[1],store:shopParts[2]},requested.shop);
+    return {...requested,market,org,orgIds,shop:shop ? accountKey(shop) : requested.shop,
+      scheme:marketplaceOrderScheme(requested.scheme || scheme)};
+  };
+  return {account,scope};
+}
+
+function summaryOrderAccounts(entries,identity) {
+  return Object.fromEntries(Object.entries(entries || {}).flatMap(([key,record])=>{
+    const account = identity.account(record,key);
+    return account ? [[key,account]] : [];
+  }));
+}
+
 function readFinanceIssues() {
   try { return JSON.parse(localStorage.getItem(financeIssuesKey)) || {}; }
   catch { return {}; }
@@ -513,14 +589,13 @@ window.marketplaceOrderReconciliation = scope => {
   const today = window.today(), api = live(), cached = api.accounts || {};
   const accounts = Object.values(cached);
   const connections = marketplaceQueueAccounts(managedConnections(getSettings()),today);
-  const periods = connections.map(account=>[accountKey(account),account.syncFrom,account.syncTo,account.archived]);
+  const periods = connections.map(account=>[accountKey(account),account.syncFrom,account.syncTo,account.archived,
+    account.mp,account.marketplace,account.platform,account.source,account.marketplaceShop,account.client,account.clientId,account.campaignId]);
   const identities = marketplaceIdentity(), resolveOrg = marketplaceOrgResolver(identities);
-  const resolved = marketScope(scope,resolveOrg);
-  const requested = {...resolved,year:String(scope.year || 'ALL'),
-    month:scope.month && scope.month!=='ALL' ? String(scope.month).padStart(2,'0') : 'ALL'};
-  const snapshot = [today,api.revision,JSON.stringify(periods),JSON.stringify(identities),...Object.keys(cached),...accounts.flatMap(account=>[
-    account,account.orders,account.orders?.length,account.syncedMonths,account.ozonReturnMonths,account.wbStatusMonths
-  ])];
+  const snapshot = [today,api.revision,window.skosSummaryMarketplace,JSON.stringify(periods),JSON.stringify(identities),
+    ...Object.keys(cached),...accounts.flatMap(account=>[
+      account,account.orders,account.orders?.length,account.syncedMonths,account.ozonReturnMonths,account.wbStatusMonths
+    ])];
   if (!reconciliationSnapshot || snapshot.length!==reconciliationSnapshot.length ||
       snapshot.some((value,index)=>value!==reconciliationSnapshot[index])) {
     reconciliationSnapshot = snapshot;
@@ -531,7 +606,16 @@ window.marketplaceOrderReconciliation = scope => {
     orderTotalScopes.clear();
     summaryOrderReconciliationScopes.clear();
   }
-  const useSummary = requested.summaryHistory || requested.summaryRead;
+  const useSummary = scope.summaryHistory || scope.summaryRead;
+  if (useSummary && window.skosSummaryMarketplace && !reconciliationInputs.summary) {
+    const identity = summaryOrderIdentity(identities,[...connections.map(record=>['',record]),...Object.entries(cached)]);
+    reconciliationInputs.summary = {identity,linked:connections.map(record=>identity.account(record)).filter(Boolean),
+      accounts:normalizeMarketplaceOrderCache(summaryOrderAccounts(cached,identity),value=>value,{recoverSeparateDates:true})};
+  }
+  const summary = useSummary && reconciliationInputs.summary;
+  const resolved = summary ? summary.identity.scope(scope) : marketScope(scope,resolveOrg);
+  const requested = {...resolved,year:String(scope.year || 'ALL'),
+    month:scope.month && scope.month!=='ALL' ? String(scope.month).padStart(2,'0') : 'ALL'};
   const totalsOnly = requested.includeRows===false;
   const partitions = (Array.isArray(scope.partitions) ? scope.partitions : []).map(({key,from,through,year,month,includeRows=false})=>
     ({key,from,through,year:String(year || 'ALL'),month:month && month!=='ALL' ? String(month).padStart(2,'0') : 'ALL',includeRows}));
@@ -541,12 +625,13 @@ window.marketplaceOrderReconciliation = scope => {
     requested.shop,requested.from,requested.through,totalsOnly,partitions]);
   if (!cache.has(key)) {
     const {normalized,linked,orderMonths} = reconciliationInputs;
-    const scoped = useSummary ? (reconciliationInputs.summaryNormalized ||=
+    const scoped = summary ? summary.accounts : useSummary ? (reconciliationInputs.summaryNormalized ||=
       normalizeMarketplaceOrderCache(cached,resolveOrg,{recoverSeparateDates:true})) : normalized;
+    const connections = summary ? summary.linked : linked;
     const accounts = useSummary ? Object.values(scoped) : reconciliationInputs.accounts;
-    const coverage = marketplaceOrderCoverage(linked,scoped,requested,today);
+    const coverage = marketplaceOrderCoverage(connections,scoped,requested,today);
     const result = reconcileMarketplaceOrders(accounts,requested,today,{...coverage,partitions:partitions.map(partition=>
-      ({...partition,...marketplaceOrderCoverage(linked,scoped,{...requested,...partition},today)}))},orderMonths);
+      ({...partition,...marketplaceOrderCoverage(connections,scoped,{...requested,...partition},today)}))},orderMonths);
     if (cache.size>=limit) cache.delete(cache.keys().next().value);
     cache.set(key,result);
   }
@@ -555,13 +640,20 @@ window.marketplaceOrderReconciliation = scope => {
 
 window.summaryMarketplaceArchive = request=>{
   if (!request || isDemo()) return null;
-  const resolveOrg = marketplaceOrgResolver(marketplaceIdentity());
   const today = window.today();
-  const connections = marketplaceQueueAccounts(managedConnections(getSettings()),today)
-    .map(({org,market,shop,store,client,business,syncFrom,syncTo,since,archived})=>
-      ({org,market,shop,store,client,business,syncFrom,syncTo,since,archived}));
-  return summarizeMarketplaceBuyoutArchive(window.db.erp?.marketplaceBuyoutHistory,marketScope(request,resolveOrg),
-    today,{connections:connections.length ? connections : undefined,resolveOrg});
+  const archives = window.db.erp?.marketplaceBuyoutHistory;
+  const connections = marketplaceQueueAccounts(managedConnections(getSettings()),today);
+  const identities = marketplaceIdentity();
+  if (window.skosSummaryMarketplace) {
+    const identity = summaryOrderIdentity(identities,[...connections.map(record=>['',record]),
+      ...Object.entries(live().accounts || {}),...Object.entries(archives || {})]);
+    const linked = connections.map(record=>identity.account(record)).filter(Boolean);
+    return summarizeMarketplaceBuyoutArchive(summaryOrderAccounts(archives,identity),identity.scope(request),today,
+      {connections:linked.length ? linked : undefined});
+  }
+  const resolveOrg = marketplaceOrgResolver(identities);
+  return summarizeMarketplaceBuyoutArchive(archives,marketScope(request,resolveOrg),today,
+    {connections:connections.length ? connections : undefined,resolveOrg});
 };
 
 function paintBuyoutHistory() {

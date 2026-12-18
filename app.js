@@ -463,11 +463,7 @@
 
   const summaryFilterIds = ['f-yr', 'f-mo', 'f-cmp', 'f-org', 'f-mp'];
   const summaryFilterKey = 'skos_summary_filters';
-  function summaryMarketplaceValue(value) {
-    const market = window.marketplaceFinanceScope.marketplace(value);
-    if (/^(?:yandex|яндекс)$/iu.test(market)) return 'YM';
-    return ['ALL','WB','OZON','YM'].includes(market) ? market : 'ALL';
-  }
+  const summaryMarketplaceValue = value=>window.skosSummaryMarketplace.normalizeMarketplace(value) || 'ALL';
   function restoreSummaryFilters() {
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(summaryFilterKey) || '{}') || {}; } catch {}
@@ -1052,13 +1048,13 @@
   const directorReportKey = (period, name, mp) => JSON.stringify([period,name,mp]);
   window.marketplaceReportAvailability = (reports = window.db.reports || [],normalize) => {
     const today = window.today(), currentPeriod = today.slice(0,7);
-    const connections = window.marketplaceFinanceConnections?.() || [];
-    const owner = (name,period)=>normalize?.legalEntity(name,period) ?? name;
+    const connections = normalize?.connections ?? window.marketplaceFinanceConnections?.() ?? [];
+    const owner = (name,period,market)=>normalize?.legalEntity(name,period,market) ?? name;
     const marketOf = market=>normalize?.marketplace(market) ?? market;
     const registrations = new Map();
     const registered = period=>{
       if (!registrations.has(period)) registrations.set(period,new Set(connections.map(source=>
-        JSON.stringify([owner(source.org,period),marketOf(source.market)]))));
+        JSON.stringify([owner(source.org,period,marketOf(source.market)),marketOf(source.market)]))));
       return registrations.get(period);
     };
     const legacy = new Map();
@@ -1095,7 +1091,7 @@
           if (period>currentPeriod) continue;
           for (const source of expected) {
             if (period>=source.start && (!source.archived || source.end) && (!source.end || period<=source.end)) {
-              const name = owner(source.org,period), market = marketOf(source.market);
+              const market = marketOf(source.market), name = owner(source.org,period,market);
               if (org==='ALL' || name===org) add(period,name,market).sources.push(source);
             }
           }
@@ -1769,23 +1765,40 @@
     return window.skosSummaryReconciliation?.buildSummaryReconciliation({orders,finance,coverage,scope,payout});
   }
 
-  function createExecutiveFinance({org='ALL',scheme='ALL',mode='FULL',registryHistoryFrom='',bookedTaxesOnly=false} = {}) {
+  function createExecutiveFinance({org='ALL',scheme='ALL',mode='FULL',registryHistoryFrom='',bookedTaxesOnly=false,summaryScope=false} = {}) {
     const scopeValues = window.marketplaceFinanceScope;
+    const summary = summaryScope ? window.skosSummaryMarketplace : null;
     const priorityRegistry = scopeValues.priorityRegistry;
     const aliases = new Map(), normalized = new WeakMap();
-    const legalEntity = (value,period='')=>{
+    const marketOf = value=>summary?.normalizeMarketplace(value) || scopeValues.marketplace(value);
+    const legalEntity = (value,period='',market='')=>{
       if (value==='ALL') return value;
-      if (!aliases.has(period)) aliases.set(period,scopeValues.aggregateLegalEntities([
+      if (!aliases.has(period)) aliases.set(period,(summary?.legalEntities || scopeValues.aggregateLegalEntities)([
         ...(window.db.orgs || []),...window.directoryRows('orgs',period)
       ]));
-      return aliases.get(period)(value);
+      return aliases.get(period)(value,market);
+    };
+    const connections = window.marketplaceFinanceConnections?.() || [];
+    const byShop = new Map(connections.map(connection=>[connection.key,connection]));
+    const resolveShop = (key,period)=>{
+      if (!summary || !key || byShop.has(key)) return key;
+      const parts = summary.shopParts(key);
+      if (!parts) return key;
+      const [owner,market,store] = parts;
+      const entity = legalEntity(owner,period,market);
+      const matches = connections.filter(connection=>marketOf(connection.market)===market &&
+        summary.shopParts(connection.key)?.[2]===store && legalEntity(connection.org,period,market)===entity);
+      return matches.length===1 ? matches[0].key : key;
     };
     const normalizeReport = report=>{
       if (!normalized.has(report)) {
-        const owner = legalEntity(report.org,window.reportPeriod(report));
-        const market = scopeValues.marketplace(report.mp), fulfillment = scopeValues.fulfillment(report.scheme);
-        const same = owner===report.org && market===report.mp && fulfillment===(report.scheme ?? '');
-        normalized.set(report,same ? report : {...report,org:owner,mp:market,scheme:fulfillment});
+        const period = window.reportPeriod(report);
+        const market = summary?.recordMarketplace(report) || marketOf(report.mp);
+        const owner = legalEntity(report.org,period,market), fulfillment = scopeValues.fulfillment(report.scheme);
+        const marketplaceShop = resolveShop(report.marketplaceShop,period);
+        const same = owner===report.org && market===report.mp && fulfillment===(report.scheme ?? '') &&
+          marketplaceShop===report.marketplaceShop;
+        normalized.set(report,same ? report : {...report,org:owner,mp:market,scheme:fulfillment,marketplaceShop});
       }
       return normalized.get(report);
     };
@@ -1793,13 +1806,11 @@
     const selections = ({year,month,market,org:entity=org})=>{
       const selectedMonth = scopeValues.month(month);
       const period = String(year)+'-'+selectedMonth;
-      return {year:String(year),month:selectedMonth,market:scopeValues.marketplace(market),
+      return {year:String(year),month:selectedMonth,market:marketOf(market),
         org:legalEntity(entity,isAccountingMonth(period) ? period : '')};
     };
     scheme = scopeValues.fulfillment(scheme);
     const windows = new Map(), rows = new Map(), today = window.today();
-    const connections = window.marketplaceFinanceConnections?.() || [];
-    const byShop = new Map(connections.map(connection=>[connection.key,connection]));
     const salesByReport = new WeakMap();
     const readSales = report=>{
       if (salesByReport.has(report)) return salesByReport.get(report);
@@ -1807,7 +1818,7 @@
       if (report.mp==='OZON' && report.realizationNet==null && hasReportPayout(report)) {
         const month = window.reportPeriod(report);
         const shops = report.marketplaceShop ? [byShop.get(report.marketplaceShop)].filter(Boolean) : connections.filter(shop=>
-          scopeValues.marketplace(shop.market)==='OZON' && legalEntity(shop.org,month)===report.org && month>=shop.start &&
+          marketOf(shop.market)==='OZON' && legalEntity(shop.org,month,'OZON')===report.org && month>=shop.start &&
           (!shop.end || month<=shop.end));
         const marker = shops.length===1 ? shops[0].checks?.[month] : null;
         if (marker?.state==='matched' && marker.reconciliation?.expectedCents===executiveAmount(report.expectedPayout) &&
@@ -1819,7 +1830,7 @@
       return sales;
     };
     const readCost = executiveReportCosts();
-    const reportAvailability = window.marketplaceReportAvailability(allReports,{legalEntity,marketplace:scopeValues.marketplace});
+    const reportAvailability = window.marketplaceReportAvailability(allReports,{legalEntity,marketplace:marketOf,connections});
     const accepted = allReports.filter(report=>{
       const month = window.reportPeriod(report);
       if (!isAccountingMonth(month) || month>today.slice(0,7) ||
@@ -1851,7 +1862,7 @@
       const month = window.reportPeriod(sample);
       const possibleShops = new Set(reports.map(report=>report.marketplaceShop).filter(Boolean));
       for (const connection of connections) {
-        if (legalEntity(connection.org,month)===sample.org && scopeValues.marketplace(connection.market)===sample.mp && month>=connection.start &&
+        if (marketOf(connection.market)===sample.mp && legalEntity(connection.org,month,sample.mp)===sample.org && month>=connection.start &&
             (!connection.end || month<=connection.end) && (!connection.archived || connection.end)) possibleShops.add(connection.key);
       }
       const onlyShop = possibleShops.size===1 ? possibleShops.values().next().value : '';
@@ -1998,7 +2009,7 @@
     const scope = {year,month,org,market,scheme};
     const today = window.today(), rollingRange = period.summaryLast90Days(today);
     const mode = window.db.mode;
-    const finance = createExecutiveFinance({...scope,mode,registryHistoryFrom:rollingRange.from,bookedTaxesOnly:true});
+    const finance = createExecutiveFinance({...scope,mode,registryHistoryFrom:rollingRange.from,bookedTaxesOnly:true,summaryScope:true});
     const range = keys.range(period.view.range);
     const selection = range ? {...scope,...range,year:'ALL',month:'ALL'} : scope;
     const todayMonth = today.slice(0,7);
