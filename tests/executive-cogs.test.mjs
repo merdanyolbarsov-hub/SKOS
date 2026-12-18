@@ -9,20 +9,22 @@ const app = readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const section = (start,end)=>app.slice(app.indexOf(start),app.indexOf(end,app.indexOf(start)+start.length));
 const report = {id:'report-1',per:'2026-11',mp:'OZON',source:'marketplace-api',rev:600,ret:100,sQty:2,rQty:1,cogs:0};
 
-function costReader(items,resolveImportedMarketplaceItem = ()=>({}),getAccountingRate=()=>80) {
+function costReader(items,resolveImportedMarketplaceItem = ()=>({}),getAccountingRate=()=>80,db={},buildSkuIndex=()=>({})) {
   const window = {
-    db:{itemSales:items},reportPeriod:row=>row.per,
-    num:value=>Number(value)||0,buildSkuIndex:()=>({}),
+    db:{...db,itemSales:items},reportPeriod:row=>row.per,
+    num:value=>Number(value)||0,buildSkuIndex,
     resolveImportedMarketplaceItem,getAccountingRate,marketplaceFinanceScope:globalThis.marketplaceFinanceScope,
     skosSummaryPeriod:{parseSummaryMoney}
   };
   const declarations = `const reportDocumentAmounts = ()=>({});
     const verificationCents = value=>Math.round(value*100);
   `;
-  return runInNewContext(declarations+
+  const read = runInNewContext(declarations+
     section('  const reportItemId','  window.reportQuantities')+
     section('  const executiveAmount','  function executiveReportStats')+
     '\nexecutiveReportCosts()', {window});
+  read.catalogue = window.createSummaryCatalogCostReader();
+  return read;
 }
 
 function costs(items,overrides = {}) {
@@ -117,10 +119,78 @@ test('zero and missing item costs use the verified catalog across all marketplac
     assert.equal(read.dated(entry,items[1]),-17000);
   }
   assert.deepEqual(dates,['WB','OZON','YM'].flatMap(market=>[
-    ['000508','OZN-JACKET','2026-10',market],['','OZN-JACKET','2026-11',market]
+    ['000508','','2026-10',market],['','OZN-JACKET','2026-11',market]
   ]));
   assert.equal(items[0].cogs,0);
   assert.equal(items[1].cogs,undefined);
+});
+
+test('catalogue cascades from normalized barcode through seller SKU to a unique dated model',()=>{
+  const attempts = [];
+  const read = costReader([],(_index,row,market)=>{
+    attempts.push([row.bc,row.art,row.name,row.folderArt,market]);
+    if (row.bc==='502') return {rub:320};
+    if (row.art==='YM-OFFER') return {usd:4};
+    if (row.folderArt==='JACKET') return {rub:450};
+    return {};
+  },()=>90,{erp:{directoryModels:{JACKET:{name:'Осенняя куртка',dirLabel:'Куртка новая'},
+    OTHER:{name:'Другая куртка',dirLabel:'Все куртки'},OTHER2:{name:'Летняя куртка',dirLabel:'Все куртки'}}}});
+  const month = '2026-12';
+  assert.equal(read.catalogue({barcode:'000502',offer_id:'YM-OFFER',folderArt:'JACKET'},month,'Яндекс Маркет'),320);
+  assert.deepEqual(attempts,[['000502','','','','YM'],['502','','','','YM']]);
+  assert.equal(read.catalogue({barcode:'000777',offer_id:'YM-OFFER',folderArt:'JACKET'},month,'YM'),360);
+  assert.deepEqual(attempts.slice(2),[['000777','','','','YM'],['777','','','','YM'],['','YM-OFFER','','','YM']]);
+  assert.equal(read.catalogue({sku:'unknown',model:' Куртка\u00a0новая '},month,'YM'),450);
+  assert.equal(read.catalogue({model:'Все куртки'},month,'YM'),null);
+});
+
+test('Ozon accrued SKU uses the seller article of the exact posting in the correct cabinet',()=>{
+  const matching = Object.freeze({id:'1000-2-1',sku:'123456',art:'RIGHT-MODEL'});
+  const db = {orgs:[{id:'legal',name:'ООО «Скос»'}],erp:{marketplaceApi:{accounts:{
+    '["legal","OZON","77"]':{org:'legal',market:'OZON',store:'77',orders:[matching,
+      {id:'1000-4-1',sku:'123456',art:'OTHER-MODEL'},
+      {id:'1000-2-1',sku:'876543',art:'OTHER-SKU'}]},
+    '["legal","OZON","99"]':{org:'legal',market:'OZON',store:'99',orders:[
+      {id:'1000-2-1',sku:'123456',art:'OTHER-CABINET'}]}
+  }}}};
+  const sale = Object.freeze({repId:'report-1',bc:'OZN000123456',operationRef:'1000-2-1',
+    sQty:2,rQty:1,operationDate:'2026-12-11',cogs:0});
+  const read = costReader([sale],(_index,row)=>row.art==='RIGHT-MODEL' ? {rub:575} : {},()=>80,db);
+  const entry = {...report,org:'ООО Скос',per:'2026-12',financeThrough:'2026-12-11',marketplaceShop:'["legal","OZON","77"]'};
+  assert.equal(read(entry).value,57500);
+  assert.equal(read(entry).incomplete,false);
+  assert.equal(read.dated(entry,sale),57500);
+  assert.equal(read({...entry,marketplaceShop:'["legal","OZON","99"]'}).incomplete,true);
+  assert.equal(read.catalogue({bc:sale.bc,org:'ООО Скос',marketplaceShop:entry.marketplaceShop},entry.per,'OZON'),null);
+  assert.equal(read.catalogue({bc:sale.bc,org:'Другой продавец',marketplaceShop:entry.marketplaceShop,operationRef:sale.operationRef},entry.per,'OZON'),null);
+  assert.equal(sale.cogs,0);
+});
+
+test('an older explicit SKU price is read without changing the catalogue or choosing between variants',()=>{
+  const index = {byExact:new Map([['555',Object.freeze({usd:0,costUsd:'2.5'})]]),
+    byYmVariant:new Map([['unique',{count:1,first:{costRub:276}}],['ambiguous',{count:2,first:{costRub:392}}]])};
+  const read = costReader([],()=>({}),()=>82,{},()=>index);
+  assert.equal(read.catalogue({bc:'555'},'2026-12','OZON'),205);
+  assert.equal(read.catalogue({sku:'unique'},'2026-12','YM'),276);
+  assert.equal(read.catalogue({sku:'ambiguous'},'2026-12','YM'),null);
+});
+
+test('one missing item quantity uses only the remainder from a complete booked total',()=>{
+  const known = {repId:'report-1',art:'OTHER',sQty:1,rQty:0,cogs:75,rev:100};
+  const missing = {repId:'report-1',art:'TARGET',sQty:0,rQty:0,rev:500,missingQuantity:true,operationDate:'2026-11-11'};
+  const priced = (_index,row)=>row.art==='TARGET' ? {rub:50} : {};
+  const read = costReader([known,missing],priced);
+  const entry = {...report,sQty:3,rQty:0,ret:0,partialDetails:['cogs']};
+  assert.equal(read(entry).value,17500);
+  assert.equal(read(entry).incomplete,false);
+  assert.equal(read.dated(entry,missing),10000);
+  const unknown = {...entry,partialDetails:['sQty','cogs']};
+  assert.equal(read(unknown).value,7500);
+  assert.equal(read(unknown).incomplete,true);
+  assert.equal(read.dated(unknown,missing),null);
+  const twoMissing = costReader([known,missing,{...missing,rev:50}],priced);
+  assert.equal(twoMissing(entry).value,7500);
+  assert.equal(twoMissing(entry).incomplete,true);
 });
 
 test('a dated signed book entry stays visible when a complete monthly cost cannot be allocated to its items',()=>{

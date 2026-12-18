@@ -1,5 +1,5 @@
 import {firstSummaryDate,summaryDateRange,summaryLast90Days,presetSummaryDates,summaryMetricCards,summaryScopeRates}
-  from './summary-period-data.mjs?v=20261220-operating-profit';
+  from './summary-period-data.mjs?v=20261220-summary-source';
 import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261220-operating-profit';
 
 const exact = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
@@ -17,8 +17,12 @@ const escape = value=>String(value ?? '').replace(/[&<>"']/g,character=>({
 })[character]);
 const expenseIds = new Set(['returns','commission','logistics','cost','advertising','tax']);
 const activityIds = new Set(['orders','buyout']);
-const todayColumns = [['orders','number'],['orderedUnits','number'],['orderedBuyerRub','rub'],
-  ['netUnits','number'],['netBuyerRub','rub']];
+const todayColumns = [['orders','number','Заказов'],['orderedUnits','number','Заказано, шт.'],
+  ['orderedBuyerRub','rub','Сумма заказов'],['netUnits','number','Чистый выкуп, шт.'],['netBuyerRub','rub','Сумма выкупа']];
+const todayActivityLabels = {
+  reports:['Заказов','Продано до возвратов, шт.','Продажи до возвратов','Продано после возвратов, шт.','Продажи после возвратов'],
+  mixed:['Заказов','Заказы и продажи, шт.','Заказы и продажи до возвратов','Выкуп и продажи, шт.','Выкуп и продажи после возвратов']
+};
 
 function amount(value,unit) {
   if (!Number.isFinite(value)) return '—';
@@ -66,11 +70,48 @@ function grossOrderActivity(finance) {
   return {revenue,units,paired};
 }
 
+function coherentActivity(finance,buyout,dated=false) {
+  const statusBySource = {
+    reports:dated ? 'По датированным операциям' : 'По финотчётам',
+    api:'По данным API',
+    archive:'По архиву API',
+    mixed:'По финотчётам и API'
+  };
+  const source = Object.hasOwn(statusBySource,finance.summaryActivitySource) ? finance.summaryActivitySource : 'none';
+  const {revenue,units} = buyout ? reportedActivity(finance,true) : grossOrderActivity(finance);
+  const matched = buyout ? finance.reportedNetRevenueMatched : finance.reportedGrossOrderRubMatched;
+  const amount = {...revenue,value:source!=='none' && hasMoney(revenue) ? revenue.value : null};
+  const beforeReturns = source==='archive' && buyout && Number.isFinite(finance.summaryArchiveGrossUnits?.value);
+  const quantity = beforeReturns ? {...finance.summaryArchiveGrossUnits,unit:'qty'} :
+    source!=='none' && matched===true && Number.isFinite(units.value) ? units : null;
+  const reportLabel = buyout ? 'Продажи после возвратов' : 'Продажи до возвратов';
+  const orderLabel = buyout ? 'Чистый выкуп' : 'Сумма заказов';
+  const label = source==='reports' ? reportLabel+' '+statusBySource.reports.toLowerCase() :
+    source==='mixed' ? (buyout ? 'Чистый выкуп и продажи после возвратов' : 'Заказы и продажи до возвратов') : orderLabel;
+  const quantityLabel = beforeReturns ? 'Выкуплено до возвратов, шт.' : source==='reports' ? reportLabel+', шт.' :
+    source==='mixed' ? label+', шт.' : buyout ? 'Выкуплено после возвратов, шт.' : 'Заказано товаров, шт.';
+  const cancellation = finance.summaryCancellationRate;
+  const emptyOrders = quantity?.value===0 && !quantity.partial && amount.value===0 && !amount.partial;
+  const rate = !buyout && source==='api' && (Number.isFinite(cancellation?.value) || emptyOrders) ?
+    {label:'Доля отмен до отгрузки',value:Number.isFinite(cancellation?.value) ? cancellation.value : 0,
+      unit:'rate',partial:Boolean(cancellation?.partial)} : {value:null};
+  const status = source==='none' ? 'Нет данных за выбранный период' :
+    statusBySource[source]+(beforeReturns ? ' · до возвратов' : '')+(hasMoney(amount) ? '' : ' · сумма недоступна');
+  return {source,status,amount,quantity,label,quantityLabel,rate};
+}
+
 function scopeCards({finance,orders,financeNote,taxPaid,archive},dated=Boolean(finance.dated)) {
-  const cards = summaryMetricCards(dated ? {...finance,dated:true} : finance,orders,financeNote)
+  const cards = summaryMetricCards(dated ? {...finance,dated:true} : finance,finance.coherentSources ? null : orders,financeNote)
     .map(card=>withTaxPaymentDetail(card,taxPaid));
   for (const card of cards.filter(card=>activityIds.has(card.id))) {
     const buyout = card.id==='buyout';
+    if (finance.coherentSources===true) {
+      const {source,status,amount,quantity,label,quantityLabel,rate} = coherentActivity(finance,buyout,dated);
+      Object.assign(card,amount,{headline:quantity ?? amount,quantity,amountCaption:label,rate,source,status,
+        coherentSources:true,rows:[{...amount,label},...(quantity ? [{...quantity,label:quantityLabel}] : [])],
+        detailNote:'',note:''});
+      continue;
+    }
     const reported = reportedActivity(finance,buyout);
     const archived = archivedActivity(archive,buyout);
     const report = hasMoney(reported.revenue) ? reported.revenue : reported.units;
@@ -128,10 +169,12 @@ function scopeCards({finance,orders,financeNote,taxPaid,archive},dated=Boolean(f
       detailNote:fromReports ? card.detailNote : archiveMonths ? 'Месяцы в архиве — '+archiveMonths+'.' : '',note:''});
   }
   const rates = summaryScopeRates(cards,finance);
-  const usesGrossSales = cards.find(card=>card.id==='orders').source==='gross-sales';
+  const orderCard = cards.find(card=>card.id==='orders');
+  const orderBasis = orderCard.source==='gross-sales' || (orderCard.coherentSources && orderCard.source==='reports') ?
+    'От продаж до возвратов' : orderCard.coherentSources && orderCard.source==='mixed' ? 'От суммы заказов и продаж' : '';
   for (const card of cards) {
     const rate = rates.get(card.id);
-    card.scopeRate = usesGrossSales && (card.id==='buyout' || card.id==='returns') ? {...rate,label:'От продаж до возвратов'} : rate;
+    card.scopeRate = orderBasis && (card.id==='buyout' || card.id==='returns') ? {...rate,label:orderBasis} : rate;
   }
   return cards;
 }
@@ -139,6 +182,11 @@ function scopeCards({finance,orders,financeNote,taxPaid,archive},dated=Boolean(f
 function monthlyActivityFacts(overview,card,row) {
   const buyout = overview.id==='buyout';
   const missing = {value:null,unit:'rub'};
+  if (overview.coherentSources) {
+    if (row.finance.coherentSources!==true) return {amount:missing,source:'none'};
+    const activity = coherentActivity(row.finance,buyout,row.exact);
+    return overview.source==='mixed' || overview.source===activity.source ? activity : {amount:missing,source:'none'};
+  }
   if (overview.source==='gross-sales') {
     const {revenue,units,paired} = grossOrderActivity(row.finance);
     return {amount:hasMoney(revenue) ? revenue : missing,quantity:paired ? units : null};
@@ -271,11 +319,12 @@ export function createSummaryPeriodView() {
     metricMonths.hidden = true;
     if (!readMonths) return;
     monthlyCards ??= [...readMonths()].reverse().map(row=>{
-      const byId = new Map(summaryMetricCards(row.exact ? {...row.finance,dated:true} : row.finance,row.orders)
+      const byId = new Map(summaryMetricCards(row.exact ? {...row.finance,dated:true} : row.finance,
+        row.finance.coherentSources ? null : row.orders)
         .map(card=>[card.id,card]));
       const facts = new Map(cards.map(overview=>{
         const card = byId.get(overview.id);
-        if (activityIds.has(card.id)) return [card.id,{...monthlyActivityFacts(overview,card,row),source:overview.source}];
+        if (activityIds.has(card.id)) return [card.id,{source:overview.source,...monthlyActivityFacts(overview,card,row)}];
         return [card.id,card.financialField===overview.financialField ?
           {amount:{...card,value:card.signedValue ?? card.value},quantity:card.quantity} : {amount:{value:null,unit:'rub'}}];
       }));
@@ -285,10 +334,13 @@ export function createSummaryPeriodView() {
     });
     if (!monthlyCards.length) return;
     metricMonths.hidden = false;
+    const mixedActivity = activityIds.has(id) && cards.some(card=>card.id===id && card.coherentSources && card.source==='mixed');
+    const sourceLabels = {reports:'финотчёты',api:'API',archive:'архив API',mixed:'финотчёты и API'};
     element('summary-metric-months').innerHTML = monthlyCards.map(({label,facts,rates})=>{
-      const {amount,quantity} = facts.get(id);
+      const {amount,quantity,source} = facts.get(id);
       const value = hasMoney(amount) ? display(amount) : '0 ₽ (нет данных)';
-      return detailRow(label,[value,quantity?.unit==='qty' && Number.isFinite(quantity.value) ? display(quantity) : '',
+      const period = mixedActivity && sourceLabels[source] ? label+' · '+sourceLabels[source] : label;
+      return detailRow(period,[value,quantity?.unit==='qty' && Number.isFinite(quantity.value) ? display(quantity) : '',
         display(rates.get(id))].filter(Boolean).join(' · '));
     }).join('');
   }
@@ -296,8 +348,8 @@ export function createSummaryPeriodView() {
   function paintMetric(card) {
     metricDialog.dataset.tone = cardTone(card);
     element('summary-metric-title').textContent = card.label;
-    element('summary-metric-period').textContent = card.id==='orders' || (card.id==='buyout' && card.source!=='reports') ?
-      heading : financialHeading;
+    const reportActivity = card.source==='reports' && (card.coherentSources || card.id==='buyout');
+    element('summary-metric-period').textContent = activityIds.has(card.id) && !reportActivity ? heading : financialHeading;
     showText(element('summary-metric-source'),cardStatus(card));
     element('summary-metric-value').textContent = displayMoney(card);
     showText(element('summary-metric-caption'),card.amountCaption ?? card.headlineCaption);
@@ -307,12 +359,12 @@ export function createSummaryPeriodView() {
     changeNode.dataset.tone = change?.tone || 'neutral';
     showText(changeNode,change ? `${signed(change.delta,change.unit)} к периоду «${previousHeading}»` : '');
     const rows = card.rows.map(row=>detailRow(row.label,display(row)));
-    if (card.id==='buyout' && card.source!=='reports' && Number.isFinite(reportedSales?.value)) {
+    if (!card.coherentSources && card.id==='buyout' && card.source!=='reports' && Number.isFinite(reportedSales?.value)) {
       rows.push(detailRow('Продажи после возвратов по финотчётам',display(reportedSales)));
     }
     if (change) rows.push(detailRow('В периоде сравнения',display(change.previous)));
     element('summary-metric-rows').innerHTML = rows.join('');
-    const financeBasis = card.id==='buyout' && Number.isFinite(reportedSales?.value) ?
+    const financeBasis = !card.coherentSources && card.id==='buyout' && Number.isFinite(reportedSales?.value) ?
       financialHeading+'.' : '';
     showText(element('summary-metric-note'),[card.detailNote,card.note,financeBasis,rate.note,
       !hasMoney(card) ? missingAmountNote : ''].filter(Boolean).join(' '));
@@ -337,11 +389,21 @@ export function createSummaryPeriodView() {
     const today = window.today(), time = element('summary-today-date');
     time.dateTime = today;
     time.textContent = dateLabel(today);
-    const facts = todayColumns.map(([key,unit])=>({...orders?.totals?.[key],unit}));
+    const coherent = finance?.coherentSources===true;
+    const ordered = coherent ? coherentActivity(finance,false,true) : null;
+    const bought = coherent ? coherentActivity(finance,true,true) : null;
+    const source = ordered?.source;
+    const orderCount = source==='api' && Array.isArray(orders?.financeActivity) ? orders.totals?.orders : null;
+    const facts = coherent ? [{...orderCount,unit:'number'},
+      {...ordered.quantity,unit:'number'},ordered.amount,{...bought.quantity,unit:'number'},bought.amount] :
+      todayColumns.map(([key,unit])=>({...orders?.totals?.[key],unit}));
     const financialFacts = finance?.available ? summaryMetricCards(finance).filter(card=>
       (card.id==='cost' || card.id==='profit') && Number.isFinite(card.value)) : [];
     const header = dailyReport.querySelector('thead tr');
     header.querySelectorAll('[data-today-finance]').forEach(cell=>cell.remove());
+    [...header.cells].forEach((cell,index)=>{
+      cell.textContent = todayActivityLabels[source]?.[index] ?? todayColumns[index][2];
+    });
     for (const card of financialFacts) {
       const cell = document.createElement('th');
       cell.scope = 'col';
@@ -350,12 +412,20 @@ export function createSummaryPeriodView() {
       cell.textContent = card.partial ? card.headlineCaption : card.label;
       header.append(cell);
     }
-    dailyBody.innerHTML = '<tr>'+[...facts,...financialFacts].map(fact=>'<td class="num">'+display(fact)+'</td>').join('')+'</tr>';
+    dailyBody.innerHTML = '<tr>'+[...facts,...financialFacts].map(fact=>
+      '<td class="num">'+(coherent && fact.unit==='rub' && !hasMoney(fact) ? '0 ₽ (нет данных)' : display(fact))+'</td>').join('')+'</tr>';
     const ordersAvailable = facts.some(fact=>Number.isFinite(fact.value));
-    const partial = [...facts,...financialFacts].some(fact=>fact.partial || !Number.isFinite(fact.value));
-    const source = financialFacts.length ? 'Финансы по операциям за сегодня.' : '';
+    const partial = [...facts,...financialFacts].some(fact=>coherent ? fact.partial && Number.isFinite(fact.value) :
+      fact.partial || !Number.isFinite(fact.value));
+    const financialSource = financialFacts.length ? 'Финансы по операциям за сегодня.' : '';
+    const activitySource = ordersAvailable ? {
+      reports:'Продажи за сегодня по датированным строкам финотчётов.',
+      api:'Данные за сегодня по API.',
+      mixed:'Данные за сегодня по финотчётам и API.'
+    }[source] : '';
     const note = ordersAvailable ? '' : financialFacts.length ? 'Заказы за сегодня пока недоступны.' : 'Данные за сегодня пока недоступны.';
-    showText(dayNote,[source,note,partial && (ordersAvailable || financialFacts.length) ? '* По доступным данным.' : ''].filter(Boolean).join(' '));
+    showText(dayNote,[activitySource,financialSource,note,partial && (ordersAvailable || financialFacts.length) ? '* По доступным данным.' : '']
+      .filter(Boolean).join(' '));
   }
 
   historyLoad.onclick = ()=>{
@@ -382,9 +452,10 @@ export function createSummaryPeriodView() {
     financeContext.hidden = financePeriodNode.hidden && schemeContext.hidden;
     previousHeading = prior ? calendarLabel(prior.scope) : '';
     cards = scopeCards({finance,orders,financeNote,taxPaid,archive},datedFinance);
-    reportedSales = reportedActivity(finance,true).units;
+    reportedSales = finance.coherentSources ? null : reportedActivity(finance,true).units;
     const priorCards = prior ? scopeCards(prior) : [];
-    changes = new Map(cards.map(card=>[card.id,card.source ? null : cardChange(card,priorCards.find(other=>other.id===card.id))]));
+    changes = new Map(cards.map(card=>[card.id,!card.source || (card.coherentSources && card.source==='api') ?
+      cardChange(card,priorCards.find(other=>other.id===card.id)) : null]));
     readMonths = monthReader;
     monthlyCards = null;
     historyScope = orderRequest;
@@ -442,7 +513,7 @@ export function createSummaryPeriodView() {
     rangeNotice.querySelector('p').textContent = notice;
     rangeNotice.querySelector('button').hidden = !monthShortcut;
     const footnote = cardsHost.querySelector('.summary-kpi-note');
-    const partial = Number.isFinite(reportedSales.value) && reportedSales.partial ||
+    const partial = Number.isFinite(reportedSales?.value) && reportedSales.partial ||
       cards.some(card=>[card,card.rate,card.scopeRate,card.headline,card.quantity].some(fact=>fact?.partial && Number.isFinite(fact.value)));
     showText(footnote,[partial ? '* Показатель предварительный или рассчитан по доступной части данных.' : '',
       cards.some(card=>!hasMoney(card)) ? missingAmountNote : '',

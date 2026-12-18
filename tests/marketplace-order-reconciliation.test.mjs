@@ -14,6 +14,23 @@ const monthLoader = (account,fetcher)=>createMarketplaceMonthLoader(
   {fetcher,now:()=>Date.parse(today+'T12:00:00Z'),wait:async()=>{},retries:0});
 const line = data=>({id:'1',sku:'item',date:'2026-12-01',ordered:1,scheme:'FBS',...data});
 
+test('summary API orders exclude only dates, cabinets and schemes represented by a financial report',()=>{
+  const order = (id,date,scheme='FBS')=>line({id,date,scheme,art:'local-SKU',sold:1,
+    recon:{buyer:10000,seller:11000,status:'delivered'},ozonFunnel:{ordered:1,sold:1,partial:0,refunded:0,refused:0}});
+  const covered = {org:'ORG',market:'OZON',store:'101',orders:[order('old','2026-12-10'),
+    order('next','2026-12-11'),order('different-scheme','2026-12-10','FBO')]};
+  const otherStore = {...covered,store:'202',orders:[order('other-store','2026-12-10')]};
+  const otherEntity = {...covered,org:'OTHER',orders:[order('other-entity','2026-12-10')]};
+  const result = reconcileMarketplaceOrders([covered,otherStore,otherEntity],{...scope,org:'ALL'},today,{
+    ...knownCoverage,financeCoverage:[{org:'ORG',market:'OZON',store:'101',scheme:'FBS',from:'2026-12-01',through:'2026-12-10'}],
+    partitions:[{...knownCoverage,key:'report-end',year:'2026',month:'12',from:'2026-12-10',through:'2026-12-10'}]
+  });
+  assert.equal(result.totals.orderedBuyerRub.value,400);
+  assert.equal(result.partitions['report-end'].totals.orderedBuyerRub.value,300);
+  assert.deepEqual(result.financeActivity.map(({art,quantity})=>[art,quantity]),
+    [['local-SKU',2],['local-SKU',1],['local-SKU',1]]);
+});
+
 test('keeps purchases in the chosen calendar scope and counts recent and stale open orders',()=>{
   const wb = {market:'WB',org:'ORG',store:'wb',orders:[
     line({date:'2026-11-30',recon:{orderId:'checkout-1',seller:13000,buyer:10000}}),

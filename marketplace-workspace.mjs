@@ -5,7 +5,7 @@ import {createMarketplaceBuyoutLoader,createMarketplaceMonthLoader,isTemporaryMa
   from './marketplace-api.mjs?v=20261220-daily-pipeline';
 import {historyFunnelInputs,planBuyoutHistory,summarizeMarketplaceBuyoutArchive}
   from './marketplace-buyout-history.mjs?v=20261220-operating-profit';
-import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261220-summary-kernel';
+import {reconcileMarketplaceOrders} from './marketplace-order-reconciliation.mjs?v=20261220-summary-source';
 import {defaultMarketplaceMonth,inactiveMarketplaceMonth,isMarketplaceMonth,marketplaceMonthInPeriod,marketplaceOrderCoverage,marketplaceSyncPeriod,ozonFinanceSourceVersion,planMarketplaceFinanceMonths,planMarketplaceMonths,recentStart,syncedMonthRanges,wbAvailableFrom,yandexFinanceSourceVersion,yandexOrderSourceVersion}
   from './marketplace-months.mjs?v=20261220-order-ranges';
 import {auditOzonFinanceMonth,loadOzonOrderReturns,ozonBalanceSourceVersion,readOzonBalanceDetails,readOzonFinanceTable}
@@ -619,10 +619,14 @@ window.marketplaceOrderReconciliation = scope => {
   const totalsOnly = requested.includeRows===false;
   const partitions = (Array.isArray(scope.partitions) ? scope.partitions : []).map(({key,from,through,year,month,includeRows=false})=>
     ({key,from,through,year:String(year || 'ALL'),month:month && month!=='ALL' ? String(month).padStart(2,'0') : 'ALL',includeRows}));
+  const financeCoverage = summary && Array.isArray(scope.financeCoverage) ? scope.financeCoverage.map(rule=>{
+    const owner = summary.identity.scope({org:rule.org,market:rule.market,scheme:rule.scheme});
+    return {...rule,org:owner.org,orgIds:owner.orgIds};
+  }) : undefined;
   const cache = useSummary ? summaryOrderReconciliationScopes : totalsOnly ? orderTotalScopes : orderReconciliationScopes;
   const limit = totalsOnly ? 64 : 12;
   const key = JSON.stringify([requested.year,requested.month,requested.org,requested.orgIds,requested.market,requested.scheme,
-    requested.shop,requested.from,requested.through,totalsOnly,partitions]);
+    requested.shop,requested.from,requested.through,totalsOnly,partitions,financeCoverage]);
   if (!cache.has(key)) {
     const {normalized,linked,orderMonths} = reconciliationInputs;
     const scoped = summary ? summary.accounts : useSummary ? (reconciliationInputs.summaryNormalized ||=
@@ -630,7 +634,7 @@ window.marketplaceOrderReconciliation = scope => {
     const connections = summary ? summary.linked : linked;
     const accounts = useSummary ? Object.values(scoped) : reconciliationInputs.accounts;
     const coverage = marketplaceOrderCoverage(connections,scoped,requested,today);
-    const result = reconcileMarketplaceOrders(accounts,requested,today,{...coverage,partitions:partitions.map(partition=>
+    const result = reconcileMarketplaceOrders(accounts,requested,today,{...coverage,financeCoverage,partitions:partitions.map(partition=>
       ({...partition,...marketplaceOrderCoverage(connections,scoped,{...requested,...partition},today)}))},orderMonths);
     if (cache.size>=limit) cache.delete(cache.keys().next().value);
     cache.set(key,result);
