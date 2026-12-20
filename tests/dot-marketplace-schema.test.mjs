@@ -52,3 +52,37 @@ test('structured DOT rejects only scopes that can count the same marketplace and
   assert.equal(schema.normalize([row({...ozon,scheme:'FBO'}),fbs]).rows.length,2);
   assert.equal(schema.normalize([row({...ozon,shop:'37'}),otherShop]).rows.length,2);
 });
+
+const history = reports=>({version:1,reports});
+const day = (date,rows=[row()])=>({date,rows});
+
+test('DOT history accepts the full 90 closed days in Moscow and permits gaps',()=>{
+  const today = '2027-01-03';
+  const first = day('2026-10-05'), yesterday = day('2027-01-02');
+  assert.deepEqual(schema.normalizeHistory(history([yesterday,first]),today),history([first,yesterday]));
+  const days = Array.from({length:90},(_,i)=>day(new Date(Date.UTC(2027,0,2-i)).toISOString().slice(0,10)));
+  assert.equal(schema.normalizeHistory(history(days),today).reports.length,90);
+  assert.deepEqual(schema.normalizeHistory(history([day('2028-02-29')]),'2028-03-01'),history([day('2028-02-29')]));
+  for (const invalid of ['2026-10-04','2027-01-03','2027-01-04','2026-11-31','2026-11-1']) {
+    assert.throws(()=>schema.normalizeHistory(history([day(invalid)]),today),{status:400});
+  }
+  assert.throws(()=>schema.normalizeHistory(history([...days,first]),today),/от 1 до 90/u);
+  assert.throws(()=>schema.normalizeHistory(history([first,first]),today),/2026-10-05 повторяется/u);
+  assert.throws(()=>schema.normalizeHistory(history([first]),'2027-02-29'),{status:400});
+});
+
+test('DOT history validates sourced figures and collapsed organization aliases for each independent day',()=>{
+  const date = '2027-01-02';
+  const today = '2027-01-03';
+  const normalizeOrg = org=>org==='o7' ? ozon.org : org;
+  const alternate = row({...ozon,org:'o7'},{rQty:1});
+  const confirmed = {...alternate,returnReasons:[{reason:'Брак',qty:1}]};
+  assert.deepEqual(schema.normalizeHistory(history([day(date,[confirmed])]),today,{normalizeOrg}),history([
+    day(date,[{...confirmed,org:ozon.org}])
+  ]));
+  assert.throws(()=>schema.normalizeHistory(history([day(date,[alternate,row()])]),today,{normalizeOrg}),
+    /Отчёт за 2027-01-02.*пересекаются/u);
+  assert.throws(()=>schema.normalizeHistory(history([day(date,[row(ozon,{rQty:0.5})])]),today),
+    /Отчёт за 2027-01-02.*rQty/u);
+  assert.throws(()=>schema.normalizeHistory(history([{...day(date),slot:21}]),today),{status:400});
+});

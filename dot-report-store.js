@@ -41,6 +41,59 @@
       return sdk.query(reports,sdk.where('date','>=',from),sdk.where('date','<=',through),sdk.orderBy('date','desc'));
     };
 
+    function prepare({date,slot,body,payload}) {
+      if (!validDate(date) || !slots.has(slot)) throw error('Проверьте дату и время отчёта.',400,'dot-report-slot');
+      const structured = payload!==undefined;
+      const schema = window.skosDotMarketplaceSchema;
+      if (structured) {
+        if (body!==undefined) throw error('Передайте текст или числовые строки отчёта.',400,'dot-report-body');
+        if (!schema) throw error('Формат числового отчёта DOT недоступен.',503,'dot-report-schema');
+        body = schema.encode(payload);
+      }
+      if (typeof body!=='string' || !body.trim() || [...body].length>24000) {
+        throw error('Введите текст отчёта длиной до 24 000 символов.',400,'dot-report-body');
+      }
+      const decoded = schema?.decode(body);
+      if (decoded && !acceptPayload(decoded)) {
+        throw error('Пилот принимает только отчёты Ozon для ООО «Скос».',400,'dot-report-pilot');
+      }
+      return {id:date+'_'+String(slot).padStart(2,'0'),report:{date,slot,body},...(structured && {payload:decoded})};
+    }
+
+    async function write({id,report,payload},role) {
+      if (currentRole()!==role) throw noAccess();
+      const ref = sdk.doc(reports,id);
+      const duplicate = await sdk.runTransaction(db,async transaction=>{
+        if (currentRole()!==role || (role==='viewer' && !viewerEnabled(await transaction.get(settings)))) {
+          throw noAccess();
+        }
+        const previous = await transaction.get(ref);
+        if (previous.exists()) {
+          const saved = previous.data();
+          if (saved.date===report.date && saved.slot===report.slot && saved.body===report.body) return true;
+          throw error('За этот интервал уже сохранён другой отчёт DOT.',409,'dot-report-conflict');
+        }
+        transaction.set(ref,{...report,receivedAt:sdk.serverTimestamp()});
+        return false;
+      });
+      return {id,...report,duplicate,...(payload && {payload})};
+    }
+
+    async function writeHistoryDay(prepared,role) {
+      const {id,report:{date,slot}} = prepared;
+      try {
+        const {duplicate} = await write(prepared,role);
+        return {id,date,slot,status:duplicate ? 'duplicate' : 'saved',
+          message:duplicate ? 'Такой отчёт уже сохранён.' : 'Сохранён итог за день.'};
+      } catch (failure) {
+        if (failure?.status===409) return {id,date,slot,status:'conflict',message:failure.message};
+        const denied = failure?.status===403 || ['permission-denied','unauthenticated'].includes(failure?.code);
+        const message = denied ? 'Проверьте вход в SKOS и разрешение на отправку. Затем повторите.' :
+          'Не удалось сохранить день. Повторите отправку истории.';
+        return {id,date,slot,status:'error',message};
+      }
+    }
+
     return {
       async list(date) {
         if (!roleAllowsRead(currentRole())) throw noAccess();
@@ -70,41 +123,34 @@
         });
       },
 
-      async submit({date,slot,body,payload} = {}) {
+      async submit(input = {}) {
         const role = currentRole();
         if (!roleAllowsRead(role)) throw noAccess();
-        if (!validDate(date) || !slots.has(slot)) throw error('Проверьте дату и время отчёта.',400,'dot-report-slot');
-        const structured = payload!==undefined;
+        return write(prepare(input),role);
+      },
+
+      async submitHistory({payload,today,onProgress} = {}) {
+        const role = currentRole();
+        if (!roleAllowsRead(role)) throw noAccess();
         const schema = window.skosDotMarketplaceSchema;
-        if (structured) {
-          if (body!==undefined) throw error('Передайте текст или числовые строки отчёта.',400,'dot-report-body');
-          if (!schema) throw error('Формат числового отчёта DOT недоступен.',503,'dot-report-schema');
-          body = schema.encode(payload);
-        }
-        if (typeof body!=='string' || !body.trim() || [...body].length>24000) {
-          throw error('Введите текст отчёта длиной до 24 000 символов.',400,'dot-report-body');
-        }
-        const decoded = schema?.decode(body);
-        if (decoded && !acceptPayload(decoded)) {
-          throw error('Пилот принимает только отчёты Ozon для ООО «Скос».',400,'dot-report-pilot');
-        }
-        const id = date+'_'+String(slot).padStart(2,'0');
-        const ref = sdk.doc(reports,id);
-        const report = {date,slot,body};
-        const duplicate = await sdk.runTransaction(db,async transaction=>{
-          if (currentRole()!==role || (role==='viewer' && !viewerEnabled(await transaction.get(settings)))) {
-            throw noAccess();
+        if (!schema?.normalizeHistory) throw error('Загрузка истории DOT пока недоступна.',503,'dot-report-schema');
+        const {reports} = schema.normalizeHistory(payload,today);
+        const prepared = reports.map(({date,rows})=>{
+          try {
+            return prepare({date,slot:21,payload:{rows}});
+          } catch (failure) {
+            if (failure?.status===400) throw error('Отчёт за '+date+' · '+failure.message,failure.status,failure.code);
+            throw failure;
           }
-          const previous = await transaction.get(ref);
-          if (previous.exists()) {
-            const saved = previous.data();
-            if (saved.date===date && saved.slot===slot && saved.body===body) return true;
-            throw error('За этот интервал уже сохранён другой отчёт DOT.',409,'dot-report-conflict');
-          }
-          transaction.set(ref,{...report,receivedAt:sdk.serverTimestamp()});
-          return false;
         });
-        return {id,...report,duplicate,...(structured && {payload:decoded})};
+        if (role==='viewer' && !viewerEnabled(await sdk.getDocFromServer(settings))) throw noAccess();
+        if (currentRole()!==role) throw noAccess();
+        const receipts = [];
+        for (let start=0; start<prepared.length; start+=4) {
+          receipts.push(...await Promise.all(prepared.slice(start,start+4).map(day=>writeHistoryDay(day,role))));
+          onProgress?.({completed:receipts.length,total:prepared.length});
+        }
+        return receipts;
       },
 
       async access() {

@@ -3,6 +3,7 @@
 
   const type = 'skos-dot-marketplace';
   const version = 1;
+  const historyDays = 90;
   const markets = new Set(['WB','OZON','YM']);
   const schemes = new Set(['FBO','FBS']);
   const pilot = Object.freeze({mp:'OZON',orgId:'o7',org:'ООО «Скос»'});
@@ -19,6 +20,8 @@
   const pilotPayload = (payload,org) => Array.isArray(payload?.rows) && payload.rows.length>0 && payload.rows.every(row=>inPilot(row,org));
   const compare = (a,b) => a===b ? 0 : a<b ? -1 : 1;
   const fail = message => { throw Object.assign(new Error(message),{status:400,code:'dot-report-payload'}); };
+  const validDay = date => typeof date==='string' && /^\d{4}-\d{2}-\d{2}$/u.test(date) &&
+    date.slice(0,4)!=='0000' && new Date(date+'T00:00:00Z').toJSON()?.slice(0,10)===date;
 
   function normalizeReasonRows(rows,returned,at) {
     if (!Array.isArray(rows)) fail(at+'причины возврата должны быть списком.');
@@ -81,6 +84,37 @@
     return {version,rows};
   }
 
+  function normalizeHistory(input,today,{normalizeOrg} = {}) {
+    if (!validDay(today)) fail('Укажите текущую дату по Москве для загрузки истории.');
+    if (!only(input,['version','reports']) || input.version!==version || !Array.isArray(input.reports) ||
+        !input.reports.length || input.reports.length>historyDays) {
+      fail('Передайте от 1 до 90 дневных отчётов в списке reports версии 1.');
+    }
+    const midnight = Date.parse(today+'T00:00:00Z');
+    const dayBefore = days=>new Date(midnight-days*86400000).toISOString().slice(0,10);
+    const first = dayBefore(historyDays), last = dayBefore(1);
+    const dates = new Set();
+    const reports = [];
+    for (const report of input.reports) {
+      if (!only(report,['date','rows']) || !validDay(report.date)) fail('В каждом дневном отчёте укажите дату ГГГГ-ММ-ДД.');
+      const {date} = report;
+      if (date<first || date>last) fail('Дата '+date+' вне периода '+first+' — '+last+' по Москве.');
+      if (dates.has(date)) fail('Дата '+date+' повторяется. Соберите данные за этот день в одном отчёте.');
+      dates.add(date);
+      try {
+        let {rows} = normalize({rows:report.rows});
+        if (typeof normalizeOrg==='function') {
+          ({rows} = normalize({rows:rows.map(row=>({...row,org:normalizeOrg(row.org,row.mp)}))}));
+        }
+        reports.push({date,rows});
+      } catch (error) {
+        if (error?.code==='dot-report-payload') fail('Отчёт за '+date+' · '+error.message);
+        throw error;
+      }
+    }
+    return {version,reports:reports.sort((a,b)=>compare(a.date,b.date))};
+  }
+
   function encode(input) {
     return JSON.stringify({type,...normalize(input)});
   }
@@ -96,7 +130,7 @@
     }
   }
 
-  const schema = Object.freeze({normalize,encode,decode,pilot,inPilot,pilotPayload});
+  const schema = Object.freeze({normalize,normalizeHistory,encode,decode,pilot,inPilot,pilotPayload});
   globalThis.skosDotMarketplaceSchema = schema;
   if (typeof module==='object' && module.exports) module.exports = schema;
 })();

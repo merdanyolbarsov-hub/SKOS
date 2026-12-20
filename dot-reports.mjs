@@ -8,11 +8,16 @@ const calendar = new Intl.DateTimeFormat('ru-RU',{timeZone:'UTC',dateStyle:'long
 const timestamp = new Intl.DateTimeFormat('ru-RU',{timeZone,dateStyle:'short',timeStyle:'short'});
 const hourText = hour=>String(hour).padStart(2,'0')+':00';
 const slotText = hour=>hourText(hour)+'–'+hourText(hour+3);
+const clockParts = now=>Object.fromEntries(localClock.formatToParts(now).map(part=>[part.type,part.value]));
+const clockDate = ({year,month,day})=>[year,month,day].join('-');
+const moscowDay = ()=>clockDate(clockParts(new Date()));
+const previousDays = (date,days)=>new Date(Date.parse(date+'T00:00:00Z')-days*86400000).toISOString().slice(0,10);
+const displayDay = date=>calendar.format(new Date(date+'T00:00:00Z'));
 
 function completedSlot(now=new Date()) {
   const previous = new Date(now.valueOf()-3*60*60*1000);
-  const {year,month,day,hour} = Object.fromEntries(localClock.formatToParts(previous).map(part=>[part.type,part.value]));
-  return {date:[year,month,day].join('-'),slot:Math.floor(Number(hour)/3)*3};
+  const parts = clockParts(previous);
+  return {date:clockDate(parts),slot:Math.floor(Number(parts.hour)/3)*3};
 }
 
 function dateValue(value) {
@@ -30,13 +35,14 @@ function errorText(error,operation) {
     return 'За этот интервал отчёт уже получен. Вы можете открыть сохранённый отчёт или выбрать другой интервал.';
   }
   if (error?.status===403 || error?.code==='permission-denied') {
-    return operation==='submit' ? 'Отправка отчётов закрыта. Попросите владельца проверить ваше разрешение.' :
+    return operation==='submit' || operation==='history' ? 'Отправка отчётов закрыта. Попросите владельца проверить ваше разрешение.' :
       'Доступ к отчётам DOT закрыт. Если вы уже вошли в SKOS, владелец может проверить правила доступа к разделу.';
   }
   if (error?.status===401 || error?.code==='unauthenticated') return 'Войдите в SKOS и повторите действие.';
   if (error?.status===400) return error.message || 'Проверьте дату, интервал и данные отчёта.';
   return {
     submit:'Не удалось подтвердить отправку. Можно повторить её с той же датой и интервалом.',
+    history:'Не удалось подтвердить приём истории. Повторите отправку этой же пачки.',
     access:'Не удалось проверить разрешение на отправку.',
     manage:'Не удалось изменить доступ. Обновите раздел и проверьте разрешение.',
     list:'Не удалось загрузить отчёты. Обновите раздел.'
@@ -64,24 +70,49 @@ const reportColumns = [
   ['Начислено к выплате',({values})=>format(values.pay,'₽') || '—']
 ];
 
-function jsonPayload(body,date,slot) {
-  let input;
-  try {input = JSON.parse(body);}
+function parseJson(body) {
+  try {return JSON.parse(body);}
   catch {throw new Error('Данные не читаются как JSON. Проверьте кавычки и запятые.');}
+}
+
+function dotSource() {
+  const schema = window.skosDotMarketplaceSchema;
+  if (!schema) throw new Error('Проверка формата пока недоступна. Обновите страницу.');
+  const orgs = window.db?.orgs || [];
+  const pilotOrg = orgs.find(row=>row.id===schema.pilot.orgId)?.name;
+  const entity = window.skosSummaryMarketplace.legalEntities(orgs);
+  const permitted = payload=>Boolean(pilotOrg) && schema.pilotPayload(payload,pilotOrg);
+  return {schema,entity,permitted};
+}
+
+function pilotError() {
+  return new Error('Пилот принимает только отчёты Ozon для ООО «Скос».');
+}
+
+function intervalPayload(body,date,slot) {
+  const input = parseJson(body);
+  if (Array.isArray(input?.reports)) throw new Error('Для списка reports выберите режим «История за 90 дней».');
   if (input && typeof input==='object' && !Array.isArray(input)) {
     if (Object.hasOwn(input,'date') && dateValue(input.date)!==date) throw new Error('Дата в JSON отличается от даты отчёта.');
     if (Object.hasOwn(input,'slot') && linkSlot(String(input.slot))!==slot) throw new Error('Интервал в JSON отличается от выбранного.');
     delete input.date;
     delete input.slot;
   }
-  const schema = window.skosDotMarketplaceSchema;
-  if (!schema) throw new Error('Проверка формата пока недоступна. Обновите страницу.');
-  const orgs = window.db?.orgs || [];
-  const pilotOrg = orgs.find(row=>row.id===schema.pilot.orgId)?.name;
-  const entity = window.skosSummaryMarketplace.legalEntities(orgs);
+  const {schema,entity,permitted} = dotSource();
   const unmerged = schema.normalize(input);
   const payload = schema.normalize({...unmerged,rows:unmerged.rows.map(row=>({...row,org:entity(row.org,row.mp)}))});
-  if (!pilotOrg || !schema.pilotPayload(payload,pilotOrg)) throw new Error('Пилот принимает только отчёты Ozon для ООО «Скос».');
+  if (!permitted(payload)) throw pilotError();
+  return payload;
+}
+
+function historyPayload(body,today) {
+  const input = parseJson(body);
+  if (Array.isArray(input) || Array.isArray(input?.rows)) throw new Error('Для одного отчёта выберите режим «Один интервал».');
+  const {schema,entity,permitted} = dotSource();
+  if (!schema.normalizeHistory) throw new Error('Загрузка истории пока недоступна. Обновите страницу.');
+  const payload = schema.normalizeHistory(input,today,{normalizeOrg:entity});
+  const outsidePilot = payload.reports.find(report=>!permitted(report));
+  if (outsidePilot) throw new Error('Отчёт за '+outsidePilot.date+' · '+pilotError().message);
   return payload;
 }
 
@@ -134,8 +165,12 @@ function buildView(root) {
     <form class="card" data-view-form data-dot-send aria-labelledby="dot-submit-title" hidden>
       <header class="card-header"><h2 class="card-title" id="dot-submit-title">Новый отчёт DOT</h2></header>
       <div class="form-grid">
-        <label>Дата отчёта<input class="input" type="date" name="date" required></label>
-        <label>Интервал, МСК<select class="select" name="slot">${options}</select></label>
+        <label>Режим отправки<select class="select" name="mode">
+          <option value="interval">Один интервал</option>
+          <option value="history">История за 90 дней</option>
+        </select></label>
+        <label data-dot-interval>Дата отчёта<input class="input" type="date" name="date" required></label>
+        <label data-dot-interval>Интервал, МСК<select class="select" name="slot">${options}</select></label>
       </div>
       <label class="section-hint" for="dot-report-text" style="display:block;margin-block:10px 4px">Данные отчёта в JSON</label>
       <textarea class="input" name="body" id="dot-report-text" rows="8" spellcheck="false" autocapitalize="off"
@@ -151,6 +186,10 @@ function buildView(root) {
         <button type="submit" class="btn btn-primary">Отправить отчёт DOT</button>
       </div>
       <p class="section-hint" role="status" data-dot-submit-status hidden></p>
+      <details class="section-hint" data-dot-history-results hidden>
+        <summary>Результаты по датам</summary>
+        <ul data-dot-history-receipts style="padding-inline-start:18px"></ul>
+      </details>
     </form>
     <div class="card" data-dot-manage data-owner-action hidden>
       <label><input type="checkbox" data-dot-permission> Разрешить читателю отправлять отчёты DOT</label>
@@ -168,13 +207,16 @@ function buildView(root) {
   const manage = get('[data-dot-manage]'), permission = get('[data-dot-permission]');
   const permissionStatus = get('[data-dot-permission-status]');
   const submit = form.querySelector('button[type="submit"]');
+  const mode = form.elements.mode;
+  const historyResults = get('[data-dot-history-results]'), historyReceipts = get('[data-dot-history-receipts]');
   const structured = get('[data-dot-structured]'), legacy = get('[data-dot-legacy]');
   const reportRows = get('[data-dot-report-rows]'), reasonRows = get('[data-dot-reason-rows]');
   const reportBody = get('[data-dot-report-body]'), rawJson = get('[data-dot-raw-json]');
   const example = {version:1,rows:[{mp:'OZON',org:'ООО «Скос»',values:{
     orders:12,orderedUnits:15,orderedBuyerRub:9000,rev:5400,ret:300,sQty:9,rQty:1,cogs:2300
   },returnReasons:[{reason:'Не подошёл размер',qty:1}]}]};
-  get('[data-dot-example]').textContent = JSON.stringify(example,null,2);
+  const intervalHelp = get('#dot-json-help').textContent;
+  const isHistory = ()=>mode.value==='history';
   let store, access, readId=0, sending=false, managing=false, checking=false;
   const active = session=>session===store && session===window.skosDotReportStore;
 
@@ -185,9 +227,35 @@ function buildView(root) {
     slot.disabled = !date.value;
     form.hidden = access?.canSubmit!==true;
     submit.disabled = !access?.canSubmit || sending;
+    mode.disabled = sending;
     manage.hidden = access?.canManage!==true;
     permission.disabled = !access?.canManage || managing || checking;
     permission.checked = access?.viewerCanSubmit===true;
+  };
+
+  function paintMode() {
+    const history = isHistory(), today = moscowDay();
+    const through = previousDays(today,1);
+    for (const field of form.querySelectorAll('[data-dot-interval]')) field.classList.toggle('hidden',history);
+    form.elements.date.disabled = form.elements.slot.disabled = history;
+    submit.textContent = history ? 'Отправить историю DOT' : 'Отправить отчёт DOT';
+    get('#dot-json-help').textContent = history ?
+      'Вставьте доступные дневные итоги Ozon по ООО «Скос» с '+displayDay(previousDays(today,90))+' по '+displayDay(through)+
+        ' включительно по Москве. Один итог на дату.' : intervalHelp;
+    const model = history ? {version:1,reports:[{date:through,rows:example.rows}]} : example;
+    get('[data-dot-example]').textContent = JSON.stringify(model,null,2);
+  }
+
+  function clearHistoryReceipts() {
+    historyResults.hidden = true;
+    historyResults.open = false;
+    historyReceipts.replaceChildren();
+  }
+
+  mode.onchange = ()=>{
+    paintMode();
+    show(submitStatus,'');
+    clearHistoryReceipts();
   };
 
   function setSelection(selectedDate='',selectedSlot) {
@@ -306,17 +374,62 @@ function buildView(root) {
     selectionToUrl();
     return loadReports();
   };
+
+  async function sendHistory(session,payload,today,body) {
+    const receipts = await session.submitHistory({payload,today,onProgress:({completed,total})=>{
+      if (active(session)) show(submitStatus,'Обработано '+completed+' из '+total+' дат…');
+    }});
+    if (!active(session)) return;
+    const byDate = new Map(receipts.map(receipt=>[receipt.date,receipt]));
+    const results = payload.reports.map(({date})=>byDate.get(date) ||
+      {date,status:'error',message:'Сохранение не подтверждено.'});
+    const received = results.filter(row=>row.status==='saved' || row.status==='duplicate');
+    const saved = received.filter(row=>row.status==='saved').length;
+    const duplicates = received.length-saved;
+    const failed = results.length-received.length;
+    const conflicts = results.some(row=>row.status==='conflict');
+    const resultLabels = {saved:'Принят',duplicate:'Уже получен',conflict:'Другой отчёт уже сохранён',error:'Ошибка отправки'};
+    historyReceipts.replaceChildren(...results.map(row=>{
+      const element = document.createElement('li');
+      element.textContent = joined(row.date,resultLabels[row.status],
+        typeof row.id==='string' ? '№ '+row.id : '',
+        row.status==='error' ? row.message : '');
+      return element;
+    }));
+    historyResults.hidden = false;
+    historyResults.open = failed>0;
+    show(submitStatus,'Принято '+received.length+' из '+results.length+' дат. Новых '+saved+', повторных '+duplicates+
+      (failed ? ', с ошибкой '+failed+'.' : '.')+
+      (results.some(row=>row.status==='error') ? ' Пачку можно отправить повторно.' : '')+
+      (conflicts ? ' Для конфликтных дат сверьте сохранённый отчёт.' : ''));
+    if (!failed && form.elements.body.value===body) form.elements.body.value = '';
+    const last = received.at(-1);
+    if (!last) return;
+    setSelection(last.date,last.slot);
+    selectionToUrl();
+    document.dispatchEvent(new CustomEvent('skos-dot-reports-updated',{
+      detail:{date:last.date,dates:received.map(row=>row.date)}
+    }));
+    await loadReports();
+  }
+
   form.onsubmit = async event=>{
     event.preventDefault();
     if (!store || !access?.canSubmit || sending) return;
+    const history = isHistory(), today = history ? moscowDay() : '';
     const reportDate = dateValue(form.elements.date.value), reportSlot = linkSlot(form.elements.slot.value);
     const body = form.elements.body.value;
-    if (!reportDate || reportSlot==null || !body.trim()) {
-      show(submitStatus,'Укажите дату, интервал и добавьте данные в JSON.');
+    clearHistoryReceipts();
+    if (!body.trim() || !history && (!reportDate || reportSlot==null)) {
+      show(submitStatus,history ? 'Добавьте данные истории в JSON.' : 'Укажите дату, интервал и добавьте данные в JSON.');
+      return;
+    }
+    if (history && typeof store.submitHistory!=='function') {
+      show(submitStatus,'Загрузка истории пока недоступна. Обновите страницу.');
       return;
     }
     let payload;
-    try {payload = jsonPayload(body,reportDate,reportSlot);}
+    try {payload = history ? historyPayload(body,today) : intervalPayload(body,reportDate,reportSlot);}
     catch (error) {
       show(submitStatus,error.message);
       return;
@@ -324,8 +437,12 @@ function buildView(root) {
     const session = store;
     sending = true;
     updateControls();
-    show(submitStatus,'Отправляем отчёт…');
+    show(submitStatus,history ? 'Отправляем историю…' : 'Отправляем отчёт…');
     try {
+      if (history) {
+        await sendHistory(session,payload,today,body);
+        return;
+      }
       const saved = await session.submit({date:reportDate,slot:reportSlot,payload});
       if (!active(session)) return;
       if (form.elements.body.value===body) form.elements.body.value = '';
@@ -337,8 +454,8 @@ function buildView(root) {
       await loadReports();
     } catch (error) {
       if (!active(session)) return;
-      show(submitStatus,errorText(error,'submit'));
-      if (error?.status===409 || error?.code==='dot-report-conflict') {
+      show(submitStatus,errorText(error,history ? 'history' : 'submit'));
+      if (!history && (error?.status===409 || error?.code==='dot-report-conflict')) {
         setSelection(reportDate,reportSlot);
         selectionToUrl();
         await loadReports();
@@ -383,6 +500,9 @@ function buildView(root) {
     reasonRows.replaceChildren();
     get('[data-dot-report-meta]').textContent = '';
     form.elements.body.value = '';
+    mode.value = 'interval';
+    paintMode();
+    clearHistoryReceipts();
     show(accessStatus,'');
     show(submitStatus,'');
     show(permissionStatus,'');

@@ -11,8 +11,9 @@ const report = {date:'2027-01-02',slot:3,body:'Отчёт DOT\nЗаказано 
 
 function harness(role='owner',acceptPayload) {
   const records = new Map();
+  const failures = new Map();
   const queryFields = [];
-  let watcher;
+  let watcher, activeTransactions=0, peakTransactions=0;
   const snapshot = id=>({id:id.split('/').at(-1),exists:()=>records.has(id),data:()=>records.get(id)});
   const put = (path,data)=>{ records.set(path,data); };
   function querySnapshot({path,filters},fromCache=false,hasPendingWrites=false) {
@@ -45,16 +46,23 @@ function harness(role='owner',acceptPayload) {
     setDoc:async (path,data)=>put(path,data),
     runTransaction:async (_db,operation)=>{
       const writes = [];
-      const result = await operation({get:async path=>snapshot(path),set:(path,data)=>writes.push([path,data])});
-      for (const [path,data] of writes) put(path,data);
-      return result;
+      activeTransactions++;
+      peakTransactions = Math.max(peakTransactions,activeTransactions);
+      try {
+        const result = await operation({get:async path=>snapshot(path),set:(path,data)=>writes.push([path,data])});
+        for (const [path] of writes) if (failures.has(path)) throw failures.get(path);
+        for (const [path,data] of writes) put(path,data);
+        return result;
+      } finally {
+        activeTransactions--;
+      }
     },
     serverTimestamp:()=>({toDate:()=>new Date(stamp)})
   };
   const window = {skosDotMarketplaceSchema:schema};
   runInNewContext(source,{window});
   const store = window.makeSkosDotReportStore(sdk,{},{currentRole:()=>role,acceptPayload});
-  return {store,records,queryFields,setRole:value=>{ role = value; },
+  return {store,records,queryFields,failures,peakTransactions:()=>peakTransactions,setRole:value=>{ role = value; },
     emit:(fromCache,pending)=>watcher?.onNext(querySnapshot(watcher.target,fromCache,pending)),
     reject:failure=>watcher?.onError(failure)};
 }
@@ -192,4 +200,52 @@ test('DOT range readings select only the latest valid structured snapshot for ea
   assert.equal(updates.length,2);
   await assert.rejects(store.listRange(from,through),{status:403});
   stop();
+});
+
+const historyDay = (date,orders=4,mp='OZON')=>({date,rows:[{mp,org:'ООО «Скос»',values:{orders}}]});
+const backfill = (...reports)=>({version:1,reports});
+
+test('DOT preflights the entire pilot history before any day is written',async ()=>{
+  const {store,records,peakTransactions,setRole} = harness('owner',schema.pilotPayload);
+  const today = '2027-01-07';
+  const allowed = historyDay('2027-01-01');
+  const oversized = {...historyDay('2027-01-02'),rows:[{mp:'OZON',org:'ООО «Скос»',shop:'я'.repeat(24000),values:{orders:1}}]};
+  await assert.rejects(store.submitHistory({today,payload:backfill(allowed,historyDay('2027-01-07'))}),{status:400});
+  await assert.rejects(store.submitHistory({today,payload:backfill(allowed,historyDay('2027-01-02',4,'WB'))}),
+    {status:400,code:'dot-report-pilot'});
+  await assert.rejects(store.submitHistory({today,payload:backfill(allowed,oversized)}),{status:400,code:'dot-report-body'});
+  setRole('viewer');
+  await assert.rejects(store.submitHistory({today,payload:backfill(allowed)}),{status:403});
+  assert.equal(records.size,0);
+  assert.equal(peakTransactions(),0);
+});
+
+test('DOT history reports every immutable day and safely retries a partial upload',async ()=>{
+  const {store,records,failures,peakTransactions} = harness('owner',schema.pilotPayload);
+  const today = '2027-01-07';
+  const days = Array.from({length:6},(_,i)=>historyDay('2027-01-0'+(i+1)));
+  const read = receipts=>Array.from(receipts,row=>[row.id,row.status]);
+  await store.submit({date:days[0].date,slot:21,payload:{rows:days[0].rows}});
+  const protectedId = days[1].date+'_21';
+  const failedId = days[4].date+'_21';
+  await store.submit({date:days[1].date,slot:21,body:'Старый отчёт без числовых строк'});
+  failures.set('skosDotReports/'+failedId,Object.assign(new Error('connection lost'),{code:'unavailable'}));
+  const updates = [];
+  const payload = backfill(...days.reverse());
+  const attempted = await store.submitHistory({today,payload,onProgress:progress=>updates.push({...progress})});
+  assert.deepEqual(read(attempted),[
+    ['2027-01-01_21','duplicate'],['2027-01-02_21','conflict'],['2027-01-03_21','saved'],['2027-01-04_21','saved'],
+    ['2027-01-05_21','error'],['2027-01-06_21','saved']
+  ]);
+  assert.deepEqual(updates,[{completed:4,total:6},{completed:6,total:6}]);
+  assert.equal(peakTransactions(),4);
+  assert.equal(records.get('skosDotReports/'+protectedId).body,'Старый отчёт без числовых строк');
+  assert.equal(records.has('skosDotReports/'+failedId),false);
+  failures.clear();
+  const retry = await store.submitHistory({today,payload});
+  assert.deepEqual(read(retry),[
+    ['2027-01-01_21','duplicate'],['2027-01-02_21','conflict'],['2027-01-03_21','duplicate'],['2027-01-04_21','duplicate'],
+    ['2027-01-05_21','saved'],['2027-01-06_21','duplicate']
+  ]);
+  assert.equal((await store.listRange('2027-01-01','2027-01-06')).length,5);
 });

@@ -1,4 +1,5 @@
 const firstDay = '2020-01-01';
+const liveDays = 90;
 const idle = Object.freeze({status:'idle',snapshots:Object.freeze([])});
 
 function addDays(day,amount) {
@@ -77,8 +78,8 @@ export function createDotSummarySource({onChange=()=>{}}={}) {
 
   function watchRecent(current) {
     stopRecent(current);
-    const yesterday = addDays(current.today,-1);
-    const from = yesterday<firstDay ? firstDay : yesterday;
+    const liveFrom = addDays(current.today,-liveDays);
+    const from = liveFrom<firstDay ? firstDay : liveFrom;
     const through = addDays(current.today,1);
     const recent = current.recent = {status:'loading'};
     const active = ()=>current===session && current.recent===recent;
@@ -117,7 +118,7 @@ export function createDotSummarySource({onChange=()=>{}}={}) {
     const current = session;
     if (today!==current.today) {
       current.today = today;
-      current.cutoff = addDays(today,-2);
+      current.cutoff = addDays(today,-liveDays-1);
       void readHistory(current);
       watchRecent(current);
     }
