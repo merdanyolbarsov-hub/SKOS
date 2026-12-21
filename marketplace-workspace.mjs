@@ -20,6 +20,9 @@ import {yandexServicesTable} from './marketplace-yandex-services.mjs?v=20261220-
 import {planFinanceReportImport,reconcileFinanceReport} from './marketplace-finance-reports.mjs?v=20261220-summary-kernel';
 import {buildPayoutReconciliation} from './summary-reconciliation-payouts.mjs?v=20261217-ozon-balance';
 
+import {collectionStart,collectionSize,collectionCandidates,collectionIdentity,approvedCollection,
+  startsInCollectionPeriod} from './marketplace-collection-scope.mjs?v=dot-review-2';
+
 const {esc,fmtReportRub:rub} = window;
 const select = (field,value,label)=>`<option value="${esc(field)}" ${field===value ? 'selected' : ''}>${esc(label)}</option>`;
 const qty = new Intl.NumberFormat('ru-RU');
@@ -107,8 +110,9 @@ function connectionReadiness(settings,account) {
   if (!marketplaceWorker(settings,account.market)) return 'Настройте Worker';
   return '';
 }
+const activeArchiveOrg = owner=>window.skosOrganizationArchive?.isActive(owner)!==false;
 const activeAccounts = settings => managedConnections(settings)
-  .filter(row=>!row.archived && !row.paused && tokenOf(settings,row))
+  .filter(row=>!row.archived && !row.paused && activeArchiveOrg(row.org) && tokenOf(settings,row))
   .map(row=>({...row,token:tokenOf(settings,row)}));
 
 function readAccessIssues() {
@@ -178,6 +182,11 @@ function marketplaceQueueAccounts(accounts, today, selectedMonth) {
     return end ? {...account,syncTo:end,inferredInactive:true} : account;
   });
 }
+const candidatesForCollection = settings => collectionCandidates(managedConnections(settings),
+  org=>window.skosOrganizationArchive?.collectionOrgKey(org) || '');
+const collectionScope = settings => approvedCollection(candidatesForCollection(settings));
+const inCollection = (account,scope) => Boolean(scope?.has(collectionIdentity(account)));
+
 window.marketplaceShopsFor = (org,market,includeArchived = false) => {
   const ids = new Set(window.directoryRows('orgs').filter(row=>row.name===org || row.id===org).map(row=>row.id));
   return managedConnections({accounts:[]}).filter(row=>ids.has(row.org) && row.market===market &&
@@ -266,10 +275,13 @@ window.marketplaceStockAsset = date => {
   return fboStockValue(fboAccountsFor(date),date);
 };
 
+const hasArchivedOrganizations = ()=>Boolean(window.skosOrganizationArchive?.archived(window.db).length);
+
 window.marketplaceStockAssetHistory = date => {
   if (!window.db.erp?.marketplaceStockInAssets) return 0;
   const saved = live().stockValueMonths?.[date];
-  if (Number.isFinite(saved)) return saved;
+  // Old company-wide snapshots do not identify their contributing organizations.
+  if (!hasArchivedOrganizations() && Number.isFinite(saved)) return saved;
   return fboStockValue(fboAccountsFor(date),date);
 };
 
@@ -301,7 +313,7 @@ window.marketplaceStockAssetCoverage = date => {
     ...Object.values(live().accounts || {}).map(account=>account?.stockDay)]);
   const requested = sameDayFboCoverage(date);
   for (const day of [...days].filter(day=>/^\d{4}-\d{2}-\d{2}$/.test(day) && day<=date).sort().reverse()) {
-    if (Number.isFinite(saved[day])) {
+    if (!hasArchivedOrganizations() && Number.isFinite(saved[day])) {
       return {value:saved[day],date:day,partial:false,snapshotAccounts:null,totalAccounts:null,
         pricedQuantity:null,snapshotQuantity:null};
     }
@@ -422,14 +434,18 @@ function summaryOrderAccounts(entries,identity) {
   }));
 }
 
+const activeOrganizationAccounts = (entries,allowed)=>Object.fromEntries(
+  Object.entries(entries || {}).filter(([,row])=>row && allowed(row.org)));
+
 function readFboAccounts(date,withOrders=false) {
   const saved = live().accounts || {};
   const connections = managedConnections(getSettings());
   const identity = summaryOrderIdentity(marketplaceIdentity(),[
     ...connections.map(record=>['',record]),...Object.entries(saved)
   ]);
-  const configured = connections.map(record=>identity.account(record)).filter(Boolean);
-  const inputs = summaryOrderAccounts(saved,identity);
+  const active = window.skosOrganizationArchive?.predicate(window.db)?.isActive || (()=>true);
+  const configured = connections.map(record=>identity.account(record)).filter(row=>row && active(row.org));
+  const inputs = activeOrganizationAccounts(summaryOrderAccounts(saved,identity),active);
   const primary = new Map();
   const snapshots = new Map();
   // One cabinet can have a current account key and older labels in the saved cache.
@@ -626,7 +642,8 @@ window.marketplaceOrderReconciliation = scope => {
   const periods = connections.map(account=>[accountKey(account),account.syncFrom,account.syncTo,account.archived,
     account.mp,account.marketplace,account.platform,account.source,account.marketplaceShop,account.client,account.clientId,account.campaignId]);
   const identities = marketplaceIdentity(), resolveOrg = marketplaceOrgResolver(identities);
-  const snapshot = [today,api.revision,window.skosSummaryMarketplace,JSON.stringify(periods),JSON.stringify(identities),
+  const archiveVersion=JSON.stringify(window.db.erp?.organizationArchiveV1 || {});
+  const snapshot = [today,api.revision,window.skosSummaryMarketplace,archiveVersion,JSON.stringify(periods),JSON.stringify(identities),
     ...Object.keys(cached),...accounts.flatMap(account=>[
       account,account.orders,account.orders?.length,account.syncedMonths,account.ozonReturnMonths,account.wbStatusMonths
     ])];
@@ -643,8 +660,10 @@ window.marketplaceOrderReconciliation = scope => {
   const useSummary = scope.summaryHistory || scope.summaryRead;
   if (useSummary && window.skosSummaryMarketplace && !reconciliationInputs.summary) {
     const identity = summaryOrderIdentity(identities,[...connections.map(record=>['',record]),...Object.entries(cached)]);
-    reconciliationInputs.summary = {identity,linked:connections.map(record=>identity.account(record)).filter(Boolean),
-      accounts:normalizeMarketplaceOrderCache(summaryOrderAccounts(cached,identity),value=>value,{recoverSeparateDates:true})};
+    const active = window.skosOrganizationArchive?.predicate(window.db)?.isActive || (()=>true);
+    reconciliationInputs.summary = {identity,linked:connections.map(record=>identity.account(record)).filter(row=>row && active(row.org)),
+      accounts:normalizeMarketplaceOrderCache(activeOrganizationAccounts(summaryOrderAccounts(cached,identity),active),
+        value=>value,{recoverSeparateDates:true})};
   }
   const summary = useSummary && reconciliationInputs.summary;
   const resolved = summary ? summary.identity.scope(scope) : marketScope(scope,resolveOrg);
@@ -704,8 +723,9 @@ window.summaryMarketplaceArchive = request=>{
   if (window.skosSummaryMarketplace) {
     const identity = summaryOrderIdentity(identities,[...connections.map(record=>['',record]),
       ...Object.entries(live().accounts || {}),...Object.entries(archives || {})]);
-    const linked = connections.map(record=>identity.account(record)).filter(Boolean);
-    return summarizeMarketplaceBuyoutArchive(summaryOrderAccounts(archives,identity),identity.scope(request),today,
+    const active = window.skosOrganizationArchive?.predicate(window.db)?.isActive || (()=>true);
+    const linked = connections.map(record=>identity.account(record)).filter(row=>row && active(row.org));
+    return summarizeMarketplaceBuyoutArchive(activeOrganizationAccounts(summaryOrderAccounts(archives,identity),active),identity.scope(request),today,
       {connections:linked.length ? linked : undefined});
   }
   const resolveOrg = marketplaceOrgResolver(identities);
@@ -725,16 +745,22 @@ async function syncBuyoutHistory(scope,year,{closedOnly = false} = {}) {
   if (buyoutRun || !canManage()) return;
   await withMarketplaceQueue(async ()=>{
     if (buyoutRun || !canManage()) return;
-    const base = window.db, today = window.today(), settings = getSettings();
+    const base = window.db, today = window.today(), settings = getSettings(), permitted = collectionScope(settings);
+    if (!permitted || today<collectionStart) {
+      buyoutStatusScope = buyoutScopeKey(scope);
+      buyoutNotice = 'Сбор остановлен: проверьте список девяти кабинетов в настройках API.';
+      paintBuyoutHistory();
+      return;
+    }
     const history = base.erp?.marketplaceBuyoutHistory || {};
     const boundaries = new Map(window.marketplaceFinanceConnections().map(row=>[row.key,row.end]));
     const accounts = managedConnections(settings).flatMap(account=>{
-      if (!marketplaceAccountInScope(account,scope)) return [];
+      if (!inCollection(account,permitted) || !marketplaceAccountInScope(account,scope)) return [];
       const end = account.syncTo || boundaries.get(accountKey(account));
       return account.archived && !end ? [] : [{...account,...(end && {syncTo:end})}];
     });
     const tasks = planBuyoutHistory(accounts,live().accounts || {},history,year,today,scope.month)
-      .filter(task=>!closedOnly || window.db.locked?.[task.month]);
+      .filter(task=>startsInCollectionPeriod(task.month) && (!closedOnly || window.db.locked?.[task.month]));
     if (!tasks.length && closedOnly) return;
     buyoutStatusScope = buyoutScopeKey(scope);
     buyoutNotice = '';
@@ -750,8 +776,12 @@ async function syncBuyoutHistory(scope,year,{closedOnly = false} = {}) {
     const skipped = new Set();
     buyoutIssues = [];
     const updated = {...history};
+    const permittedKeys = new Set(accounts.map(accountKey));
     const changes = Object.fromEntries(Object.entries(window.unpublishedMarketplaceHistory?.({...scope,year}) || {})
-      .filter(([key,account])=>marketplaceAccountInScope(account,scope,key)));
+      .filter(([key,account])=>permittedKeys.has(key) && marketplaceAccountInScope(account,scope,key))
+      .map(([key,account])=>[key,{...account,months:Object.fromEntries(Object.entries(account.months || {})
+        .filter(([month])=>startsInCollectionPeriod(month)))}])
+      .filter(([,account])=>Object.keys(account.months).length));
     let saved = 0, partial = 0, persisted = 0;
     const save = () => {
       if (canManage() && window.db===base && saved>persisted) {
@@ -1488,7 +1518,7 @@ function planDailyOrderTasks(accounts,cache,today,force) {
     const key = accountKey(account), saved = cache[key];
     const {start,end} = marketplaceSyncPeriod(account);
     const lower = account.market==='WB' ? wbAvailableFrom(today) : rollingOrderStart(today);
-    const from = [start+'-01',startDate,lower].sort().at(-1);
+    const from = [start+'-01',startDate,lower,collectionStart].sort().at(-1);
     const through = end ? [window.stockMonthEnd(end),today].sort()[0] : today;
     if (from>through) continue;
     const add = (first,last,priority)=>{
@@ -1523,16 +1553,17 @@ function planDailyOrderTasks(accounts,cache,today,force) {
 async function syncMarketplaceMonths(settings,selectedMonth,{
   automatic = false,onlyAccount,rolling = false,orderScope,skipFinance = false
 } = {}) {
-  const syncDay = window.today();
+  const syncDay = window.today(), scope = collectionScope(settings);
+  if (!scope || syncDay<collectionStart || (selectedMonth && !startsInCollectionPeriod(selectedMonth))) return;
   const selected = account=>(!onlyAccount || accountKey(account)===onlyAccount) && (!orderScope ||
     marketplaceAccountInScope(account,orderScope));
   const rollingMonth = rollingOrderStart(syncDay).slice(0,7);
-  const selectedPeriod = month=>!rolling || month>=rollingMonth;
-  const connections = managedConnections(settings).filter(account=>!account.archived && selected(account));
+  const selectedPeriod = month=>startsInCollectionPeriod(month) && (!rolling || month>=rollingMonth);
+  const connections = managedConnections(settings).filter(account=>inCollection(account,scope) && selected(account));
   const resolveOrg = rolling && marketplaceOrgResolver(marketplaceIdentity());
   const readyAccounts = rolling ?
     readySummaryOrderAccounts(settings,resolveOrg,orderScope || {}) :
-    activeAccounts(settings).filter(account=>!connectionReadiness(settings,account));
+    activeAccounts(settings).filter(account=>inCollection(account,scope) && !connectionReadiness(settings,account));
   const accounts = readyAccounts.filter(selected);
   if (!accounts.length || syncing) return;
   const run = queue = {controller:new AbortController(),rolling,scope:orderScope};
@@ -2226,9 +2257,11 @@ window.summaryOrderHistoryScope = request=>{
 };
 
 function readySummaryOrderAccounts(settings,resolveOrg,scope) {
+  const permitted = collectionScope(settings);
+  if (!permitted) return [];
   const accounts = new Map();
   for (const configured of managedConnections(settings)) {
-    if (configured.archived || configured.paused) continue;
+    if (configured.archived || configured.paused || !inCollection(configured,permitted)) continue;
     const account = canonicalSummaryOrderAccount(configured,resolveOrg);
     const key = accountKey(account);
     if (!marketplaceAccountInScope(account,scope,key) || !marketplaceWorker(settings,account.market)) continue;
@@ -2260,7 +2293,7 @@ let pendingSummaryOrderSync, summaryOrderStatus = '';
 function includesRollingDate(selection,today) {
   if (!selection) return false;
   const earliest = marketplaceMarket(selection.market)==='WB' ? wbAvailableFrom(today) : rollingOrderStart(today);
-  const from = [selection.from,earliest,startDate].sort().at(-1);
+  const from = [selection.from,earliest,startDate,collectionStart].sort().at(-1);
   for (let start=from.slice(0,7)+'-01';start<=selection.through;) {
     const month = start.slice(0,7);
     const end = window.stockMonthEnd(month);
@@ -2338,10 +2371,14 @@ function openSettings(startSync = false) {
         <p data-ready-count class="section-hint"></p>
         <div class="row-actions">
           <button type="button" class="btn" data-new-connection>Добавить кабинет</button>
-          <button class="btn btn-primary" type="button" data-sync>Синхронизировать все кабинеты</button>
+          <button class="btn btn-primary" type="button" data-sync>Синхронизировать 9 кабинетов</button>
         </div>
       </div>
     </header>
+    <details data-collection-scope>
+      <summary class="btn">Кабинеты для сбора с 01.12.2026</summary>
+      <div data-collection-scope-cabinets></div>
+    </details>
     <details data-worker-settings>
       <summary class="btn">Настройки Worker</summary>
       <form data-relay class="form-grid" autocomplete="off">
@@ -2477,12 +2514,32 @@ function openSettings(startSync = false) {
   }
   let editing = null, view = 'current', pendingCheck = false, startingQueue = false, setupInProgress = false, auditController = null;
   const marketFilter = by('[data-market-filter]');
+  const setScopeNotice = 'Для сбора нужен один кабинет WB, Ozon и Яндекс Маркета на каждое из трёх юрлиц (всего 9). Сбор не запущен.';
+  function renderCollectionScope() {
+    const host = by('[data-collection-scope-cabinets]');
+    const candidates = candidatesForCollection(settings);
+    const approved = approvedCollection(candidates);
+    const hint = document.createElement('p');
+    hint.className = 'section-hint';
+    hint.textContent = approved ?
+      'Определены автоматически: '+collectionSize+' кабинетов. Если автообновление включено, SKOS может запускать сбор, пока открыт.' :
+      setScopeNotice;
+    const list = document.createElement('ul');
+    for (const account of candidates.values()) {
+      const row = document.createElement('li');
+      const issue = connectionReadiness(settings,account);
+      row.textContent = [orgName(account.org),marketNames[account.market],marketplaceCabinetId(account),
+        issue || 'Настроен'].filter(Boolean).join(' · ');
+      list.append(row);
+    }
+    host.replaceChildren(hint,list);
+  }
   const expandedMarkets = {current:new Set(),archive:new Set()};
   const cabinetPlural = new Intl.PluralRules('ru');
   marketFilter.onchange = ()=>renderAccounts(marketFilter.value);
   marketplaceSettingsBusy = ()=>pendingCheck || startingQueue || setupInProgress ||
     (dialog.contains(document.activeElement) && Boolean(document.activeElement?.closest('form')));
-  let financePeriod = recentStart(window.today()).slice(0,7);
+  let financePeriod = [recentStart(window.today()).slice(0,7),collectionStart.slice(0,7)].sort().at(-1);
   const updateOrg = selected => {
     const orgs = window.directoryRows('orgs',window.today()).filter(row=>!row.arch);
     const field = cabinet.elements.org;
@@ -2565,6 +2622,7 @@ function openSettings(startSync = false) {
     dialog.remove();
   };
   const renderAccounts = openMarket => {
+    renderCollectionScope();
     for (const tab of dialog.querySelectorAll('[data-connection-tab]')) tab.setAttribute('aria-pressed',String(tab.dataset.connectionTab===view));
     const host = by('[data-accounts]');
     for (const group of host.children) {
@@ -2582,6 +2640,7 @@ function openSettings(startSync = false) {
       .sort((a,b)=>orgName(a.org).localeCompare(orgName(b.org),'ru') || a.name?.localeCompare(b.name || '','ru') || 0);
     const results = readSyncResults();
     const accessIssues = readAccessIssues();
+    const confirmedAccounts = collectionScope(settings);
     const cards = rows.map(account=>{
       const row = document.createElement('div');
       row.className = 'market-connection';
@@ -2630,7 +2689,7 @@ function openSettings(startSync = false) {
         addAction('Редактировать',()=>editConnection(account));
         if (inactiveThrough) addAction('Проверить текущий месяц',()=>
           startQueue(window.today().slice(0,7),accountKey(account)));
-        if (!account.paused && tokenOf(settings,account)) {
+        if (!account.paused && inCollection(account,confirmedAccounts) && tokenOf(settings,account)) {
           const diagnostics = document.createElement('details');
           diagnostics.className = 'market-connection-diagnostics';
           diagnostics.open = opened.get(row.dataset.connection)?.includes(diagnostics.className) || false;
@@ -2641,7 +2700,7 @@ function openSettings(startSync = false) {
           period.type = 'month';
           period.className = 'input';
           period.dataset.financePeriod = '';
-          period.min = defaultMarketplaceMonth;
+          period.min = collectionStart.slice(0,7);
           period.max = window.today().slice(0,7);
           period.value = financePeriod;
           period.oninput = ()=>{financePeriod = period.value;};
@@ -2760,6 +2819,8 @@ function openSettings(startSync = false) {
     by('[data-wb-period]').hidden = !entries.some(row=>row.market==='WB' && !row.archived);
   };
   async function verifyAccountFinance(account,checkBalance = false) {
+    if (!inCollection(account,collectionScope(settings))) return tell(setScopeNotice);
+    if (!startsInCollectionPeriod(financePeriod)) return tell('Данные до 01.12.2026 доступны только из сохранённой истории.');
     if (startingQueue || !marketplaceWorker(settings,account.market)) {
       tell('Сначала сохраните адрес и ключ Worker для площадки.');
       return;
@@ -2793,6 +2854,8 @@ function openSettings(startSync = false) {
     }
   }
   async function verifyYandexSellers(account) {
+    if (!inCollection(account,collectionScope(settings))) return tell(setScopeNotice);
+    if (!startsInCollectionPeriod(financePeriod)) return tell('Данные до 01.12.2026 доступны только из сохранённой истории.');
     if (startingQueue || !marketplaceWorker(settings,account.market)) {
       tell('Сохраните адрес и ключ Worker для Яндекс Маркета.');
       return;
@@ -2851,6 +2914,8 @@ function openSettings(startSync = false) {
     }
   }
   async function auditOzonAccount(account) {
+    if (!inCollection(account,collectionScope(settings))) return tell(setScopeNotice);
+    if (!startsInCollectionPeriod(financePeriod)) return tell('Данные до 01.12.2026 доступны только из сохранённой истории.');
     if (startingQueue || !marketplaceWorker(settings,account.market)) {
       tell('Сначала сохраните адрес и ключ Worker для Ozon.');
       return;
@@ -2902,6 +2967,8 @@ function openSettings(startSync = false) {
     }
   }
   async function syncOzonAccountReturns(account) {
+    if (!inCollection(account,collectionScope(settings))) return tell(setScopeNotice);
+    if (!startsInCollectionPeriod(financePeriod)) return tell('Данные до 01.12.2026 доступны только из сохранённой истории.');
     if (startingQueue || !marketplaceWorker(settings,account.market)) {
       tell('Сначала сохраните адрес и ключ Worker для Ozon.');
       return;
@@ -3085,6 +3152,7 @@ function openSettings(startSync = false) {
     } catch (error) { showCabinetFeedback(error.message); }
   };
   async function verifyConnection(account) {
+    if (!inCollection(account,collectionScope(settings))) return tell(setScopeNotice);
     if (!canManage() || syncing || pendingCheck) return;
     const button = by('[data-test-connection]');
     try {
@@ -3161,14 +3229,17 @@ function openSettings(startSync = false) {
   };
   async function startQueue(selectedMonth,onlyAccount) {
     if (!canManage() || syncing || startingQueue || pendingCheck) return;
+    const approved = collectionScope(settings);
+    if (!approved) { by('[data-collection-scope]').open = true; return tell(setScopeNotice); }
+    if (selectedMonth && !startsInCollectionPeriod(selectedMonth)) return tell('Сбор начинается с 01.12.2026.');
     if (selectedMonth && window.db.locked?.[selectedMonth]) {
       return tell('Месяц '+selectedMonth+' закрыт. Для загрузки исправления откройте этот месяц.');
     }
     if (!cabinet.hidden) return tell('Сначала сохраните кабинет или закройте его форму.');
-    const connections = managedConnections(settings).filter(account=>!account.archived);
+    const connections = managedConnections(settings).filter(account=>inCollection(account,approved) &&
+      (!onlyAccount || accountKey(account)===onlyAccount));
     if (!connections.length) {
-      editConnection();
-      return tell('Добавьте первый кабинет и сохраните его ключ API.');
+      return tell('Этот кабинет не входит в согласованный список.');
     }
     if (!connections.some(account=>!connectionReadiness(settings,account))) {
       const needsWorker = connections.some(account=>connectionReadiness(settings,account)==='Настройте Worker');

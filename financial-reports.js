@@ -28,7 +28,9 @@
     return new Date(Date.UTC(year,month-1+offset,1)).toISOString().slice(0,7);
   };
 
+  const activeFinanceOwner = () => window.skosOrganizationArchive?.predicate(window.db)?.visible || (()=>true);
   function manualMarketplaceReference({year,month,org='ALL',market='ALL',scheme='ALL'}) {
+    const visible = activeFinanceOwner();
     const scope = window.marketplaceFinanceScope;
     const aliases = new Map();
     const owner = (value,period)=>{
@@ -37,7 +39,7 @@
       ]));
       return aliases.get(period)(value);
     };
-    const reports = (window.db.reports || []).filter(report=>window.isManualMarketplaceReport?.(report)).map(report=>{
+    const reports = (window.db.reports || []).filter(report=>visible(report?.org) && window.isManualMarketplaceReport?.(report)).map(report=>{
       const period = window.reportPeriod(report);
       return {report,period,mp:scope.marketplace(report.mp),scheme:scope.fulfillment(report.scheme)};
     }).filter(({report,period,mp,scheme:reportScheme})=>
@@ -302,18 +304,19 @@
     return movements;
   };
 
-  function balanceValues(day,today,{store,taxPayments,taxOpening}) {
+  function balanceValues(day,today,{store,taxPayments,taxOpening,visible}) {
     const current = day === today;
     const month = day.slice(0,7);
     const rate = window.getRate(month);
-    const cash = window.ddsBalancesAt(day).reduce((sum,{end,cur})=>sum+end*(cur==='USD' ? rate : 1),0);
+    const cash = window.ddsBalancesAt(day).filter(({id})=>visible(id)).reduce((sum,{end,cur})=>sum+end*(cur==='USD' ? rate : 1),0);
     const savedStock = !current && (store.stockMonthFacts?.[month] || store.stockClosures?.[month]);
     const inventory = savedStock || window.calcStockStats(current ? undefined : day);
     const stockRate = savedStock?.rate ?? rate;
     const fbo = window.marketplaceStockAsset ? window.marketplaceStockAsset(day) : 0;
-    const fixed = current ? store.osList.reduce((sum,item)=>sum+(item.arch ? 0 : window.fixedAssetAmounts(item).remaining),0) :
-      historicalFixedAssets(store.osList,month);
-    const tax = taxOpening + window.taxAccrualThrough(taxBalanceStart,month) +
+    const activeAssets = store.osList.filter(item=>visible(item.org));
+    const fixed = current ? activeAssets.reduce((sum,item)=>sum+(item.arch ? 0 : window.fixedAssetAmounts(item).remaining),0) :
+      historicalFixedAssets(activeAssets,month);
+    const tax = taxOpening + window.taxAccrualThrough(taxBalanceStart,month,visible) +
       taxPayments.reduce((sum,{date,cents})=>date<=day ? sum+cents : sum,0)/100;
     const stock = inventory.totalUsd*stockRate + (fbo ?? 0);
     const assets = cash + stock + (fixed ?? 0);
@@ -362,11 +365,11 @@
     const first = taxBalanceStart;
     const period = /^\d{4}-(0[1-9]|1[0-2])$/.test(stockPeriod) && stockPeriod >= first && stockPeriod <= now ? stockPeriod : now;
     const cutoff = month => month === now ? today : window.stockMonthEnd(month);
-    const store = window.ensureStore();
-    const taxPayments = window.recordedTaxCashMovements().filter(({date})=>date.slice(0,7)>=first);
+    const store = window.ensureStore(), visible = activeFinanceOwner();
+    const taxPayments = window.recordedTaxCashMovements().filter(({date,wallet})=>visible(wallet) && date.slice(0,7)>=first);
     const context = {
-      store,taxPayments,
-      taxOpening:store.taxDebts.reduce((sum,item)=>sum+window.reportCents(num(item.debt)),0)/100
+      store,taxPayments,visible,
+      taxOpening:store.taxDebts.filter(item=>visible(item.org)).reduce((sum,item)=>sum+window.reportCents(num(item.debt)),0)/100
     };
     const states = new Map();
     const get = month => {

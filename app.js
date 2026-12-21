@@ -415,27 +415,10 @@
 
   window.exportJson = () => {
     if (window.__skosReadOnly) return;
-    window.flushLocalSave();
-    const {cloud, tab, ...data} = window.db;
-    const snapshot = {schema:1,data,folderNames:window.getFolderNames()};
-    const backup = new Blob([JSON.stringify(snapshot)], {type:'application/json;charset=utf-8'});
-    window.skosDownload(backup, 'SKOS_3_Backup_' + window.today() + '.json');
+    if (window.downloadSkosPortableBackup) return window.downloadSkosPortableBackup();
+    window.showToastProgress('Дождитесь загрузки безопасной выгрузки.',3500);
   };
 
-  window.importJson = ev => {
-    const f = ev?.target?.files?.[0]; if (!f) return;
-    window.showToastProgress('⏳ Загрузка резервной копии...');
-    const r = new FileReader();
-    r.onload = e => {
-      try {
-        Object.assign(window.db, JSON.parse(e.target.result), { tab: window.db.tab });
-        window.ensureStore(); window.flushLocalSave(); window.onPerChange();
-        window.showToastProgress('✅ Бэкап загружен!', 2500);
-        alert('✅ Бэкап загружен! Нажмите «☁️ Облако», чтобы сохранить его на сервере.');
-      } catch (err) { alert('❌ Ошибка файла: ' + err.message); }
-    };
-    r.readAsText(f, 'UTF-8'); ev.target.value = '';
-  };
 
   window.tab = id => {
     if (id === 'set') id = 'dict';
@@ -776,14 +759,17 @@
     return taxPeriods(tax).map((period,index)=>[period,index===2 ? total-2*portion : portion]);
   }
 
-  window.taxAccrualThrough = (from,through) => (window.db.taxes || []).reduce((sum,tax)=>sum + taxAccruals(tax)
+  window.taxAccrualThrough = (from,through,visible=()=>true) => (window.db.taxes || []).filter(tax=>visible(tax.org))
+    .reduce((sum,tax)=>sum + taxAccruals(tax)
     .reduce((total,[period,cents])=>isAccountingMonth(period) && period>=from && period<=through ? total+cents : total,0),0)/100;
 
+  const activeFinanceOwner = () => window.skosOrganizationArchive?.predicate(window.db)?.visible || (()=>true);
   function periodOrgCharges(yr, mo, org) {
+    const visible = activeFinanceOwner();
     let taxCents = 0, expRub = 0;
     let hasTaxAccruals = false, hasOperatingExpenses = false;
     for (const tax of window.db.taxes || []) {
-      if (org !== 'ALL' && tax.org !== org) continue;
+      if (!visible(tax.org) || (org !== 'ALL' && tax.org !== org)) continue;
       for (const [period,cents] of taxAccruals(tax)) {
         if ((yr !== 'ALL' && period.slice(0,4) !== String(yr)) || (mo !== 'ALL' && period.slice(-2) !== mo)) continue;
         hasTaxAccruals = true;
@@ -791,7 +777,7 @@
       }
     }
     for (const expense of window.db.expenses || []) {
-      if ((yr !== 'ALL' && String(expense.yr) !== String(yr)) || (org !== 'ALL' && expense.org !== org)) continue;
+      if (!visible(expense.org) || (yr !== 'ALL' && String(expense.yr) !== String(yr)) || (org !== 'ALL' && expense.org !== org)) continue;
       const period = expenseMonth(expense);
       if (mo !== 'ALL' && period.slice(-2) !== mo) continue;
       hasOperatingExpenses = true;
@@ -833,7 +819,8 @@
   }
 
   window.calcPeriodStats = function (yr, mo, orgF, mp = 'ALL', scheme = 'ALL') {
-    const financial = marketplacePeriodStats(filterMarketplaceReports(window.db.reports || [], yr, mo, orgF, mp, scheme));
+    const visible = activeFinanceOwner();
+    const financial = marketplacePeriodStats(filterMarketplaceReports((window.db.reports || []).filter(row=>visible(row?.org)), yr, mo, orgF, mp, scheme));
     let depMonth = 0, defectRub = 0;
     const includeOrgCosts = window.db.mode === 'FULL' && mp === 'ALL' && scheme === 'ALL';
     const charges = includeOrgCosts ? periodOrgCharges(yr,mo,orgF) :
@@ -845,7 +832,7 @@
       const currentYear = Number(todayMonth.slice(0,4));
       const year = yr === 'ALL' ? currentYear : Number(yr);
       depMonth = e.osList.reduce((sum, asset) => {
-        if (orgF !== 'ALL' && asset.org !== orgF) return sum;
+        if (!visible(asset.org) || (orgF !== 'ALL' && asset.org !== orgF)) return sum;
         const archives = asset.archivePeriods || [];
         if (asset.arch && !archives.length) return sum;
         const start = fixedAssetStartMonth(asset);
@@ -874,11 +861,11 @@
         }
         return sum + depreciation;
       }, 0);
-      defectRub = e.defects.filter(d => (orgF === 'ALL' || d.org === orgF) &&
+      defectRub = e.defects.filter(d => visible(d.org) && (orgF === 'ALL' || d.org === orgF) &&
         (yr === 'ALL' || String(d.date).startsWith(yr)) && (mo === 'ALL' || String(d.date).slice(5, 7) === mo))
         .reduce((s, d) => s + window.num(d.qty) * window.num(d.unitUsd) * window.getAccountingRate(String(d.date).slice(0,7)), 0);
       if (orgF==='ALL') defectRub += (e.materialDefects || []).filter(row=>
-        (yr==='ALL' || row.date?.startsWith(yr)) && (mo==='ALL' || row.date?.slice(5,7)===mo))
+        visible(row.org) && (yr==='ALL' || row.date?.startsWith(yr)) && (mo==='ALL' || row.date?.slice(5,7)===mo))
         .reduce((sum,row)=>sum + window.num(row.qty)*window.num(row.priceUsd)*window.getAccountingRate(row.date?.slice(0,7)),0);
     }
     const net = financial.mpProf - charges.taxMonth - charges.expRub - depMonth - defectRub;
@@ -1912,7 +1899,7 @@
     return [year,String(Number(month)-1).padStart(2,'0')];
   }
 
-  function executiveChargeRows(scope,scopedReports,coverageFor,readSales,legalEntity) {
+  function executiveChargeRows(scope,scopedReports,coverageFor,readSales,legalEntity,visible=activeFinanceOwner()) {
     const charges = new Map(), memo = new Map();
     const today = window.today().slice(0,7);
     const marketOrder = [...marketplaceNames.keys()];
@@ -1924,7 +1911,7 @@
     for (const tax of window.db.taxes || []) {
       for (const [writtenMonth,cents] of taxAccruals(tax,executiveAmount)) {
         const period = window.reportPeriod({per:writtenMonth});
-        if (!isAccountingMonth(period) || !tax.org) continue;
+        if (!isAccountingMonth(period) || !tax.org || !visible(tax.org)) continue;
         const entry = get(period,legalEntity(tax.org,period));
         entry.taxRecorded = true;
         entry.taxCents += cents;
@@ -1932,7 +1919,7 @@
     }
     for (const expense of window.db.expenses || []) {
       const period = window.reportPeriod(expense);
-      if (!isAccountingMonth(period) || !expense.org) continue;
+      if (!isAccountingMonth(period) || !expense.org || !visible(expense.org)) continue;
       const amount = executiveAmount(expense.amt);
       if (amount==null) continue;
       const usd = String(expense.cur ?? '').trim().toUpperCase()==='USD';
@@ -2093,7 +2080,7 @@
     return first.from<=second.through && second.from<=first.through;
   }
 
-  function createExecutiveFinance({org='ALL',scheme='ALL',mode='FULL',registryHistoryFrom='',bookedTaxesOnly=false,summaryScope=false} = {}) {
+  function createExecutiveFinance({org='ALL',scheme='ALL',mode='FULL',registryHistoryFrom='',bookedTaxesOnly=false,summaryScope=false,includeArchived=false} = {}) {
     const scopeValues = window.marketplaceFinanceScope;
     const summary = summaryScope ? window.skosSummaryMarketplace : null;
     const priorityRegistry = scopeValues.priorityRegistry;
@@ -2106,7 +2093,8 @@
       ]));
       return aliases.get(period)(value,market);
     };
-    const connections = window.marketplaceFinanceConnections?.() || [];
+    const visible = includeArchived ? ()=>true : activeFinanceOwner();
+    const connections = (window.marketplaceFinanceConnections?.() || []).filter(row=>visible(row.org));
     const byShop = new Map(connections.map(connection=>[connection.key,connection]));
     const resolveShop = (key,period)=>{
       if (!summary || !key || byShop.has(key)) return key;
@@ -2130,7 +2118,8 @@
       }
       return normalized.get(report);
     };
-    const allReports = (window.db.reports || []).filter(report=>report && typeof report==='object').map(normalizeReport);
+    const allReports = (window.db.reports || []).filter(report=>report && typeof report==='object' &&
+      visible(report.org || summary?.shopParts(report.marketplaceShop)?.[0])).map(normalizeReport);
     const selections = ({year,month,market,org:entity=org})=>{
       const selectedMonth = scopeValues.month(month);
       const period = String(year)+'-'+selectedMonth;
@@ -2303,7 +2292,7 @@
     const chargeRows = (row,entity=org)=>{
       if (mode==='MP') return [{scopedRevenue:row.netRevenue,closed:true,taxRecorded:false,expenses:0,fullScope:true}];
       entity = legalEntity(entity,isAccountingMonth(row.period) ? row.period : '');
-      if (!readers.has(entity)) readers.set(entity,executiveChargeRows({org:entity,scheme},scopedReports,coverageFor,readSales,legalEntity));
+      if (!readers.has(entity)) readers.set(entity,executiveChargeRows({org:entity,scheme},scopedReports,coverageFor,readSales,legalEntity,visible));
       return readers.get(entity)(row);
     };
     const read = (scope,includeLegacy=false)=>{
@@ -2345,8 +2334,9 @@
     const reports = finance.scopedReports(selected.year,selected.month,selected.market,selected.org,selected.scheme);
     const periods = new Set([...coverage.rows.map(row=>row.period),...reports.map(window.reportPeriod)]);
     if (window.db.mode!=='MP' && selected.market==='ALL' && selected.scheme==='ALL') {
+      const visible = activeFinanceOwner();
       const consider = (per,owner)=>{
-        if (per>today || !isAccountingMonth(per) || (selected.org!=='ALL' &&
+        if (!visible(owner) || per>today || !isAccountingMonth(per) || (selected.org!=='ALL' &&
             finance.legalEntity(selected.org,per)!==finance.legalEntity(owner,per))) return;
         periods.add(per);
       };
@@ -2416,7 +2406,9 @@
       const snapshot = dot.build(reports,{...options,scope:selection,priorScope});
       if (snapshot) {
         document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(market);
-        period.view.paint({...snapshot,todayDate:moscowDay,financeBasis:range && {...range,dated:true},
+        const readDotDay = day=>dot.build(reports,{...options,
+          scope:{...selection,year:'ALL',month:'ALL',from:day,through:day}})?.finance;
+        period.view.paint({...snapshot,readDotDay,todayDate:moscowDay,financeBasis:range && {...range,dated:true},
           financeNote:[snapshot.financeNote,state.status==='loading' ? 'Загружаются остальные отчёты DOT.' :
             state.stale ? 'Не удалось обновить данные DOT. Показаны последние полученные значения.' : '']
             .filter(Boolean).join(' ')});
@@ -2450,10 +2442,10 @@
       itemsByReport.get(id).push(item);
     }
     const linkedItems = report=>itemsByReport.get(String(report.id ?? '').trim()) || [];
-    const taxPayments = [];
+    const taxPayments = [], visible = activeFinanceOwner();
     for (const {date,wallet,cents} of window.recordedTaxCashMovements?.() || []) {
       const day = keys.localDay(date);
-      if (!day || day>today || !Number.isSafeInteger(cents) || cents>=0) continue;
+      if (!visible(wallet) || !day || day>today || !Number.isSafeInteger(cents) || cents>=0) continue;
       const per = day.slice(0,7);
       if (org!=='ALL' && (!wallet || finance.legalEntity(wallet,per)!==finance.legalEntity(org,per))) continue;
       taxPayments.push({day,per,amount:-cents});
@@ -4783,7 +4775,7 @@
     if (removedReports || removedItems) try {
       // Use the normal backup format so the owner can recover with the existing backup importer.
       const {cloud,tab,...data} = window.db;
-      const backup = new Blob([JSON.stringify({schema:1,data,folderNames:window.getFolderNames()})], {type:'application/json;charset=utf-8'});
+      const backup = new Blob([JSON.stringify(window.skosCloudVersions.portable({schema:1,data,folderNames:window.getFolderNames()}))], {type:'application/json;charset=utf-8'});
       window.skosDownload(backup, 'SKOS-до-перезагрузки-МП-' + window.today() + '.json');
       const next = {...db,reports:remainingReports,itemSales:remainingItems};
       try {
@@ -6388,10 +6380,11 @@
       const date = (summary && window.skosSummaryPeriod?.view.range?.through) || window.directorySelectMonth(id);
       let rows = window.directoryRows('orgs',date);
       if (id==='f-org') {
-        const byName = new Map([...(window.db.orgs || []),...rows].filter(row=>row?.name)
+        const visible = activeFinanceOwner();
+        const byName = new Map([...(window.db.orgs || []),...rows].filter(row=>row?.name && visible(row.id || row.name))
           .map(row=>[row.name,{...row,arch:false}]));
         const selected = document.getElementById(id).selectedOptions[0];
-        if (selected?.value && selected.value!=='ALL' && !byName.has(selected.value)) {
+        if (selected?.value && selected.value!=='ALL' && visible(selected.value) && !byName.has(selected.value)) {
           byName.set(selected.value,{name:selected.value,dirLabel:selected.textContent});
         }
         rows = [...byName.values()];
@@ -6471,21 +6464,6 @@
     });
   }
 
-  function validateSkosBackup(backup, folders) {
-    const isRecord = value => value && Object.getPrototypeOf(value) === Object.prototype;
-    const required = ['orgs','skus','reports','itemSales','dds'];
-    const arrays = ['cashWallets','ddsCats','taxes','expenses'];
-    const maps = ['erp','locked','rates','rateText','initBalances','ddsHashes'];
-    if (!isRecord(backup) || !required.every(key=>Array.isArray(backup[key]))) throw new Error('Выберите резервную копию SKOS.');
-    for (const key of [...required,...arrays.filter(key=>Object.hasOwn(backup,key))]) {
-      if (!Array.isArray(backup[key]) || !backup[key].every(isRecord)) throw new Error('Проверьте раздел резервной копии: ' + key + '.');
-    }
-    for (const key of maps) {
-      if (Object.hasOwn(backup,key) && !isRecord(backup[key])) throw new Error('Проверьте раздел резервной копии: ' + key + '.');
-    }
-    if (folders != null && !isRecord(folders)) throw new Error('Проверьте папки товаров в резервной копии.');
-  }
-
   window.importJson = function (ev) {
     if (window.__skosReadOnly) return;
     const f = getPickedFile(ev); if (!f) return; ev.target.value = '';
@@ -6498,39 +6476,8 @@
           window.applySheetsTransfer2026(payload);
           return;
         }
-        const versioned = payload?.schema === 1 && payload.data;
-        const backup = versioned ? payload.data : payload;
-        const folders = versioned ? payload.folderNames ?? {} : undefined;
-        validateSkosBackup(backup,folders);
-        if (!confirm('Открыть резервную копию вместо текущей базы в этом браузере? Отчётов МП: ' + backup.reports.length +
-          ' · ДДС: ' + backup.dds.length + '.')) return;
-        const {cloud, tab, ...data} = backup;
-        const next = {...window.db, ...data};
-        const before = JSON.stringify(window.db);
-        let archived = false, previousArchived = false;
-        if (window.archiveSkosImportDraft) {
-          try { previousArchived = await window.archiveSkosImportDraft(JSON.parse(before)); } catch {}
-          try { archived = await window.archiveSkosImportDraft(next,folders,true); } catch {}
-          if (window.__skosReadOnly || JSON.stringify(window.db) !== before) {
-            throw new Error('Открытая база изменилась. Проверьте её и загрузите копию снова.');
-          }
-        }
-        if (!previousArchived) window.skosDownload(new Blob([JSON.stringify({schema:1,data:JSON.parse(before),folderNames:window.getFolderNames()})],
-          {type:'application/json;charset=utf-8'}),'SKOS-до-восстановления-' + window.today() + '.json');
-        if (!archived) localStorage.setItem(window._CFG.KEY, JSON.stringify(next));
-        if (versioned) {
-          window.getFolderNames = () => folders;
-          try {
-            localStorage.setItem(window._CFG.FMAP, JSON.stringify(folders));
-            window.getFolderNames = storedFolderNames;
-          } catch (error) {
-            if (!archived) throw error;
-          }
-        }
-        Object.assign(window.db, next);
-        window.markSkosBackupReplacement?.();
-        window.ensureStore(); window.flushLocalSave(); window.onPerChange();
-        alert('Бэкап загружен. Отчётов МП: ' + window.db.reports.length + '. Для публикации откройте «Сводка → Облако».');
+        if (!window.restoreSkosPortableBackup) throw new Error('Безопасное восстановление пока не загружено.');
+        await window.restoreSkosPortableBackup(payload);
       } catch (err) {
         alert('Бэкап не загружен. ' + (err.name === 'QuotaExceededError' ? 'В браузере не хватило места для черновика.' : err.message));
       }

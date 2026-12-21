@@ -5,6 +5,7 @@ import {runInNewContext} from 'node:vm';
 import '../marketplace-finance-period.js';
 import {applyFinanceReport,makeFinanceReport,planFinanceReportImport,reconcileFinanceReport} from '../marketplace-finance-reports.mjs';
 import {parseSummaryMoney} from '../summary-accounting.mjs';
+import organizationArchive from '../organization-archive.js';
 
 const periodOf = globalThis.marketplaceFinanceReportPeriod;
 const scopeOf = globalThis.marketplaceFinanceScope;
@@ -170,8 +171,9 @@ test('the financial reader uses the archived record once and retains its provisi
   const read = runInNewContext(declarations+
     section('  function filterMarketplaceReports','  const isHistoricalWb')+
     section('  function executiveReportMoney','  function executiveReportCosts')+
+    section('  const activeFinanceOwner','  function periodOrgCharges')+
     section('  function createExecutiveFinance','  window.createExecutiveFinanceReader')+
-    `\nregistryHistoryFrom=>createExecutiveFinance({org:'ALL',scheme:'ALL',registryHistoryFrom}).raw('2026','10','OZON')`,{window});
+    `\n(registryHistoryFrom,includeArchived=false)=>createExecutiveFinance({org:'ALL',scheme:'ALL',registryHistoryFrom,includeArchived}).raw('2026','10','OZON')`,{window});
   const raw = read('');
   assert.deepEqual(Array.from(raw.ids),['archive','other-org']);
   assert.equal(raw.net,210);
@@ -184,6 +186,9 @@ test('the financial reader uses the archived record once and retains its provisi
   assert.deepEqual(Array.from(old.ids),['archive']);
   assert.equal(old.net,100);
   assert.equal(old.coverage.apiReports,0);
+  window.skosOrganizationArchive = organizationArchive;
+  assert.deepEqual(Array.from(read('').ids),['archive']);
+  assert.deepEqual(Array.from(read('',true).ids),['archive','other-org']);
   assert.deepEqual(window.db.reports,[overlapping,archive,separate]);
 });
 

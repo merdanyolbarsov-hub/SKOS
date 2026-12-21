@@ -103,6 +103,188 @@
   let openedArchive = false, draftBaseVersion = null, applyingOwner = false;
   let workingRevision = 0;
   let user, role, timer, stopWatching, currentVersion, session = 0, updating = false, publishing = false;
+  const recovery = window.skosCloudVersions;
+  let lastSynced, lastBackup, saveError = '', backupError = '', pendingSave = false, needsConflictReview = false;
+  let saveTimer, lastAttempt = 0, backupAttempt = 0, backupRunning = false, markedPeriods = {};
+  const cloudPanel = makeCloudPanel();
+  const automaticKey = () => 'skos_cloud_autosave:' + user?.uid;
+  function autoEnabled() {
+    try { return role==='owner' && localStorage.getItem(automaticKey())==='on'; } catch { return false; }
+  }
+  function showCloudPanel() {
+    if (!cloudPanel || !recovery) return;
+    cloudPanel.hidden = role!=='owner' || !ownerCloudReady;
+    if (cloudPanel.hidden) return;
+    const show = (name,value) => { cloudPanel.querySelector('[data-backup-' + name + ']').textContent = value; };
+    let connection = navigator.onLine===false ? 'Без сети' :
+      saveError ? 'Нужна проверка' : lastSynced ? 'Подключено' : 'Проверяем';
+    show('connection',connection);
+    show('saved',ownerLatest?.date ? format(ownerLatest.date) : 'Ещё не сохранено');
+    show('sync',lastSynced ? format(lastSynced) : '—');
+    show('date',lastBackup ? format(lastBackup) : '—');
+    const info = [saveError,backupError,openedArchive ? 'Открыта версия для проверки; автосохранение приостановлено.' :
+      pendingSave ? 'Есть непереданные изменения.' : ''].filter(Boolean).join(' ');
+    const issue = cloudPanel.querySelector('[data-backup-error]');
+    issue.textContent = info;
+    issue.hidden = !info;
+    cloudPanel.querySelector('[data-backup-auto]').checked = autoEnabled();
+    for (const button of cloudPanel.querySelectorAll('button[data-cloud-owner]')) {
+      button.disabled = publishing || updating || window.__skosReadOnly;
+    }
+  }
+  function makeCloudPanel() {
+    const target = document.querySelector('#tab-dash #summary-kpis');
+    if (!target || !recovery) return null;
+    const panel = document.createElement('section');
+    panel.className = 'card';
+    panel.hidden = true;
+    panel.setAttribute('aria-labelledby','skos-backup-title');
+    panel.innerHTML = `<div class="card-header"><h2 class="card-title" id="skos-backup-title">Облачное сохранение</h2></div>
+      <p class="section-hint">Облако: <strong data-backup-connection></strong> · Сохранено: <time data-backup-saved></time> ·
+        Синхронизация: <time data-backup-sync></time> · Последняя резервная копия: <time data-backup-date></time></p>
+      <label><input type="checkbox" data-backup-auto> Автосохранение в Firebase после изменений</label>
+      <p class="section-hint">Публикации видит читатель SKOS. Пока SKOS открыт, он отмечает дневную, недельную и месячную версии. Офлайн изменения остаются в черновике браузера.</p>
+      <p role="status" data-backup-error hidden></p>
+      <div class="row-actions">
+        <button type="button" class="btn btn-success" data-cloud-owner data-backup-save>Сохранить сейчас</button>
+        <button type="button" class="btn" data-cloud-owner data-backup-pull>Синхронизировать</button>
+        <button type="button" class="btn" data-cloud-owner data-backup-create>Создать резервную копию</button>
+        <button type="button" class="btn" data-cloud-owner data-backup-before>Копия перед обновлением</button>
+        <button type="button" class="btn" data-cloud-owner data-backup-history>История сохранений</button>
+        <button type="button" class="btn" data-cloud-owner data-backup-restore>Восстановить данные</button>
+        <button type="button" class="btn" data-backup-excel>Скачать Excel</button>
+        <button type="button" class="btn" data-cloud-owner data-backup-download>Скачать полную резервную копию</button>
+      </div>`;
+    (target.parentElement?.querySelector('#summary-range-report') || target).after(panel);
+    const get = name=>panel.querySelector('[data-backup-'+name+']');
+    get('auto').onchange = event => {
+      if (role!=='owner') return;
+      if (event.target.checked && !confirm('Автоматически публиковать изменения в Firebase, где их видит читатель SKOS?')) {
+        event.target.checked = false;
+        return;
+      }
+      try { localStorage.setItem(automaticKey(),event.target.checked ? 'on' : 'off'); }
+      catch { saveError = 'Не удалось сохранить настройку автосохранения.'; }
+      if (event.target.checked) { pendingSave = true; scheduleSave(); }
+      else clearTimeout(saveTimer);
+      showCloudPanel();
+    };
+    get('save').onclick = () => window.syncCloud();
+    get('pull').onclick = async () => {
+      await refreshOwner();
+      if (pendingSave && !openedArchive && !needsConflictReview && navigator.onLine!==false) {
+        await window.syncCloud({skipHistory:true});
+      }
+    };
+    get('create').onclick = () => makeManualBackup('manual');
+    get('before').onclick = () => makeManualBackup('pre_update');
+    get('history').onclick = () => window.openSkosVersions();
+    get('restore').onclick = () => window.openSkosVersions(null,true);
+    get('excel').onclick = () => {
+      if (window.skosExportWorkbook) return window.skosExportWorkbook();
+      window.showToastProgress('Выгрузка XLSX не загружена.',3000);
+    };
+    get('download').onclick = () => downloadPortableBackup();
+    return panel;
+  }
+
+  function scheduleSave(delay = 12000) {
+    clearTimeout(saveTimer);
+    if (!autoEnabled() || !pendingSave || openedArchive || needsConflictReview || protectLocal || navigator.onLine===false || !ownerCloudReady || !ownerLatest?.id) return;
+    const active = session;
+    saveTimer = setTimeout(async () => {
+      if (session!==active || !autoEnabled() || openedArchive || needsConflictReview || !pendingSave) return;
+      if (updating || publishing) { scheduleSave(); return; }
+      lastAttempt = Date.now();
+      await window.syncCloud({autosave:true,reportFailure:failure=>{
+        if (failure.retryable) scheduleSave(180000);
+      }});
+    },Math.max(delay,90000-(Date.now()-lastAttempt)));
+  }
+  const backupDateKey = () => 'skos_cloud_backup_date:' + user?.uid;
+  function setBackupDate(date) {
+    if (!Number.isFinite(Date.parse(date)) || lastBackup && Date.parse(date)<=Date.parse(lastBackup)) return;
+    lastBackup = date;
+    try { localStorage.setItem(backupDateKey(),date); } catch {}
+  }
+  async function markScheduledBackups() {
+    if (!recovery || role!=='owner' || !ownerCloudReady || !ownerLatest?.id || openedArchive ||
+        navigator.onLine===false || backupRunning || Date.now()-backupAttempt<300000) return;
+    const plan = recovery.checkpointPlan(markedPeriods,new Date());
+    if (!plan.length) return;
+    const active = session;
+    const latest = ownerLatest.id;
+    backupRunning = true;
+    backupAttempt = Date.now();
+    try {
+      for (const [kind,period] of plan) {
+        const point = await firestore.checkpoint(kind,period,latest);
+        if (active!==session) return;
+        markedPeriods[kind] = period;
+        setBackupDate(point.date);
+      }
+      backupError = '';
+    } catch (error) {
+      if (active===session) backupError = error.code==='permission-denied' ?
+        'История резервных точек требует обновления правил Firebase.' :
+        'Не удалось отметить резервную версию; сохранённые версии не изменены.';
+    } finally { if (active===session) { backupRunning = false; showCloudPanel(); } }
+  }
+  async function localBackup({snapshot,kind,active,baseVersion = draftBaseVersion}) {
+    const date = new Date().toISOString();
+    const id = user.uid + ':backup:' + date + ':' + crypto.randomUUID();
+    await draftStore({id,date,snapshot,baseVersion,kind,requiresReview:true});
+    if (active!==session) return false;
+    setBackupDate(date);
+    return true;
+  }
+  let manualBackupBusy = false;
+  async function makeManualBackup(kind) {
+    if (role!=='owner' || !ownerCloudReady || manualBackupBusy || !recovery) return;
+    const active = session;
+    manualBackupBusy = true;
+    try {
+      const snapshot = window.skosClone(capture());
+      const key = await signature(snapshot);
+      if (session!==active) return;
+      if (!await localBackup({kind,snapshot,active})) return;
+      backupError = '';
+      let cloudMarked = false;
+      if (ownerLatest?.id && navigator.onLine!==false && !openedArchive && key===baselineSignature()) {
+        const period = new Date().toISOString().replace(/\D/g,'')+'-'+crypto.randomUUID().slice(0,8);
+        try {
+          const point = await firestore.checkpoint(kind,period,ownerLatest.id);
+          if (session!==active) return;
+          cloudMarked = true;
+          setBackupDate(point.date);
+        } catch { backupError = 'Резервная копия сохранена локально; облачная отметка не подтверждена.'; }
+      }
+      window.showToastProgress(cloudMarked ? 'Копия сохранена, версия отмечена в облаке.' : 'Копия сохранена в этом браузере.',3500);
+    } catch { if (session===active) backupError = 'Не удалось сохранить копию. Скачайте резервную копию файлом.'; }
+    finally { if (session===active) { manualBackupBusy = false; showCloudPanel(); } }
+  }
+  async function downloadPortableBackup() {
+    if (role!=='owner' || !ownerCloudReady || !recovery) return;
+    const active = session, snapshot = recovery.portable(capture());
+    const exportedAt = new Date().toISOString();
+    let dot = {status:'not-exported'};
+    try {
+      if (navigator.onLine!==false && window.skosDotReportStore?.exportStructured) {
+        dot = await readCloud(window.skosDotReportStore.exportStructured(),60000);
+      }
+    } catch { if (session===active) window.showToastProgress('Отдельные отчёты DOT не выгружены. Копия учётной базы будет скачана.',4500); }
+    if (session!==active) return;
+    const payload = {...snapshot,portableBackup:{format:'skos-portable-v1',exportedAt,dot}};
+    window.skosDownload(new Blob([JSON.stringify(payload)],{type:'application/json;charset=utf-8'}),
+      'SKOS-резервная-копия-'+exportedAt.slice(0,10)+'.json');
+  }
+  window.downloadSkosPortableBackup = downloadPortableBackup;
+  window.addEventListener('offline',()=>{ clearTimeout(saveTimer); showCloudPanel(); });
+  window.addEventListener('online',()=>{
+    showCloudPanel();
+    if (role==='owner') refreshOwner().then(()=>{ scheduleSave(1500); void markScheduledBackups(); });
+    else if (role==='viewer') refresh();
+  });
   const tell = text => {
     message.textContent = text;
     if (!startup.hidden) startupMessage.textContent = text;
@@ -111,6 +293,7 @@
     status.textContent = text;
     status.hidden = !role || !text;
     cloud.title = text;
+    showCloudPanel();
   };
   const format = date => new Date(date).toLocaleString('ru-RU');
   const signatureKey = 'skos_owner_cloud_signature';
@@ -350,6 +533,9 @@
     openedArchive = false;
     applyingOwner = true;
     window.__skosReadOnly = false;
+    needsConflictReview = false;
+    saveError = '';
+    pendingSave = Boolean(resume);
     document.body.classList.remove('skos-viewer');
     if (latest) apply(latest.snapshot, !protectLocal);
     else if (draft) apply(draft, !protectLocal);
@@ -376,6 +562,8 @@
       (resume ? '. Открыт ваш черновик из этого браузера.' : savedRecovery || protectLocal ?
         '. Черновик доступен в «Управление → Версии и восстановление».' : '') :
       'Сохранённых версий в облаке пока нет. Для первой публикации откройте «Сводка → Облако».');
+    if (resume) scheduleSave();
+    void markScheduledBackups();
   }
   const setFolderName = window.setFolderName;
   window.setFolderName = (code,name) => {
@@ -389,9 +577,16 @@
       workingRevision++;
       if (!publishing) cloudPresentation('draft');
       persistWorkingDraft(window.skosClone(capture()));
+      pendingSave = true;
+      if (!publishing) scheduleSave();
+      showCloudPanel();
     }
   }
-  window.saveMarketplaceResetDraft = recordWorkingDraft;
+  window.saveMarketplaceResetDraft = () => {
+    needsConflictReview = true;
+    saveError = 'Очистка данных осталась черновиком. Проверьте и сохраните её вручную.';
+    recordWorkingDraft();
+  };
   window.flushLocalSave = () => {
     if (!protectLocal) localSave();
     recordWorkingDraft();
@@ -637,6 +832,7 @@
   };
 
   window.syncCloud = async (options = {}) => {
+    const autosave = options.autosave === true;
     const apiPatch = options.marketplaceApi;
     const historyPatch = options.marketplaceHistory;
     const scopedPatch = apiPatch || historyPatch;
@@ -644,10 +840,11 @@
       options.reportFailure?.({message,retryable});
       return false;
     };
-    if (role !== 'owner' || (!scopedPatch && cloud.hidden) || window.__skosReadOnly || !ownerCloudReady) {
+    if (role !== 'owner' || (!scopedPatch && !autosave && cloud.hidden) || window.__skosReadOnly || !ownerCloudReady) {
       return fail('Для отправки в облако требуется вход владельца.');
     }
     if (publishing || updating) return fail('Облако занято обновлением базы.',true);
+    if (autosave && (openedArchive || needsConflictReview)) return fail('Нужна проверка владельцем.');
     if (historyPatch && (openedArchive || !ownerLatest?.snapshot)) {
       return fail('Для публикации истории откройте текущую облачную базу.');
     }
@@ -656,7 +853,9 @@
       return fail('Облачная база изменилась. Откройте актуальную версию через «Управление → Версии и восстановление».');
     }
     if (navigator.onLine === false) {
-      window.showToastProgress('Нет сети. Изменения не опубликованы.', 3500);
+      saveError = 'Нет сети: изменения остались в этом браузере.';
+      showCloudPanel();
+      if (!autosave) window.showToastProgress(saveError, 3500);
       return fail('Нет связи с облаком.',true);
     }
     publishing = true;
@@ -668,7 +867,7 @@
     const active = session;
     let published = false;
     let hasNewEdits = false;
-    let notice, snapshot;
+    let notice, snapshot, unchanged = false;
     try {
       if (!apiPatch) window.flushLocalSave();
       snapshot = window.skosClone(scopedPatch ? previousVersion.snapshot : capture());
@@ -693,11 +892,17 @@
       const publishRevision = workingRevision;
       const [baseline, latest] = await Promise.all([signature(snapshot),request('/latest')]);
       if (active !== session) return;
+      lastSynced = new Date().toISOString();
       if ((latest?.id ?? null) !== (previousVersion?.id ?? null)) {
         throw Object.assign(new Error('В другом браузере уже опубликована новая версия. Черновик остался в этом браузере. Откройте «Управление → Версии и восстановление».'), {status:409});
       }
       if (previousVersion && baseline === baselineSignature()) {
-        if (!scopedPatch && workingRevision === publishRevision) persistWorkingDraft(null);
+        unchanged = true;
+        saveError = '';
+        if (!scopedPatch && workingRevision === publishRevision && !openedArchive) {
+          pendingSave = false;
+          persistWorkingDraft(null);
+        }
         notice = 'Облако актуально · ' + format(previousVersion.date) + '. Изменений для публикации нет.';
         return Boolean(historyPatch);
       }
@@ -717,6 +922,12 @@
             '. В черновике · ' + countsText(snapshot) + '. Сравните версии в настройках облака.'), {status:409});
         }
       }
+      if (openedArchive && previousVersion) {
+        // The live version must be recoverable before any destructive publication.
+        const preRestore = await localBackup({snapshot:previousVersion.snapshot,kind:'pre_restore',active,
+          baseVersion:previousVersion.id});
+        if (!preRestore || active!==session) return false;
+      }
       const result = await request('/publish',{snapshot, expected:previousVersion?.id || null});
       if (active !== session) return;
       saveBaseline(baseline);
@@ -725,11 +936,15 @@
       openedArchive = false;
       if (!scopedPatch) updatePublishedRateDrafts(snapshot.data);
       published = true;
+      needsConflictReview = false;
+      saveError = '';
+      lastSynced = result.date;
       notice = 'База опубликована ' + format(result.date) + ' · ' + countsText(snapshot);
       const revision = workingRevision;
       const currentKey = await signature(capture());
       if (active !== session) return;
       hasNewEdits = currentKey !== baseline || revision !== workingRevision;
+      pendingSave = hasNewEdits;
       persistWorkingDraft(hasNewEdits ? window.skosClone(capture()) : null);
       if (hasNewEdits) notice += '. Есть изменения после начала публикации. Нажмите «Облако» ещё раз, чтобы отправить их.';
     } catch (error) {
@@ -745,7 +960,9 @@
           error.code === 'resource-exhausted' || error.status === 429 ? 'Облако сообщило о превышении лимита.' :
           'Облако не подтвердило публикацию. Проверьте связь и повторите или скачайте «Бэкап».';
       }
-      if (!published) {
+      if (!published && active===session) {
+        saveError = notice;
+        if (error.status === 409) needsConflictReview = true;
         const retryable = ![403,409,413,429].includes(error.status) &&
           ([408,500,502,503,504].includes(error.status) ||
             ['unavailable','deadline-exceeded','aborted','internal'].includes(error.code));
@@ -754,14 +971,18 @@
       }
     } finally {
       publishing = false;
-      cloudPresentation(published && !hasNewEdits ? 'saved' : hasNewEdits ? 'draft' : '');
+      cloudPresentation((published || unchanged) && !pendingSave ? 'saved' : pendingSave ? 'draft' : '');
       cloud.removeAttribute('aria-busy');
       cloud.disabled = role !== 'owner' || window.__skosReadOnly;
       if (active === session && notice) {
         if (window.hasMarketplaceDraft?.()) notice += ' Файлы из черновика отчётов попадут в облако после «Сохранить в учёт» и публикации.';
         tell(notice);
-        window.showToastProgress(notice, 4500);
-        if (published && !scopedPatch) window.openSkosVersions(previousVersion);
+        if (!autosave) window.showToastProgress(notice, 4500);
+        if (published && !scopedPatch && !autosave && !options.skipHistory) window.openSkosVersions(previousVersion);
+        if (published) {
+          if (hasNewEdits) scheduleSave();
+          void markScheduledBackups();
+        }
       }
     }
     return published;
@@ -773,7 +994,12 @@
     updating = true;
     try {
       const latest = await fetchOwnerLatest();
-      if (active !== session || (ownerCloudReady && !forced && latest?.id === ownerLatest?.id)) return;
+      if (active !== session) return;
+      lastSynced = new Date().toISOString();
+      if (ownerCloudReady && !forced && latest?.id === ownerLatest?.id) {
+        if (!needsConflictReview && saveError.startsWith('Связь с облаком')) saveError = '';
+        return;
+      }
       let draft, working;
       if (window.__skosReadOnly) {
         working = await draftStore(null,workingDraftId()).catch(() => null);
@@ -785,7 +1011,11 @@
       } else {
         draft = window.skosClone(capture());
         if (!forced && await signature(draft) !== baselineSignature()) {
-          if (active === session) tell('Есть новая версия облака и изменения в этом браузере. Откройте «Управление → Версии и восстановление».');
+          if (active === session) {
+            needsConflictReview = true;
+            saveError = 'Есть новая версия облака. Черновик сохранён локально; сравните версии.';
+            tell(saveError);
+          }
           return;
         }
       }
@@ -793,10 +1023,13 @@
       await openOwnerLatest(latest, draft, active, working);
     } catch {
       if (active !== session) return;
-      if (ownerCloudReady) tell('Связь с облаком прервана. Показана последняя загруженная версия.');
+      if (ownerCloudReady) {
+        saveError = 'Связь с облаком прервана. Показана последняя загруженная версия.';
+        tell(saveError);
+      }
       else showCloudWaiting('Вход владельца выполнен. Облачная база пока недоступна. Повторим загрузку автоматически.');
     } finally {
-      if (active === session) updating = false;
+      if (active === session) { updating = false; showCloudPanel(); }
     }
   }
 
@@ -820,7 +1053,32 @@
   }
 
   window.reloadSkosCloud = () => refreshOwner('',true);
-  window.openSkosVersions = async (previousVersion) => {
+  async function restoreSnapshot(snapshot,active) {
+    if (active!==session || role!=='owner' || !ownerCloudReady || window.__skosReadOnly || publishing || updating) {
+      throw new Error('Восстановление требует действующего входа владельца и свободной базы.');
+    }
+    const before = window.skosClone(capture()), revision = workingRevision;
+    if (!confirm('Открыть выбранную резервную копию вместо базы в этом браузере? Перед открытием будет сохранено текущее состояние. Публикация в облако потребует отдельного подтверждения.')) return false;
+    if (!await localBackup({snapshot:before,kind:'pre_restore',active})) return false;
+    // Keep an independent durable copy of the proposed replacement, not just a pending write.
+    if (!await localBackup({snapshot,kind:'manual',active,baseVersion:null})) return false;
+    if (active!==session || revision!==workingRevision || publishing || updating || window.__skosReadOnly) {
+      throw new Error('База изменилась во время резервного копирования. Повторите восстановление.');
+    }
+    writeRateDrafts({});
+    openedArchive = true;
+    draftBaseVersion = null;
+    apply(snapshot,!protectLocal);
+    window.flushLocalSave();
+    tell('Копия открыта локально. Автосохранение приостановлено; для замены облачной базы потребуется подтверждение.');
+    return true;
+  }
+  window.restoreSkosPortableBackup = payload => {
+    if (!recovery) throw new Error('Безопасное восстановление пока недоступно.');
+    const input = payload?.schema===undefined ? {schema:1,data:payload} : payload;
+    return restoreSnapshot(recovery.validatePortable(input),session);
+  };
+  window.openSkosVersions = async (previousVersion,restoreIntent = false) => {
     const canManage = role==='owner';
     if ((!canManage && role!=='viewer') || (canManage && (publishing || updating)) ||
         document.getElementById('skos-versions-dialog')?.open) return;
@@ -834,10 +1092,10 @@
       dialog.setAttribute('aria-labelledby','skos-versions-title');
       dialog.innerHTML = `<h2 id="skos-versions-title">Версии базы SKOS</h2>
         <p data-current-version></p><p data-archived-version></p>
-        <label>Публикация<select class="select" aria-label="Версия"></select></label><p role="status"></p>
-        <div class="row-actions"><button type="button" class="btn" data-inspect>Сравнить по записям</button>
-        ${canManage ? '<button type="button" class="btn" data-download>Скачать копию</button>' : ''}
-        <button type="button" class="btn btn-primary" data-open-version>${canManage?'Открыть для редактирования':'Открыть для просмотра'}</button>
+        <label>Публикация или резервная копия<select class="select" aria-label="Версия"></select></label><p role="status"></p>
+        <div class="row-actions"><button type="button" class="btn" data-inspect>Состав и размер</button>
+        ${canManage ? '<button type="button" class="btn" data-download>Скачать копию</button><button type="button" class="btn" data-select-backup>Открыть файл JSON</button><input type="file" accept=".json,application/json" data-backup-file hidden>' : ''}
+        <button type="button" class="btn btn-primary" data-open-version>${canManage?'Восстановить в браузере':'Открыть для просмотра'}</button>
         <button type="button" class="btn" data-close autofocus>Закрыть</button></div>`;
       const currentInfo = dialog.querySelector('[data-current-version]');
       const archivedInfo = dialog.querySelector('[data-archived-version]');
@@ -863,7 +1121,7 @@
         added.add(title);
       };
       for (const title of known.keys()) addVersion(title);
-      const local = [];
+      const local = [], points = new Map();
       const inspect = dialog.querySelector('[data-inspect]');
       const download = dialog.querySelector('[data-download]');
       const open = dialog.querySelector('[data-open-version]');
@@ -876,6 +1134,28 @@
         }
       };
       close.onclick = () => dialog.close();
+      const backupPicker = dialog.querySelector('[data-backup-file]');
+      const selectBackup = dialog.querySelector('[data-select-backup]');
+      if (backupPicker && recovery) {
+        selectBackup.onclick = () => backupPicker.click();
+        backupPicker.onchange = async () => {
+          const file = backupPicker.files[0];
+          backupPicker.value = '';
+          if (!file || acting) return;
+          acting = true;
+          updateActions();
+          selectBackup.disabled = true;
+          try {
+            if (file.size>150*1024*1024) throw new Error('Файл резервной копии слишком большой для браузера.');
+            const payload = JSON.parse(await file.text());
+            const snapshot = recovery.validatePortable(payload);
+            if (active===session && dialog.open && await restoreSnapshot(snapshot,active) && dialog.open) dialog.close();
+          } catch (error) {
+            versionStatus.textContent = error instanceof SyntaxError ? 'Неверный файл JSON.' :
+              error?.message || 'Резервная копия не открыта.';
+          } finally { acting = false; selectBackup.disabled = false; updateActions(); }
+        };
+      }
       dialog.onclose = () => dialog.remove();
       const act = async action => {
         acting = true;
@@ -883,13 +1163,18 @@
         const title = select.value;
         try {
           const existing = known.get(title) || local.find(row=>row.id === title);
-          const version = existing?.snapshot ? existing : await request('/version/' + encodeURIComponent(title));
+          const point = points.get(title);
+          const version = existing?.snapshot ? existing : await request('/version/' + encodeURIComponent(point?.title || title));
           const {snapshot} = version;
           if (active !== session || !dialog.open) return;
           if (action === 'inspect') {
-            versionStatus.textContent = 'Выбранная версия · ' + countsText(snapshot) + ' / Открытая база · ' + countsText(capture());
+            const info = recovery?.backupInfo(snapshot);
+            const location = point ? 'Отмечено в облаке' : existing?.id?.includes(':') || title==='protected' ? 'Копия в браузере' : 'Облачная версия';
+            versionStatus.textContent = [location,format(point?.date || version.date),
+              info && new Intl.NumberFormat('ru-RU').format(info.bytes)+' байт JSON · разделов: '+info.groups+' · строк: '+info.rows,
+              countsText(snapshot),'Открытая база: '+countsText(capture())].filter(Boolean).join(' · ');
           } else if (action === 'download') {
-            window.skosDownload(new Blob([JSON.stringify(snapshot)],{type:'application/json;charset=utf-8'}), 'SKOS-' + title.replace(':','-') + '.json');
+            window.skosDownload(new Blob([JSON.stringify(recovery ? recovery.portable(snapshot) : snapshot)],{type:'application/json;charset=utf-8'}), 'SKOS-' + title.replace(/[^0-9a-z_-]/gi,'-') + '.json');
           } else if (!canManage) {
             const latest = await request('/latest');
             if (active !== session || !dialog.open) return;
@@ -897,30 +1182,8 @@
             viewerRevision++;
             showViewerVersion(version,version.id!==latest?.id);
             dialog.close();
-          } else {
-            const openSnapshot = window.skosClone(capture());
-            if (version.id === current?.id) {
-              await openOwnerLatest(version,openSnapshot,active);
-              if (active === session && dialog.open) dialog.close();
-              return;
-            }
-            const key = await signature(openSnapshot);
-            if (active !== session || !dialog.open) return;
-            if (!await archiveLocal(openSnapshot,key,active,draftBaseVersion)) {
-              versionStatus.textContent = 'Браузер не сохранил копию открытой базы. Скачайте её через «Бэкап» и освободите место.';
-              return;
-            }
-            if (active !== session || !dialog.open) return;
-            writeRateDrafts({});
-            draftBaseVersion = version.baseVersion ?? (version.id === ownerLatest?.id ? version.id : null);
-            openedArchive = draftBaseVersion !== (ownerLatest?.id ?? null) || Boolean(version.requiresReview);
-            apply(snapshot, !protectLocal);
-            window.flushLocalSave();
-            tell('Открыта выбранная версия · ' + countsText(snapshot) + '. Для публикации откройте «Сводка → Облако».' +
-              (openedArchive ? ' Замена текущей базы потребует подтверждения.' : ''));
-            dialog.close();
-          }
-        } catch { versionStatus.textContent = 'Не удалось открыть выбранную версию.'; }
+          } else if (await restoreSnapshot(snapshot,active) && dialog.open) dialog.close();
+        } catch { versionStatus.textContent = 'Копия не открыта. Проверьте соединение и место для резервной копии браузера.'; }
         finally { acting = false; updateActions(); }
       };
       inspect.onclick = () => act('inspect');
@@ -930,8 +1193,9 @@
       if (!select.options.length) versionStatus.textContent = 'Загружаем историю облака…';
       document.body.append(dialog);
       dialog.showModal();
-      const [cloudVersions,localDrafts,latest] = await Promise.allSettled([
-        request('/history'), canManage ? draftStore() : Promise.resolve([]), request('/latest')
+      const [cloudVersions,localDrafts,latest,remotePoints] = await Promise.allSettled([
+        request('/history'), canManage ? draftStore() : Promise.resolve([]), request('/latest'),
+        canManage && recovery ? readCloud(firestore.points()) : Promise.resolve([])
       ]);
       if (active !== session || !dialog.open) return;
       if (latest.status==='fulfilled' && latest.value && latest.value.id!==current?.id) {
@@ -953,11 +1217,24 @@
           if (raw) local.unshift({id:'protected', date:new Date().toISOString(), snapshot:capture(raw,ownedFolders())});
         } catch {}
       }
-      for (const row of local) select.add(new Option('Черновик этого браузера · ' + format(row.date),row.id));
+      for (const point of remotePoints.status==='fulfilled' ? remotePoints.value : []) {
+        const id = 'point:'+point.id;
+        points.set(id,point);
+        setBackupDate(point.date);
+        select.add(new Option((recovery?.pointKinds[point.kind] || 'Резервная точка')+
+          ' · '+format(point.date)+' · облако',id));
+      }
+      for (const row of local) {
+        if (row.kind) setBackupDate(row.date);
+        select.add(new Option((recovery?.pointKinds[row.kind] || 'Черновик')+' · '+format(row.date)+' · этот браузер',row.id));
+      }
+      showCloudPanel();
       updateActions();
       if (versionStatus.textContent === 'Загружаем историю облака…') versionStatus.textContent = '';
       if (cloudVersions.status === 'rejected') versionStatus.textContent = 'Не удалось загрузить полный архив облака.';
       else if (!select.options.length) versionStatus.textContent = 'Сохранённых версий пока нет.';
+      else if (restoreIntent) versionStatus.textContent = 'Выберите версию или JSON. Облачная база не меняется при открытии копии.';
+      else if (remotePoints.status==='rejected') versionStatus.textContent = 'Именованные точки резервного копирования недоступны; показаны версии базы.';
     } catch { tell('Не удалось получить историю облака.'); }
   };
 
@@ -1195,6 +1472,14 @@
       stopWatching = undefined;
       pendingVersion = '';
       role = null;
+      clearTimeout(saveTimer);
+      markedPeriods = {};
+      lastSynced = lastBackup = undefined;
+      backupAttempt = lastAttempt = 0;
+      backupRunning = manualBackupBusy = false;
+      saveError = backupError = '';
+      pendingSave = needsConflictReview = false;
+      showCloudPanel();
       window.skosDotReportStore = undefined;
       window.skosDotSummary?.source.reset();
       if (window.db.tab === 'dot-reports') window.renderDotReports?.();
@@ -1243,6 +1528,12 @@
           });
           if (window.db.tab === 'dot-reports') window.renderDotReports?.();
           changePassword.hidden = !account.email;
+          if (role==='owner') {
+            try {
+              const backupDate = localStorage.getItem(backupDateKey());
+              if (Number.isFinite(Date.parse(backupDate))) lastBackup = backupDate;
+            } catch {}
+          }
           if (role === 'viewer') {
             window.applyGuestRestrictions();
             viewerMode.hidden = versions.hidden = false;
@@ -1252,7 +1543,7 @@
           const pull = role === 'owner' ? refreshOwner : refresh;
           await pull();
           if (active === session) {
-            timer = setInterval(() => pull(),60000);
+            timer = setInterval(async () => { await pull(); if (active===session) void markScheduledBackups(); },60000);
             stopWatching = firestore.watchLatest?.(id => {
               if (active === session && id && id !== (role === 'owner' ? ownerLatest?.id : currentVersion)) pull(id);
             });

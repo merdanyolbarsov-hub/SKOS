@@ -36,6 +36,24 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/skosVersions/$(id)).data.date == request.time;
       }
     }
+    // Immutable owner-only bookmarks of current application snapshots (no duplicate data chunks).
+    match /skosBackupPoints/{id} {
+      function validPoint(data) {
+        return data.keys().hasOnly(['kind','period','title','date'])
+          && data.kind is string && data.period is string && data.title is string
+          && id == data.kind + '_' + data.period
+          && (((data.kind == 'daily' || data.kind == 'weekly') && data.period.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}'))
+            || (data.kind == 'monthly' && data.period.matches('[0-9]{4}-[0-9]{2}'))
+            || ((data.kind == 'manual' || data.kind == 'pre_update' || data.kind == 'pre_restore')
+              && data.period.matches('[0-9]{17}-[a-f0-9]{8}')))
+          && validVersion(data.title)
+          && !data.title.matches('SKOS_V_000[0-9]{14}_[a-f0-9]{8}')
+          && data.title == get(/databases/$(database)/documents/skosCloud/latest).data.title
+          && data.date == request.time;
+      }
+      allow get, list: if owner();
+      allow create: if owner() && validPoint(request.resource.data);
+    }
     match /skosDotSettings/access {
       allow get: if member();
       allow create, update: if owner()

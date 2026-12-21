@@ -77,6 +77,7 @@
   window.makeSkosFirestore = function (sdk, db, config, currentUid) {
     const pointer = sdk.doc(db, 'skosCloud', 'latest');
     const versions = sdk.collection(db, 'skosVersions');
+    const backupPoints = sdk.collection(db, 'skosBackupPoints');
     const versionRef = title => sdk.doc(versions, title);
     const parts = title => sdk.collection(versionRef(title), 'chunks');
     const dateString = date => date?.toDate().toISOString();
@@ -148,6 +149,37 @@
       async history() {
         const result = await sdk.getDocsFromServer(sdk.query(versions, sdk.orderBy('date', 'desc')));
         return result.docs.map(doc => doc.id).filter(isPublishedVersion);
+      },
+      async points() {
+        if (currentUid() !== config.ownerUid) throw Object.assign(new Error('Только владелец.'), {status:403});
+        const result = await sdk.getDocsFromServer(sdk.query(backupPoints, sdk.orderBy('date','desc'), sdk.limit(500)));
+        return result.docs.map(doc => {
+          const {date,kind,period,title} = doc.data();
+          return {id:doc.id,date:dateString(date),kind,period,title};
+        });
+      },
+      async checkpoint(kind, period, title) {
+        if (currentUid() !== config.ownerUid) throw Object.assign(new Error('Только владелец.'), {status:403});
+        const patterns = {daily:/^\d{4}-\d{2}-\d{2}$/,weekly:/^\d{4}-\d{2}-\d{2}$/,
+          monthly:/^\d{4}-\d{2}$/,manual:/^\d{17}-[a-f0-9]{8}$/,
+          pre_update:/^\d{17}-[a-f0-9]{8}$/,pre_restore:/^\d{17}-[a-f0-9]{8}$/};
+        if (!Object.hasOwn(patterns,kind) || !patterns[kind].test(period) || !isPublishedVersion(title)) {
+          throw new Error('Неверные данные резервной точки.');
+        }
+        const ref = sdk.doc(backupPoints,kind+'_'+period);
+        return sdk.runTransaction(db,async transaction => {
+          const saved = await transaction.get(ref);
+          if (saved.exists()) {
+            const previous = saved.data();
+            return {date:dateString(previous.date),title:previous.title};
+          }
+          const current = await transaction.get(pointer);
+          if (!current.exists() || current.data().title!==title) {
+            throw Object.assign(new Error('Текущая версия облака изменилась.'),{status:409});
+          }
+          transaction.set(ref,{kind,period,title,date:sdk.serverTimestamp()});
+          return {date:new Date().toISOString(),title};
+        });
       },
       async version(title) {
         if (!isPublishedVersion(title)) throw new Error('Неверная версия.');

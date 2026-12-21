@@ -1,3 +1,5 @@
+import {createDailyOrdersView} from './summary-daily-orders.mjs?v=dot-review-3';
+import {createTaxEstimateView} from './summary-tax-estimate-view.mjs?v=20261222-tax-planning';
 import {buildSummaryChartData} from './summary-chart-data.mjs?v=20261220-operating-profit';
 import {buildExecutiveSummary} from './summary-executive-data.mjs?v=20261220-operating-profit';
 import {buildSummaryStockData} from './summary-stock-data.mjs?v=20261217-summary-layout';
@@ -16,7 +18,17 @@ import {allocateSummaryDays,auditSummaryAccounting,parseSummaryMoney,summaryRubl
 
 window.skosSummaryCharts = {buildSummaryChartData,buildExecutiveSummary,buildSummaryStockData};
 window.skosSummaryReconciliation = {buildSummaryReconciliation,renderSummaryReconciliation};
-window.skosSummaryPeriod = {view:createSummaryPeriodView(),summaryOverlappingMonths,summaryLast90Days,summaryFinancials,summaryOperatingFinance,combineSummaryFinancials,
+const summaryView = createSummaryPeriodView();
+const taxEstimateView = createTaxEstimateView();
+const dailyOrdersView = createDailyOrdersView();
+const paintSummaryPeriod = summaryView.paint;
+summaryView.paint = data=>{
+  paintSummaryPeriod(data);
+  taxEstimateView.paint(data.scope,dotBusinessDate());
+  dailyOrdersView.paint({scope:data.scope,today:data.todayDate || window.today(),
+    readDotDay:data.readDotDay,readOrders:window.marketplaceOrderReconciliation});
+};
+window.skosSummaryPeriod = {view:summaryView,summaryOverlappingMonths,summaryLast90Days,summaryFinancials,summaryOperatingFinance,combineSummaryFinancials,
   summaryPayoutSubtotal,summaryReportedSalesSubtotal,summaryDatedFinancials,
   recordedSummaryOrders,recordedSummaryGrossOrders,combineRecordedSummaryOrders,summaryActualOrders,combineSummaryActualOrders,
   allocateSummaryDays,auditSummaryAccounting,parseSummaryMoney,summaryRubles,sumSummaryCents};

@@ -95,6 +95,29 @@
     }
 
     return {
+      async exportStructured() {
+        const role = currentRole();
+        if (role!=='owner') throw noAccess();
+        const accepted = [], pageSize = 250;
+        let cursor, omittedFreeText = 0;
+        for (;;) {
+          const order = [sdk.orderBy('date','desc'),sdk.limit(pageSize)];
+          const result = await sdk.getDocsFromServer(sdk.query(reports,...order,
+            ...(cursor ? [sdk.startAfter(cursor)] : [])));
+          if (currentRole()!==role) throw noAccess();
+          for (const document of result.docs) {
+            const row = readReport({id:document.id,...document.data()});
+            if (row.payload) {
+              // Keep exact normalized typed data; avoid exporting arbitrary legacy text.
+              accepted.push({date:row.date,slot:row.slot,receivedAt:row.receivedAt,payload:row.payload});
+            } else omittedFreeText++;
+          }
+          if (result.size<pageSize) break;
+          cursor = result.docs.at(-1);
+        }
+        return {status:'exported',rows:accepted,omittedFreeText};
+      },
+
       async list(date) {
         if (!roleAllowsRead(currentRole())) throw noAccess();
         if (date!=null && !validDate(date)) throw error('Укажите правильную дату отчёта.',400,'dot-report-date');

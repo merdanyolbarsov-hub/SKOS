@@ -27,7 +27,10 @@ function harness(role='owner',acceptPayload) {
         operation==='>=' ? data[field]>=value : data[field]<=value);
     });
     if (order?.direction==='desc') keys.sort((a,b)=>records.get(b)[order.field].localeCompare(records.get(a)[order.field]));
-    return {docs:keys.slice(0,limit).map(snapshot),metadata:{fromCache,hasPendingWrites}};
+    const cursor = filters.find(item=>item.after)?.after;
+    const start = cursor ? keys.findIndex(key=>key.endsWith('/'+cursor))+1 : 0;
+    const subset = keys.slice(start, limit===undefined ? undefined : start+limit);
+    return {docs:subset.map(snapshot),size:subset.length,metadata:{fromCache,hasPendingWrites}};
   }
   const sdk = {
     collection:(_db,path)=>path,
@@ -35,6 +38,7 @@ function harness(role='owner',acceptPayload) {
     where:(field,operation,value)=>({field,operation,value}),
     orderBy:(field,direction)=>({field,direction}),
     limit:value=>({limit:value}),
+    startAfter:value=>({after:value.id}),
     query:(path,...filters)=>{ queryFields.push(...filters); return {path,filters}; },
     getDocFromServer:async path=>snapshot(path),
     getDocsFromServer:async target=>querySnapshot(target),
@@ -248,4 +252,21 @@ test('DOT history reports every immutable day and safely retries a partial uploa
     ['2027-01-05_21','saved'],['2027-01-06_21','duplicate']
   ]);
   assert.equal((await store.listRange('2027-01-01','2027-01-06')).length,5);
+});
+
+test('owner backup streams structured reports over multiple pages without arbitrary legacy text',async ()=>{
+  const {store,records,setRole} = harness('viewer');
+  await assert.rejects(store.exportStructured(),{status:403});
+  setRole('owner');
+  const body=schema.encode({rows:[{mp:'OZON',org:'ООО «Скос»',values:{orders:1}}]});
+  for (let i=0;i<251;i++) {
+    const date=new Date(Date.UTC(2026,0,i+1)).toISOString().slice(0,10);
+    records.set('skosDotReports/'+date+'_00',{date,slot:0,body:i===0?'legacy text':body,
+      receivedAt:{toDate:()=>new Date(stamp)}});
+  }
+  const exported=await store.exportStructured();
+  assert.equal(exported.rows.length,250);
+  assert.equal(exported.omittedFreeText,1);
+  assert.equal(exported.rows.some(row=>Object.hasOwn(row,'body')),false);
+  assert.equal(new Set(exported.rows.map(row=>row.date)).size,250);
 });

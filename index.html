@@ -180,6 +180,23 @@
           </div>
           <p class="summary-kpi-note" id="summary-range-day-note" hidden></p>
         </section>
+        <details class="card" id="summary-daily-orders">
+          <summary class="card-title">Заказы по дням</summary>
+          <div class="row-actions">
+            <label>Месяц дневных заказов <select class="select" aria-label="Месяц дневных заказов"></select></label>
+            <button type="button" class="btn" data-daily-prev>Предыдущий месяц</button>
+            <button type="button" class="btn" data-daily-next>Следующий месяц</button>
+          </div>
+          <div class="director-table" tabindex="0" role="region" aria-label="Таблица заказов по дням">
+            <table><thead><tr>
+              <th scope="col">Дата</th><th scope="col">Заказов</th><th scope="col">Заказано, шт.</th>
+              <th scope="col">Заказы в ценах покупателя, ₽</th><th scope="col">Чистый выкуп, шт.</th>
+              <th scope="col">Сумма выкупа, ₽</th><th scope="col">Отмены до отгрузки, шт.</th>
+              <th scope="col">Возвраты после выкупа, шт.</th><th scope="col">Источник</th>
+            </tr></thead><tbody></tbody></table>
+          </div>
+          <p class="summary-kpi-note" data-daily-status role="status"></p>
+        </details>
         <dialog class="summary-period-dialog" id="summary-period-dialog" aria-labelledby="summary-period-title">
           <form class="summary-period-form">
             <div class="summary-dialog-header">
@@ -666,17 +683,18 @@
   <script src="marketplace-finance-period.js?v=20261220-summary-kernel"></script>
   <script src="summary-marketplace.js?v=20261220-marketplace-kpis"></script>
   <script src="report-quantities.js?v=20261222-return-reasons"></script>
-  <script src="app.js?v=dot-ozon-pilot-1"></script>
-  <script type="module" src="summary-dashboard.mjs?v=dot-history-1"></script>
+  <script src="organization-archive.js?v=dot-review-1"></script>
+  <script src="app.js?v=dot-review-3"></script>
+  <script type="module" src="summary-dashboard.mjs?v=dot-review-3"></script>
   <script type="module" src="dot-reports.mjs?v=dot-history-1"></script>
-  <script type="module" src="marketplace-workspace.mjs?v=20261222-return-reasons"></script>
+  <script type="module" src="marketplace-workspace.mjs?v=dot-review-2"></script>
   <script src="unit.js?v=20261220-linked-ledgers"></script>
   <script src="directory-folders.js?v=20261215-size-order"></script>
   <script src="production-batches.js?v=20261209-stock-flow"></script>
   <script src="production-lots.js?v=20261214-finished-stock"></script>
   <script src="inventory-workbook.js?v=20261209-production"></script>
   <script src="contractor-reconciliation.js?v=20261220-linked-ledgers"></script>
-  <script src="financial-reports.js?v=20261220-linked-ledgers"></script>
+  <script src="financial-reports.js?v=dot-review-1"></script>
   <script src="journal-folders.js?v=20261214-fbo-panels"></script>
   <script src="monthly-reconciliation.js?v=20261220-linked-ledgers"></script>
   <script src="dds-journal.js?v=20261220-linked-ledgers"></script>
@@ -701,11 +719,13 @@
   </template>
   <script src="guide.js?v=20261220-daily-pipeline" defer></script>
   <script src="cloud-config.js" defer></script>
-  <script src="cloud-firestore.js?v=20261207-cloud-parts" defer></script>
+  <script src="cloud-firestore.js?v=dot-review-1" defer></script>
   <script src="dot-marketplace-schema.js?v=dot-history-1" defer></script>
-  <script src="dot-report-store.js?v=dot-history-1" defer></script>
+  <script src="dot-report-store.js?v=dot-review-1" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>
-  <script src="cloud-sync.js?v=dot-ozon-pilot-1" defer></script>
+  <script src="skos-cloud-versions.js?v=dot-review-1" defer></script>
+  <script src="cloud-sync.js?v=dot-review-1" defer></script>
+  <script type="module" src="skos-workbook.mjs?v=dot-review-1"></script>
 </body>
 </html>
 
