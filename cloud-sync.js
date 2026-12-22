@@ -262,6 +262,24 @@
     setBackupDate(date);
     return true;
   }
+  // The explicit reset often starts from a large snapshot just backed up by
+  // restoreSnapshot. Reuse an existing durable copy only after checking
+  // the complete published data signature, not just its date or record counts.
+  async function ensureAccountingResetBackup(previousVersion,active) {
+    const expected = await signature(previousVersion.snapshot);
+    const prefix = user.uid + ':backup:';
+    const keys = (await draftStore('keys')).filter(key=>typeof key==='string' && key.startsWith(prefix)).sort().reverse();
+    for (const key of keys) {
+      if (active!==session) return false;
+      const row = await draftStore(undefined,key);
+      if (row?.kind!=='pre_restore' || !row.snapshot || row.requiresReview!==true) continue;
+      if (await signature(row.snapshot)===expected) {
+        setBackupDate(row.date);
+        return active===session;
+      }
+    }
+    return localBackup({snapshot:previousVersion.snapshot,kind:'pre_restore',active,baseVersion:previousVersion.id});
+  }
   let manualBackupBusy = false;
   async function makeManualBackup(kind) {
     if (role!=='owner' || !ownerCloudReady || manualBackupBusy || !recovery) return;
@@ -954,8 +972,13 @@
       }
       if (openedArchive && previousVersion) {
         // The live version must be recoverable before any destructive publication.
-        const preRestore = await localBackup({snapshot:previousVersion.snapshot,kind:'pre_restore',active,
-          baseVersion:previousVersion.id});
+        let preRestore;
+        try {
+          preRestore = explicitReset ? await ensureAccountingResetBackup(previousVersion,active) :
+            await localBackup({snapshot:previousVersion.snapshot,kind:'pre_restore',active,baseVersion:previousVersion.id});
+        } catch (error) {
+          throw Object.assign(new Error('Не удалось подтвердить резервную копию текущей базы в браузере: '+(error?.name || 'хранилище недоступно')+'. Публикация отменена.'),{status:409});
+        }
         if (!preRestore || active!==session) return false;
       }
       const result = await request('/publish',{snapshot, expected:previousVersion?.id || null});

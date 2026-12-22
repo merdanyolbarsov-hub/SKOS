@@ -91,6 +91,17 @@ window.makeSkosDotReportStore=()=>({exportStructured:async()=>({status:'exported
     assert len(dialogs)==1 and 'Начать новый учёт' in dialogs[0],dialogs
     assert page.evaluate('window.probe.publish')==0
     page.remove_listener('dialog',dismiss)
+    # Simulate the confirmed full backup already saved before a retry.
+    page.evaluate("""async () => {
+      const version=window.probe.version(), row={id:'test-owner:backup:2026-12-01T00:00:00Z:known',
+        date:'2026-12-01T00:00:00Z',snapshot:version.snapshot,kind:'pre_restore',baseVersion:version.id,requiresReview:true};
+      await new Promise((resolve,reject)=>{
+        const request=indexedDB.open('skos-local-recovery',1);
+        request.onsuccess=()=>{const db=request.result, tx=db.transaction('drafts','readwrite');
+          tx.objectStore('drafts').put(row);tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>reject(tx.error);};
+        request.onerror=()=>reject(request.error);
+      });
+    }""")
     # Ordinary save must still refuse an emptied DDS journal.
     page.evaluate("window.db.dds=[]; window.save(true)")
     panel.get_by_role('button',name='Сохранить сейчас').click()
@@ -116,6 +127,14 @@ window.makeSkosDotReportStore=()=>({exportStructured:async()=>({status:'exported
     assert page.evaluate("window.probe.version().snapshot.data.erp.payrollOps.length===0")
     assert page.evaluate("window.probe.version().snapshot.data.skus[0].id==='sku-test'")
     assert page.evaluate("window.probe.version().snapshot.data.erp.inventoryCosts[0].id==='cost-test'")
+    # The existing full cloud backup matched; another full copy was not created.
+    assert page.evaluate("""async () => await new Promise((resolve,reject)=>{
+      const req=indexedDB.open('skos-local-recovery',1);
+      req.onsuccess=()=>{const db=req.result, tx=db.transaction('drafts','readonly'), q=tx.objectStore('drafts').getAll();
+        tx.oncomplete=()=>{db.close();resolve(q.result.filter(r=>r.kind==='pre_restore'&&r.snapshot?.data?.dds?.[0]?.id==='bank-test').length)};
+        tx.onerror=()=>reject(tx.error);};
+    })""")==1
+
     assert not errors,errors
     print('OK: cancellation, ordinary safety guard, intentional reset, preserved catalog and costs; no live calls.')
     browser.close()
