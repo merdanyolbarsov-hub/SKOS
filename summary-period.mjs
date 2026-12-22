@@ -180,7 +180,7 @@ function scopeCards({finance,orders,financeNote,taxPaid,archive},dated=Boolean(f
       detailNote:fromReports ? card.detailNote : archiveMonths ? 'Месяцы в архиве — '+archiveMonths+'.' : '',note:''});
   }
   if (finance.actualOrders?.priceBasis==='buyer') cards[0].label = 'Заказы по цене покупателя';
-  cards.splice(1,0,summarySellerOrderCard(finance,orders));
+  cards.unshift(summarySellerOrderCard(finance,orders));
   const returned = cards.find(card=>card.id==='returns');
   if (finance.coherentSources) returned.rows = returned.rows.filter(row=>row.unit!=='rate');
   returned.rows.push(...(finance.returnReasons || [])
