@@ -43,6 +43,24 @@
     return [...reasons].sort(([a],[b])=>compare(a,b)).map(([reason,qty])=>({reason,qty}));
   }
 
+  const flowStages = ['assembly','dispatch','transit','pickup','delivered','cancelled','other'];
+  function normalizeFlow(flow,values,at) {
+    const timestamp = value => typeof value==='string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value) && Number.isFinite(Date.parse(value));
+    const cents = n=>Math.round(n*100);
+    const money = n=>Number.isFinite(n) && n>=0 && Number.isSafeInteger(cents(n)) && n===cents(n)/100;
+    const fact = input=>{
+      if (!only(input,['qty','sellerRub','buyerRub']) || !Number.isSafeInteger(input.qty) || input.qty<0 || !money(input.sellerRub) || !money(input.buyerRub)) fail(at+'неверная стадия заказа.');
+      return {qty:input.qty,sellerRub:input.sellerRub,buyerRub:input.buyerRub};
+    };
+    if (!only(flow,['statusAsOf','financeAsOf','stages','netBuyout','moneyReturn']) || !timestamp(flow.statusAsOf) || !timestamp(flow.financeAsOf) || !only(flow.stages,flowStages) || Object.keys(flow.stages).length!==flowStages.length) fail(at+'неверные данные процесса продажи.');
+    const stages = Object.fromEntries(flowStages.map(key=>[key,fact(flow.stages[key])]));
+    const all = Object.values(stages);
+    if (all.reduce((sum,row)=>sum+row.qty,0)!==values.orderedUnits || all.reduce((sum,row)=>sum+cents(row.sellerRub),0)!==cents(values.orderedSellerRub)) fail(at+'сумма стадий должна совпадать с заказами.');
+    const netBuyout=fact(flow.netBuyout),moneyReturn=fact(flow.moneyReturn);
+    if (netBuyout.qty+moneyReturn.qty>values.orderedUnits) fail(at+'выкуп и возвраты превышают исходную группу.');
+    return {statusAsOf:flow.statusAsOf,financeAsOf:flow.financeAsOf,stages,netBuyout,moneyReturn};
+  }
+
   function normalize(input) {
     const envelope = Array.isArray(input) ? {rows:input} : input;
     if (!only(envelope,['version','rows']) || (Object.hasOwn(envelope,'version') && envelope.version!==version) ||
@@ -50,7 +68,7 @@
     const scopes = new Map();
     const rows = Array.from(envelope.rows,(row,index)=>{
       const at = 'Строка '+(index+1)+' · ';
-      if (!only(row,['mp','org','shop','scheme','values','returnReasons'])) fail(at+'неизвестные поля отчёта.');
+      if (!only(row,['mp','org','shop','scheme','values','returnReasons','orderFlow'])) fail(at+'неизвестные поля отчёта.');
       const {mp,scheme} = row;
       const org = label(row.org), writtenShop = label(row.shop);
       const shop = mp!=='WB' && /^\d+$/u.test(writtenShop) ? writtenShop.replace(/^0+(?=\d)/u,'') : writtenShop;
@@ -80,7 +98,8 @@
           (!other.scheme || !scheme || other.scheme===scheme))) fail(at+'площадка, юрлицо, кабинет и схема пересекаются с другой строкой.');
       previous.push({shop,scheme});
       scopes.set(key,previous);
-      return {mp,org,...(shop && {shop}),...(scheme && {scheme}),values,...(returnReasons.length && {returnReasons})};
+      const orderFlow = Object.hasOwn(row,'orderFlow') ? normalizeFlow(row.orderFlow,values,at) : null;
+      return {mp,org,...(shop && {shop}),...(scheme && {scheme}),values,...(returnReasons.length && {returnReasons}),...(orderFlow && {orderFlow})};
     });
     rows.sort((a,b)=>compare(a.mp,b.mp) || compare(a.org,b.org) || compare(a.shop || '',b.shop || '') ||
       compare(a.scheme || '',b.scheme || ''));
