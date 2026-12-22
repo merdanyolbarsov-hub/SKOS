@@ -104,6 +104,7 @@
   let workingRevision = 0;
   let user, role, timer, stopWatching, currentVersion, session = 0, updating = false, publishing = false;
   const recovery = window.skosCloudVersions;
+  const accountingResetToken = Symbol();
   let lastSynced, lastBackup, saveError = '', backupError = '', pendingSave = false, needsConflictReview = false;
   let saveTimer, lastAttempt = 0, backupAttempt = 0, backupRunning = false, markedPeriods = {};
   const cloudPanel = makeCloudPanel();
@@ -151,6 +152,7 @@
         <button type="button" class="btn" data-cloud-owner data-backup-create>Создать резервную копию</button>
         <button type="button" class="btn" data-cloud-owner data-backup-before>Копия перед обновлением</button>
         <button type="button" class="btn" data-cloud-owner data-backup-history>История сохранений</button>
+        <button type="button" class="btn btn-danger" data-cloud-owner data-backup-reset>Начать учёт с чистого листа</button>
         <button type="button" class="btn" data-cloud-owner data-backup-restore>Восстановить данные</button>
         <button type="button" class="btn" data-backup-excel>Скачать Excel</button>
         <button type="button" class="btn" data-cloud-owner data-backup-download>Скачать полную резервную копию</button>
@@ -180,6 +182,28 @@
     get('before').onclick = () => makeManualBackup('pre_update');
     get('history').onclick = () => window.openSkosVersions();
     get('restore').onclick = () => window.openSkosVersions(null,true);
+    get('reset').onclick = async () => {
+      if (role!=='owner' || !ownerCloudReady || !ownerLatest?.snapshot || publishing || updating || window.__skosReadOnly) return;
+      const active=session, base=ownerLatest, working=window.skosClone(capture());
+      try {
+        const proposed=recovery.prepareAccountingReset(base.snapshot);
+        const info=countsText(base.snapshot);
+        if (!confirm('Начать новый учёт? Будут очищены все периоды, ДДС, продажи, заказы, расходы, налоги, зарплатные операции, остатки и начальные балансы. '+info+
+          '. Справочники, себестоимость, юрлица и подключения сохранятся. Предыдущие версии и отчёты DOT не удаляются.')) return;
+        // Never overwrite an unexpected draft or newer version.
+        const live=await request('/latest');
+        if (active!==session || ownerLatest?.id!==base.id || live?.id!==base.id ||
+          await signature(working)!==await signature(capture())) throw new Error('База изменилась. Повторите проверку.');
+        if (active!==session || ownerLatest?.id!==base.id) return;
+        if (!await restoreSnapshot(proposed,active)) return;
+        if (active!==session || ownerLatest?.id!==base.id) throw new Error('Облако изменилось. Черновик не опубликован.');
+        await window.syncCloud({accountingResetToken, accountingResetBase:base.id});
+      } catch(error) {
+        saveError=error?.message || 'Очистка не опубликована.';
+        showCloudPanel();
+        window.showToastProgress(saveError,4500);
+      }
+    };
     get('excel').onclick = () => {
       if (window.skosExportWorkbook) return window.skosExportWorkbook();
       window.showToastProgress('Выгрузка XLSX не загружена.',3000);
@@ -836,6 +860,7 @@
     const apiPatch = options.marketplaceApi;
     const historyPatch = options.marketplaceHistory;
     const scopedPatch = apiPatch || historyPatch;
+    const explicitReset = options.accountingResetToken===accountingResetToken;
     const fail = (message,retryable = false) => {
       options.reportFailure?.({message,retryable});
       return false;
@@ -911,7 +936,12 @@
         return;
       }
       const previous = previousVersion?.snapshot;
-      if (previous) {
+      if (explicitReset && (!previous || !openedArchive || autosave || scopedPatch ||
+        previousVersion.id!==options.accountingResetBase ||
+        baseline!==await signature(recovery.prepareAccountingReset(previous)))) {
+        throw Object.assign(new Error('Черновик не совпадает с согласованным сбросом. Очистка не опубликована.'), {status:409});
+      }
+      if (previous && !explicitReset) {
         const ddsEmptied = !snapshot.data.dds.length && previous.data.dds.length;
         const reportsEmptied = !snapshot.data.reports.length && previous.data.reports.length;
         const databaseEmptied = !hasRecords(snapshot) && hasRecords(previous);

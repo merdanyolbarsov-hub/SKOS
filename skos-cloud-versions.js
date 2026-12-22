@@ -43,6 +43,40 @@
     }
     return portable({schema:1,data:payload.data,folderNames:payload.folderNames || {}});
   }
+  // The financial reset keeps the named catalog/configuration fields and empties
+  // only known operational journals. Unknown schema fields require review.
+  function prepareAccountingReset(payload) {
+    const next = validatePortable(payload);
+    const data = next.data, erp = data.erp || (data.erp = {});
+    const keepTop = new Set('mode rates rateText orgs cashWallets skus ddsCats erp'.split(' '));
+    const clearTop = new Set('locked initBalances reports itemSales dds ddsHashes taxes expenses'.split(' '));
+    const keepErp = new Set('materials bom contractors staffList customDictFolders dictMatCats dictUnits dictSuppliers dictTaxTypes dictOpiuArticles dictSub stkSub dictSizes dictColors stockInputs inventoryCosts marketArticleLinks directoryModels bankStatementAccounts marketVariantAliases reportProductFolders inventoryCostsIncludeLegacy tradeParties modelRubCosts marketplaceStockInAssets marketplaceConnections variantMerges accountingRates organizationArchiveV1'.split(' '));
+    const clearErp = new Set('matIn orders fgStocks defects materialDefects osList contractorOps payrollOps taxDebts sheetsTransfer2026 stockClosures monthReconciliation finishedStockCounts stockMonthFacts marketplaceDirectorChecks internalTrade marketplaceBuyoutHistory'.split(' '));
+    const empty = (obj,key) => {
+      if (Array.isArray(obj[key])) obj[key] = [];
+      else if (obj[key] && typeof obj[key] === 'object') obj[key] = {};
+      else throw new Error('Неизвестный тип раздела: '+key);
+    };
+    for (const key of Object.keys(data)) {
+      if (keepTop.has(key)) continue;
+      if (!clearTop.has(key)) throw new Error('Нужна проверка раздела: '+key);
+      empty(data,key);
+    }
+    for (const key of Object.keys(erp)) {
+      if (keepErp.has(key)) continue;
+      if (key==='marketplaceApi') {
+        erp[key] = {accounts:{},financeChecks:{},revision:'',stockValueMonths:{}};
+      } else {
+        if (!clearErp.has(key)) throw new Error('Нужна проверка раздела: '+key);
+        empty(erp,key);
+      }
+    }
+    for (const row of erp.materials || []) if (Object.hasOwn(row,'initQty')) row.initQty = 0;
+    for (const key of ['staffList','contractors']) for (const row of erp[key] || []) {
+      if (Object.hasOwn(row,'initDebt')) row.initDebt = 0;
+    }
+    return next;
+  }
   function backupInfo(snapshot) {
     const data = snapshot?.data || {};
     const arrays = Object.entries(data).filter(([,values])=>Array.isArray(values));
@@ -51,7 +85,7 @@
     return {bytes:new Blob([JSON.stringify(snapshot)]).size,
       groups, rows:[...arrays,...nested].reduce((sum,[,values])=>sum+values.length,0)};
   }
-  const api = Object.freeze({periods,checkpointPlan,pointKinds,portable,validatePortable,backupInfo});
+  const api = Object.freeze({periods,checkpointPlan,pointKinds,portable,validatePortable,prepareAccountingReset,backupInfo});
   if (typeof module !== 'undefined') module.exports = api;
   if (typeof window !== 'undefined') window.skosCloudVersions = api;
 })();

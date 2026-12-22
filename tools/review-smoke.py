@@ -94,7 +94,7 @@ window.makeSkosDotReportStore=()=>({exportStructured:async()=>({status:'exported
     assert '42' in daily.locator('tbody tr').inner_text()
     page.locator('#f-mp').select_option('YM')
     expect(daily.locator('tbody tr')).to_have_count(1)
-    assert '42' not in daily.locator('tbody tr').inner_text()
+    expect(daily.locator('tbody tr')).not_to_contain_text('42')
     assert 'Нет сохранённых дневных данных' in daily.get_by_role('status').inner_text()
     assert page.get_by_role('heading',name='Сегодня',exact=True).is_visible()
     page.get_by_role('button',name='Примерный налог',exact=False).click()

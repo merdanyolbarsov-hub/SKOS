@@ -25,3 +25,20 @@ test('validate portable refuses missing sections and strips transport metadata',
   assert.deepEqual(versions.backupInfo({data:{...data,erp:{taxDebts:[1,2],taxCash:{}}}}),
     {bytes:new Blob([JSON.stringify({data:{...data,erp:{taxDebts:[1,2],taxCash:{}}}})]).size,groups:6,rows:3});
 });
+
+test('intentional reset preserves catalog and cost configuration, clears financial journals without mutating input',()=>{
+  const snapshot={schema:1,data:{orgs:[{id:'o7'}],skus:[{id:'sku',usd:5}],dds:[{id:'dds'}],
+    reports:[{id:'r'}],itemSales:[{id:'i'}],taxes:[{id:'t'}],expenses:[{id:'e'}],initBalances:{o7:5},
+    erp:{materials:[{name:'m',initQty:10,initUsd:3}],staffList:[{name:'n',initDebt:5}],
+      inventoryCosts:[{price:7}],modelRubCosts:{sku:[{rub:3}]},payrollOps:[{id:1}],marketplaceConnections:[{org:'o7'}],
+      marketplaceApi:{accounts:{o7:{orders:[1]}},revision:'1'}}},folderNames:{sku:'a'}};
+  const next=versions.prepareAccountingReset(snapshot);
+  assert.deepEqual(next.data.dds,[]);assert.deepEqual(next.data.reports,[]);
+  assert.deepEqual(next.data.erp.inventoryCosts,snapshot.data.erp.inventoryCosts);
+  assert.deepEqual(next.data.erp.modelRubCosts,snapshot.data.erp.modelRubCosts);
+  assert.deepEqual(next.data.erp.marketplaceConnections,snapshot.data.erp.marketplaceConnections);
+  assert.equal(next.data.erp.materials[0].initQty,0);assert.equal(next.data.erp.materials[0].initUsd,3);
+  assert.equal(next.data.erp.staffList[0].initDebt,0);assert.deepEqual(next.data.erp.marketplaceApi.accounts,{});
+  assert.equal(snapshot.data.dds.length,1);assert.equal(snapshot.data.erp.materials[0].initQty,10);
+  assert.throws(()=>versions.prepareAccountingReset({...snapshot,data:{...snapshot.data,unknown:[1]}}),/Нужна проверка/);
+});
