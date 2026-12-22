@@ -1624,8 +1624,7 @@
             currentRole: () => active === session ? role : null,
             acceptPayload: payload => {
               const schema = window.skosDotMarketplaceSchema;
-              const org = window.db.orgs?.find(row=>row.id===schema?.pilot?.orgId)?.name;
-              return Boolean(org && schema.pilotPayload(payload,org));
+              return Boolean(schema?.accountPayload(payload));
             }
           });
           if (window.db.tab === 'dot-reports') window.renderDotReports?.();

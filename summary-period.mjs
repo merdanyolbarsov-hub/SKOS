@@ -1,5 +1,5 @@
 import {firstSummaryDate,summaryDateRange,summaryLast90Days,presetSummaryDates,summaryMetricCards,summaryScopeRates}
-  from './summary-period-data.mjs?v=dot-summary-2';
+  from './summary-period-data.mjs?v=dot-three-accounts-1';
 import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261220-operating-profit';
 
 const exact = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
@@ -128,7 +128,8 @@ function scopeCards({finance,orders,financeNote,taxPaid,archive},dated=Boolean(f
         coherentActivity(finance,buyout,dated);
       Object.assign(card,amount,{headline:quantity ?? amount,quantity,amountCaption:label,rate,source,status,quantitySeparate,
         quantityBeforeReturns,referenceRate,
-        coherentSources:true,rows:[{...amount,label},...(quantity ? [{...quantity,label:quantityLabel}] : [])],
+        coherentSources:true,rows:[{...amount,label},...(quantity ? [{...quantity,label:quantityLabel}] : []),
+          ...(dot && !buyout ? [{...finance.actualOrders?.count,unit:'number',label:'Заказов'}, {...finance.actualOrders?.sellerAmount,unit:'rub',label:'По нашей цене'}] : [])],
         detailNote:quantitySeparate ? 'Количество и сумма показаны по доступным данным. Охват по товарам и суммам может различаться.' : '',
         note:''});
       continue;

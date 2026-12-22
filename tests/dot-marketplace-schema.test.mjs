@@ -86,3 +86,12 @@ test('DOT history validates sourced figures and collapsed organization aliases f
     /Отчёт за 2027-01-02.*rQty/u);
   assert.throws(()=>schema.normalizeHistory(history([{...day(date),slot:21}]),today),{status:400});
 });
+
+test('account scope prevents cross-store aliases and overlapping duplicate rows',()=>{
+  const a={mp:'OZON',org:'ООО «Скос»',values:{orders:5}};
+  const b={mp:'OZON',org:'MSKOS FASHION',shop:'189791',values:{orders:5}};
+  assert.equal(schema.accountPayload({rows:[a,b]}),true);
+  assert.equal(schema.accountPayload({rows:[a,{...a,shop:'3382282'}]}),false);
+  assert.equal(schema.accountPayload({rows:[b,{...b,org:'Другой'}]}),false);
+  assert.equal(schema.accountPayload({rows:[{...b,shop:'1339837'}]}),false);
+});

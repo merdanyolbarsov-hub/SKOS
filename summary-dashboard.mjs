@@ -1,20 +1,20 @@
-import {createDailyOrdersView} from './summary-daily-orders.mjs?v=dot-review-3';
+import {createDailyOrdersView} from './summary-daily-orders.mjs?v=dot-three-accounts-1';
 import {createTaxEstimateView} from './summary-tax-estimate-view.mjs?v=20261222-tax-planning';
 import {buildSummaryChartData} from './summary-chart-data.mjs?v=20261220-operating-profit';
 import {buildExecutiveSummary} from './summary-executive-data.mjs?v=20261220-operating-profit';
 import {buildSummaryStockData} from './summary-stock-data.mjs?v=20261217-summary-layout';
 import {buildSummaryReconciliation} from './summary-reconciliation-data.mjs?v=20261218-funnel-labels';
 import {renderSummaryReconciliation} from './summary-reconciliation.mjs?v=20261218-order-filters';
-import {createSummaryPeriodView} from './summary-period.mjs?v=dot-summary-3';
-import {buildDotSummary,dotBusinessDate} from './dot-summary-finance.mjs?v=dot-ozon-pilot-1';
-import {createDotSummarySource} from './dot-summary-source.mjs?v=dot-history-1';
+import {createSummaryPeriodView} from './summary-period.mjs?v=dot-three-accounts-1';
+import {buildDotSummary,dotBusinessDate} from './dot-summary-finance.mjs?v=dot-three-accounts-1';
+import {createDotSummarySource} from './dot-summary-source.mjs?v=dot-three-accounts-1';
 import {summaryOverlappingMonths,summaryLast90Days,summaryFinancials,summaryOperatingFinance,combineSummaryFinancials,
-  summaryPayoutSubtotal,summaryReportedSalesSubtotal} from './summary-period-data.mjs?v=dot-summary-2';
+  summaryPayoutSubtotal,summaryReportedSalesSubtotal} from './summary-period-data.mjs?v=dot-three-accounts-1';
 import {summaryDatedFinancials} from './summary-dated-finance.mjs?v=20261222-return-reasons';
 import {recordedSummaryOrders,recordedSummaryGrossOrders,combineRecordedSummaryOrders,summaryActualOrders,combineSummaryActualOrders}
   from './summary-recorded-orders.mjs?v=20261222-return-reasons';
 import {allocateSummaryDays,auditSummaryAccounting,parseSummaryMoney,summaryRubles,sumSummaryCents}
-  from './summary-accounting.mjs?v=20261220-operating-profit';
+  from './summary-accounting.mjs?v=dot-three-accounts-1';
 
 window.skosSummaryCharts = {buildSummaryChartData,buildExecutiveSummary,buildSummaryStockData};
 window.skosSummaryReconciliation = {buildSummaryReconciliation,renderSummaryReconciliation};

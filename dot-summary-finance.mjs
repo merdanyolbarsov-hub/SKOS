@@ -1,14 +1,16 @@
-import {auditSummaryAccounting,parseSummaryMoney,summaryRubles,sumSummaryCents} from './summary-accounting.mjs?v=20261220-operating-profit';
-import {firstSummaryDate,summaryOperatingFinance} from './summary-period-data.mjs?v=dot-summary-2';
+import {auditSummaryAccounting,parseSummaryMoney,summaryRubles,sumSummaryCents} from './summary-accounting.mjs?v=dot-three-accounts-1';
+import {firstSummaryDate,summaryOperatingFinance} from './summary-period-data.mjs?v=dot-three-accounts-1';
 
 const moneyFields = {
   grossSales:'rev',returns:'ret',commission:'com',logistics:'log',advertising:'adv',cost:'cogs',
   expectedPayout:'pay',storage:'storage',penalties:'penalties',otherExpenses:'other',
   payoutAdjustments:'payoutAdjustments',tax:'tax',operatingExpenses:'operatingExpenses',
-  receivedPayout:'receivedPayout',taxPaid:'taxPaid'
+  receivedPayout:'receivedPayout',taxPaid:'taxPaid',incomeAdjustments:'incomeAdjustments'
 };
 const serviceFields = ['com','storage','penalties','other'];
 const expenseFields = [...serviceFields,'log','adv'];
+const shopId = row=>row.shop || (row.mp==='OZON' && /^ооо\s*[«"]?скос[»"]?$/iu.test(row.org) ? '3382282' : '');
+const trackedShops=['3382282','189791','721932'];
 
 export function dotBusinessDate(now=new Date()) {
   const parts = new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now);
@@ -75,7 +77,7 @@ function scopedSummary(rows,{coverageMissing=false,provisional=false,schemeUnkno
   const amounts = Object.fromEntries(Object.entries(values).map(([key,fact])=>[key,fact.value]));
   const net = facts.netUnits(), returned = facts.units('rQty');
   const orderAmount = facts.money('orderedBuyerRub'), orderUnits = facts.units('orderedUnits'), orderCount = facts.units('orders');
-  const actualOrders = {amount:orderAmount,units:orderUnits,count:orderCount,source:'dot',priceBasis:'buyer'};
+  const actualOrders = {amount:orderAmount,sellerAmount:facts.money('orderedSellerRub'),units:orderUnits,count:orderCount,source:'dot',priceBasis:'buyer'};
   const finance = summaryOperatingFinance({
     ...amounts,available:rows.length>0,provisional,coverageMissing,schemeUnknown,coherentSources:true,
     summaryActivitySource:'dot',actualOrders,fieldPartial,
@@ -89,37 +91,53 @@ function scopedSummary(rows,{coverageMissing=false,provisional=false,schemeUnkno
     returnReasons:reasons.combine(rows.map(row=>reasons.forItem({returnReasons:row.returnReasons},row.values.rQty)))
   },{mode,source:'reports'});
   finance.operatingSource = 'dot';
+  // Payout adjustments can include non-operating cash items. Only the separately
+  // classified operating component may enter profit; missing evidence is not zero.
+    const gap = field=>finance.fieldPartial?.[field] || !Number.isFinite(finance[field]);
+  if (finance.incomeAdjustments==null && rows.length>0 && rows.every(row=>row.values.payoutAdjustments===0) && !finance.fieldPartial.payoutAdjustments) { finance.incomeAdjustments=0; finance.fieldPartial.incomeAdjustments=false; }
+  const adj=finance.incomeAdjustments;
+  const adjusted = (value,keys)=>keys.some(gap) ? null : summaryRubles(sumSummaryCents([parseSummaryMoney(value),parseSummaryMoney(adj)]));
+  finance.afterMarketplace=adjusted(finance.afterMarketplace,['netRevenue','marketplaceExpenses','incomeAdjustments']);
+  finance.marginalProfit=adjusted(finance.marginalProfit,['netRevenue','marketplaceExpenses','incomeAdjustments','cost']);
+  finance.netProfit=adjusted(finance.netProfit,['netRevenue','marketplaceExpenses','incomeAdjustments','cost','tax','operatingExpenses']);
+  for (const field of ['afterMarketplace','marginalProfit','netProfit']) finance.fieldPartial[field]=finance[field]==null;
+  finance.profitUnavailable=finance.netProfit==null;
+  finance.profitProvisional ||= finance.profitUnavailable;
   finance.accountingIssues = auditSummaryAccounting(finance);
   return finance;
 }
 
 export function buildDotSummary(snapshots,{scope,today,priorScope,mode='FULL',resolveOrg=value=>value,reasons}) {
   const latest = latestByDay(snapshots,today);
-  if (!latest.size) return null;
-  const first = [...latest.keys()].sort()[0];
+  if (!latest.size && !scope.explicitShop) return null;
+  const first = [...latest.keys()].sort()[0] || scope.from || today;
   // Historical reports before the first DOT delivery stay available by selecting that period.
   // A selection that reaches the DOT period uses a consistent source across its cards.
   const days = expectedDays(scope,first,today);
-  if (!days.some(date=>latest.has(date))) return null;
+  if (!scope.explicitShop && !days.some(date=>latest.has(date))) return null;
   function project(selected,dates) {
-    const rows = [], covered = new Set();
+    const rows = [], covered = new Set(); let missingAccountDays=0;
     let provisional = false, schemeUnknown = false;
     for (const date of dates) {
       const batch = latest.get(date);
-      if (!batch) continue;
+      if (!batch) { if (selected.shop==='ALL') missingAccountDays+=trackedShops.length; continue; }
+      const shopsCovered=new Set();
       const per = date.slice(0,7);
       for (const row of batch.payload.rows) {
+        const id=shopId(row);
+        if (selected.shop && (selected.shop==='ALL' ? !trackedShops.includes(id) : id!==selected.shop)) continue;
         if (selected.market!=='ALL' && selected.market!==row.mp) continue;
         if (selected.org!=='ALL' && resolveOrg(selected.org,per,row.mp)!==resolveOrg(row.org,per,row.mp)) continue;
         if (selected.scheme!=='ALL' && !row.scheme) schemeUnknown = true;
         if (selected.scheme!=='ALL' && selected.scheme!==row.scheme) continue;
         rows.push(row);
-        covered.add(date);
-        provisional ||= batch.slot!==21;
+        covered.add(date); shopsCovered.add(id);
+        provisional ||= (batch.accountSlots?.[id] ?? batch.slot)!==21;
       }
+      if (selected.shop==='ALL') missingAccountDays+=trackedShops.length-shopsCovered.size;
     }
     const missingDays = dates.length-covered.size;
-    return {missingDays,finance:scopedSummary(rows,{coverageMissing:missingDays>0 || schemeUnknown,
+    return {missingDays,missingAccountDays,finance:scopedSummary(rows,{coverageMissing:missingDays>0 || missingAccountDays>0 || schemeUnknown,
       provisional,schemeUnknown,mode,reasons})};
   }
   const selected = project(scope,days);
@@ -134,6 +152,7 @@ export function buildDotSummary(snapshots,{scope,today,priorScope,mode='FULL',re
     new Date(Date.parse(first+'T00:00:00Z')-86400000).toISOString().slice(0,10),scope,today);
   const firstLabel = first.split('-').reverse().join('.');
   const financeNote = ['Источник · DOT.',dateBeforeDot ? `Данные DOT с ${firstLabel}. Более ранние периоды можно выбрать отдельно.` : '',
+    selected.missingAccountDays ? 'Нет данных по отдельным магазинам/датам: '+selected.missingAccountDays+'.' : '',
     selected.missingDays ? `Дней без данных по фильтру · ${selected.missingDays}.` : '',
     selected.finance.accountingIssues.includes('expectedPayout') ?
       'Начисление к выплате отличается от расчёта по выручке и расходам. Проверьте корректировки DOT.' : ''].filter(Boolean).join(' ');

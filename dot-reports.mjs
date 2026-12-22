@@ -79,14 +79,13 @@ function dotSource() {
   const schema = window.skosDotMarketplaceSchema;
   if (!schema) throw new Error('Проверка формата пока недоступна. Обновите страницу.');
   const orgs = window.db?.orgs || [];
-  const pilotOrg = orgs.find(row=>row.id===schema.pilot.orgId)?.name;
   const entity = window.skosSummaryMarketplace.legalEntities(orgs);
-  const permitted = payload=>Boolean(pilotOrg) && schema.pilotPayload(payload,pilotOrg);
+  const permitted = payload=>schema.accountPayload(payload);
   return {schema,entity,permitted};
 }
 
 function pilotError() {
-  return new Error('Пилот принимает только отчёты Ozon для ООО «Скос».');
+  return new Error('Укажите ID кабинета Ozon: ООО СКОС 3382282, MSKOS 189791 или KEMOFF 721932. Кабинеты не должны пересекаться.');
 }
 
 function intervalPayload(body,date,slot) {
@@ -127,7 +126,7 @@ function buildView(root) {
           <button type="button" class="btn" data-dot-archive>Архив и ручные отчёты</button>
         </div>
       </header>
-      <p class="section-hint">Пилот · ООО «Скос» · Ozon</p>
+      <p class="section-hint">Ozon · ООО «СКОС» / MSKOS FASHION / KEMOFF</p>
       <div class="form-grid hidden" data-view-filters data-dot-filters hidden>
         <label>Дата отчёта<input type="date" class="input" data-dot-date></label>
         <label>Интервал, МСК<select class="select" data-dot-slot>
@@ -175,7 +174,7 @@ function buildView(root) {
       <label class="section-hint" for="dot-report-text" style="display:block;margin-block:10px 4px">Данные отчёта в JSON</label>
       <textarea class="input" name="body" id="dot-report-text" rows="8" spellcheck="false" autocapitalize="off"
         aria-describedby="dot-json-help" required></textarea>
-      <p class="section-hint" id="dot-json-help">Вставьте JSON из Ozon по ООО «Скос» за выбранный интервал. В «Сводке» выберите то же юрлицо и площадку.</p>
+      <p class="section-hint" id="dot-json-help">Вставьте JSON по выбранным кабинетам Ozon. В «Сводке» выберите отдельный магазин.</p>
       <details class="section-hint">
         <summary>Формат JSON</summary>
         <p>В примере условные цифры. Для каждого кабинета и схемы используйте отдельную строку. Указывайте суммы в рублях, а количество в штуках.
@@ -184,6 +183,7 @@ function buildView(root) {
       </details>
       <div class="row-actions" style="margin-top:8px">
         <button type="submit" class="btn btn-primary">Отправить отчёт DOT</button>
+        <label data-dot-correction hidden><input type="checkbox" name="correct"> Добавить другой кабинет или исправить существующий отчёт (исходная версия сохранится)</label>
       </div>
       <p class="section-hint" role="status" data-dot-submit-status hidden></p>
       <details class="section-hint" data-dot-history-results hidden>
@@ -208,11 +208,12 @@ function buildView(root) {
   const permissionStatus = get('[data-dot-permission-status]');
   const submit = form.querySelector('button[type="submit"]');
   const mode = form.elements.mode;
+  const correction = get('[data-dot-correction]');
   const historyResults = get('[data-dot-history-results]'), historyReceipts = get('[data-dot-history-receipts]');
   const structured = get('[data-dot-structured]'), legacy = get('[data-dot-legacy]');
   const reportRows = get('[data-dot-report-rows]'), reasonRows = get('[data-dot-reason-rows]');
   const reportBody = get('[data-dot-report-body]'), rawJson = get('[data-dot-raw-json]');
-  const example = {version:1,rows:[{mp:'OZON',org:'ООО «Скос»',values:{
+  const example = {version:1,rows:[{mp:'OZON',org:'ООО «Скос»',shop:'3382282',values:{
     orders:12,orderedUnits:15,orderedBuyerRub:9000,rev:5400,ret:300,sQty:9,rQty:1,cogs:2300
   },returnReasons:[{reason:'Не подошёл размер',qty:1}]}]};
   const intervalHelp = get('#dot-json-help').textContent;
@@ -229,6 +230,8 @@ function buildView(root) {
     submit.disabled = !access?.canSubmit || sending;
     mode.disabled = sending;
     manage.hidden = access?.canManage!==true;
+    correction.hidden=access?.canManage!==true;
+    form.elements.correct.disabled=access?.canManage!==true || sending;
     permission.disabled = !access?.canManage || managing || checking;
     permission.checked = access?.viewerCanSubmit===true;
   };
@@ -240,7 +243,7 @@ function buildView(root) {
     form.elements.date.disabled = form.elements.slot.disabled = history;
     submit.textContent = history ? 'Отправить историю DOT' : 'Отправить отчёт DOT';
     get('#dot-json-help').textContent = history ?
-      'Вставьте доступные дневные итоги Ozon по ООО «Скос» с '+displayDay(previousDays(today,90))+' по '+displayDay(through)+
+      'Вставьте доступные дневные итоги отдельных кабинетов Ozon с '+displayDay(previousDays(today,90))+' по '+displayDay(through)+
         ' включительно по Москве. Один итог на дату.' : intervalHelp;
     const model = history ? {version:1,reports:[{date:through,rows:example.rows}]} : example;
     get('[data-dot-example]').textContent = JSON.stringify(model,null,2);
@@ -375,8 +378,8 @@ function buildView(root) {
     return loadReports();
   };
 
-  async function sendHistory(session,payload,today,body) {
-    const receipts = await session.submitHistory({payload,today,onProgress:({completed,total})=>{
+  async function sendHistory(session,payload,today,body,correct) {
+    const receipts = await session.submitHistory({payload,today,correct,onProgress:({completed,total})=>{
       if (active(session)) show(submitStatus,'Обработано '+completed+' из '+total+' дат…');
     }});
     if (!active(session)) return;
@@ -393,7 +396,7 @@ function buildView(root) {
       const element = document.createElement('li');
       element.textContent = joined(row.date,resultLabels[row.status],
         typeof row.id==='string' ? '№ '+row.id : '',
-        row.status==='error' ? row.message : '');
+        row.message || '');
       return element;
     }));
     historyResults.hidden = false;
@@ -402,7 +405,7 @@ function buildView(root) {
       (failed ? ', с ошибкой '+failed+'.' : '.')+
       (results.some(row=>row.status==='error') ? ' Пачку можно отправить повторно.' : '')+
       (conflicts ? ' Для конфликтных дат сверьте сохранённый отчёт.' : ''));
-    if (!failed && form.elements.body.value===body) form.elements.body.value = '';
+    if (!failed && form.elements.body.value===body) { form.elements.body.value = ''; form.elements.correct.checked=false; }
     const last = received.at(-1);
     if (!last) return;
     setSelection(last.date,last.slot);
@@ -434,16 +437,17 @@ function buildView(root) {
       show(submitStatus,error.message);
       return;
     }
+    const correct = access?.canManage===true && form.elements.correct.checked;
     const session = store;
     sending = true;
     updateControls();
     show(submitStatus,history ? 'Отправляем историю…' : 'Отправляем отчёт…');
     try {
       if (history) {
-        await sendHistory(session,payload,today,body);
+        await sendHistory(session,payload,today,body,correct);
         return;
       }
-      const saved = await session.submit({date:reportDate,slot:reportSlot,payload});
+      const saved = await session.submit({date:reportDate,slot:reportSlot,payload,correct});
       if (!active(session)) return;
       if (form.elements.body.value===body) form.elements.body.value = '';
       setSelection(reportDate,reportSlot);

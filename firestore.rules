@@ -71,7 +71,7 @@ service cloud.firestore {
           || date.matches('(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:0[48]|[2468][048]|[13579][26])00)-02-29')
         );
       }
-      function validSlot(date,slot) {
+      function originalSlot(date,slot) {
         return slot is int && (
           (slot == 0 && id == date + '_00') || (slot == 3 && id == date + '_03')
           || (slot == 6 && id == date + '_06') || (slot == 9 && id == date + '_09')
@@ -79,10 +79,20 @@ service cloud.firestore {
           || (slot == 18 && id == date + '_18') || (slot == 21 && id == date + '_21')
         );
       }
+      function revisionSlot(date,slot) {
+        return slot is int && ((slot == 0 && id.matches(date + '_00_r_[a-f0-9]{64}'))
+          || (slot == 3 && id.matches(date + '_03_r_[a-f0-9]{64}'))
+          || (slot == 6 && id.matches(date + '_06_r_[a-f0-9]{64}'))
+          || (slot == 9 && id.matches(date + '_09_r_[a-f0-9]{64}'))
+          || (slot == 12 && id.matches(date + '_12_r_[a-f0-9]{64}'))
+          || (slot == 15 && id.matches(date + '_15_r_[a-f0-9]{64}'))
+          || (slot == 18 && id.matches(date + '_18_r_[a-f0-9]{64}'))
+          || (slot == 21 && id.matches(date + '_21_r_[a-f0-9]{64}')));
+      }
       function validReport() {
         let data = request.resource.data;
         return data.keys().hasOnly(['date','slot','body','receivedAt'])
-          && validDate(data.date) && validSlot(data.date,data.slot)
+          && validDate(data.date) && (originalSlot(data.date,data.slot) || (owner() && revisionSlot(data.date,data.slot)))
           && data.body is string && data.body.size() <= 24000 && data.body.trim().size() > 0
           && data.receivedAt == request.time;
       }

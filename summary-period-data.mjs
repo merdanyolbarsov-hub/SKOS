@@ -1,5 +1,5 @@
 import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261220-operating-profit';
-import {operatingResultCents,parseSummaryMoney,sumSummaryCents} from './summary-accounting.mjs?v=20261220-operating-profit';
+import {operatingResultCents,parseSummaryMoney,sumSummaryCents} from './summary-accounting.mjs?v=dot-three-accounts-1';
 
 export const firstSummaryDate = '2020-01-01';
 
@@ -508,6 +508,7 @@ export function summaryMetricCards(finance,orders,financeNote) {
     finance.costIncomplete ? 'В отчётах не хватает подтверждённой себестоимости.' : '',
     finance.feesIncomplete ? 'Полная сумма расходов маркетплейсов не подтверждена.' : '',
     finance.chargeIncomplete ? 'В расчёт вошли доступные начисления налогов и расходы юрлица.' : '',
+    dot && finance.fieldPartial?.incomeAdjustments ? 'Корректировки выплат должны быть классифицированы отдельно от прибыли.' : '',
     finance.coverageMissing ? 'Финансовые отчёты за выбранный период неполные.' : '',
     (finance.allocationEstimated || finance.taxReserveMonths) ? 'Расчёт включает распределение расходов или налоговый резерв.' : '',
     finance.expensesAllocated ? 'Налоги и расходы юрлица распределены пропорционально выручке.' : ''
@@ -515,7 +516,7 @@ export function summaryMetricCards(finance,orders,financeNote) {
   return [
     orderMetric('orders','Заказы',facts.orderedBuyerRub,orderUnits,'',[
       factLine('Заказов',facts.orders,'number'),factLine('Заказано товаров',orderUnits,'qty'),
-      factLine('По цене покупателя',facts.orderedBuyerRub,'rub'),factLine('По цене продавца',facts.orderedSellerRub,'rub'),
+      factLine('По цене покупателя',facts.orderedBuyerRub,'rub'),factLine('По нашей цене',finance.actualOrders?.sellerAmount || facts.orderedSellerRub,'rub'),
       factLine('Отменено до отгрузки',cancelled,'qty'),
       {...cancellationRate,label:'Отменено до отгрузки от всех заказанных товаров'}
     ],cancellationRate,'Заказано товаров'),
@@ -546,6 +547,7 @@ export function summaryMetricCards(finance,orders,financeNote) {
     moneyMetric('profit','Чистая прибыль','netProfit',profitCaption,margin,[
       revenue,feeTotal,...expenseBreakdown,financeValue('После расходов площадок','afterMarketplace'),
       financeValue(finance.costIncomplete ? costCaption : 'Себестоимость','cost'),
+      ...(dot ? [financeValue('Операционные корректировки (сверено)','incomeAdjustments')] : []),
       financeValue('Маржинальная прибыль','marginalProfit'),
       financeValue('Налоги','tax'),financeValue('Расходы юрлица','operatingExpenses'),
       ...(profitAvailable ? [financeValue(profitCaption,'netProfit'),margin] : [])],

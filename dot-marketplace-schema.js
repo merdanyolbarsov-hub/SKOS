@@ -7,10 +7,13 @@
   const markets = new Set(['WB','OZON','YM']);
   const schemes = new Set(['FBO','FBS']);
   const pilot = Object.freeze({mp:'OZON',orgId:'o7',org:'ООО «Скос»'});
-  const fields = ['orders','orderedUnits','orderedBuyerRub','rev','ret','com','log','adv','cogs','pay','sQty','rQty',
+  const shops = Object.freeze({'3382282':'ООО «СКОС»','189791':'MSKOS FASHION','721932':'KEMOFF'});
+  const shopId = row=>row?.mp==='OZON' ? (row.shop || (inPilot(row) ? '3382282' : '')) : '';
+  const accountPayload = payload=>Array.isArray(payload?.rows) && payload.rows.length>0 && payload.rows.every(row=>Object.hasOwn(shops,shopId(row)) && (shopId(row)!=='3382282' || inPilot(row))) && !payload.rows.some((row,i)=>payload.rows.slice(0,i).some(other=>shopId(other)===shopId(row) && (!other.scheme || !row.scheme || other.scheme===row.scheme)));
+  const fields = ['orders','orderedUnits','orderedSellerRub','incomeAdjustments','orderedBuyerRub','rev','ret','com','log','adv','cogs','pay','sQty','rQty',
     'storage','other','tax','operatingExpenses','taxPaid','penalties','payoutAdjustments','receivedPayout'];
   const quantities = new Set(['orders','orderedUnits','sQty','rQty']);
-  const nonnegativeMoney = new Set(['orderedBuyerRub','rev','ret','taxPaid','receivedPayout']);
+  const nonnegativeMoney = new Set(['orderedBuyerRub','orderedSellerRub','rev','ret','taxPaid','receivedPayout']);
   const object = value => Object.prototype.toString.call(value)==='[object Object]';
   const only = (value,keys) => object(value) && Object.keys(value).every(key=>keys.includes(key));
   const label = value => typeof value==='string' ? value.normalize('NFC').trim().replace(/\s+/gu,' ') : '';
@@ -130,7 +133,7 @@
     }
   }
 
-  const schema = Object.freeze({normalize,normalizeHistory,encode,decode,pilot,inPilot,pilotPayload});
+  const schema = Object.freeze({normalize,normalizeHistory,encode,decode,pilot,inPilot,pilotPayload,shops,shopId,accountPayload});
   globalThis.skosDotMarketplaceSchema = schema;
   if (typeof module==='object' && module.exports) module.exports = schema;
 })();
