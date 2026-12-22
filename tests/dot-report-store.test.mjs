@@ -4,6 +4,7 @@ import test from 'node:test';
 import {webcrypto} from 'node:crypto';
 import {runInNewContext} from 'node:vm';
 import schema from '../dot-marketplace-schema.js';
+import detailSchema from '../sales-detail-schema.js';
 
 const source = readFileSync(new URL('../dot-report-store.js',import.meta.url),'utf8');
 const accessPath = 'skosDotSettings/access';
@@ -64,7 +65,7 @@ function harness(role='owner',acceptPayload) {
     },
     serverTimestamp:()=>({toDate:()=>new Date(stamp)})
   };
-  const window = {skosDotMarketplaceSchema:schema,crypto:webcrypto};
+  const window = {skosDotMarketplaceSchema:schema,skosSalesDetailSchema:detailSchema,crypto:webcrypto};
   runInNewContext(source,{window,TextEncoder});
   const store = window.makeSkosDotReportStore(sdk,{},{currentRole:()=>role,acceptPayload});
   return {store,records,queryFields,failures,peakTransactions:()=>peakTransactions,setRole:value=>{ role = value; },
@@ -297,4 +298,21 @@ test('owner revisions add a second account without changing original or creating
   setRole('viewer');
   await assert.rejects(store.submit({...payload({...a,values:{orders:9}}),correct:true}),{status:409});
   assert.equal(records.size,4); // original, two immutable revisions, viewer setting
+});
+
+test('independent logistics detail writes are idempotent, owner-only, and do not overwrite finance',async()=>{
+ const {store,setRole,records}=harness();
+ const market={date:'2027-01-02',slot:3,payload:{rows:[{mp:'OZON',org:'ООО «СКОС»',shop:'3382282',values:{orders:5}}]}};
+ await store.submit(market);
+ const payload={type:'skos-sales-detail-batch',version:1,snapshots:[{shop:'3382282',kind:'warehouse',asOf:'2027-01-02T12:00:00Z',from:'2027-01-02',through:'2027-01-02',rows:[['2027-01-02','available','123','SKOS-FK L','Костюм',2,900000,'Склад','']]}]};
+ const prior=records.get('skosDotReports/2027-01-02_03').body;
+ assert.equal((await store.submitDetails({payload})).saved,1);
+ assert.equal((await store.submitDetails({payload})).duplicate,1);
+ assert.equal(records.get('skosDotReports/2027-01-02_03').body,prior);
+ assert.equal((await store.listRange('2027-01-02','2027-01-02'))[0].payload.rows[0].values.orders,5);
+ assert.equal((await store.listDetails('2027-01-02','2027-01-02'))[0].rows[0][5],2);
+ assert.equal((await store.list('2027-01-02')).length,1);
+ setRole('viewer');await assert.rejects(store.submitDetails({payload}),{status:403});
+ assert.equal((await store.listDetails('2027-01-02','2027-01-02')).length,1);
+ setRole(null);await assert.rejects(store.listDetails('2027-01-02','2027-01-02'),{status:403});
 });
