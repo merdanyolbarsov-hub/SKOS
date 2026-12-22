@@ -153,6 +153,8 @@
         <button type="button" class="btn" data-cloud-owner data-backup-before>Копия перед обновлением</button>
         <button type="button" class="btn" data-cloud-owner data-backup-history>История сохранений</button>
         <button type="button" class="btn btn-danger" data-cloud-owner data-backup-reset>Начать учёт с чистого листа</button>
+        <button type="button" class="btn btn-danger" data-cloud-owner data-backup-reset-file>Начать учёт с проверенным файлом резерва</button>
+        <input type="file" accept=".json,application/json" data-backup-reset-input hidden>
         <button type="button" class="btn" data-cloud-owner data-backup-restore>Восстановить данные</button>
         <button type="button" class="btn" data-backup-excel>Скачать Excel</button>
         <button type="button" class="btn" data-cloud-owner data-backup-download>Скачать полную резервную копию</button>
@@ -182,7 +184,7 @@
     get('before').onclick = () => makeManualBackup('pre_update');
     get('history').onclick = () => window.openSkosVersions();
     get('restore').onclick = () => window.openSkosVersions(null,true);
-    get('reset').onclick = async () => {
+    const startAccountingReset = async (backupFile = null) => {
       if (role!=='owner' || !ownerCloudReady || !ownerLatest?.snapshot || publishing || updating || window.__skosReadOnly) return;
       const active=session, base=ownerLatest, working=window.skosClone(capture()), revision=workingRevision;
       try {
@@ -192,6 +194,13 @@
           '. Справочники, себестоимость, юрлица и подключения сохранятся. Предыдущие версии и отчёты DOT не удаляются.')) return;
         const [workingKey,baseKey,proposedKey]=await Promise.all([signature(working),signature(base.snapshot),signature(proposed)]);
         if (workingKey!==baseKey && workingKey!==proposedKey) throw new Error('В браузере есть другой черновик. Сначала сохраните или проверьте его; очистка не выполнена.');
+        let verifiedBackupKey = '';
+        if (backupFile) {
+          if (backupFile.size>150*1024*1024) throw new Error('Файл резервной копии слишком большой для браузера.');
+          const imported = recovery.validatePortable(JSON.parse(await backupFile.text()));
+          verifiedBackupKey = await signature(imported);
+          if (verifiedBackupKey!==baseKey) throw new Error('Файл не совпадает с текущей опубликованной базой. Скачайте актуальный полный резерв; очистка не выполнена.');
+        }
         const live=await request('/latest');
         if (active!==session || ownerLatest?.id!==base.id || live?.id!==base.id || revision!==workingRevision ||
           workingKey!==await signature(capture())) throw new Error('База изменилась. Повторите проверку.');
@@ -200,13 +209,22 @@
         const archived=await request('/version/'+encodeURIComponent(base.id));
         if (active!==session || archived?.id!==base.id || baseKey!==await signature(archived.snapshot)) throw new Error('Не удалось проверить предыдущую облачную версию.');
         if (active!==session || ownerLatest?.id!==base.id || revision!==workingRevision) return;
-        if (!confirm('Подтверждена предыдущая версия. Публиковать только чистую рабочую базу? Старые версии сохранятся.')) return;
-        await window.syncCloud({accountingResetToken, accountingResetBase:base.id, accountingResetRevision:revision});
+        if (!confirm(verifiedBackupKey ? 'Полный файл резерва и неизменная облачная версия проверены. Публиковать чистую рабочую базу? Старые версии сохранятся.' :
+          'Подтверждена предыдущая версия. Публиковать только чистую рабочую базу? Старые версии сохранятся.')) return;
+        await window.syncCloud({accountingResetToken, accountingResetBase:base.id, accountingResetRevision:revision,
+          accountingResetBackupKey:verifiedBackupKey});
       } catch(error) {
         saveError=error?.message || 'Очистка не опубликована.';
         showCloudPanel();
         window.showToastProgress(saveError,4500);
       }
+    };
+    get('reset').onclick = () => void startAccountingReset();
+    get('reset-file').onclick = () => get('reset-input').click();
+    get('reset-input').onchange = async () => {
+      const file=get('reset-input').files[0];
+      get('reset-input').value='';
+      if (file) await startAccountingReset(file);
     };
     get('excel').onclick = () => {
       if (window.skosExportWorkbook) return window.skosExportWorkbook();
@@ -978,8 +996,16 @@
         // The live version must be recoverable before any destructive publication.
         let preRestore;
         try {
-          preRestore = explicitReset ? await ensureAccountingResetBackup(previousVersion,active) :
-            await localBackup({snapshot:previousVersion.snapshot,kind:'pre_restore',active,baseVersion:previousVersion.id});
+          if (explicitReset && options.accountingResetBackupKey) {
+            // The chosen portable file was verified in the explicit reset flow.
+            // Recheck its signature against the exact published snapshot. No
+            // redundant IndexedDB copy is required if a full external file exists.
+            preRestore = options.accountingResetBackupKey===await signature(previousVersion.snapshot);
+            if (!preRestore) throw new Error('Файл резерва не совпадает с текущей версией.');
+          } else {
+            preRestore = explicitReset ? await ensureAccountingResetBackup(previousVersion,active) :
+              await localBackup({snapshot:previousVersion.snapshot,kind:'pre_restore',active,baseVersion:previousVersion.id});
+          }
         } catch (error) {
           throw Object.assign(new Error('Не удалось подтвердить резервную копию текущей базы в браузере: '+(error?.name || 'хранилище недоступно')+'. Публикация отменена.'),{status:409});
         }

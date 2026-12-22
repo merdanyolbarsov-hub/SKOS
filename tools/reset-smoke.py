@@ -110,8 +110,26 @@ window.makeSkosDotReportStore=()=>({exportStructured:async()=>({status:'exported
     # Deliberate reset verifies the owner confirmation and exact result.
     page.evaluate("window.db.dds=window.skosClone(window.probe.version().snapshot.data.dds); window.save(true)")
     page.on('dialog',lambda d:(dialogs.append(d.message),d.accept()))
-    panel.get_by_role('button',name='Начать учёт с чистого листа').click()
-    try: page.wait_for_function('window.probe.publish===1',timeout=8000)
+    if os.getenv('SKOS_TEST_EXTERNAL_BACKUP')=='1':
+        # No successful local backup is allowed in this scenario: only the exact file.
+        page.evaluate("""() => {
+          const old=IDBObjectStore.prototype.put;
+          IDBObjectStore.prototype.put=function(...args){
+            if (args[0]?.kind==='pre_restore') throw new DOMException('Synthetic full browser storage','QuotaExceededError');
+            return old.apply(this,args);
+          };
+        }""")
+        import json
+        current=page.evaluate('window.probe.version().snapshot')
+        stale=json.loads(json.dumps(current));stale['data']['dds']=[]
+        picker=page.locator('[data-backup-reset-input]')
+        picker.set_input_files({'name':'wrong.json','mimeType':'application/json','buffer':json.dumps(stale).encode()})
+        expect(panel.get_by_role('status')).to_contain_text('Файл не совпадает',timeout=15000)
+        assert page.evaluate('window.probe.publish')==0
+        picker.set_input_files({'name':'verified.json','mimeType':'application/json','buffer':json.dumps(current).encode()})
+    else:
+        panel.get_by_role('button',name='Начать учёт с чистого листа').click()
+    try: page.wait_for_function('window.probe.publish===1',timeout=15000)
     except Exception:
         print('DIALOGS',dialogs, 'ERRORS',errors,'STATUS',panel.inner_text(),flush=True)
         print(page.evaluate("""() => {
