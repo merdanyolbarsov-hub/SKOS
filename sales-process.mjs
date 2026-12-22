@@ -109,7 +109,8 @@ function initialize(){
   target.innerHTML=`<div class="summary-overview-heading"><h1>Процесс продажи</h1></div><p class="sp-intro">Заказ → сборка → доставка → выкуп или возврат → начисление → банк.</p>
     <div class="filters-box sp-filters" role="group" aria-label="Фильтры процесса продажи"><label>С даты <input type="date" id="sp-from"></label><label>По дату <input type="date" id="sp-through"></label><label>Кабинет <select id="sp-shop" class="filter-select"><option value="ALL">Все 3 кабинета Ozon</option>${Object.entries(shops).map(([id,name])=>`<option value="${id}">${name}</option>`).join('')}</select></label><button type="button" class="btn" id="sp-refresh">Обновить отчёт</button></div><p id="sp-status" role="status"></p><div id="sp-result"></div>`;
   const from=target.querySelector('#sp-from'),through=target.querySelector('#sp-through'),shop=target.querySelector('#sp-shop');
-  const today=mskToday();from.value=today.slice(0,7)+'-01';through.value=today;from.max=through.max=today;
+  const today=mskToday();const chosen=window.skosSummaryPeriod?.view?.range;
+  from.value=chosen?.from||today.slice(0,7)+'-01';through.value=chosen?.through||today;from.max=through.max=today;
   for(const e of [from,through,shop])e.addEventListener('change',()=>load(true));
   target.querySelector('#sp-refresh').addEventListener('click',()=>load(true));
   return {target,from,through,shop,status:target.querySelector('#sp-status'),out:target.querySelector('#sp-result')};
