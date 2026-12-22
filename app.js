@@ -433,7 +433,7 @@
     if (previous !== id) document.getElementById('skos-management').open = false;
     if (previous !== id && ['help','dot-reports'].some(view => previous === view || id === view)) document.querySelector('.content').scrollTop = 0;
     updateModeControls();
-    ['dash', 'abc', 'unit', 'sold', 'rep', 'sku', 'stk', 'finished', 'fbo', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance', 'help', 'dot-reports'].forEach(t => {
+    ['dash', 'abc', 'unit', 'sold', 'rep', 'sku', 'stk', 'finished', 'fbo', 'dds', 'exp', 'sup', 'trade', 'dict', 'opiu', 'balance', 'help', 'dot-reports', 'sales-process'].forEach(t => {
       document.getElementById(t==='unit' ? 'page-unit' : 'tab-'+t)?.classList.toggle('hidden',t!==id);
       const button = document.getElementById('nav-' + t);
       const selected = t === (id === 'sku' ? 'dict' : id === 'rep' ? 'dot-reports' : id);
@@ -523,7 +523,7 @@
     return restored;
   }
 
-  const accountingViews = { dash: 'renderDashTab', abc: 'renderAbcTab', unit: 'renderUnitTab', sold: 'renderSoldGoods', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', finished: 'renderFinishedStockReport', fbo: 'renderMarketplaceStock', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab' };
+  const accountingViews = { dash: 'renderDashTab', abc: 'renderAbcTab', unit: 'renderUnitTab', sold: 'renderSoldGoods', rep: 'renderRepTab', sku: 'renderSkuTab', stk: 'renderStkTab', finished: 'renderFinishedStockReport', fbo: 'renderMarketplaceStock', dds: 'renderDdsTab', exp: 'renderExpTab', sup: 'renderSupTab', dict: 'renderDictTab', opiu: 'renderOpiuTab', balance: 'renderBalanceTab', 'sales-process':'renderSalesProcess' };
   const viewRenderers = {...accountingViews,trade:'renderTradeTab',help:'renderSkosGuide','dot-reports':'renderDotReports'};
   let queuedRender, paintingAccounting = false;
   function scheduleRender(afterTabPaint,accountingState) {
