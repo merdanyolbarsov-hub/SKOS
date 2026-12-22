@@ -22,6 +22,7 @@ const todayColumns = [['orders','number','Заказов'],['orderedUnits','numb
   ['orderedBuyerRub','rub','Сумма заказов'],['netUnits','number','Чистый выкуп, шт.'],['netBuyerRub','rub','Сумма выкупа']];
 const todayActivityLabels = {
   reports:['Продано после возвратов, шт.','Продажи после возвратов'],
+  dot:['Реализовано после возвратов, шт.','Реализация по начислениям'],
   mixed:['Выкуп и продажи, шт.','Выкуп и продажи после возвратов']
 };
 
@@ -36,9 +37,9 @@ const display = item=>amount(item.value,item.unit)+
 const hasMoney = item=>item?.unit==='rub' && Number.isFinite(item.value);
 const hasNonzeroMoney = item=>hasMoney(item) && Boolean(cents(item.value));
 const unavailableMoney = item=>item.unavailableMoney || item.id==='orders' && item.coherentSources;
-const displayMoney = item=>hasMoney(item) ? display(item) : unavailableMoney(item) ? '—' : '0 ₽';
-const rateText = rate=>Number.isFinite(rate?.value) ? display(rate)+(rate.basis==='units' ? ' по шт.' : '') : '';
-const missingAmountNote = 'При отсутствии суммы показано 0 ₽.';
+const displayMoney = item=>hasMoney(item) ? display(item) : '—';
+const rateText = rate=>!rate?.unavailable && Number.isFinite(rate?.value) ? display(rate)+(rate.basis==='units' ? ' по шт.' : '') : '';
+const missingAmountNote = '— означает, что сумма не подтверждена.';
 const cardStatus = card=>!hasMoney(card) && Number.isFinite(card.value) ?
   [card.status,'Сумма недоступна'].filter(Boolean).join(' · ') : card.status;
 const signed = (value,unit)=>(value>0 ? '+' : '')+amount(value,unit);
@@ -182,12 +183,26 @@ function scopeCards({finance,orders,financeNote,taxPaid,archive},dated=Boolean(f
   if (finance.actualOrders?.priceBasis==='buyer') cards[0].label = 'Заказы по цене покупателя';
   cards.unshift(summarySellerOrderCard(finance,orders));
   const returned = cards.find(card=>card.id==='returns');
+  if (dot) {
+    const buyout=cards.find(card=>card.id==='buyout');
+    buyout.label='Реализация после возвратов';
+    buyout.amountCaption='По дате финансового начисления';
+    buyout.status='Финансовые операции · не группа заказов';
+    buyout.rows=buyout.rows.map(row=>row.label==='Чистый выкуп' ? {...row,label:'Реализация после возвратов'} : row.label==='Чистый выкуп, шт.' ? {...row,label:'Реализовано после возвратов, шт.'} : row);
+    returned.label='Денежные возвраты';
+    cards.find(card=>card.id==='advertising').label='Реклама по начислениям';
+    cards.find(card=>card.id==='payout').label='Начислено к перечислению';
+  }
   if (finance.coherentSources) returned.rows = returned.rows.filter(row=>row.unit!=='rate');
   returned.rows.push(...(finance.returnReasons || [])
     .filter(row=>typeof row.reason==='string' && Number.isSafeInteger(row.quantity) && row.quantity>0)
     .map(row=>({label:row.reason,value:row.quantity,share:row.share,unit:'qty',partial:returned.quantity?.partial})));
   const rates = summaryScopeRates(cards,finance);
-  for (const card of cards) card.scopeRate = rates.get(card.id);
+  for (const card of cards) {
+    card.scopeRate = rates.get(card.id);
+    if(dot && card.id==='buyout') card.scopeRate={value:null};
+    if(dot && card.id==='returns') card.scopeRate=card.rate;
+  }
   return cards;
 }
 
@@ -350,7 +365,7 @@ export function createSummaryPeriodView() {
     element('summary-metric-months').innerHTML = monthlyCards.map(({label,facts,rates})=>{
       const {amount,quantity,source,quantitySeparate} = facts.get(id);
       const rate = rates.get(id);
-      const value = hasMoney(amount) ? display(amount) : unavailableMoney(overview) ? '—' : '0 ₽ (нет данных)';
+      const value = hasMoney(amount) ? display(amount) : '—';
       const period = mixedActivity && sourceLabels[source] ? label+' · '+sourceLabels[source] : label;
       return detailRow(period,[value,quantity?.unit==='qty' && Number.isFinite(quantity.value) ?
         display(quantity)+(quantitySeparate ? ' по данным о товарах' : '') : '',
@@ -367,7 +382,7 @@ export function createSummaryPeriodView() {
     element('summary-metric-value').textContent = displayMoney(card);
     showText(element('summary-metric-caption'),card.amountCaption ?? card.headlineCaption);
     const rate = card.scopeRate ?? card.rate;
-    showText(element('summary-metric-rate'),Number.isFinite(rate.value) ? display(rate)+' · '+rate.label : '');
+    showText(element('summary-metric-rate'),!rate.unavailable && Number.isFinite(rate.value) ? display(rate)+' · '+rate.label : '');
     const change = changes.get(card.id), changeNode = element('summary-metric-change');
     changeNode.dataset.tone = change?.tone || 'neutral';
     showText(changeNode,change ? `${signed(change.delta,change.unit)} к периоду «${previousHeading}»` : '');
@@ -485,7 +500,7 @@ export function createSummaryPeriodView() {
       'История заказов доступна с '+dateLabel(orders.from)+'.' : '';
     const notice = [financeNote,note].filter(Boolean).join(' ');
     if (!cardsHost.firstElementChild) {
-      cardsHost.innerHTML = '<div class="summary-kpi-grid">'+cards.map(card=>
+      cardsHost.innerHTML = '<div class="sd-kpi-title"><div><span>УПРАВЛЕНЧЕСКИЙ УЧЁТ</span><h2>Ключевые показатели</h2></div><small>₽ · выбранные фильтры</small></div><div class="summary-kpi-grid">'+cards.map(card=>
         '<button type="button" class="summary-kpi-card'+(leadIds.has(card.id)?' summary-kpi-card--lead':'')+
         '" aria-haspopup="dialog" data-summary-metric="'+card.id+'"><span class="summary-kpi-label">'+card.label+
         '</span><strong class="summary-kpi-value"></strong><small class="summary-kpi-meta"></small>'+
@@ -504,12 +519,12 @@ export function createSummaryPeriodView() {
       const button = cardsHost.querySelector('[data-summary-metric="'+card.id+'"]');
       button.dataset.tone = cardTone(card);
       button.querySelector('.summary-kpi-label').textContent = card.label;
-      button.querySelector('strong').textContent = displayMoney(card);
+      button.querySelector('strong').textContent = hasMoney(card) ? display(card) : '—';
       const ratio = card.scopeRate ?? card.rate;
       const rate = rateText(ratio);
       const extra = Object.hasOwn(card,'quantity') ? card.quantity : activityIds.has(card.id) ? card.headline : null;
       const quantity = extra?.unit==='qty' ? extra : null;
-      const meta = [Number.isFinite(quantity?.value) ? display(quantity) : '',rate,rateText(ratio.quantityRate)].filter(Boolean).join(' · ');
+      const meta = [Number.isFinite(quantity?.value) ? display(quantity) : '',rate ? rate+' '+(ratio.label?.startsWith('Доля')?'· '+ratio.label.toLowerCase():''): '',rateText(ratio.quantityRate)].filter(Boolean).join(' · ');
       const metaNode = button.querySelector('.summary-kpi-meta');
       showText(metaNode,meta);
       metaNode.title = [rate ? ratio.label : '',rate ? ratio.note : '',ratio.quantityRate?.label,card.quantitySeparate ?
@@ -535,7 +550,7 @@ export function createSummaryPeriodView() {
     showText(footnote,[partial ? '* Показатель предварительный или рассчитан по доступной части данных.' : '',
       cards.some(card=>!hasMoney(card) && !unavailableMoney(card)) ? missingAmountNote : '',
       cards.some(card=>card.scopeRate?.unavailable && Number.isFinite(card.scopeRate.value)) ?
-        'При отсутствии данных для процента показано 0,00%.' : ''].filter(Boolean).join(' '));
+        'Проценты без подтверждённой базы не показываются.' : ''].filter(Boolean).join(' '));
     if (metricDialog.open) {
       const card = cards.find(item=>item.id===activeMetric);
       if (card) paintMetric(card);
