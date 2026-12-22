@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="summary-period.css?v=20261218-summary-filters" />
   <link rel="stylesheet" href="summary-reconciliation.css?v=20261218-order-filters" />
   <link rel="stylesheet" href="sales-process.css?v=20261223-3" />
+  <link rel="stylesheet" href="abc-ozon.css?v=20261223-1" />
   <script src="themes.js?v=20261209-tables"></script>
 </head>
 <body>
@@ -243,6 +244,8 @@
 
       <section id="tab-sold" class="hidden"></section>
       <section id="tab-abc" class="hidden" aria-labelledby="abc-page-title">
+        <div id="abc-ozon-board"></div>
+        <div id="abc-legacy-board" hidden>
         <div class="card abc-overview">
           <div class="abc-heading" id="abc-heading">
             <h1 id="abc-page-title">ABC-XYZ анализ ассортимента</h1><span id="skos-abc-demo" class="badge badge-amber" hidden>Тестовые данные 2026</span>
@@ -313,6 +316,7 @@
             <button type="button" class="btn" id="abc-page-next" aria-label="Следующая страница">→</button>
           </div>
         </section>
+        </div>
       </section>
 
       <section id="page-unit" class="hidden"></section>
@@ -691,6 +695,7 @@
   <script type="module" src="summary-dashboard.mjs?v=dot-seller-orders-first-3"></script>
   <script type="module" src="dot-reports.mjs?v=dot-sales-detail-1"></script>
   <script type="module" src="sales-process.mjs?v=20261223-3"></script>
+  <script type="module" src="abc-ozon.mjs?v=20261223-1"></script>
   <script type="module" src="marketplace-workspace.mjs?v=dot-review-2"></script>
   <script src="unit.js?v=20261220-linked-ledgers"></script>
   <script src="directory-folders.js?v=20261215-size-order"></script>
@@ -725,7 +730,7 @@
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=dot-review-1" defer></script>
   <script src="dot-marketplace-schema.js?v=dot-sales-process-1" defer></script>
-  <script src="sales-detail-schema.js?v=20261223-1" defer></script>
+  <script src="sales-detail-schema.js?v=20261223-2" defer></script>
   <script src="dot-report-store.js?v=dot-sales-detail-1" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>
   <script src="skos-cloud-versions.js?v=accounting-reset-1" defer></script>
