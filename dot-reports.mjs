@@ -171,6 +171,7 @@ function buildView(root) {
         <label data-dot-interval>Дата отчёта<input class="input" type="date" name="date" required></label>
         <label data-dot-interval>Интервал, МСК<select class="select" name="slot">${options}</select></label>
       </div>
+      <label class="section-hint" style="display:block;margin-block:10px 4px">Загрузить JSON из файла <input class="input" type="file" accept=".json,application/json" data-dot-json-file></label>
       <label class="section-hint" for="dot-report-text" style="display:block;margin-block:10px 4px">Данные отчёта в JSON</label>
       <textarea class="input" name="body" id="dot-report-text" rows="8" spellcheck="false" autocapitalize="off"
         aria-describedby="dot-json-help" required></textarea>
@@ -416,6 +417,22 @@ function buildView(root) {
     await loadReports();
   }
 
+  const jsonFile = get('[data-dot-json-file]');
+  jsonFile.onchange = async ()=>{
+    const file = jsonFile.files?.[0], session=store;
+    jsonFile.value='';
+    if(!file || !access?.canSubmit || sending)return;
+    if(file.size>2*1024*1024){show(submitStatus,'Выберите JSON-файл не более 2 МБ.');return;}
+    try {
+      const body=await file.text();
+      if(!active(session) || !access?.canSubmit || sending)return;
+      const parsed=parseJson(body);
+      if(Array.isArray(parsed?.reports)){mode.value='history';paintMode();}
+      else {mode.value='interval';paintMode();}
+      form.elements.body.value=body;
+      show(submitStatus,'Файл прочитан. Проверьте режим и нажмите «Отправить отчёт DOT».');
+    }catch(error){show(submitStatus,error.message||'Не удалось прочитать JSON-файл.');}
+  };
   form.onsubmit = async event=>{
     event.preventDefault();
     if (!store || !access?.canSubmit || sending) return;
