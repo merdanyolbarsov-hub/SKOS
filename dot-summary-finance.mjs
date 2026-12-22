@@ -1,3 +1,4 @@
+import {buildDirectorData} from './summary-director.mjs?v=20261223-director-1';
 import {auditSummaryAccounting,parseSummaryMoney,summaryRubles,sumSummaryCents} from './summary-accounting.mjs?v=dot-three-accounts-1';
 import {firstSummaryDate,summaryOperatingFinance} from './summary-period-data.mjs?v=dot-three-accounts-1';
 
@@ -130,14 +131,14 @@ export function buildDotSummary(snapshots,{scope,today,priorScope,mode='FULL',re
         if (selected.org!=='ALL' && resolveOrg(selected.org,per,row.mp)!==resolveOrg(row.org,per,row.mp)) continue;
         if (selected.scheme!=='ALL' && !row.scheme) schemeUnknown = true;
         if (selected.scheme!=='ALL' && selected.scheme!==row.scheme) continue;
-        rows.push(row);
+        rows.push({...row,shop:id,date,closed:(batch.accountSlots?.[id] ?? batch.slot)===21});
         covered.add(date); shopsCovered.add(id);
         provisional ||= (batch.accountSlots?.[id] ?? batch.slot)!==21;
       }
       if (selected.shop==='ALL') missingAccountDays+=trackedShops.length-shopsCovered.size;
     }
     const missingDays = dates.length-covered.size;
-    return {missingDays,missingAccountDays,finance:scopedSummary(rows,{coverageMissing:missingDays>0 || missingAccountDays>0 || schemeUnknown,
+    return {rows,missingDays,missingAccountDays,finance:scopedSummary(rows,{coverageMissing:missingDays>0 || missingAccountDays>0 || schemeUnknown,
       provisional,schemeUnknown,mode,reasons})};
   }
   const selected = project(scope,days);
@@ -157,7 +158,7 @@ export function buildDotSummary(snapshots,{scope,today,priorScope,mode='FULL',re
     selected.finance.accountingIssues.includes('expectedPayout') ?
       'Начисление к выплате отличается от расчёта по выручке и расходам. Проверьте корректировки DOT.' : ''].filter(Boolean).join(' ');
   return {
-    scope,finance:selected.finance,financeNote,taxPaid:selected.finance.taxPaid,
+    scope,finance:selected.finance,executive:buildDirectorData(selected.rows,days,scope.shop,scope.scheme),financeNote,taxPaid:selected.finance.taxPaid,
     todayFinance:project(scope,today>=first ? [today] : []).finance,
     readMonths:()=>[...byMonth].map(([key,dates])=>{
       const [year,month] = key.split('-');
