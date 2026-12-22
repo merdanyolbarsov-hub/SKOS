@@ -154,6 +154,7 @@
         <button type="button" class="btn" data-cloud-owner data-backup-history>История сохранений</button>
         <button type="button" class="btn btn-danger" data-cloud-owner data-backup-reset>Начать учёт с чистого листа</button>
         <button type="button" class="btn btn-danger" data-cloud-owner data-backup-reset-file>Начать учёт с проверенным файлом резерва</button>
+        <button type="button" class="btn btn-danger" data-cloud-owner data-backup-reset-digest>Начать учёт с контрольной суммой резерва</button>
         <input type="file" accept=".json,application/json" data-backup-reset-input hidden>
         <button type="button" class="btn" data-cloud-owner data-backup-restore>Восстановить данные</button>
         <button type="button" class="btn" data-backup-excel>Скачать Excel</button>
@@ -184,7 +185,7 @@
     get('before').onclick = () => makeManualBackup('pre_update');
     get('history').onclick = () => window.openSkosVersions();
     get('restore').onclick = () => window.openSkosVersions(null,true);
-    const startAccountingReset = async (backupFile = null) => {
+    const startAccountingReset = async (backupFile = null, backupDigest = '') => {
       if (role!=='owner' || !ownerCloudReady || !ownerLatest?.snapshot || publishing || updating || window.__skosReadOnly) return;
       const active=session, base=ownerLatest, working=window.skosClone(capture()), revision=workingRevision;
       try {
@@ -195,6 +196,14 @@
         const [workingKey,baseKey,proposedKey]=await Promise.all([signature(working),signature(base.snapshot),signature(proposed)]);
         if (workingKey!==baseKey && workingKey!==proposedKey) throw new Error('В браузере есть другой черновик. Сначала сохраните или проверьте его; очистка не выполнена.');
         let verifiedBackupKey = '';
+        if (backupDigest) {
+          if (!/^[a-f0-9]{64}$/.test(backupDigest) || backupDigest!==baseKey) {
+            throw new Error('Контрольная сумма полного резерва не совпадает с текущей базой. Очистка не выполнена.');
+          }
+          // The operator attests a full externally saved portable file; its
+          // canonical SHA-256 must match the immutable current cloud snapshot.
+          verifiedBackupKey = backupDigest;
+        }
         if (backupFile) {
           if (backupFile.size>150*1024*1024) throw new Error('Файл резервной копии слишком большой для браузера.');
           const imported = recovery.validatePortable(JSON.parse(await backupFile.text()));
@@ -209,7 +218,7 @@
         const archived=await request('/version/'+encodeURIComponent(base.id));
         if (active!==session || archived?.id!==base.id || baseKey!==await signature(archived.snapshot)) throw new Error('Не удалось проверить предыдущую облачную версию.');
         if (active!==session || ownerLatest?.id!==base.id || revision!==workingRevision) return;
-        if (!confirm(verifiedBackupKey ? 'Полный файл резерва и неизменная облачная версия проверены. Публиковать чистую рабочую базу? Старые версии сохранятся.' :
+        if (!confirm(verifiedBackupKey ? 'Подпись сохранённой полной копии совпала с неизменной облачной версией. Публиковать чистую рабочую базу? Старые версии сохранятся.' :
           'Подтверждена предыдущая версия. Публиковать только чистую рабочую базу? Старые версии сохранятся.')) return;
         await window.syncCloud({accountingResetToken, accountingResetBase:base.id, accountingResetRevision:revision,
           accountingResetBackupKey:verifiedBackupKey});
@@ -221,6 +230,11 @@
     };
     get('reset').onclick = () => void startAccountingReset();
     get('reset-file').onclick = () => get('reset-input').click();
+    get('reset-digest').onclick = () => {
+      if (!confirm('Используйте только после сохранения и проверки полной резервной копии вне браузера. Вы подтверждаете, что файл сохранён и доступен для восстановления?')) return;
+      const key=prompt('Введите SHA-256 сохранённой полной копии SKOS (каноническая подпись учётных данных).');
+      if (key) void startAccountingReset(null,key.trim().toLowerCase());
+    };
     get('reset-input').onchange = async () => {
       const file=get('reset-input').files[0];
       get('reset-input').value='';

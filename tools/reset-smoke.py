@@ -109,8 +109,36 @@ window.makeSkosDotReportStore=()=>({exportStructured:async()=>({status:'exported
     assert page.evaluate('window.probe.publish')==0
     # Deliberate reset verifies the owner confirmation and exact result.
     page.evaluate("window.db.dds=window.skosClone(window.probe.version().snapshot.data.dds); window.save(true)")
-    page.on('dialog',lambda d:(dialogs.append(d.message),d.accept()))
-    if os.getenv('SKOS_TEST_EXTERNAL_BACKUP')=='1':
+    def approve(d): dialogs.append(d.message);d.accept()
+    page.on('dialog',approve)
+    if os.getenv('SKOS_TEST_EXTERNAL_CHECKSUM')=='1':
+        page.evaluate("""() => {
+          const old=IDBObjectStore.prototype.put;
+          IDBObjectStore.prototype.put=function(...args){
+            if (args[0]?.kind==='pre_restore') throw new DOMException('Synthetic full browser storage','QuotaExceededError');
+            return old.apply(this,args);
+          };
+        }""")
+        digest=page.evaluate("""async () => {
+          const payload=window.probe.version().snapshot;
+          const {erp,mode,...data}=payload.data,{dictSub,stkSub,...records}=erp || {};
+          const ordered=(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v;
+          const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify({data:{...data,erp:records},folderNames:payload.folderNames},ordered)));
+          return Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('');
+        }""")
+        # Replace the generic confirm handler only for input dialogs.
+        page.remove_listener('dialog',approve)
+        wrong=['0'*64]
+        def confirm_digest(d):
+            dialogs.append(d.message)
+            if d.type=='prompt': d.accept(wrong.pop() if wrong else digest)
+            else: d.accept()
+        page.on('dialog',confirm_digest)
+        panel.get_by_role('button',name='Начать учёт с контрольной суммой резерва',exact=True).click()
+        expect(panel.get_by_role('status')).to_contain_text('Контрольная сумма полного резерва не совпадает',timeout=15000)
+        assert page.evaluate('window.probe.publish')==0
+        panel.get_by_role('button',name='Начать учёт с контрольной суммой резерва',exact=True).click()
+    elif os.getenv('SKOS_TEST_EXTERNAL_BACKUP')=='1':
         # No successful local backup is allowed in this scenario: only the exact file.
         page.evaluate("""() => {
           const old=IDBObjectStore.prototype.put;
