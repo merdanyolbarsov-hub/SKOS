@@ -14,6 +14,7 @@
   const orderedReports = snapshot => snapshot.docs.filter(entry=>!entry.metadata?.hasPendingWrites)
     .map(entry=>({id:entry.id,...entry.data()}))
     .sort((a,b)=>b.date.localeCompare(a.date) || b.slot-a.slot || (b.receivedAt?.toMillis?.() || b.receivedAt?.toDate?.().valueOf() || 0)-(a.receivedAt?.toMillis?.() || a.receivedAt?.toDate?.().valueOf() || 0) || b.id.localeCompare(a.id));
+  const detailPart=body=>window.skosSalesDetailSchema?.decodePart(body);
   function readReport({id,date,slot,body,receivedAt}) {
     const payload = window.skosDotMarketplaceSchema?.decode(body);
     return {id,date,slot,body,receivedAt:receivedAt?.toDate().toISOString() ?? null,...(payload && {payload})};
@@ -116,6 +117,37 @@
     }
 
     return {
+      async listDetails(from,through) {
+        if (!roleAllowsRead(currentRole())) throw noAccess();
+        const result=await sdk.getDocsFromServer(rangeQuery(from,through));
+        return window.skosSalesDetailSchema?.assemble(orderedReports(result).map(r=>detailPart(r.body))) || [];
+      },
+      async submitDetails({payload,onProgress}={}) {
+        const role=currentRole();
+        if(role!=='owner')throw noAccess();
+        const schema=window.skosSalesDetailSchema;
+        if(!schema)throw error('Детализация недоступна.',503,'sales-detail');
+        const records=await schema.split(payload);let saved=0,duplicate=0;
+        for(let i=0;i<records.length;i+=4){
+          await Promise.all(records.slice(i,i+4).map(async record=>{
+            if(currentRole()!==role)throw noAccess();
+            const msk=new Date(Date.parse(record.asOf)+3*3600000),date=msk.toISOString().slice(0,10),slot=Math.floor(msk.getUTCHours()/3)*3;
+            const id=date+'_'+String(slot).padStart(2,'0')+'_r_'+record.hash,ref=sdk.doc(reports,id);
+            const result=await sdk.runTransaction(db,async tx=>{
+              if(currentRole()!==role)throw noAccess();
+              const present=await tx.get(ref);
+              if(present.exists()){
+                if(present.data().body!==record.body)throw error('Конфликт содержимого детализации.',409,'sales-detail');
+                return 'duplicate';
+              }
+              tx.set(ref,{date,slot,body:record.body,receivedAt:sdk.serverTimestamp()});return 'saved';
+            });
+            if(result==='saved')saved++;else duplicate++;
+          }));
+          onProgress?.({completed:saved+duplicate,total:records.length});
+        }
+        return {total:records.length,saved,duplicate};
+      },
       async exportStructured() {
         const role = currentRole();
         if (role!=='owner') throw noAccess();
@@ -143,10 +175,25 @@
         if (!roleAllowsRead(currentRole())) throw noAccess();
         if (date!=null && !validDate(date)) throw error('Укажите правильную дату отчёта.',400,'dot-report-date');
         const latest = date==null;
-        const latestDate = latest ? (await sdk.getDocsFromServer(sdk.query(reports,sdk.orderBy('date','desc'),sdk.limit(1)))).docs[0]?.data()?.date : date;
+        let latestDate=date;
+        if(latest){
+          const first=(await sdk.getDocsFromServer(sdk.query(reports,sdk.orderBy('date','desc'),sdk.limit(1)))).docs[0];
+          if(!first)return [];
+          if(!detailPart(first.data().body))latestDate=first.data().date;
+          else {
+            let cursor;const pageSize=100;
+            for(;;){
+              const batch=await sdk.getDocsFromServer(sdk.query(reports,sdk.orderBy('date','desc'),sdk.limit(pageSize),...(cursor?[sdk.startAfter(cursor)]:[])));
+              const found=batch.docs.find(r=>!detailPart(r.data().body));
+              if(found){latestDate=found.data().date;break;}
+              if(batch.size<pageSize)break;
+              cursor=batch.docs.at(-1);
+            }
+          }
+        }
         if (!latestDate) return [];
         const snapshot = await sdk.getDocsFromServer(sdk.query(reports,sdk.where('date','==',latestDate)));
-        const rows = orderedReports(snapshot);
+        const rows = orderedReports(snapshot).filter(r=>!detailPart(r.body));
         return (latest ? rows.slice(0,1) : rows).map(readReport);
       },
 

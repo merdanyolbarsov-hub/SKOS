@@ -167,6 +167,7 @@ function buildView(root) {
         <label>Режим отправки<select class="select" name="mode">
           <option value="interval">Один интервал</option>
           <option value="history">История за 90 дней</option>
+          <option value="details">Детализация движения товаров</option>
         </select></label>
         <label data-dot-interval>Дата отчёта<input class="input" type="date" name="date" required></label>
         <label data-dot-interval>Интервал, МСК<select class="select" name="slot">${options}</select></label>
@@ -219,6 +220,7 @@ function buildView(root) {
   },returnReasons:[{reason:'Не подошёл размер',qty:1}]}]};
   const intervalHelp = get('#dot-json-help').textContent;
   const isHistory = ()=>mode.value==='history';
+  const isDetails = ()=>mode.value==='details';
   let store, access, readId=0, sending=false, managing=false, checking=false;
   const active = session=>session===store && session===window.skosDotReportStore;
 
@@ -238,12 +240,12 @@ function buildView(root) {
   };
 
   function paintMode() {
-    const history = isHistory(), today = moscowDay();
+    const history = isHistory(), details=isDetails(), today = moscowDay();
     const through = previousDays(today,1);
-    for (const field of form.querySelectorAll('[data-dot-interval]')) field.classList.toggle('hidden',history);
-    form.elements.date.disabled = form.elements.slot.disabled = history;
-    submit.textContent = history ? 'Отправить историю DOT' : 'Отправить отчёт DOT';
-    get('#dot-json-help').textContent = history ?
+    for (const field of form.querySelectorAll('[data-dot-interval]')) field.classList.toggle('hidden',history||details);
+    form.elements.date.disabled = form.elements.slot.disabled = history||details;
+    submit.textContent = details ? 'Отправить детализацию' : history ? 'Отправить историю DOT' : 'Отправить отчёт DOT';
+    get('#dot-json-help').textContent = details ? 'Выберите JSON детализации из проверенных выгрузок. Данные сохраняются отдельно от финансов; прежние отчёты не меняются.' : history ?
       'Вставьте доступные дневные итоги отдельных кабинетов Ozon с '+displayDay(previousDays(today,90))+' по '+displayDay(through)+
         ' включительно по Москве. Один итог на дату.' : intervalHelp;
     const model = history ? {version:1,reports:[{date:through,rows:example.rows}]} : example;
@@ -422,12 +424,13 @@ function buildView(root) {
     const file = jsonFile.files?.[0], session=store;
     jsonFile.value='';
     if(!file || !access?.canSubmit || sending)return;
-    if(file.size>2*1024*1024){show(submitStatus,'Выберите JSON-файл не более 2 МБ.');return;}
+    if(file.size>10*1024*1024){show(submitStatus,'Выберите JSON-файл не более 10 МБ.');return;}
     try {
       const body=await file.text();
       if(!active(session) || !access?.canSubmit || sending)return;
       const parsed=parseJson(body);
-      if(Array.isArray(parsed?.reports)){mode.value='history';paintMode();}
+      if(parsed?.type==='skos-sales-detail-batch'){mode.value='details';paintMode();}
+      else if(Array.isArray(parsed?.reports)){mode.value='history';paintMode();}
       else {mode.value='interval';paintMode();}
       form.elements.body.value=body;
       show(submitStatus,'Файл прочитан. Проверьте режим и нажмите «Отправить отчёт DOT».');
@@ -436,6 +439,22 @@ function buildView(root) {
   form.onsubmit = async event=>{
     event.preventDefault();
     if (!store || !access?.canSubmit || sending) return;
+    if(isDetails()){
+      if(!access?.canManage||typeof store.submitDetails!=='function'){show(submitStatus,'Детализацию может отправить только владелец.');return;}
+      const body=form.elements.body.value,session=store;
+      try{
+        const payload=window.skosSalesDetailSchema?.normalizeBatch(parseJson(body));
+        if(!payload)throw new Error('Формат детализации недоступен.');
+        sending=true;updateControls();show(submitStatus,'Отправляем детализацию…');
+        const result=await session.submitDetails({payload,onProgress:({completed,total})=>{if(active(session))show(submitStatus,'Обработано '+completed+' из '+total+' частей…');}});
+        if(active(session)){
+          if(form.elements.body.value===body)form.elements.body.value='';
+          show(submitStatus,'Принято '+result.total+' из '+result.total+' частей. Новых '+result.saved+', повторных '+result.duplicate+'.');
+          document.dispatchEvent(new CustomEvent('skos-sales-details-updated'));
+        }
+      }catch(err){if(active(session))show(submitStatus,(err?.message||'Ошибка отправки детализации')+' · Можно повторить тот же файл без задвоения.');}
+      finally{if(active(session)){sending=false;updateControls();}}return;
+    }
     const history = isHistory(), today = history ? moscowDay() : '';
     const reportDate = dateValue(form.elements.date.value), reportSlot = linkSlot(form.elements.slot.value);
     const body = form.elements.body.value;
