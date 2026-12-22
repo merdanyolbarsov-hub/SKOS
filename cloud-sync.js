@@ -184,20 +184,24 @@
     get('restore').onclick = () => window.openSkosVersions(null,true);
     get('reset').onclick = async () => {
       if (role!=='owner' || !ownerCloudReady || !ownerLatest?.snapshot || publishing || updating || window.__skosReadOnly) return;
-      const active=session, base=ownerLatest, working=window.skosClone(capture());
+      const active=session, base=ownerLatest, working=window.skosClone(capture()), revision=workingRevision;
       try {
         const proposed=recovery.prepareAccountingReset(base.snapshot);
         const info=countsText(base.snapshot);
         if (!confirm('Начать новый учёт? Будут очищены все периоды, ДДС, продажи, заказы, расходы, налоги, зарплатные операции, остатки и начальные балансы. '+info+
           '. Справочники, себестоимость, юрлица и подключения сохранятся. Предыдущие версии и отчёты DOT не удаляются.')) return;
-        // Never overwrite an unexpected draft or newer version.
+        const [workingKey,baseKey,proposedKey]=await Promise.all([signature(working),signature(base.snapshot),signature(proposed)]);
+        if (workingKey!==baseKey && workingKey!==proposedKey) throw new Error('В браузере есть другой черновик. Сначала сохраните или проверьте его; очистка не выполнена.');
         const live=await request('/latest');
-        if (active!==session || ownerLatest?.id!==base.id || live?.id!==base.id ||
-          await signature(working)!==await signature(capture())) throw new Error('База изменилась. Повторите проверку.');
-        if (active!==session || ownerLatest?.id!==base.id) return;
-        if (!await restoreSnapshot(proposed,active)) return;
-        if (active!==session || ownerLatest?.id!==base.id) throw new Error('Облако изменилось. Черновик не опубликован.');
-        await window.syncCloud({accountingResetToken, accountingResetBase:base.id});
+        if (active!==session || ownerLatest?.id!==base.id || live?.id!==base.id || revision!==workingRevision ||
+          workingKey!==await signature(capture())) throw new Error('База изменилась. Повторите проверку.');
+        // Verify the exact immutable previous cloud version before committing. A local
+        // copy must also already exist or be saved by ensureAccountingResetBackup.
+        const archived=await request('/version/'+encodeURIComponent(base.id));
+        if (active!==session || archived?.id!==base.id || baseKey!==await signature(archived.snapshot)) throw new Error('Не удалось проверить предыдущую облачную версию.');
+        if (active!==session || ownerLatest?.id!==base.id || revision!==workingRevision) return;
+        if (!confirm('Подтверждена предыдущая версия. Публиковать только чистую рабочую базу? Старые версии сохранятся.')) return;
+        await window.syncCloud({accountingResetToken, accountingResetBase:base.id, accountingResetRevision:revision});
       } catch(error) {
         saveError=error?.message || 'Очистка не опубликована.';
         showCloudPanel();
@@ -912,8 +916,8 @@
     let hasNewEdits = false;
     let notice, snapshot, unchanged = false;
     try {
-      if (!apiPatch) window.flushLocalSave();
-      snapshot = window.skosClone(scopedPatch ? previousVersion.snapshot : capture());
+      if (!apiPatch && !explicitReset) window.flushLocalSave();
+      snapshot = explicitReset ? recovery.prepareAccountingReset(previousVersion.snapshot) : window.skosClone(scopedPatch ? previousVersion.snapshot : capture());
       if (apiPatch) {
         await applyMarketplaceFinance(snapshot.data,options.finance);
         snapshot.data.erp = {...snapshot.data.erp,marketplaceApi:apiPatch};
@@ -949,13 +953,13 @@
         notice = 'Облако актуально · ' + format(previousVersion.date) + '. Изменений для публикации нет.';
         return Boolean(historyPatch);
       }
-      if (openedArchive && previousVersion && !confirm('Вы открыли другую версию базы. Публикация заменит всю текущую базу, включая данные других месяцев. Чтобы оставить текущую версию, нажмите «Отмена». Заменить текущую базу?')) {
+      if (!explicitReset && openedArchive && previousVersion && !confirm('Вы открыли другую версию базы. Публикация заменит всю текущую базу, включая данные других месяцев. Чтобы оставить текущую версию, нажмите «Отмена». Заменить текущую базу?')) {
         notice = 'Публикация отменена. Открытая копия осталась в этом браузере.';
         return;
       }
       const previous = previousVersion?.snapshot;
-      if (explicitReset && (!previous || !openedArchive || autosave || scopedPatch ||
-        previousVersion.id!==options.accountingResetBase ||
+      if (explicitReset && (!previous || autosave || scopedPatch ||
+        previousVersion.id!==options.accountingResetBase || options.accountingResetRevision!==workingRevision ||
         baseline!==await signature(recovery.prepareAccountingReset(previous)))) {
         throw Object.assign(new Error('Черновик не совпадает с согласованным сбросом. Очистка не опубликована.'), {status:409});
       }
@@ -970,7 +974,7 @@
             '. В черновике · ' + countsText(snapshot) + '. Сравните версии в настройках облака.'), {status:409});
         }
       }
-      if (openedArchive && previousVersion) {
+      if ((openedArchive || explicitReset) && previousVersion) {
         // The live version must be recoverable before any destructive publication.
         let preRestore;
         try {
@@ -981,6 +985,7 @@
         }
         if (!preRestore || active!==session) return false;
       }
+      if (explicitReset && (active!==session || options.accountingResetRevision!==workingRevision)) throw Object.assign(new Error('Данные изменились во время проверки резерва. Очистка отменена.'),{status:409});
       const result = await request('/publish',{snapshot, expected:previousVersion?.id || null});
       if (active !== session) return;
       saveBaseline(baseline);
@@ -989,6 +994,10 @@
       openedArchive = false;
       if (!scopedPatch) updatePublishedRateDrafts(snapshot.data);
       published = true;
+      if (explicitReset) {
+        writeRateDrafts({});
+        apply(snapshot,!protectLocal);
+      }
       needsConflictReview = false;
       saveError = '';
       lastSynced = result.date;

@@ -108,6 +108,7 @@ window.makeSkosDotReportStore=()=>({exportStructured:async()=>({status:'exported
     expect(panel.get_by_role('status')).to_contain_text('В черновике опустел журнал ДДС',timeout=20000)
     assert page.evaluate('window.probe.publish')==0
     # Deliberate reset verifies the owner confirmation and exact result.
+    page.evaluate("window.db.dds=window.skosClone(window.probe.version().snapshot.data.dds); window.save(true)")
     page.on('dialog',lambda d:(dialogs.append(d.message),d.accept()))
     panel.get_by_role('button',name='Начать учёт с чистого листа').click()
     try: page.wait_for_function('window.probe.publish===1',timeout=8000)
