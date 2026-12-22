@@ -3,20 +3,26 @@ const stageKeys=['assembly','dispatch','transit','pickup','delivered','cancelled
 const financeKeys=['realization','partners','recalc','commission','acquiring','outbound','reverse','advertising','otherFee'];
 const stageLabels={assembly:'Сборка',dispatch:'Отгрузка',transit:'В пути',pickup:'ПВЗ клиента',delivered:'Доставлено',cancelled:'Отменено / отказ',other:'Другое',buyout:'Чистый выкуп',refund:'Возврат денег'};
 const finLabels={realization:'Реализация после возвратов',partners:'Программы партнёров',recalc:'Перерасчёт услуг',commission:'Вознаграждение Ozon',acquiring:'Эквайринг',outbound:'Логистика туда',reverse:'Логистика обратно',advertising:'Реклама по связанным заказам',otherFee:'Другие связанные услуги'};
-const names={'SKOS-FK':'Флисовый костюм FK','SKOS-FKZD':'Флисовый костюм на молнии','SKOS-FKY':'Флисовый костюм FKY','SKOS-FKPY':'Флисовый костюм FKPY','SKOS-B':'Классические брюки','SKOS-YR':'Рубашки YR','YR':'Рубашки YR','SKOS-SR':'Свитеры','SKOS-KK':'Костюмы KK','SKOS-SK':'Костюмы SK','SKOS-TR':'Брюки TR'};
+const names={'SKOS-FK':'Флисовый костюм FK','SKOS-FKZD':'Флисовый костюм на молнии','SKOS-FKY':'Флисовый костюм FKY','SKOS-FKPY':'Флисовый костюм FKPY','SKOS-B':'Классические брюки','SKOS-YR':'Рубашки YR','YR':'Рубашки YR','SKOS-SR':'Свитеры','SKOS-KK':'Костюмы KK','SKOS-SK':'Костюмы SK','SKOS-TR':'Рубашки TR'};
 const num=new Intl.NumberFormat('ru-RU'), money=new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:2}), percent=new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1});
 const n=x=>Number.isFinite(x)?num.format(x):'—',rub=x=>Number.isFinite(x)?money.format(x/100):'—',pc=(a,b)=>Number.isFinite(a)&&b>0?percent.format(a/b):'—';
 const h=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const normalize=s=>String(s||'').trim().toLowerCase().replace(/ё/g,'е').replace(/\s+/g,' ');
 const blank=(keys)=>Object.fromEntries(keys.map(k=>[k,0]));
 const sourceStamp=s=>new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'}).format(new Date(s));
+const colorAliases={'беж':'бежевый','темнобеж':'темно-бежевый','темнобежевый':'темно-бежевый','темносерый':'темно-серый','темноголубая':'темно-голубой','голуьой':'голубой','коралловй':'коралловый','молосчный':'молочный','бело-серы':'бело-серые','бирюз':'бирюза','брюзовый':'бирюза'};
 export function parseArticle(a){
- const raw=String(a||'').trim(), m=raw.match(/(?:^|\s)([2-9]XL|X{1,5}L|XS|S|M|L|[2-6]\d|[2-9]ХЛ|Х{1,5}Л)\s*$/iu);
- const size=m?m[1].toUpperCase().replace(/Х/g,'X').replace(/Л/g,'L'):'Не указан';
+ const raw=String(a||'').trim();
+ // Standard exact size tokens; allow Latin size suffix joined to a Cyrillic color.
+ const m=raw.match(/(?:^|\s)([2-9][XХ][LЛ]|[XХ]{1,5}[LЛ]|XXS|XS|S|M|М|L|Л|[2-6]\d)\s*$|(?<=[а-яё])([2-9]XL|X{1,5}L|XXS|XS|S|M|L|[2-6]\d)\s*$/iu);
+ let size=m?(m[1]||m[2]).toUpperCase().replace(/Х/g,'X').replace(/Л/g,'L').replace(/М/g,'M'):'Не указан';
+ if(size==='2XL')size='XXL';
+ if(/^[X]{3,5}L$/.test(size))size=(size.length-1)+'XL';
  const base=m?raw.slice(0,m.index).trim():raw;
- const split=base.match(/^((?:SKOS-[A-Za-z0-9]+|YR)(?=\s|$)|SKOS\s+[A-Za-z]+\s+\d+)(?:\s+(.+))?$/i);
+ const split=base.match(/^((?:SKOS-[A-Za-z0-9]+|YR|TW\d+|DVOYKAKOST)(?=\s|[а-яё]|$)|SKOS\s+[A-Za-z]+\s+\d+)(?:\s*(.+))?$/iu);
  const model=split?split[1].toUpperCase():base||'Без артикула';
- const color=split?.[2]?normalize(split[2]):'Не указан';
+ const sourceColor=split?.[2]?normalize(split[2]):'Не указан';
+ const color=colorAliases[sourceColor]||sourceColor;
  return{model,color,size};
 }
 function initial(key,article,sku,title,shop){return {key,article,sku,title,shop,...parseArticle(article),q:blank(stageKeys),seller:blank(stageKeys),f:blank(financeKeys),financeCount:0,stock:0,stockKnown:false,days:new Map(),reasons:new Map(),children:[],photos:new Set()};}
