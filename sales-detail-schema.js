@@ -1,5 +1,6 @@
 (()=>{'use strict';
 const kindStages={
+ finance:['realization','partners','recalc','commission','acquiring','outbound','reverse','advertising','otherFee'],
  orders:['assembly','dispatch','transit','pickup','delivered','cancelled','other','buyout','refund'],
  warehouse:['reportedTotal','available','preparing','markingRemoval','markingDocs','expiring','defectSupply','defectStock','excess','checking','supplyDraft','supplyTransit','buyerTransit','customerReturnTransit','transfer','removalPrepare','removalReady','returnSeller'],
  returns:['retWarehouse','retToWarehouse','retAwait','retReceived','retToSeller','retPickup','retSearch','retWrittenOff','retDisposalWait','retDisposed','retOther']
@@ -15,7 +16,7 @@ const integer=x=>Number.isSafeInteger(x)&&x>=0;
 function normalizeRows(input,kind){
  if(!Array.isArray(input)||input.length>50000)fail();
  return input.map(r=>{
-  if(!Array.isArray(r)||r.length!==9||!validDate(r[0])||!kindStages[kind]?.includes(r[1])||!/^\d{1,20}$/.test(r[2])||!bounded(r[3],100)||!bounded(r[4],120)||!integer(r[5])||r[5]===0||(r[6]!==null&&!integer(r[6]))||!bounded(r[7],100)||!bounded(r[8],180))fail();
+  if(!Array.isArray(r)||r.length!==9||!validDate(r[0])||!kindStages[kind]?.includes(r[1])||!/^\d{1,20}$/.test(r[2])||!bounded(r[3],100)||!bounded(r[4],120)||!integer(r[5])||(kind==='finance'?(r[5]!==0||!Number.isSafeInteger(r[6])):(r[5]===0||(r[6]!==null&&!integer(r[6]))))||!bounded(r[7],100)||!bounded(r[8],180))fail();
   return r.slice();
  });
 }
@@ -23,7 +24,7 @@ const fields=['shop','kind','asOf','from','through','rows'];
 function normalizeSnapshot(s,part=false){
  if(!keys(s,part?[...fields,'type','version','snapshot','part','parts']:fields)||!shops.has(s.shop)||!Object.hasOwn(kindStages,s.kind)||!timestamp(s.asOf)||!validDate(s.from)||!validDate(s.through)||s.from>s.through)fail();
  const rows=normalizeRows(s.rows,s.kind);
- if(s.kind==='orders'&&rows.some(r=>r[0]<s.from||r[0]>s.through))fail();
+ if((s.kind==='orders'||s.kind==='finance')&&rows.some(r=>r[0]<s.from||r[0]>s.through))fail();
  return {shop:s.shop,kind:s.kind,asOf:s.asOf,from:s.from,through:s.through,rows};
 }
 function normalizeBatch(input){
