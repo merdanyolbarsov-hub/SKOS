@@ -81,7 +81,7 @@ export function summaryActualOrders(api,recorded,archive) {
   const {cancelledBeforeDispatch,orderedUnits} = totals;
   const cancellationRate = units.source==='api' && orderedUnits?.value>0 && Number.isFinite(cancelledBeforeDispatch?.value) ?
     {value:cancelledBeforeDispatch.value*100/orderedUnits.value,partial:orderedUnits.partial || cancelledBeforeDispatch.partial} : null;
-  return {amount:amount.fact,units:units.fact,source:detectedSource(amount.source,units.source),
+  return {amount:amount.fact,sellerAmount:totals.orderedSellerRub || unknown,units:units.fact,source:detectedSource(amount.source,units.source),
     priceBasis:amount.priceBasis,count:totals.orders || unknown,cancellationRate};
 }
 
@@ -95,6 +95,6 @@ export function combineSummaryActualOrders(rows) {
   const priceBasis = [...new Set(rows.map(row=>row?.priceBasis).filter(Boolean))];
   const amount = subtotal('amount',parseSummaryMoney,summaryRubles);
   if (priceBasis.length>1) amount.partial = true;
-  return {amount,units:subtotal('units',itemCount,value=>value),
+  return {amount,sellerAmount:subtotal('sellerAmount',parseSummaryMoney,summaryRubles),units:subtotal('units',itemCount,value=>value),
     source:detectedSource(...rows.map(row=>row?.source)),priceBasis:priceBasis.length>1 ? 'mixed' : priceBasis[0]};
 }

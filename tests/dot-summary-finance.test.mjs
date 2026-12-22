@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {buildDotSummary,dotBusinessDate} from '../dot-summary-finance.mjs';
+import {buildDotSummary,buildDotFallback,dotBusinessDate} from '../dot-summary-finance.mjs';
 import '../report-quantities.js';
 
 const reasons = globalThis.skosReportQuantities.returnReasons;
@@ -98,4 +98,22 @@ test('separate Ozon store filters, incomplete combined coverage, seller value, c
   const unclassified=buildDotSummary([batch('2027-01-01',21,[noClass])],{...options,scope:{...filter,shop:'3382282'}}).finance;
   assert.equal(unclassified.netProfit,null);
   assert.equal(unclassified.expectedPayout,2500);
+});
+
+test('empty all-account dashboard shows the three verified Ozon stores without masking legacy results or other markets',()=>{
+  const rows=['3382282','189791','721932'].map(shop=>({mp:'OZON',org:'ООО Тест',shop,values:amounts}));
+  const data=[batch('2027-01-01',21,rows)];
+  const filter={...all,from:'2027-01-01',through:'2027-01-01'};
+  const select=(extra={},finance={})=>buildDotFallback(data,{...options,scope:{...filter,...extra},legacyFinance:finance});
+  assert.equal(select().finance.actualOrders.amount.value,9000);
+  assert.equal(select().finance.expectedPayout,5400);
+  assert.match(select().financeNote,/только 3 магазина Ozon/);
+  assert.equal(select({market:'WB'}),null);
+  assert.equal(select({org:'ООО Тест'}),null);
+  assert.equal(select({scheme:'FBS'}),null);
+  assert.equal(select({},{available:true}),null);
+  assert.equal(select({},{actualOrders:{source:'api'}}),null);
+  assert.equal(select({},{tax:100}),null);
+  assert.equal(select({from:'2026-12-01',through:'2026-12-31'}),null);
+  assert.equal(select({},{available:false,actualOrders:{source:''}}).finance.expectedPayout,5400);
 });

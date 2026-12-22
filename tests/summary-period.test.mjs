@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {reconcileMarketplaceOrders} from '../marketplace-order-reconciliation.mjs';
 import {
   combineSummaryFinancials, fullSummaryMonths, presetSummaryDates, summaryDateRange, summaryLast90Days,
-  summaryFinancials, summaryMetricCards, summaryOperatingFinance, summaryOrderDays, summaryOverlappingMonths,
+  summaryFinancials, summaryMetricCards, summarySellerOrderCard, summaryOperatingFinance, summaryOrderDays, summaryOverlappingMonths,
   summaryPayout, summaryPayoutSubtotal, summaryReportedNetUnits, summaryReportedSalesSubtotal, summaryScopeRates
 } from '../summary-period-data.mjs';
 
@@ -715,4 +715,17 @@ test('an unpriced FBO cabinet does not erase known buyer subtotals, other days, 
   const ym = load({org:'ORG2',market:'YM',scheme:'FBO'});
   assert.deepEqual(ym.totals.netUnits,fact(1));
   assert.deepEqual(ym.totals.netBuyerRub,fact(125));
+});
+
+test('seller-price orders are distinct from buyer price, do not infer missing value, and preserve exact zero',()=>{
+  const finance={actualOrders:{source:'dot',priceBasis:'buyer',sellerAmount:{value:92231897,partial:false},
+    amount:{value:40473966.22},units:{value:18640},count:{value:15979}}};
+  const card=summarySellerOrderCard(finance);
+  assert.equal(card.value,92231897);
+  assert.equal(card.headline.value,92231897);
+  assert.equal(card.quantity.value,18640);
+  assert.equal(card.rows[1].value,40473966.22);
+  assert.equal(card.rate.value,null);
+  assert.equal(summarySellerOrderCard({actualOrders:{amount:{value:40473966.22}}}).value,null);
+  assert.equal(summarySellerOrderCard({actualOrders:{sellerAmount:{value:0}}}).value,0);
 });

@@ -166,3 +166,18 @@ export function buildDotSummary(snapshots,{scope,today,priorScope,mode='FULL',re
     prior:previousDays.length ? {scope:priorScope,finance:project(priorScope,previousDays).finance} : undefined
   };
 }
+
+// The global dashboard may show verified DOT data when it has no legacy
+// financial or order evidence. Never silently replace or add to a populated
+// legacy result: account/day overlap has not been reconciled.
+export function buildDotFallback(snapshots,{scope,priorScope,legacyFinance,...options}) {
+  if (scope.org!=='ALL' || !['ALL','OZON'].includes(scope.market) || scope.scheme!=='ALL') return null;
+  if (legacyFinance?.available || legacyFinance?.summaryActivitySource ||
+      legacyFinance?.actualOrders?.source ||
+      ['grossSales','netRevenue','expectedPayout','tax','operatingExpenses','receivedPayout']
+        .some(key=>Number.isFinite(legacyFinance?.[key]) && legacyFinance[key]!==0)) return null;
+  const project = selected=>({...selected,org:'ALL',market:'OZON',shop:'ALL'});
+  const dashboard = buildDotSummary(snapshots,{...options,scope:project(scope),priorScope:priorScope && project(priorScope)});
+  if (!dashboard?.finance.available) return null;
+  return {...dashboard,financeNote:'Общая сводка: загружены только 3 магазина Ozon; остальные источники не подтверждены. '+dashboard.financeNote};
+}
