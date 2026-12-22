@@ -12,6 +12,7 @@ function addDays(day,amount) {
 
 function newer(row,previous) {
   if (!previous) return true;
+  if (row.accountVersions || previous.accountVersions) return JSON.stringify(row.accountVersions)!==JSON.stringify(previous.accountVersions) || (row.receivedAt || '')>(previous.receivedAt || '');
   if (row.slot!==previous.slot) return row.slot>previous.slot;
   return (row.receivedAt || '')>(previous.receivedAt || '');
 }

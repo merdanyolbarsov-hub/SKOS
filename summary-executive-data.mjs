@@ -1,5 +1,5 @@
 import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261220-operating-profit';
-import {roundSummaryFraction,sumSummaryCents} from './summary-accounting.mjs?v=20261220-operating-profit';
+import {roundSummaryFraction,sumSummaryCents} from './summary-accounting.mjs?v=dot-three-accounts-1';
 
 const TAX_RESERVE_RATE = 0.06;
 

@@ -34,7 +34,7 @@ test('DOT replaces each day with its latest interval and balances the existing S
   assert.equal(finance.expectedPayout,5400);
   assert.equal(finance.receivedPayout,1500);
   assert.equal(finance.cost,2400);
-  assert.equal(finance.netProfit,2520);
+  assert.equal(finance.netProfit,null); // current interval is preliminary, not closed profit
   assert.equal(finance.operatingSource,'dot');
   assert.equal(finance.provisional,true);
   assert.deepEqual(finance.accountingIssues,[]);
@@ -72,6 +72,30 @@ test('DOT computes net from matched inputs, preserves known zero and respects ta
   assert.equal(data.costIncomplete,true);
   assert.equal(data.tax,0);
   assert.equal(data.operatingExpenses,0);
-  assert.equal(data.netProfit,1800);
+  assert.equal(data.netProfit,null); // missing financial fields cannot be interpreted as zero
   assert.equal(dotBusinessDate(new Date('2026-12-31T21:05:00Z')),'2027-01-01');
+});
+
+test('separate Ozon store filters, incomplete combined coverage, seller value, classified profit',()=>{
+  const a={mp:'OZON',org:'ООО «Скос»',shop:'3382282',values:{...amounts,orderedSellerRub:5500,payoutAdjustments:700,pay:2500,incomeAdjustments:600}};
+  const b={mp:'OZON',org:'MSKOS FASHION',shop:'189791',values:{...amounts,orders:3,orderedSellerRub:1500}};
+  const rows=[batch('2027-01-01',21,[a,b])];
+  const filter={...all,from:'2027-01-01',through:'2027-01-01',market:'OZON',explicitShop:true};
+  const choose=shop=>buildDotSummary(rows,{...options,scope:{...filter,shop}});
+  assert.equal(choose('3382282').finance.actualOrders.count.value,12);
+  assert.equal(choose('3382282').finance.actualOrders.sellerAmount.value,5500);
+  assert.equal(choose('3382282').finance.expectedPayout,2500);
+  assert.equal(choose('3382282').finance.netProfit,1440);
+  assert.deepEqual(choose('3382282').finance.accountingIssues,[]);
+  assert.equal(choose('189791').finance.actualOrders.count.value,3);
+  assert.equal(choose('189791').finance.netProfit,840);
+  assert.equal(choose('721932').finance.actualOrders.count.value,null);
+  assert.equal(choose('ALL').finance.actualOrders.count.value,15);
+  assert.equal(choose('ALL').finance.coverageMissing,true);
+  assert.equal(choose('ALL').finance.netProfit,null);
+  assert.match(choose('ALL').financeNote,/магазинам\/датам: 1/);
+  const noClass={...a,values:{...a.values}};delete noClass.values.incomeAdjustments;
+  const unclassified=buildDotSummary([batch('2027-01-01',21,[noClass])],{...options,scope:{...filter,shop:'3382282'}}).finance;
+  assert.equal(unclassified.netProfit,null);
+  assert.equal(unclassified.expectedPayout,2500);
 });

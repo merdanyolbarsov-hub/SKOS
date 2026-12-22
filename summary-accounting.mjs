@@ -69,9 +69,10 @@ export function auditSummaryAccounting(finance,months=[]) {
   };
   const outflow = value=>value==null ? null : -value;
   audit('expectedPayout',payout,[net,outflow(mp),adjustment]);
-  audit('afterMarketplace',known('afterMarketplace'),[net,outflow(mp)]);
-  audit('marginalProfit',known('marginalProfit'),[net,outflow(mp),outflow(cost)]);
-  audit('netProfit',profit,[net,outflow(mp),outflow(cost),outflow(tax),outflow(opex)]);
+  const incomeAdjustment=finance.summaryActivitySource==='dot' ? known('incomeAdjustments') : 0;
+  audit('afterMarketplace',known('afterMarketplace'),[net,outflow(mp),incomeAdjustment]);
+  audit('marginalProfit',known('marginalProfit'),[net,outflow(mp),incomeAdjustment,outflow(cost)]);
+  audit('netProfit',profit,[net,outflow(mp),incomeAdjustment,outflow(cost),outflow(tax),outflow(opex)]);
   if (months.length) {
     for (const field of ['grossSales','netRevenue','returns','marketplaceExpenses','marketplaceServiceGroup',
       'logistics','advertising','afterMarketplace','cost','marginalProfit','expectedPayout','payoutAdjustments',

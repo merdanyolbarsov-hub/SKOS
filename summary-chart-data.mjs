@@ -1,4 +1,4 @@
-import {operatingResultCents,parseSummaryMoney,summaryRubles} from './summary-accounting.mjs?v=20261220-operating-profit';
+import {operatingResultCents,parseSummaryMoney,summaryRubles} from './summary-accounting.mjs?v=dot-three-accounts-1';
 
 const moneyFields = ['grossSales','returns','netRevenue','marketplaceExpenses','advertising','afterMarketplace','cost','marginalProfit'];
 const percentFields = ['netShare','returnRate','expenseRate','advertisingRate','costRate','margin'];

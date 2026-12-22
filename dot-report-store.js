@@ -13,19 +13,32 @@
   });
   const orderedReports = snapshot => snapshot.docs.filter(entry=>!entry.metadata?.hasPendingWrites)
     .map(entry=>({id:entry.id,...entry.data()}))
-    .sort((a,b)=>b.date.localeCompare(a.date) || b.slot-a.slot);
+    .sort((a,b)=>b.date.localeCompare(a.date) || b.slot-a.slot || (b.receivedAt?.toMillis?.() || b.receivedAt?.toDate?.().valueOf() || 0)-(a.receivedAt?.toMillis?.() || a.receivedAt?.toDate?.().valueOf() || 0) || b.id.localeCompare(a.id));
   function readReport({id,date,slot,body,receivedAt}) {
     const payload = window.skosDotMarketplaceSchema?.decode(body);
     return {id,date,slot,body,receivedAt:receivedAt?.toDate().toISOString() ?? null,...(payload && {payload})};
   }
   function latestStructured(snapshot,acceptPayload) {
-    const seen = new Set(), rows = [];
+    const days = new Map(), seen = new Set(), rows = [];
+    const schema = window.skosDotMarketplaceSchema;
     for (const data of orderedReports(snapshot)) {
-      if (seen.has(data.date) || !data.receivedAt) continue;
+      if (!data.receivedAt) continue;
       const row = readReport(data);
       if (!row.payload || !acceptPayload(row.payload)) continue;
-      rows.push(row);
-      seen.add(row.date);
+      // Keep only the most recent cumulative snapshot of each account per day.
+      // Legacy non-account payloads keep their original whole-day semantics.
+      if (!schema.accountPayload(row.payload)) {
+        if (!seen.has(row.date)) { rows.push(row); seen.add(row.date); }
+        continue;
+      }
+      let day = days.get(row.date);
+      if (!day) { day={...row,payload:{version:1,rows:[]},accountSlots:{},accountVersions:{}}; days.set(row.date,day); rows.push(day); }
+      if (row.receivedAt>day.receivedAt) day.receivedAt=row.receivedAt;
+      for (const shop of new Set(row.payload.rows.map(schema.shopId))) {
+        if (Object.hasOwn(day.accountSlots,shop)) continue;
+        day.accountSlots[shop]=row.slot; day.accountVersions[shop]=row.id;
+        day.payload.rows.push(...row.payload.rows.filter(item=>schema.shopId(item)===shop));
+      }
     }
     return rows;
   }
@@ -55,36 +68,44 @@
       }
       const decoded = schema?.decode(body);
       if (decoded && !acceptPayload(decoded)) {
-        throw error('Пилот принимает только отчёты Ozon для ООО «Скос».',400,'dot-report-pilot');
+        throw error('Проверьте отдельные ID кабинетов Ozon: 3382282, 189791, 721932.',400,'dot-report-pilot');
       }
       return {id:date+'_'+String(slot).padStart(2,'0'),report:{date,slot,body},...(structured && {payload:decoded})};
     }
 
-    async function write({id,report,payload},role) {
+    async function write({id,report,payload},role,correct=false) {
       if (currentRole()!==role) throw noAccess();
       const ref = sdk.doc(reports,id);
-      const duplicate = await sdk.runTransaction(db,async transaction=>{
+      const result = await sdk.runTransaction(db,async transaction=>{
         if (currentRole()!==role || (role==='viewer' && !viewerEnabled(await transaction.get(settings)))) {
           throw noAccess();
         }
         const previous = await transaction.get(ref);
         if (previous.exists()) {
           const saved = previous.data();
-          if (saved.date===report.date && saved.slot===report.slot && saved.body===report.body) return true;
-          throw error('За этот интервал уже сохранён другой отчёт DOT.',409,'dot-report-conflict');
+          if (saved.date===report.date && saved.slot===report.slot && saved.body===report.body) return {id,duplicate:true};
+          if (!correct || role!=='owner' || !payload) throw error('За этот интервал уже сохранён другой отчёт DOT.',409,'dot-report-conflict');
+          // A content-addressed owner revision is immutable; retries do not add money twice.
+          const hash = Array.from(new Uint8Array(await window.crypto.subtle.digest('SHA-256',new TextEncoder().encode(report.body))),byte=>byte.toString(16).padStart(2,'0')).join('');
+          const revisionId=id+'_r_'+hash;
+          const revisionRef=sdk.doc(reports,revisionId);
+          const existing=await transaction.get(revisionRef);
+          if (existing.exists()) return {id:revisionId,duplicate:true};
+          transaction.set(revisionRef,{...report,receivedAt:sdk.serverTimestamp()});
+          return {id:revisionId,duplicate:false,revision:true};
         }
         transaction.set(ref,{...report,receivedAt:sdk.serverTimestamp()});
-        return false;
+        return {id,duplicate:false};
       });
-      return {id,...report,duplicate,...(payload && {payload})};
+      return {...result,...report,...(payload && {payload})};
     }
 
-    async function writeHistoryDay(prepared,role) {
+    async function writeHistoryDay(prepared,role,correct) {
       const {id,report:{date,slot}} = prepared;
       try {
-        const {duplicate} = await write(prepared,role);
-        return {id,date,slot,status:duplicate ? 'duplicate' : 'saved',
-          message:duplicate ? 'Такой отчёт уже сохранён.' : 'Сохранён итог за день.'};
+        const saved = await write(prepared,role,correct);
+        return {id:saved.id,date,slot,status:saved.duplicate ? 'duplicate' : 'saved',
+          message:saved.duplicate ? 'Такой отчёт уже сохранён.' : saved.revision ? 'Сохранена версия; исходный отчёт остался.' : 'Сохранён итог за день.'};
       } catch (failure) {
         if (failure?.status===409) return {id,date,slot,status:'conflict',message:failure.message};
         const denied = failure?.status===403 || ['permission-denied','unauthenticated'].includes(failure?.code);
@@ -122,9 +143,9 @@
         if (!roleAllowsRead(currentRole())) throw noAccess();
         if (date!=null && !validDate(date)) throw error('Укажите правильную дату отчёта.',400,'dot-report-date');
         const latest = date==null;
-        const target = latest ? sdk.query(reports,sdk.orderBy('date','desc'),sdk.limit(slots.size)) :
-          sdk.query(reports,sdk.where('date','==',date));
-        const snapshot = await sdk.getDocsFromServer(target);
+        const latestDate = latest ? (await sdk.getDocsFromServer(sdk.query(reports,sdk.orderBy('date','desc'),sdk.limit(1)))).docs[0]?.data()?.date : date;
+        if (!latestDate) return [];
+        const snapshot = await sdk.getDocsFromServer(sdk.query(reports,sdk.where('date','==',latestDate)));
         const rows = orderedReports(snapshot);
         return (latest ? rows.slice(0,1) : rows).map(readReport);
       },
@@ -149,10 +170,10 @@
       async submit(input = {}) {
         const role = currentRole();
         if (!roleAllowsRead(role)) throw noAccess();
-        return write(prepare(input),role);
+        return write(prepare(input),role,input.correct===true);
       },
 
-      async submitHistory({payload,today,onProgress} = {}) {
+      async submitHistory({payload,today,onProgress,correct=false} = {}) {
         const role = currentRole();
         if (!roleAllowsRead(role)) throw noAccess();
         const schema = window.skosDotMarketplaceSchema;
@@ -170,7 +191,7 @@
         if (currentRole()!==role) throw noAccess();
         const receipts = [];
         for (let start=0; start<prepared.length; start+=4) {
-          receipts.push(...await Promise.all(prepared.slice(start,start+4).map(day=>writeHistoryDay(day,role))));
+          receipts.push(...await Promise.all(prepared.slice(start,start+4).map(day=>writeHistoryDay(day,role,correct===true))));
           onProgress?.({completed:receipts.length,total:prepared.length});
         }
         return receipts;

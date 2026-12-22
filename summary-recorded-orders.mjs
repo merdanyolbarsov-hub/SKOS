@@ -1,4 +1,4 @@
-import {parseSummaryMoney,summaryRubles,sumSummaryCents} from './summary-accounting.mjs?v=20261220-operating-profit';
+import {parseSummaryMoney,summaryRubles,sumSummaryCents} from './summary-accounting.mjs?v=dot-three-accounts-1';
 
 const moneyFields = ['orderedBuyerRub','placedBuyerRub','orderBuyerRub','ordersRub','orderedRub','placedRub',
   'orderAmount','ordersAmount','orderSum'];

@@ -1,5 +1,5 @@
 import {operatingResultCents,parseSummaryMoney as money,summaryRubles as rubles,sumSummaryCents as total}
-  from './summary-accounting.mjs?v=20261220-operating-profit';
+  from './summary-accounting.mjs?v=dot-three-accounts-1';
 import './marketplace-finance-period.js?v=20261220-summary-kernel';
 import './report-quantities.js?v=20261222-return-reasons';
 import {combineRecordedSummaryOrders,recordedSummaryGrossOrders} from './summary-recorded-orders.mjs?v=20261222-return-reasons';

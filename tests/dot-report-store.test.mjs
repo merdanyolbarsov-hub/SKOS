@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
+import {webcrypto} from 'node:crypto';
 import {runInNewContext} from 'node:vm';
 import schema from '../dot-marketplace-schema.js';
 
@@ -63,8 +64,8 @@ function harness(role='owner',acceptPayload) {
     },
     serverTimestamp:()=>({toDate:()=>new Date(stamp)})
   };
-  const window = {skosDotMarketplaceSchema:schema};
-  runInNewContext(source,{window});
+  const window = {skosDotMarketplaceSchema:schema,crypto:webcrypto};
+  runInNewContext(source,{window,TextEncoder});
   const store = window.makeSkosDotReportStore(sdk,{},{currentRole:()=>role,acceptPayload});
   return {store,records,queryFields,failures,peakTransactions:()=>peakTransactions,setRole:value=>{ role = value; },
     emit:(fromCache,pending)=>watcher?.onNext(querySnapshot(watcher.target,fromCache,pending)),
@@ -124,7 +125,7 @@ test('DOT validates real dates and text, and lists snapshots latest-first within
   await store.submit({...report,date:'2028-02-29',slot:0,body:'я'.repeat(24000)});
   assert.deepEqual(Array.from(await store.list(),row=>row.id),['2028-02-29_00']);
   assert.deepEqual(Array.from(await store.list(report.date),row=>[row.slot,row.receivedAt]),[[21,stamp],[3,stamp]]);
-  assert.deepEqual(queryFields,[{field:'date',direction:'desc'},{limit:8},{field:'date',operation:'==',value:report.date}]);
+  assert.deepEqual(queryFields,[{field:'date',direction:'desc'},{limit:1},{field:'date',operation:'==',value:'2028-02-29'},{field:'date',operation:'==',value:report.date}]);
 });
 
 const structured = (...values)=>({rows:values.map(value=>({mp:value.mp,org:value.org || 'ООО «Скос»',values:value.values}))});
@@ -269,4 +270,31 @@ test('owner backup streams structured reports over multiple pages without arbitr
   assert.equal(exported.omittedFreeText,1);
   assert.equal(exported.rows.some(row=>Object.hasOwn(row,'body')),false);
   assert.equal(new Set(exported.rows.map(row=>row.date)).size,250);
+});
+
+test('owner revisions add a second account without changing original or creating duplicates',async ()=>{
+  const {store,records,setRole}=harness('owner',schema.accountPayload);
+  const a={mp:'OZON',org:'ООО «Скос»',shop:'3382282',values:{orders:10,rev:1000}};
+  const b={mp:'OZON',org:'MSKOS FASHION',shop:'189791',values:{orders:5,rev:500}};
+  const c={mp:'OZON',org:'KEMOFF',shop:'721932',values:{orders:2,rev:200}};
+  const date='2027-01-01',slot=21;
+  const payload=row=>({date,slot,payload:{rows:[row]}});
+  await store.submit(payload(a));
+  const original=records.get('skosDotReports/'+date+'_21');
+  await assert.rejects(store.submit(payload(b)),{status:409});
+  const added=await store.submit({...payload(b),correct:true});
+  assert.equal(added.revision,true);
+  assert.equal((await store.submit({...payload(b),correct:true})).duplicate,true);
+  await store.submit({...payload(c),correct:true});
+  assert.equal(records.get('skosDotReports/'+date+'_21'),original);
+  assert.equal(records.size,3);
+  const [day]=await store.listRange(date,date);
+  assert.equal(day.payload.rows.length,3);
+  assert.equal(day.payload.rows.reduce((n,row)=>n+row.values.orders,0),17);
+  assert.equal(day.accountSlots['3382282'],21);
+  assert.equal(day.accountSlots['189791'],21);
+  await store.allowViewer(true);
+  setRole('viewer');
+  await assert.rejects(store.submit({...payload({...a,values:{orders:9}}),correct:true}),{status:409});
+  assert.equal(records.size,4); // original, two immutable revisions, viewer setting
 });

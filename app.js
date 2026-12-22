@@ -2382,7 +2382,8 @@
     const keys = window.marketplaceFinanceScope;
     const filter = id=>document.getElementById(id).value || 'ALL';
     const year = filter('f-yr'), month = keys.month(filter('f-mo')), org = filter('f-org');
-    const comparison = filter('f-cmp'), market = summaryMarketplaceValue(filter('f-mp'));
+    const comparison = filter('f-cmp'), market = org.startsWith('DOT:') ? 'OZON' : summaryMarketplaceValue(filter('f-mp'));
+    if (org.startsWith('DOT:')) document.getElementById('f-mp').value='OZON';
     const scheme = keys.fulfillment(filter('market-scheme')) || 'ALL';
     const scope = {year,month,org,market,scheme};
     const today = window.today(), rollingRange = period.summaryLast90Days(today);
@@ -2393,28 +2394,31 @@
     const priorScope = priorPeriod && {...scope,year:priorPeriod[0],month:priorPeriod[1]};
     const dot = window.skosDotSummary;
     const dotSchema = window.skosDotMarketplaceSchema;
+    const dotShop = org.startsWith('DOT:') ? org.slice(4) : '';
     const pilotOrg = window.db.orgs?.find(row=>row.id===dotSchema?.pilot?.orgId)?.name;
-    const entities = dot && window.skosDotReportStore?.listRange && pilotOrg && market===dotSchema.pilot.mp && org!=='ALL' ?
+    const entities = dot && window.skosDotReportStore?.listRange && (dotShop || pilotOrg && market===dotSchema.pilot.mp && org!=='ALL') ?
       window.skosSummaryMarketplace.legalEntities(window.db.orgs) : null;
     let dotToday, dotStatus;
-    if (entities && dotSchema.inPilot({mp:market,org:entities(org,market)},pilotOrg)) {
+    if (entities && (dotShop || dotSchema.inPilot({mp:market,org:entities(org,market)},pilotOrg))) {
       const moscowDay = dot.today();
       const state = dot.source.read(window.skosDotReportStore,moscowDay);
-      const reports = state.snapshots.filter(batch=>dotSchema.pilotPayload(batch.payload,pilotOrg));
+      const reports = state.snapshots.filter(batch=>dotSchema.accountPayload(batch.payload));
+      const dotSelection = dotShop ? {...selection,org:'ALL',market:'OZON',shop:dotShop,explicitShop:true} : {...selection,shop:'3382282'};
+      const dotPrior = priorScope && (dotShop ? {...priorScope,org:'ALL',market:'OZON',shop:dotShop,explicitShop:true} : {...priorScope,shop:'3382282'});
       const options = {today:moscowDay,mode,resolveOrg:(value,_per,market)=>entities(value,market),
         reasons:window.skosReportQuantities.returnReasons};
-      const snapshot = dot.build(reports,{...options,scope:selection,priorScope});
+      const snapshot = dot.build(reports,{...options,scope:dotSelection,priorScope:dotPrior});
       if (snapshot) {
-        document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo(market);
+        document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo('OZON');
         const readDotDay = day=>dot.build(reports,{...options,
-          scope:{...selection,year:'ALL',month:'ALL',from:day,through:day}})?.finance;
-        period.view.paint({...snapshot,readDotDay,todayDate:moscowDay,financeBasis:range && {...range,dated:true},
+          scope:{...dotSelection,year:'ALL',month:'ALL',from:day,through:day}})?.finance;
+        period.view.paint({...snapshot,scope:dotShop ? {...snapshot.scope,org} : snapshot.scope,readDotDay,todayDate:moscowDay,financeBasis:range && {...range,dated:true},
           financeNote:[snapshot.financeNote,state.status==='loading' ? 'Загружаются остальные отчёты DOT.' :
             state.stale ? 'Не удалось обновить данные DOT. Показаны последние полученные значения.' : '']
             .filter(Boolean).join(' ')});
         return;
       }
-      const dayScope = {...scope,year:'ALL',month:'ALL',from:moscowDay,through:moscowDay};
+      const dayScope = {...dotSelection,year:'ALL',month:'ALL',from:moscowDay,through:moscowDay};
       const daily = dot.build(reports,{...options,scope:dayScope});
       if (daily) dotToday = {finance:daily.todayFinance,date:moscowDay};
       if (state.status==='error') dotStatus = 'DOT пока недоступен. Показаны данные из прежних источников.';
@@ -6384,12 +6388,13 @@
         const byName = new Map([...(window.db.orgs || []),...rows].filter(row=>row?.name && visible(row.id || row.name))
           .map(row=>[row.name,{...row,arch:false}]));
         const selected = document.getElementById(id).selectedOptions[0];
-        if (selected?.value && selected.value!=='ALL' && visible(selected.value) && !byName.has(selected.value)) {
+        if (selected?.value && selected.value!=='ALL' && visible(selected.value) && !selected.value.startsWith('DOT:') && !byName.has(selected.value)) {
           byName.set(selected.value,{name:selected.value,dirLabel:selected.textContent});
         }
         rows = [...byName.values()];
       }
-      fill(id,(id === 'f-org' ? '<option value="ALL">Все аккаунты</option>' : '') + window.getDictOptions(rows, value(id)));
+      const dotOptions = summary && window.skosDotMarketplaceSchema?.shops ? '<optgroup label="Ozon · магазины DOT"><option value="DOT:ALL">Ozon · все 3 магазина (DOT)</option>'+Object.entries(window.skosDotMarketplaceSchema.shops).map(([id,name])=>'<option value="DOT:'+id+'">'+window.esc(name)+' · '+id+'</option>').join('')+'</optgroup>' : '';
+      fill(id,(id === 'f-org' ? '<option value="ALL">Все аккаунты</option>' : '') + window.getDictOptions(rows.filter(row=>!String(row.name).startsWith('DOT:')), value(id))+dotOptions);
     }
     if (needs('dds')) {
       for (const id of ['dds-wal','d-wal','tr-from','tr-to']) {

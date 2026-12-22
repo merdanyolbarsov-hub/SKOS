@@ -1,4 +1,4 @@
-import {firstSummaryDate,summaryOverlappingMonths,summaryDateRange} from './summary-period-data.mjs?v=dot-summary-2';
+import {firstSummaryDate,summaryOverlappingMonths,summaryDateRange} from './summary-period-data.mjs?v=dot-three-accounts-1';
 
 const money = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
 const dateLabel = new Intl.DateTimeFormat('ru-RU',{day:'2-digit',month:'2-digit',year:'numeric',timeZone:'UTC'});
@@ -6,7 +6,7 @@ const monthLabel = new Intl.DateTimeFormat('ru-RU',{month:'long',year:'numeric',
 const asDate = value=>new Date(value+'T00:00:00Z');
 const iso = value=>value.toISOString().slice(0,10);
 export const dailyColumns = Object.freeze([
-  ['orders','Заказов'],['orderedUnits','Заказано, шт.'],['orderedBuyerRub','Заказы в ценах покупателя, ₽'],
+  ['orders','Заказов'],['orderedUnits','Заказано, шт.'],['orderedBuyerRub','Заказы в ценах покупателя, ₽'],['orderedSellerRub','Заказы по нашей цене, ₽'],
   ['netUnits','Чистый выкуп, шт.'],['netBuyerRub','Сумма выкупа, ₽'],
   ['cancelledBeforeDispatch','Отмены до отгрузки, шт.'],['returnedAfterBuyout','Возвраты после выкупа, шт.']
 ]);
@@ -35,13 +35,13 @@ export function dailyOrderRows(scope,windowDays,readOrders,readDotDay) {
     cursor.setUTCDate(cursor.getUTCDate()+1);
   }
   const partitions = days.map(day=>({key:day,from:day,through:day,year:'ALL',month:'ALL'}));
-  const saved = readOrders?.({...scope,year:'ALL',month:'ALL',from:days[0],through:days.at(-1),partitions,
+  const saved = scope.explicitShop ? undefined : readOrders?.({...scope,year:'ALL',month:'ALL',from:days[0],through:days.at(-1),partitions,
     includeRows:false,summaryHistory:true,summaryRead:true})?.partitions;
   return days.map(day=>{
     const dot = readDotDay?.(day);
     if (dot) {
       const actual=dot.actualOrders || {};
-      return {day,source:'DOT',facts:{orders:actual.count,orderedUnits:actual.units,orderedBuyerRub:actual.amount,
+      return {day,source:'DOT',facts:{orders:actual.count,orderedUnits:actual.units,orderedBuyerRub:actual.amount,orderedSellerRub:actual.sellerAmount,
         netUnits:{value:dot.reportedNetUnits,partial:dot.reportedNetUnitsPartial},
         netBuyerRub:{value:dot.reportedNetRevenue,partial:dot.reportedNetRevenuePartial},
         returnedAfterBuyout:{value:dot.reportedReturnUnits,partial:dot.reportedReturnUnitsPartial}}};
