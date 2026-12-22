@@ -38,6 +38,11 @@ test('grouping and ranking preserve individual shops and exact SKU, size, color'
  assert.equal(computeAssortment([o,o2],{shop:'ALL',from:d,through:d},{},{size:'XL'}).total.q.cancelled,2);
  assert.deepEqual(parseArticle('SKOS-FK черный l'),{model:'SKOS-FK',color:'черный',size:'L'});
  assert.deepEqual(parseArticle('SKOS-B темно-серые брюки 32'),{model:'SKOS-B',color:'темно-серые брюки',size:'32'});
+ assert.deepEqual(parseArticle('SKOS-FK графит 2XL'),{model:'SKOS-FK',color:'графит',size:'XXL'});
+ assert.deepEqual(parseArticle('SKOS-KK бежевый меланж М'),{model:'SKOS-KK',color:'бежевый меланж',size:'M'});
+ assert.deepEqual(parseArticle('SKOS-YR синийXL'),{model:'SKOS-YR',color:'синий',size:'XL'});
+ assert.deepEqual(parseArticle('SKOS-FKKчерно-молочный XXL'),{model:'SKOS-FKK',color:'черно-молочный',size:'XXL'});
+ assert.deepEqual(parseArticle('TW01 xxs'),{model:'TW01',color:'Не указан',size:'XXS'});
 });
 test('XYZ not fabricated for partial month; computes CV only across three complete months',()=>{
  const x={days:new Map([['2026-09',20],['2026-10',21],['2026-11',19]])};
