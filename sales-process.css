@@ -1,0 +1,21 @@
+#tab-sales-process{--sp-border:var(--border,#536c88);--sp-bg:var(--card,#15263c);color:inherit}
+.sp-intro,.sp-muted{font-size:.875rem;opacity:.8;margin:.5rem 0 1rem;line-height:1.55}
+.sp-filters{display:flex;flex-wrap:wrap;gap:12px;align-items:end}
+.sp-filters label{display:grid;gap:5px;font-size:.8rem;font-weight:650;}
+.sp-filters input{border:1px solid var(--sp-border);border-radius:8px;padding:8px;color:inherit;background:var(--sp-bg);min-height:36px}
+.sp-coverage{display:flex;justify-content:space-between;gap:10px;padding:12px 16px;margin:12px 0;border-radius:10px;border:1px solid var(--sp-border);font-size:.85rem}
+.sp-warn{border-color:#c49c50}
+.sp-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:12px 0}
+.sp-kpi{padding:18px;border:1px solid var(--sp-border);border-radius:13px;background:var(--sp-bg);min-width:0}
+.sp-kpi>span{display:block;font-weight:650;font-size:.96rem;line-height:1.4;margin-bottom:12px}
+.sp-kpi>strong{display:block;font-size:clamp(22px,2.1vw,36px);line-height:1.2;font-variant-numeric:tabular-nums;margin:4px 0 12px;overflow-wrap:anywhere}
+.sp-primary{border-top:3px solid #6cabfa}.sp-positive{border-top:3px solid #54c9a1}.sp-negative{border-top:3px solid #f59797}
+.sp-detail{display:flex;justify-content:space-between;gap:6px;border-top:1px solid var(--sp-border);padding:9px 0;font-size:.8rem;line-height:1.3}
+.sp-detail span{opacity:.8}.sp-detail b{text-align:right;font-variant-numeric:tabular-nums}
+.sp-card{margin:18px 0}.sp-card .card-header{display:flex;justify-content:space-between;gap:8px}
+.sp-bar{display:flex;height:18px;border-radius:9px;overflow:hidden;background:var(--sp-bg);margin:12px 0}
+.sp-segment{display:block;flex-shrink:0}.sp-assembly{background:#e5b968}.sp-dispatch{background:#9578e0}.sp-transit{background:#6388c3}.sp-pickup{background:#76c2e0}.sp-delivered{background:#5dbda0}.sp-cancelled{background:#db8f86}.sp-other{background:#a6aebf}
+.sp-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sp-table th,.sp-table td{text-align:right;padding:10px 12px;border-bottom:1px solid var(--sp-border)}
+.sp-table th:first-child{text-align:left}.sp-percent{font-weight:650}
+@media(max-width:900px){.sp-kpis{grid-template-columns:1fr}.sp-coverage{display:grid}.sp-card .card-header{display:block}.sp-kpi>strong{font-size:30px}}
