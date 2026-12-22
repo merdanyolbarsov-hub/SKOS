@@ -2699,6 +2699,25 @@
     });
     const metrics = combineFinancialRows(monthly.map(row=>row.finance));
     metrics.accountingIssues = period.auditSummaryAccounting(metrics,monthly.map(row=>row.finance));
+    // Populate an otherwise empty global summary from the already saved DOT
+    // reports, without mixing potentially overlapping accounting sources.
+    if (dot?.buildFallback && window.skosDotReportStore?.listRange && org==='ALL' &&
+        ['ALL','OZON'].includes(market) && scheme==='ALL') {
+      const moscowDay = dot.today();
+      const state = dot.source.read(window.skosDotReportStore,moscowDay);
+      const reports = state.snapshots.filter(batch=>dotSchema.accountPayload(batch.payload));
+      const options = {today:moscowDay,mode,reasons:window.skosReportQuantities.returnReasons};
+      const snapshot = dot.buildFallback(reports,{...options,scope:selection,priorScope,legacyFinance:metrics});
+      if (snapshot) {
+        document.getElementById('summary-marketplace-icon').innerHTML = marketplaceLogo('OZON');
+        const readDotDay = day=>dot.build(reports,{...options,scope:{...snapshot.scope,year:'ALL',month:'ALL',from:day,through:day}})?.finance;
+        period.view.paint({...snapshot,scope:selection,readDotDay,todayDate:moscowDay,financeBasis:range && {...range,dated:true},
+          financeNote:[snapshot.financeNote,state.status==='loading' ? 'Загружаются остальные отчёты DOT.' :
+            state.stale ? 'Не удалось обновить данные DOT. Показаны последние полученные значения.' : '']
+            .filter(Boolean).join(' ')});
+        return;
+      }
+    }
     const partialDates = monthly.some(row=>row.exact);
     const note = metrics.accountingIssues.length ? 'Итог требует сверки с составляющими. Откройте детализацию карточки.' : partialDates ?
       metrics.available ? 'За неполные месяцы учтены суммы сверенных операций и доля начислений за выбранные дни.' :

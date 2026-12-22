@@ -55,8 +55,10 @@ test('per-month placed sources prefer covered archives to partial prices and pre
   const seller = summaryActualOrders({totals:{orderedSellerRub:{value:21.09,partial:false},orderedUnits:{value:4,partial:false}}});
   assert.equal(seller.priceBasis,'seller');
   assert.equal(seller.amount.partial,true);
+  assert.deepEqual(seller.sellerAmount,{value:21.09,partial:false});
   const combined = combineSummaryActualOrders([complete,seller,null]);
   assert.deepEqual(combined.amount,{value:114.10,partial:true});
   assert.deepEqual(combined.units,{value:17,partial:true});
   assert.equal(combined.source,'mixed');
+  assert.deepEqual(combined.sellerAmount,{value:21.09,partial:true});
 });

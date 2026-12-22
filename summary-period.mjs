@@ -1,5 +1,5 @@
-import {firstSummaryDate,summaryDateRange,summaryLast90Days,presetSummaryDates,summaryMetricCards,summaryScopeRates}
-  from './summary-period-data.mjs?v=dot-three-accounts-1';
+import {firstSummaryDate,summaryDateRange,summaryLast90Days,presetSummaryDates,summaryMetricCards,summarySellerOrderCard,summaryScopeRates}
+  from './summary-period-data.mjs?v=dot-seller-orders-2';
 import {cents,percent,rubles} from './summary-chart-data.mjs?v=20261220-operating-profit';
 
 const exact = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
@@ -17,6 +17,7 @@ const escape = value=>String(value ?? '').replace(/[&<>"']/g,character=>({
 })[character]);
 const expenseIds = new Set(['returns','commission','logistics','cost','advertising','tax']);
 const activityIds = new Set(['orders','buyout']);
+const leadIds = new Set(['orders','sellerOrders','buyout']);
 const todayColumns = [['orders','number','Заказов'],['orderedUnits','number','Заказано, шт.'],
   ['orderedBuyerRub','rub','Сумма заказов'],['netUnits','number','Чистый выкуп, шт.'],['netBuyerRub','rub','Сумма выкупа']];
 const todayActivityLabels = {
@@ -178,6 +179,8 @@ function scopeCards({finance,orders,financeNote,taxPaid,archive},dated=Boolean(f
       source:fromReports ? 'reports' : 'archive',status:fromReports ? reportStatus : archiveStatus,
       detailNote:fromReports ? card.detailNote : archiveMonths ? 'Месяцы в архиве — '+archiveMonths+'.' : '',note:''});
   }
+  if (finance.actualOrders?.priceBasis==='buyer') cards[0].label = 'Заказы по цене покупателя';
+  cards.splice(1,0,summarySellerOrderCard(finance,orders));
   const returned = cards.find(card=>card.id==='returns');
   if (finance.coherentSources) returned.rows = returned.rows.filter(row=>row.unit!=='rate');
   returned.rows.push(...(finance.returnReasons || [])
@@ -327,6 +330,7 @@ export function createSummaryPeriodView() {
       const byId = new Map(summaryMetricCards(row.exact ? {...row.finance,dated:true} : row.finance,
         row.finance.coherentSources ? null : row.orders)
         .map(card=>[card.id,card]));
+      byId.set('sellerOrders',summarySellerOrderCard(row.finance,row.orders));
       const facts = new Map(cards.map(overview=>{
         const card = byId.get(overview.id);
         if (activityIds.has(card.id)) return [card.id,{source:overview.source,...monthlyActivityFacts(overview,card,row)}];
@@ -358,7 +362,7 @@ export function createSummaryPeriodView() {
     metricDialog.dataset.tone = cardTone(card);
     element('summary-metric-title').textContent = card.label;
     const reportActivity = card.source==='reports' && card.id==='buyout';
-    element('summary-metric-period').textContent = activityIds.has(card.id) && !reportActivity ? heading : financialHeading;
+    element('summary-metric-period').textContent = leadIds.has(card.id) && !reportActivity ? heading : financialHeading;
     showText(element('summary-metric-source'),cardStatus(card));
     element('summary-metric-value').textContent = displayMoney(card);
     showText(element('summary-metric-caption'),card.amountCaption ?? card.headlineCaption);
@@ -482,7 +486,7 @@ export function createSummaryPeriodView() {
     const notice = [financeNote,note].filter(Boolean).join(' ');
     if (!cardsHost.firstElementChild) {
       cardsHost.innerHTML = '<div class="summary-kpi-grid">'+cards.map(card=>
-        '<button type="button" class="summary-kpi-card'+(activityIds.has(card.id)?' summary-kpi-card--lead':'')+
+        '<button type="button" class="summary-kpi-card'+(leadIds.has(card.id)?' summary-kpi-card--lead':'')+
         '" aria-haspopup="dialog" data-summary-metric="'+card.id+'"><span class="summary-kpi-label">'+card.label+
         '</span><strong class="summary-kpi-value"></strong><small class="summary-kpi-meta"></small>'+
         '<small class="summary-kpi-status" hidden></small><small class="summary-kpi-change" hidden></small></button>').join('')+

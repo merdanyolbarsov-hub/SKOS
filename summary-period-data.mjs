@@ -300,10 +300,32 @@ const line = (label,value,unit='rub',partial=false)=>({label,...measure(value,un
 const factLine = (label,fact,unit)=>line(label,fact?.value,unit,fact?.partial);
 const percentage = (label,value,partial)=>line(label,value,'rate',partial);
 
+// A separate order-value card: seller prices are never inferred from
+// purchaser prices or from realized financial revenue.
+export function summarySellerOrderCard(finance={},orders) {
+  const actual = finance.actualOrders || {};
+  const seller = actual.sellerAmount || orders?.totals?.orderedSellerRub || {};
+  const buyer = (actual.priceBasis==='buyer' ? actual.amount : null) || orders?.totals?.orderedBuyerRub || {};
+  const units = actual.units || orders?.totals?.orderedUnits || {};
+  const fact = line('По нашей цене',finite(seller.value),'rub',Boolean(seller.partial));
+  const known = Number.isFinite(fact.value);
+  return {id:'sellerOrders',label:'Заказы по нашей цене',...fact,headline:fact,
+    financialField:'orderedSellerRub',signedValue:fact.value,
+    amountCaption:'Сумма заказов по цене продавца (до удержаний)',
+    source:known ? (actual.source || 'api') : 'none',coherentSources:true,unavailableMoney:true,
+    status:known ? (seller.partial ? 'По доступной части заказов' : 'По цене продавца') : 'Нет данных о цене продавца',
+    quantity:line('Заказано товаров',units.value,'qty',units.partial),
+    rows:[fact,factLine('По цене покупателя',buyer,'rub'),factLine('Заказано товаров',units,'qty'),
+      factLine('Заказов',actual.count || orders?.totals?.orders,'number')],
+    rate:percentage('',null,false),
+    note:'Это стоимость заказанных товаров по нашей цене, не выкуп, не выручка и не выплата.'};
+}
+
 export function summaryScopeRates(cards,finance={}) {
   const byId = new Map(cards.map(card=>[card.id,card]));
   const money = fact=>fact?.unit==='rub' ? cents(fact.value) : null;
   return new Map(cards.map(card=>{
+    if (card.id==='sellerOrders') return [card.id,{...percentage('',null,false),unavailable:true}];
     if (card.id==='orders') {
       if (Number.isFinite(card.rate?.value)) return [card.id,card.rate];
       if (finance.coherentSources) return [card.id,{...percentage('Доля отмен до отгрузки',null,true),unavailable:true}];

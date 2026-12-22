@@ -5,14 +5,14 @@ import {buildExecutiveSummary} from './summary-executive-data.mjs?v=20261220-ope
 import {buildSummaryStockData} from './summary-stock-data.mjs?v=20261217-summary-layout';
 import {buildSummaryReconciliation} from './summary-reconciliation-data.mjs?v=20261218-funnel-labels';
 import {renderSummaryReconciliation} from './summary-reconciliation.mjs?v=20261218-order-filters';
-import {createSummaryPeriodView} from './summary-period.mjs?v=dot-three-accounts-1';
-import {buildDotSummary,dotBusinessDate} from './dot-summary-finance.mjs?v=dot-three-accounts-1';
+import {createSummaryPeriodView} from './summary-period.mjs?v=dot-seller-orders-2';
+import {buildDotSummary,buildDotFallback,dotBusinessDate} from './dot-summary-finance.mjs?v=dot-empty-summary-2';
 import {createDotSummarySource} from './dot-summary-source.mjs?v=dot-three-accounts-1';
 import {summaryOverlappingMonths,summaryLast90Days,summaryFinancials,summaryOperatingFinance,combineSummaryFinancials,
-  summaryPayoutSubtotal,summaryReportedSalesSubtotal} from './summary-period-data.mjs?v=dot-three-accounts-1';
+  summaryPayoutSubtotal,summaryReportedSalesSubtotal} from './summary-period-data.mjs?v=dot-seller-orders-2';
 import {summaryDatedFinancials} from './summary-dated-finance.mjs?v=20261222-return-reasons';
 import {recordedSummaryOrders,recordedSummaryGrossOrders,combineRecordedSummaryOrders,summaryActualOrders,combineSummaryActualOrders}
-  from './summary-recorded-orders.mjs?v=20261222-return-reasons';
+  from './summary-recorded-orders.mjs?v=dot-seller-orders-2';
 import {allocateSummaryDays,auditSummaryAccounting,parseSummaryMoney,summaryRubles,sumSummaryCents}
   from './summary-accounting.mjs?v=dot-three-accounts-1';
 
@@ -35,6 +35,6 @@ window.skosSummaryPeriod = {view:summaryView,summaryOverlappingMonths,summaryLas
 const dotSource = createDotSummarySource({onChange:()=>{
   if (window.db?.tab==='dash') window.render();
 }});
-window.skosDotSummary = {source:dotSource,build:buildDotSummary,today:dotBusinessDate};
+window.skosDotSummary = {source:dotSource,build:buildDotSummary,buildFallback:buildDotFallback,today:dotBusinessDate};
 document.addEventListener('skos-dot-reports-updated',event=>dotSource.refresh(event.detail?.date));
 if (['dash','opiu','rep','balance'].includes(window.db?.tab)) window.render();
