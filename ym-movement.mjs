@@ -8,16 +8,67 @@ const num=n=>Number.isFinite(n)?n.toLocaleString('ru-RU'):'—',rub=n=>Number.is
 const pct=(n,d)=>d>0?(100*n/d).toLocaleString('ru-RU',{maximumFractionDigits:2})+'%':'—';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function total(rows){return {qty:rows.reduce((s,r)=>s+r[5],0),cents:rows.every(r=>Number.isFinite(r[6]))?rows.reduce((s,r)=>s+r[6],0):null}}
+const ymFinanceKeys=["saleCash","salePoints","refundCash","refundPoints","compensation","commissionCash","commissionPoints","logisticsCash","logisticsPoints","reverseCash","reversePoints","adCash","adPoints","paymentFees","otherCash","otherPoints","payoutSent","cashWithheld","cashRebate","pointsWithheld","pointsRebate"];
+export function summarizeYMFinance(rows,ids,expected){
+ const financeCoverage=new Set(rows.filter(r=>r[1]==='saleCash').map(r=>r[9]+'|'+r[0])).size;
+ const value=k=>{const a=rows.filter(r=>r[1]===k);return a.length?total(a).cents:null;};
+ const f=Object.fromEntries(ymFinanceKeys.map(k=>[k,value(k)]));
+ const sum=(...v)=>v.every(Number.isFinite)?v.reduce((s,n)=>s+n,0):null;
+ f.realization=sum(f.saleCash,f.salePoints,Number.isFinite(f.refundCash)?-f.refundCash:null,Number.isFinite(f.refundPoints)?-f.refundPoints:null);
+ f.commission=sum(f.commissionCash,f.commissionPoints);f.logistics=sum(f.logisticsCash,f.logisticsPoints);f.advertising=sum(f.adCash,f.adPoints);
+ f.serviceCash=sum(f.commissionCash,f.logisticsCash,f.adCash,f.paymentFees,f.otherCash);
+ f.servicePoints=sum(f.commissionPoints,f.logisticsPoints,f.adPoints,f.otherPoints);
+ f.services=sum(f.serviceCash,f.servicePoints);
+ f.result=sum(f.realization,f.compensation,Number.isFinite(f.services)?-f.services:null);
+ const dayRows=[...new Set(rows.map(r=>r[0]))].sort().map(date=>({date,...summarizeYMFinanceDay(rows.filter(r=>r[0]===date))}));
+ return {financeCoverage,expected,fin:f,byDay:dayRows,salesQty:total(rows.filter(r=>r[1]==='saleCash')).qty,refundsQty:total(rows.filter(r=>r[1]==='refundCash')).qty};
+}
+function summarizeYMFinanceDay(rows){
+ const m=k=>{const a=rows.filter(r=>r[1]===k);return a.length?total(a).cents:null;};
+ const sum=(...v)=>v.every(Number.isFinite)?v.reduce((s,n)=>s+n,0):null;
+ return {sale:sum(m('saleCash'),m('salePoints')),returns:sum(m('refundCash'),m('refundPoints')),commission:sum(m('commissionCash'),m('commissionPoints')),logistics:sum(m('logisticsCash'),m('logisticsPoints')),ad:sum(m('adCash'),m('adPoints')),payment:m('paymentFees'),payout:m('payoutSent')};
+}
+export function paintYMFinance(host,finance,ids){
+ const {fin:f,financeCoverage,expected,byDay}=finance||{};
+ if(!financeCoverage){host.innerHTML=box('Яндекс Маркет · финансовый учёт','Нет подтверждённых финансовых отчётов по выбранным датам.','<p class="sp-muted">Отсутствие данных не означает ноль.</p>');return;}
+ const fmtPct=(v,d)=>Number.isFinite(v)&&d>0?pct(v,d):'—';
+ const add=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)?a+b:null;
+ const minus=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)?a-b:null;
+ const finRows=[
+ ['Продажи по дате доставки',f.saleCash,f.salePoints,add(f.saleCash,f.salePoints)],
+ ['Денежные возвраты по дате операции',f.refundCash,f.refundPoints,add(f.refundCash,f.refundPoints)],
+ ['Реализация после возвратов (оперативно)',minus(f.saleCash,f.refundCash),minus(f.salePoints,f.refundPoints),f.realization],
+ ['Комиссия за размещение',f.commissionCash,f.commissionPoints,f.commission],
+ ['Логистика и обработка',f.logisticsCash,f.logisticsPoints,f.logistics],
+ ['В т. ч. обратная логистика и обработка возвратов',f.reverseCash,f.reversePoints,add(f.reverseCash,f.reversePoints)],
+ ['Реклама / буст продаж (по отчёту услуг)',f.adCash,f.adPoints,f.advertising],
+ ['Приём и перевод платежей',f.paymentFees,0,f.paymentFees],
+ ['Другие начисленные услуги',f.otherCash,f.otherPoints,add(f.otherCash,f.otherPoints)],
+ ['Итого стоимость услуг (без повторного сложения строк)',f.serviceCash,f.servicePoints,f.services],
+ ['Компенсации за утерю или порчу',f.compensation,0,f.compensation],
+ ['Расчётный остаток после услуг (до налогов, не выплата)',null,null,f.result],
+ ['Выплачено по реестру Маркета',f.payoutSent,null,f.payoutSent]];
+ const fmtRows=finRows.map(([label,a,b,c],i)=>[esc(label),rub(a),rub(b),rub(c),i>=3&&i<=9?fmtPct(c,f.realization):'—']);
+ const ledger=table(['Операции в отчёте платежей','Рубли','Баллы'],[['Удержано / списано за услуги',rub(f.cashWithheld),rub(f.pointsWithheld)],['Возвращено / восстановлено',rub(f.cashRebate),rub(f.pointsRebate)]]);
+ host.innerHTML=box('Яндекс Маркет · начисления, баллы и выплаты','Охват финансов: '+financeCoverage+' / '+expected+' кабинет-дней. Суммы по отдельным источникам, не дублируются.', 
+ '<div class="sp-hero-grid">'+card('Реализация после возвратов',rub(f.realization),'Оперативная оценка; не налоговая выручка','good')+card('Услуги — рубли + баллы',rub(f.services),'Рубли '+rub(f.serviceCash)+' · баллы '+rub(f.servicePoints),'warn')+card('Отправлено выплат',rub(f.payoutSent),'По реестру; не банковская выписка','good')+card('После услуг',rub(f.result),'До себестоимости и налогов; не выплата')+'</div>'+
+ table(['Показатель','Деньги, ₽','Баллы в эквиваленте ₽','Итого, ₽','Доля от реализации'],fmtRows)+
+ '<p class="sp-muted">Продажи — платежи и баллы по дате доставки; возвраты — по дате денежной/балльной операции, без отмен до выкупа. Услуги — по дате начисления, рублёвая стоимость после скидок плюс использованные баллы. Баллы не являются денежными перечислениями. Закрывающий отчёт за декабрь ещё не сформирован. Суммы операционные, а не налоговая выручка. Реклама включает услуги из выгрузки, отдельный маркетинговый счёт не проверен.</p>'+
+ '<details><summary>Отдельно: сверка удержаний и возвратов по платежному отчёту (не прибавлять к стоимости услуг)</summary>'+ledger+'<p class="sp-muted">Разница с начисленными услугами возможна из-за сроков и способа удержания; например, договор с отдельной оплатой услуг. Эти операции не вычитаются повторно.</p></details>'+
+ '<details><summary>По дням · дата доставки / финансовой операции / выплаты</summary>'+table(['Дата','Продажи','Возвраты','Размещение','Логистика','Реклама','Платёжные услуги','Выплачено'],byDay.map(x=>[esc(x.date),rub(x.sale),rub(x.returns),rub(x.commission),rub(x.logistics),rub(x.ad),rub(x.payment),rub(x.payout)]))+'</details>'+
+ '<p class="sp-muted">Источники: отчёт по стоимости услуг, отчёт по платежам и реестр выплат Яндекс Маркета. <a href="https://yandex.ru/support/marketplace/ru/accounting/market-points" target="_blank" rel="noopener">Как учитываются баллы</a>.</p>');
+}
+
 export function summarizeYM(snapshots,from,through,shop='ALL'){
  const ids=shop==='ALL'?Object.keys(names):[shop], matching=snapshots.filter(s=>ids.includes(s.shop)&&s.kind.startsWith('ym'));
  const pick=(kind,range=true)=>matching.filter(s=>s.kind===kind).flatMap(s=>s.rows.filter(r=>!range||(r[0]>=from&&r[0]<=through)).map(r=>[...r,s.shop]));
- const raw=pick('ymOrders'),daily=pick('ymDaily'),stock=pick('ymStock',false);
+ const raw=pick('ymOrders'),daily=pick('ymDaily'),stock=pick('ymStock',false),financeRows=pick('ymFinance');
  const coverage=new Set(daily.filter(r=>r[1]==='orderCount').map(r=>r[9]+'|'+r[0])).size;
  const expected=(Math.floor((Date.parse(through)-Date.parse(from))/86400000)+1)*ids.length;
  const stat=Object.fromEntries(ymStages.map(([k])=>[k,total(raw.filter(r=>r[1]===k))]));
  const refusals=total(raw.filter(r=>r[1].startsWith('refused'))),returns=total(raw.filter(r=>r[1].startsWith('returned')));
  const cost=Object.fromEntries(['cohortServices','cohortLogistics','cohortPromotion','cohortPlacement'].map(k=>[k,daily.some(r=>r[1]===k)?total(daily.filter(r=>r[1]===k)).cents:null]));
- return {ids,matching,raw,daily,stock,coverage,expected,stat,order:total(raw),orders:total(daily.filter(r=>r[1]==='orderCount')).qty,refusals,returns,cost};
+ return {ids,matching,raw,daily,stock,coverage,expected,stat,order:total(raw),orders:total(daily.filter(r=>r[1]==='orderCount')).qty,refusals,returns,cost,finance:summarizeYMFinance(financeRows,ids,expected)};
 }
 const table=(heads,rows)=>'<div style="overflow:auto"><table class="sp-table"><thead><tr>'+heads.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map((v,i)=>i===0?'<th scope="row">'+v+'</th>':'<td>'+v+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
 const box=(title,note,body)=>'<section class="sp-board-section"><header><div><h2>'+title+'</h2><p>'+note+'</p></div></header>'+body+'</section>';
