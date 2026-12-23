@@ -1,6 +1,7 @@
 import {renderSalesProcessBoard} from './sales-process-board.mjs?v=20261223-1';
 import {summarizeWB,paintWB} from './wb-finance.mjs?v=20261223-wb-3';
-import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=1';
+import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=2';
+import {ymIds,summarizeYM,paintYM} from './ym-movement.mjs?v=1';
 export const shops = Object.freeze({'3382282':'ООО «СКОС»','189791':'MSKOS FASHION','721932':'KEMOFF'});
 export const stages = Object.freeze([['assembly','Ожидает сборки'],['dispatch','Ожидает отгрузки'],['transit','Доставляется'],['pickup','Ожидает в ПВЗ'],['delivered','Доставлено'],['cancelled','Отменено'],['other','Другой статус']]);
 const amount = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',minimumFractionDigits:2});
@@ -119,10 +120,11 @@ async function load(force=false,refreshDetails=false){
     }
     if(token!==request||current!==window.skosDotReportStore)return;
     const wb=summarizeWB(details,range.from,range.through,wbIds[range.shop]);
+    const ym=summarizeYM(details,range.from,range.through,ymIds[range.shop]);
     if(range.market==='OZON'){renderSalesProcessBoard(out,r,details,range,{detailsError});status.textContent=r.coverage?'':'Нет подтверждённых записей за этот период.';}
     else if(range.market==='WB'){paintWB(out,wb);status.textContent=wb.coverage?'':'Нет подтверждённых записей WB.';}
-    else if(range.market==='YM'){out.innerHTML='<div class="sp-alert sp-warning">Яндекс Маркет: отчёты ещё не загружены. Данные не заменены нулями.</div>';status.textContent='';}
-    else {const cross=document.createElement('div'),ob=document.createElement('div'),wh=document.createElement('div');out.append(cross,ob,wh);renderCrossTable(cross,r,wb,'ALL');if(r.coverage)renderSalesProcessBoard(ob,r,details,range,{detailsError});if(wb.coverage)paintWB(wh,wb);status.textContent='';}
+    else if(range.market==='YM'){paintYM(out,ym);status.textContent=ym.coverage?'':'Нет подтверждённых записей Яндекс Маркета.';}
+    else {const cross=document.createElement('div'),ob=document.createElement('div'),wh=document.createElement('div'),yh=document.createElement('div');out.append(cross,ob,wh,yh);renderCrossTable(cross,r,wb,'ALL',{ym});if(r.coverage)renderSalesProcessBoard(ob,r,details,range,{detailsError});if(wb.coverage)paintWB(wh,wb);if(ym.coverage)paintYM(yh,ym);status.textContent='';}
   }catch(e){if(token===request){status.textContent='Не удалось загрузить отчёты. Повторите обновление.';lastKey='';}}
 }
 if(typeof window!=='undefined'){
