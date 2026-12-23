@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {computeUnit,classifyUnit,scenario} from '../unit-economics.mjs';
+const day='2026-12-01', range={from:day,through:day,market:'WB',shop:'3382282'};
+const snapshot=(shop,kind,raw)=>({shop,kind,asOf:'2026-12-02T00:00:00Z',from:day,through:day,rows:raw.map(([k,q,v])=>[day,k,'123','SKOS-FK','SKOS-FK черный',q,v,'','L / 50'])});
+const data=[snapshot('250037737','wbOrders',[['purchased',2,20000],['returned',1,10000],['refused',2,20000]]),snapshot('250037737','wbDaily',[['ordered',6,60000],['sale',0,18000],['transferGoods',0,15000],['logistics',0,1000],['storage',0,200],['processing',0,0],['penalty',0,0],['payout',0,13800]])];
+const a=computeUnit(data,[],range).accounts[0];
+assert.equal(a.ordered,5);assert.equal(a.skuGap,1);assert.equal(a.bought,2);assert.equal(a.returned,1);assert.equal(a.refused,2);assert.equal(a.revenue,18000);assert.equal(a.commission,3000);assert.equal(a.result,13800);assert.equal(a.ad,null);assert.equal(a.finQty,null);assert.equal(a.financeCoverage,true);
+assert.equal(computeUnit(data,[],{...range,through:'2026-12-02'}).accounts[0].orderCoverage,false);
+const x=scenario({price:1000,cost:300,forward:100,reverse:50,pack:20,retainedPct:50,commissionPct:20,taxPct:5,adPct:5,targetPct:10});
+assert.equal(x.retained,110);assert.equal(x.order,55);assert.equal(x.breakEven,590/.7);assert.equal(x.adMax,60);
+const c=classifyUnit([ {key:'a',ordered:80,orderCoverage:true},{key:'b',ordered:15,orderCoverage:true},{key:'c',ordered:5,orderCoverage:true}], 'ordered');
+assert.deepEqual(c.map(x=>x.abc),['A','B','C']);
+console.log('Unit economics synthetic checks passed');
