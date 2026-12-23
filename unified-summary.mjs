@@ -1,6 +1,6 @@
 import {paintExecutiveCross,setMarketplaceIcon} from './summary-executive-cross.mjs?v=20261223-1';
 import {ymIds,summarizeYM,paintYMFinance} from './ym-movement.mjs?v=2';
-import {summarizeSalesProcess} from './sales-process.mjs?v=20261223-unified-4';
+import {summarizeSalesProcess} from './sales-process.mjs?v=20261223-unified-5';
 import {summarizeWB} from './wb-finance.mjs?v=20261223-wb-4';
 import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=4';
 const shopNames={'3382282':'ООО «СКОС»','189791':'MSKOS FASHION','721932':'KEMOFF',ALL:'Все 3 юрлица'};
