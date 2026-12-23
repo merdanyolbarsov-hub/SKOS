@@ -1,5 +1,8 @@
 (()=>{'use strict';
 const kindStages={
+ ozPayout:['planned','sent','processing','available'],
+ wbPayout:['planned','sent','processing','available'],
+ ymPayout:['planned','sent','processing','available'],
  ymOrders:['assembly','transit','pickup','purchased','cancelled','refusedReceived','refusedTransit','refusedPickup','refusedAccepted','returnedReceived','returnedPickup','returnedAccepted','returnedTransit'],
  ymFinance:["saleCash","salePoints","refundCash","refundPoints","compensation","commissionCash","commissionPoints","logisticsCash","logisticsPoints","reverseCash","reversePoints","adCash","adPoints","paymentFees","otherCash","otherPoints","payoutSent","cashWithheld","cashRebate","pointsWithheld","pointsRebate"],
  ymDaily:['orderCount','cohortServices','cohortLogistics','cohortPromotion','cohortPlacement'],
