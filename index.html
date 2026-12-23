@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="themes.css?v=20261214-fbo-panels" />
   <link rel="stylesheet" href="summary-executive.css?v=20261218-buyout-scope" />
   <link rel="stylesheet" href="summary-period.css?v=20261218-summary-filters" />
+  <link rel="stylesheet" href="summary-director.css?v=20261223-director-1" />
   <link rel="stylesheet" href="summary-reconciliation.css?v=20261218-order-filters" />
   <link rel="stylesheet" href="sales-process.css?v=20261223-3" />
   <link rel="stylesheet" href="abc-ozon.css?v=20261223-1" />
@@ -144,7 +145,7 @@
     <main class="content">
       <section id="tab-help" class="hidden" aria-label="Инструкция SKOS Finance"></section>
       <section id="tab-dash" aria-labelledby="summary-overview-title">
-        <div class="summary-overview-heading"><h1 id="summary-overview-title">Сводка</h1></div>
+        <div class="summary-overview-heading sd-heading"><div><span class="sd-eyebrow">SKOS FINANCE / РУКОВОДИТЕЛЬ</span><h1 id="summary-overview-title">Сводка</h1><p>Продажи, денежные движения и контроль эффективности</p></div></div>
         <div class="filters-box summary-filters" role="group" aria-label="Фильтры сводки">
             <div><label for="f-yr">ГОД</label><select id="f-yr" class="filter-select" onchange="onPerChange()"></select></div>
             <div><label for="f-mo">МЕСЯЦ</label><select id="f-mo" class="filter-select" onchange="onPerChange()"><option value="ALL">Весь год</option><option value="01">Янв</option><option value="02">Фев</option><option value="03">Мар</option><option value="04">Апр</option><option value="05">Май</option><option value="06">Июн</option><option value="07">Июл</option><option value="08">Авг</option><option value="09">Сен</option><option value="10">Окт</option><option value="11" selected>Ноя</option><option value="12">Дек</option></select></div>
@@ -162,6 +163,7 @@
           </div>
         </div>
         <section id="summary-kpis" aria-label="Ключевые показатели"></section>
+        <section id="summary-director" aria-label="Управленческая аналитика" hidden></section>
         <div class="summary-order-history" hidden>
           <p id="summary-order-history-note" role="status" hidden></p>
           <button type="button" class="btn" id="summary-order-history-load" hidden>Обновить заказы из API</button>
@@ -692,7 +694,7 @@
   <script src="report-quantities.js?v=20261222-return-reasons"></script>
   <script src="organization-archive.js?v=dot-review-1"></script>
   <script src="app.js?v=dot-sales-process-1"></script>
-  <script type="module" src="summary-dashboard.mjs?v=dot-seller-orders-first-3"></script>
+  <script type="module" src="summary-dashboard.mjs?v=20261223-director-1"></script>
   <script type="module" src="dot-reports.mjs?v=dot-sales-detail-1"></script>
   <script type="module" src="sales-process.mjs?v=20261223-3"></script>
   <script type="module" src="abc-ozon.mjs?v=20261223-2"></script>
