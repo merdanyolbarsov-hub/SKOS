@@ -20,7 +20,7 @@
   <link rel="stylesheet" href="summary-executive-cross.css?v=20261223-1" />
   <link rel="stylesheet" href="abc-ozon.css?v=20261223-1" />
   <script src="themes.js?v=20261209-tables"></script>
-<style>.cross-summary-active > :not(.summary-overview-heading):not(.summary-filters):not(#cross-summary):not(dialog){display:none!important} #nav-wb-finance[hidden]{display:none!important} #sp-result .sp-hero-card strong{overflow-wrap:anywhere;font-size:clamp(1rem,1.9vw,1.8rem)}</style>
+<style>.cross-summary-active > :not(.summary-overview-heading):not(.summary-filters):not(#cross-summary):not(#payout-overview):not(dialog){display:none!important} #nav-wb-finance[hidden]{display:none!important} #sp-result .sp-hero-card strong{overflow-wrap:anywhere;font-size:clamp(1rem,1.9vw,1.8rem)}</style>
 </head>
 <body>
   <canvas id="skos-theme-canvas" aria-hidden="true" hidden></canvas>
@@ -168,6 +168,7 @@
         </div>
         <section id="summary-kpis" aria-label="Ключевые показатели"></section>
         <section id="summary-director" aria-label="Управленческая аналитика" hidden></section>
+        <section id="payout-overview" aria-label="Ожидаемые выплаты"></section>
         <div class="summary-order-history" hidden>
           <p id="summary-order-history-note" role="status" hidden></p>
           <button type="button" class="btn" id="summary-order-history-load" hidden>Обновить заказы из API</button>
@@ -701,7 +702,7 @@
   <script src="app.js?v=dot-wb-1"></script>
   <script type="module" src="summary-dashboard.mjs?v=20261223-director-1"></script>
   <script type="module" src="dot-reports.mjs?v=dot-sales-detail-1"></script>
-  <script type="module" src="unified-summary.mjs?v=20261223-7"></script>
+  <script type="module" src="unified-summary.mjs?v=20261223-8"></script>
   <script type="module" src="sales-process.mjs?v=20261223-unified-5"></script>
   <script type="module" src="abc-ozon.mjs?v=20261223-2"></script>
   <script type="module" src="marketplace-workspace.mjs?v=dot-review-2"></script>
@@ -738,7 +739,7 @@
   <script src="cloud-config.js" defer></script>
   <script src="cloud-firestore.js?v=dot-review-1" defer></script>
   <script src="dot-marketplace-schema.js?v=dot-sales-process-1" defer></script>
-  <script src="sales-detail-schema.js?v=20261223-ym-finance-1" defer></script>
+  <script src="sales-detail-schema.js?v=20261223-payout-1" defer></script>
   <script src="dot-report-store.js?v=dot-sales-detail-1" defer></script>
   <script src="mobile-layout.js?v=20261201-reader1" defer></script>
   <script src="skos-cloud-versions.js?v=accounting-reset-1" defer></script>
