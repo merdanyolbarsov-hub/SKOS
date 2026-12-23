@@ -43,6 +43,8 @@ export function makeCostResolver(api,overrides=[]){
   }
   const map=cache.get(month);
   let key=map.get(model)||map.get(art);
+  // Exact old WB variant matched to SKOS-FK by the same barcode in Ozon catalog.
+  if(!key&&x.mp==='WB'&&String(x.code)==='44629781'&&art==='FK СЕРЫЙ'&&norm(x.size)==='L')key=map.get('SKOS-FK');
   if(!key){
    const alias=aliases[model]||aliases[art];
    // Old classic variants matched by barcode only for two exact documented variants.

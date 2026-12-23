@@ -1,5 +1,8 @@
 (()=>{'use strict';
+const ledgerStages=['sale','return','commission','acquiring','logistics','reverse','advertising','storage','penalty','other','adjustment','coverage'];
+const isLedger=k=>['ozLedger','wbLedger','ymLedger'].includes(k);
 const kindStages={
+ ozLedger:ledgerStages,wbLedger:ledgerStages,ymLedger:ledgerStages,
  ozSchemeOrders:['orderCount','assembly','dispatch','transit','pickup','delivered','cancelled','other','buyout','refund'],
  wbSchemeOrders:['active','pickup','purchased','refused','returned'],
  ozPayout:['planned','sent','processing','available'],
@@ -31,7 +34,8 @@ const integer=x=>Number.isSafeInteger(x)&&x>=0;
 function normalizeRows(input,kind){
  if(!Array.isArray(input)||input.length>50000)fail();
  return input.map(r=>{
-  if(!Array.isArray(r)||r.length!==9||!validDate(r[0])||!kindStages[kind]?.includes(r[1])||!/^\d{1,20}$/.test(r[2])||!bounded(r[3],100)||!bounded(r[4],120)||!((kind==='wbStock'&&r[1]==='itemBuyout'||kind==='wbDaily'&&r[1]==='sold')?Number.isSafeInteger(r[5]):integer(r[5]))||(kind==='wbDaily'||kind==='wbStock'||kind==='ymDaily'||kind==='ymStock'||kind==='ymFinance'?(r[6]!==null&&!Number.isSafeInteger(r[6])):kind==='finance'?(r[5]!==0||!Number.isSafeInteger(r[6])):(r[5]===0||(r[6]!==null&&!integer(r[6]))))||!bounded(r[7],100)||!bounded(r[8],180))fail();
+  if(!Array.isArray(r)||r.length!==9||!validDate(r[0])||!kindStages[kind]?.includes(r[1])||!/^\d{1,20}$/.test(r[2])||!bounded(r[3],100)||!bounded(r[4],120)||!((isLedger(kind)||kind==='wbStock'&&r[1]==='itemBuyout'||kind==='wbDaily'&&r[1]==='sold')?Number.isSafeInteger(r[5]):integer(r[5]))||(isLedger(kind)?!Number.isSafeInteger(r[6]):kind==='wbDaily'||kind==='wbStock'||kind==='ymDaily'||kind==='ymStock'||kind==='ymFinance'?(r[6]!==null&&!Number.isSafeInteger(r[6])):kind==='finance'?(r[5]!==0||!Number.isSafeInteger(r[6])):(r[5]===0||(r[6]!==null&&!integer(r[6]))))||!bounded(r[7],100)||!bounded(r[8],180))fail();
+  if(isLedger(kind)&&(!validDate(r[7])||r[7]>r[0]||(!['sale','return'].includes(r[1])&&r[5]!==0)||(r[1]==='coverage'&&(kind!=='wbLedger'||r[6]!==0||r[3]!==''))))fail();
   if((kind==='ozSchemeOrders'||kind==='wbSchemeOrders')&&!(['FBS','FBO','UNKNOWN'].includes(r[7])))fail();
   return r.slice();
  });
@@ -40,7 +44,7 @@ const fields=['shop','kind','asOf','from','through','rows'];
 function normalizeSnapshot(s,part=false){
  if(!keys(s,part?[...fields,'type','version','snapshot','part','parts']:fields)||!(s.kind?.startsWith('ym')?ymShops:s.kind?.startsWith('wb')?wbShops:shops).has(s.shop)||!Object.hasOwn(kindStages,s.kind)||!timestamp(s.asOf)||!validDate(s.from)||!validDate(s.through)||s.from>s.through)fail();
  const rows=normalizeRows(s.rows,s.kind);
- if((['orders','finance','wbOrders','wbDaily','ymOrders','ymDaily','ymFinance','ozSchemeOrders','wbSchemeOrders'].includes(s.kind))&&rows.some(r=>r[0]<s.from||r[0]>s.through))fail();
+ if((isLedger(s.kind)||['orders','finance','wbOrders','wbDaily','ymOrders','ymDaily','ymFinance','ozSchemeOrders','wbSchemeOrders'].includes(s.kind))&&rows.some(r=>r[0]<s.from||r[0]>s.through||(isLedger(s.kind)&&r[7]<s.from)))fail();
  return {shop:s.shop,kind:s.kind,asOf:s.asOf,from:s.from,through:s.through,rows};
 }
 function normalizeBatch(input){
@@ -108,3 +112,4 @@ function assemble(parts){
 const schema={normalizeBatch,decodePart,split,assemble,kindStages};
 globalThis.skosSalesDetailSchema=schema;if(typeof module==='object'&&module.exports)module.exports=schema;
 })();
+
