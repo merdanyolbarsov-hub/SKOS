@@ -1,7 +1,9 @@
+import {paintExecutiveCross,setMarketplaceIcon} from './summary-executive-cross.mjs?v=20261223-1';
 import {ymIds,summarizeYM,paintYMFinance} from './ym-movement.mjs?v=2';
 import {summarizeSalesProcess} from './sales-process.mjs?v=20261223-unified-4';
 import {summarizeWB} from './wb-finance.mjs?v=20261223-wb-4';
 import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=4';
+const shopNames={'3382282':'ООО «СКОС»','189791':'MSKOS FASHION','721932':'KEMOFF',ALL:'Все 3 юрлица'};
 const msk=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 let seq=0, cache;
 function resolveShop(org){
@@ -24,7 +26,7 @@ function dates({year,month,range}){
 window.hideCrossSummary=()=>{seq++;let h=document.getElementById('cross-summary');h?.classList.add('hidden');document.getElementById('tab-dash')?.classList.remove('cross-summary-active');};
 window.renderCrossSummary=async ({year,month,org,market,scheme,range})=>{
  const t=document.getElementById('tab-dash'),h=document.getElementById('cross-summary');if(!h)return;
- t.classList.add('cross-summary-active');h.classList.remove('hidden');
+ t.classList.add('cross-summary-active');h.classList.remove('hidden');setMarketplaceIcon(market);
  const id=++seq,shop=resolveShop(org),d=dates({year,month,range});
  const msg=s=>h.innerHTML='<p class="sp-alert sp-warning">'+s+'</p>';
  if(!shop){msg('Для выбранного юридического лица магазин DOT не сопоставлен.');return;}
@@ -42,8 +44,8 @@ window.renderCrossSummary=async ({year,month,org,market,scheme,range})=>{
  const oz=market==='ALL'?summarizeSalesProcess(rows,{...d,shop}):null;
  const wb=summarizeWB(details,d.from,d.through,wbIds[shop]);
  const ym=summarizeYM(details,d.from,d.through,ymIds[shop]);
- const cap=document.createElement('p');cap.className='sp-intro';cap.textContent='Период: '+d.from+' — '+d.through+(year==='ALL'&&!range?' · последние 90 дней':'')+' · '+(shop==='ALL'?'Все 3 юрлица':'Выбранное юрлицо');
- h.replaceChildren(cap);let host=document.createElement('div');h.append(host);renderCrossTable(host,oz,wb,market,{finance:true,ym});if(market==='ALL'||market==='YM'){const panel=document.createElement('div');h.append(panel);paintYMFinance(panel,ym.finance,ym.ids);}
+ const cap=document.createElement('p');cap.className='sp-intro';cap.textContent='Период: '+d.from+' — '+d.through+(year==='ALL'&&!range?' · последние 90 дней':'')+' · '+shopNames[shop];
+ h.replaceChildren(cap);const overview=document.createElement('div');h.append(overview);paintExecutiveCross(overview,oz,wb,ym,market);const detail=document.createElement('details');detail.className='xc-detail';const label=document.createElement('summary');label.textContent='Все финансовые строки · подробная таблица';detail.append(label);const host=document.createElement('div');detail.append(host);h.append(detail);renderCrossTable(host,oz,wb,market,{finance:true,ym});if(market==='ALL'||market==='YM'){const panel=document.createElement('details');panel.className='xc-detail';const title=document.createElement('summary');title.textContent='Яндекс Маркет · рубли, баллы, выплаты и отчёты по дням';panel.append(title);const content=document.createElement('div');panel.append(content);h.append(panel);paintYMFinance(content,ym.finance,ym.ids);}
  }catch(e){if(id===seq)msg('Не удалось получить подтверждённые данные. Обновите сводку.');}
 };
 document.addEventListener('skos-sales-details-updated',()=>{if(window.db?.tab==='dash')window.render?.();});
@@ -61,7 +63,8 @@ if(typeof originalDash==='function'){
   if(market!=='OZON'&&period&&keys&&window.renderCrossSummary){
    return window.renderCrossSummary({year:filter('f-yr'),month:keys.month(filter('f-mo'))||'ALL',org:filter('f-org'),market,scheme:keys.fulfillment(filter('market-scheme'))||'ALL',range:keys.range(period.view.range)});
   }
-  window.hideCrossSummary?.();return originalDash.apply(this,args);
+  window.hideCrossSummary?.();const result=originalDash.apply(this,args);setMarketplaceIcon(market);return result;
  };
  if(window.db?.tab==='dash')window.render?.();
 }
+
