@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import {computeLedger,renderLedger} from '../finance-ledger.mjs';
+const d='2026-12-01',t='2026-12-07',r={from:d,through:t};
+const rows=[[t,'coverage','0','','',0,0,d,''],[t,'sale','1','X','X',2,30000,d,'M'],[t,'return','1','X','X',1,-15000,d,'M'],[t,'commission','1','X','X',0,-3000,d,'M'],[t,'storage','0','','',0,-500,d,'']];
+const a=[{id:'250037737',mp:'WB',platform:'WB',name:'Test',result:11500}];
+const snaps=[{shop:a[0].id,kind:'wbLedger',from:d,through:t,rows}];
+const v=computeLedger(snaps,a,r,()=>({rub:50}));
+assert.equal(v.accounts[0].netQty,1);assert.equal(v.accounts[0].cost,5000);
+assert.equal(v.accounts[0].accrued,11500);assert.equal(v.accounts[0].contribution,6500);
+assert.equal(v.accounts[0].unassigned,-500);assert.equal(v.accounts[0].gap,0);assert.equal(v.items.length,1);assert.equal(v.items[0].contribution,7000);
+assert.equal(computeLedger(snaps,a,{from:'2026-12-02',through:t},()=>({rub:50})).accounts[0].available,false);
+assert.equal(computeLedger(snaps,a,r,()=>null).accounts[0].contribution,null);
+assert.ok(renderLedger(v).includes('Финансовый результат до налогов'));
+console.log('Finance ledger tests passed');
