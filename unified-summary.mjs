@@ -46,3 +46,20 @@ window.renderCrossSummary=async ({year,month,org,market,scheme,range})=>{
 };
 document.addEventListener('skos-sales-details-updated',()=>{if(window.db?.tab==='dash')window.render?.();});
 if(window.db?.tab==='dash')window.render?.();
+// Narrow, presentation-only routing: never rewrite the accounting core or its state.
+const originalDash=window.renderDashTab;
+if(typeof originalDash==='function'){
+ window.renderDashTab=function(...args){
+  const filter=id=>document.getElementById(id)?.value||'ALL';
+  const selector=document.getElementById('f-org');
+  for(const g of selector?.querySelectorAll('optgroup')||[])if(g.label==='Ozon · магазины DOT')g.label='Магазины DOT · юрлица';
+  const all=selector?.querySelector('option[value="DOT:ALL"]');if(all)all.textContent='Все 3 юрлица (DOT)';
+  const keys=window.marketplaceFinanceScope,period=window.skosSummaryPeriod;
+  const market=window.skosSummaryMarketplace?.normalizeMarketplace(filter('f-mp'))||'ALL';
+  if(market!=='OZON'&&period&&keys&&window.renderCrossSummary){
+   return window.renderCrossSummary({year:filter('f-yr'),month:keys.month(filter('f-mo'))||'ALL',org:filter('f-org'),market,scheme:keys.fulfillment(filter('market-scheme'))||'ALL',range:keys.range(period.view.range)});
+  }
+  window.hideCrossSummary?.();return originalDash.apply(this,args);
+ };
+ if(window.db?.tab==='dash')window.render?.();
+}
