@@ -1,7 +1,7 @@
 import {renderSalesProcessBoard} from './sales-process-board.mjs?v=20261223-1';
 import {summarizeWB,paintWB} from './wb-finance.mjs?v=20261223-wb-4';
-import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=3';
-import {ymIds,summarizeYM,paintYM} from './ym-movement.mjs?v=1';
+import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=4';
+import {ymIds,summarizeYM,paintYM} from './ym-movement.mjs?v=2';
 export const shops = Object.freeze({'3382282':'ООО «СКОС»','189791':'MSKOS FASHION','721932':'KEMOFF'});
 export const stages = Object.freeze([['assembly','Ожидает сборки'],['dispatch','Ожидает отгрузки'],['transit','Доставляется'],['pickup','Ожидает в ПВЗ'],['delivered','Доставлено'],['cancelled','Отменено'],['other','Другой статус']]);
 const amount = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',minimumFractionDigits:2});
