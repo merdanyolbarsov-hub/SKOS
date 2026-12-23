@@ -1,7 +1,7 @@
 import {ymIds,summarizeYM} from './ym-movement.mjs?v=1';
-import {summarizeSalesProcess} from './sales-process.mjs?v=20261223-unified-2';
-import {summarizeWB} from './wb-finance.mjs?v=20261223-wb-3';
-import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=2';
+import {summarizeSalesProcess} from './sales-process.mjs?v=20261223-unified-3';
+import {summarizeWB} from './wb-finance.mjs?v=20261223-wb-4';
+import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=3';
 const msk=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 let seq=0, cache;
 function resolveShop(org){

@@ -3,7 +3,8 @@ const kindStages={
  ymOrders:['assembly','transit','pickup','purchased','cancelled','refusedReceived','refusedTransit','refusedPickup','refusedAccepted','returnedReceived','returnedPickup','returnedAccepted','returnedTransit'],
  ymDaily:['orderCount','cohortServices','cohortLogistics','cohortPromotion','cohortPlacement'],
  ymStock:['ownAvailable','ownReserved'],
- wbOrders:['active','purchased','refused','returned'],
+ wbOrders:['active','pickup','purchased','refused','returned'],
+ wbReturns:['returnTransit','returnPickup','returnReceived','returnExpired'],
  wbDaily:['orderCount','ordered','sold','sale','loyaltyComp','transferGoods','logistics','storage','processing','other','penalty','feeAdjustment','loyaltyFee','loyaltyPoints','payoutTiming','payout','advertising'],
  wbStock:['stock','itemOrder','itemBuyout'],
  finance:['realization','partners','recalc','commission','acquiring','outbound','reverse','advertising','otherFee'],
@@ -36,7 +37,7 @@ function normalizeSnapshot(s,part=false){
  return {shop:s.shop,kind:s.kind,asOf:s.asOf,from:s.from,through:s.through,rows};
 }
 function normalizeBatch(input){
- if(!keys(input,['type','version','snapshots'])||input.type!=='skos-sales-detail-batch'||input.version!==1||!Array.isArray(input.snapshots)||!input.snapshots.length||input.snapshots.length>9)fail();
+ if(!keys(input,['type','version','snapshots'])||input.type!=='skos-sales-detail-batch'||input.version!==1||!Array.isArray(input.snapshots)||!input.snapshots.length||input.snapshots.length>18)fail();
  const snapshots=input.snapshots.map(s=>normalizeSnapshot(s));const ids=new Set(snapshots.map(s=>[s.shop,s.kind,s.asOf].join('|')));
  if(ids.size!==snapshots.length)fail();return {type:input.type,version:1,snapshots};
 }
