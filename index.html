@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="sales-process.css?v=20261223-wb-1" />
   <link rel="stylesheet" href="abc-ozon.css?v=20261223-1" />
   <script src="themes.js?v=20261209-tables"></script>
+<style>.cross-summary-active > :not(.summary-overview-heading):not(.summary-filters):not(#cross-summary):not(dialog){display:none!important} #nav-wb-finance[hidden]{display:none!important} #sp-result .sp-hero-card strong{overflow-wrap:anywhere;font-size:clamp(1rem,1.9vw,1.8rem)}</style>
 </head>
 <body>
   <canvas id="skos-theme-canvas" aria-hidden="true" hidden></canvas>
@@ -57,7 +58,7 @@
           <button type="button" class="nav-btn active" id="nav-dash" aria-current="page" onclick="tab('dash')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-overview"/></svg><span>Сводка</span></button>
           <button type="button" class="nav-btn" id="nav-abc" onclick="tab('abc')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-abc"/></svg><span>ABC-XYZ анализ</span></button>
           <button type="button" class="nav-btn" id="nav-unit" onclick="tab('unit')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-calculator"/></svg><span>Юнит-экономика</span></button>
-          <button type="button" class="nav-btn" id="nav-wb-finance" onclick="tab('wb-finance')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-trade"/></svg><span>Wildberries · движение</span></button>
+          <button type="button" class="nav-btn" hidden id="nav-wb-finance" onclick="tab('wb-finance')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-trade"/></svg><span>Wildberries · движение</span></button>
           <button type="button" class="nav-btn" id="nav-sales-process" onclick="tab('sales-process')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-trade"/></svg><span>Процесс продажи</span></button>
           <button type="button" class="nav-btn" id="nav-sold" onclick="tab('sold')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-sold"/></svg><span>Проданные товары</span></button>
           <button type="button" class="nav-btn" id="nav-finished" onclick="tab('finished')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-parcel"/></svg><span>Остатки готовых товаров</span></button>
@@ -156,6 +157,7 @@
             <div><label for="f-mp">МАРКЕТПЛЕЙС</label><div class="summary-marketplace"><span id="summary-marketplace-icon" aria-hidden="true"></span><select id="f-mp" class="filter-select"><option value="ALL">Все площадки</option><option value="WB">Wildberries</option><option value="OZON">Ozon</option><option value="YM">Яндекс Маркет</option></select></div></div>
           <div><label for="market-scheme">СХЕМА МП</label><select class="filter-select" id="market-scheme"><option value="ALL">Все схемы</option><option value="FBO">FBO</option><option value="FBS">FBS</option></select></div>
         </div>
+        <section id="cross-summary" class="hidden" style="--sp-border:var(--line,#34435b);--sp-bg:var(--surface,#1e293b);--sp-muted:var(--muted,#9fb3cc)"></section>
         <div class="summary-finance-context" hidden>
           <p id="summary-finance-period" role="status" hidden></p>
           <div class="summary-scheme-context" hidden>
@@ -695,11 +697,11 @@
   <script src="summary-marketplace.js?v=20261220-marketplace-kpis"></script>
   <script src="report-quantities.js?v=20261222-return-reasons"></script>
   <script src="organization-archive.js?v=dot-review-1"></script>
-  <script src="app.js?v=dot-wb-1"></script>
+  <script src="app.js?v=dot-unified-1"></script>
   <script type="module" src="summary-dashboard.mjs?v=20261223-director-1"></script>
   <script type="module" src="dot-reports.mjs?v=dot-sales-detail-1"></script>
-  <script type="module" src="wb-finance.mjs?v=20261223-wb-2"></script>
-  <script type="module" src="sales-process.mjs?v=20261223-3"></script>
+  <script type="module" src="unified-summary.mjs?v=20261223-1"></script>
+  <script type="module" src="sales-process.mjs?v=20261223-unified-1"></script>
   <script type="module" src="abc-ozon.mjs?v=20261223-2"></script>
   <script type="module" src="marketplace-workspace.mjs?v=dot-review-2"></script>
   <script src="unit.js?v=20261220-linked-ledgers"></script>
