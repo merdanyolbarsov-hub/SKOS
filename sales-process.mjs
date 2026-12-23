@@ -1,3 +1,4 @@
+import {renderMovementOverview} from './movement-overview.mjs?v=20261223-1';
 import {renderSalesProcessBoard} from './sales-process-board.mjs?v=20261223-1';
 import {summarizeWB,paintWB} from './wb-finance.mjs?v=20261223-wb-4';
 import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=4';
@@ -121,10 +122,23 @@ async function load(force=false,refreshDetails=false){
     if(token!==request||current!==window.skosDotReportStore)return;
     const wb=summarizeWB(details,range.from,range.through,wbIds[range.shop]);
     const ym=summarizeYM(details,range.from,range.through,ymIds[range.shop]);
-    if(range.market==='OZON'){renderSalesProcessBoard(out,r,details,range,{detailsError});status.textContent=r.coverage?'':'Нет подтверждённых записей за этот период.';}
-    else if(range.market==='WB'){paintWB(out,wb);status.textContent=wb.coverage?'':'Нет подтверждённых записей WB.';}
-    else if(range.market==='YM'){paintYM(out,ym);status.textContent=ym.coverage?'':'Нет подтверждённых записей Яндекс Маркета.';}
-    else {const cross=document.createElement('div'),ob=document.createElement('div'),wh=document.createElement('div'),yh=document.createElement('div');out.append(cross,ob,wh,yh);renderCrossTable(cross,r,wb,'ALL',{ym});if(r.coverage)renderSalesProcessBoard(ob,r,details,range,{detailsError});if(wb.coverage)paintWB(wh,wb);if(ym.coverage)paintYM(yh,ym);status.textContent='';}
+    const overview=document.createElement('div');out.append(overview);
+    renderMovementOverview(overview,r,wb,ym,range.market);
+    if(range.market==='ALL'){
+      const fold=document.createElement('details');fold.className='mv-raw';const caption=document.createElement('summary');caption.textContent='Подробная таблица сравнения площадок';const cross=document.createElement('div');fold.append(caption,cross);out.append(fold);renderCrossTable(cross,r,wb,'ALL',{ym});
+    }
+    const selected=range.market==='ALL'?['OZON','WB','YM']:[range.market];
+    const labels={OZON:['Ozon','ozon'],WB:['Wildberries','wildberries'],YM:['Яндекс Маркет','yandex-market']};
+    for(const m of selected){
+      const section=document.createElement('section');section.className='mv-platform-detail';section.id='mv-detail-'+m;
+      const title=document.createElement('h2');title.className='mv-detail-heading';const logo=document.createElement('img');logo.src='assets/marketplaces/'+labels[m][1]+'.png';logo.alt='';title.append(logo,document.createTextNode(labels[m][0]+' · подробное движение товаров'));section.append(title);
+      const body=document.createElement('div');section.append(body);out.append(section);
+      if(m==='OZON'&&r.coverage)renderSalesProcessBoard(body,r,details,range,{detailsError});
+      else if(m==='WB'&&wb.coverage)paintWB(body,wb);
+      else if(m==='YM'&&ym.coverage)paintYM(body,ym);
+      else body.textContent='Нет подтверждённых записей за выбранный период.';
+    }
+    status.textContent='';
   }catch(e){if(token===request){status.textContent='Не удалось загрузить отчёты. Повторите обновление.';lastKey='';}}
 }
 if(typeof window!=='undefined'){
