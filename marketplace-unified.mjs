@@ -27,18 +27,21 @@ export function crossMarketMetrics(oz,wb){
  ['Фактически поступило в банк',known(oz,o.receivedPayout),null,'rub',false],
  ];
 }
-export function renderCrossTable(host,oz,wb,market='ALL',{finance=false}={}){
+export function renderCrossTable(host,oz,wb,market='ALL',{finance=false,ym=null}={}){
  const selected=market==='ALL'?['OZON','WB','YM']:[market];
- const o=oz?.sums||{},w=wb?.order||{};
+ const o=oz?.sums||{},w=wb?.order||{},y=ym?.order||{};
  const rows=crossMarketMetrics(oz,wb).filter(r=>finance||!['Реализация','Логистика','Комиссия','Реклама','Хранение','Штрафы','Начислено','Фактически'].some(x=>r[0].startsWith(x)));
+ const ymValues={'Заказов':ym?.orders,'Товары заказано':y.qty,'Заказано по нашей цене':y.cents!=null?y.cents/100:null,'Выкуп по исходным заказам, шт.':ym?.stat?.purchased?.qty,'Выкуп по исходным заказам, %':ym?.stat?.purchased?.qty,'Возврат после выкупа, шт.':ym?.returns?.qty,'Отказ / отмена, шт.':ym?.stat?.cancelled?.qty+ym?.refusals?.qty};
+ if(!finance)rows.push(['Ожидает обработки / сборки',known(oz,oz?.stageMap?.assembly?.qty),null,'qty',true],['Ожидает отгрузки',known(oz,oz?.stageMap?.dispatch?.qty),null,'qty',true],['В пути к покупателю',known(oz,oz?.stageMap?.transit?.qty),null,'qty',true],['Ждёт покупателя в ПВЗ',known(oz,oz?.stageMap?.pickup?.qty),null,'qty',true],['Активные заказы без точной стадии WB',null,known(wb,wb?.stat?.active?.qty),'qty',true]);
+ Object.assign(ymValues,{'Ожидает обработки / сборки':ym?.stat?.assembly?.qty,'В пути к покупателю':ym?.stat?.transit?.qty,'Ждёт покупателя в ПВЗ':ym?.stat?.pickup?.qty});
  const show=(v,t,d)=>t==='rub'?rub(v):t==='pct'?pct(v,d):num(v);
- let html='<div class="sp-board-section"><header><div><h2>'+ (finance?'Движение денег по площадкам':'Движение заказов по площадкам')+'</h2><p>Суммируются только одинаковые показатели. Общие суммы — доступные данные, без Яндекс Маркета и без непроверенных полей. Отсутствие отчёта не означает ноль.</p></div></header><div class="sp-alert sp-warning"><b>Охват:</b> '+selected.map(m=>m==='OZON'?'Ozon '+(oz?.coverage??0)+' / '+(oz?.expected??0)+' кабинет-дней':m==='WB'?'WB '+(wb?.coverage??0)+' / '+(wb?.expected??0)+' кабинет-дней':'Яндекс — нет загруженных данных').join(' · ')+'</div>';
+ let html='<div class="sp-board-section"><header><div><h2>'+ (finance?'Движение денег по площадкам':'Движение заказов по площадкам')+'</h2><p>Суммируются только одинаковые показатели. Общие суммы — доступные данные, без неподтверждённых полей. Отсутствие отчёта не означает ноль.</p></div></header><div class="sp-alert sp-warning"><b>Охват:</b> '+selected.map(m=>m==='OZON'?'Ozon '+(oz?.coverage??0)+' / '+(oz?.expected??0)+' кабинет-дней':m==='WB'?'WB '+(wb?.coverage??0)+' / '+(wb?.expected??0)+' кабинет-дней':'Яндекс '+(ym?.coverage??0)+' / '+(ym?.expected??0)+' кабинет-дней').join(' · ')+'</div>';
  html+='<div style="overflow:auto"><table class="sp-table"><thead><tr><th>Показатель</th>'+selected.map(m=>'<th>'+marketNames[m]+'</th>').join('')+(market==='ALL'?'<th>Итого по доступным данным</th>':'')+'</tr></thead><tbody>';
  for(const [label,a,b,t,canSum=true] of rows){
-  const values={OZON:a,WB:b,YM:null},den={OZON:o.orderedUnits,WB:w.qty};
+  const c=ym?.coverage?ymValues[label]:null,values={OZON:a,WB:b,YM:Number.isFinite(c)?c:null},den={OZON:o.orderedUnits,WB:w.qty,YM:y.qty};
   const knownVals=selected.map(m=>values[m]);
   const total=canSum?plus(knownVals):null;
-  html+='<tr><th scope="row">'+label+'</th>'+selected.map(m=>'<td>'+show(values[m],t,den[m])+'</td>').join('')+(market==='ALL'?'<td><b>'+show(total,t,plus([Number.isFinite(a)?den.OZON:null,Number.isFinite(b)?den.WB:null]))+'</b></td>':'')+'</tr>';
+  html+='<tr><th scope="row">'+label+'</th>'+selected.map(m=>'<td>'+show(values[m],t,den[m])+'</td>').join('')+(market==='ALL'?'<td><b>'+show(total,t,plus([Number.isFinite(a)?den.OZON:null,Number.isFinite(b)?den.WB:null,Number.isFinite(c)?den.YM:null]))+'</b></td>':'')+'</tr>';
  }
- host.innerHTML=html+'</tbody></table></div><p class="sp-muted">По WB пока нет отдельных данных о чистой комиссии, цене покупателя и деталях движения к ПВЗ; показаны только подтверждённые поля. Выкуп указан по заказам выбранных дат, начисления — по финансовой дате.</p></div>';
+ host.innerHTML=html+'</tbody></table></div><p class="sp-muted">По WB пока нет отдельных данных о чистой комиссии, цене покупателя и деталях движения к ПВЗ; показаны только подтверждённые поля. Выкуп указан по заказам выбранных дат. Финансы Яндекса по дате начисления ещё не сверены; в итог выплат не включены.</p></div>';
 }
