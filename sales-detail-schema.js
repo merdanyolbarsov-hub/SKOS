@@ -1,6 +1,7 @@
 (()=>{'use strict';
 const kindStages={
  ymOrders:['assembly','transit','pickup','purchased','cancelled','refusedReceived','refusedTransit','refusedPickup','refusedAccepted','returnedReceived','returnedPickup','returnedAccepted','returnedTransit'],
+ ymFinance:["saleCash","salePoints","refundCash","refundPoints","compensation","commissionCash","commissionPoints","logisticsCash","logisticsPoints","reverseCash","reversePoints","adCash","adPoints","paymentFees","otherCash","otherPoints","payoutSent","cashWithheld","cashRebate","pointsWithheld","pointsRebate"],
  ymDaily:['orderCount','cohortServices','cohortLogistics','cohortPromotion','cohortPlacement'],
  ymStock:['ownAvailable','ownReserved'],
  wbOrders:['active','pickup','purchased','refused','returned'],
@@ -25,7 +26,7 @@ const integer=x=>Number.isSafeInteger(x)&&x>=0;
 function normalizeRows(input,kind){
  if(!Array.isArray(input)||input.length>50000)fail();
  return input.map(r=>{
-  if(!Array.isArray(r)||r.length!==9||!validDate(r[0])||!kindStages[kind]?.includes(r[1])||!/^\d{1,20}$/.test(r[2])||!bounded(r[3],100)||!bounded(r[4],120)||!((kind==='wbStock'&&r[1]==='itemBuyout'||kind==='wbDaily'&&r[1]==='sold')?Number.isSafeInteger(r[5]):integer(r[5]))||(kind==='wbDaily'||kind==='wbStock'||kind==='ymDaily'||kind==='ymStock'?(r[6]!==null&&!Number.isSafeInteger(r[6])):kind==='finance'?(r[5]!==0||!Number.isSafeInteger(r[6])):(r[5]===0||(r[6]!==null&&!integer(r[6]))))||!bounded(r[7],100)||!bounded(r[8],180))fail();
+  if(!Array.isArray(r)||r.length!==9||!validDate(r[0])||!kindStages[kind]?.includes(r[1])||!/^\d{1,20}$/.test(r[2])||!bounded(r[3],100)||!bounded(r[4],120)||!((kind==='wbStock'&&r[1]==='itemBuyout'||kind==='wbDaily'&&r[1]==='sold')?Number.isSafeInteger(r[5]):integer(r[5]))||(kind==='wbDaily'||kind==='wbStock'||kind==='ymDaily'||kind==='ymStock'||kind==='ymFinance'?(r[6]!==null&&!Number.isSafeInteger(r[6])):kind==='finance'?(r[5]!==0||!Number.isSafeInteger(r[6])):(r[5]===0||(r[6]!==null&&!integer(r[6]))))||!bounded(r[7],100)||!bounded(r[8],180))fail();
   return r.slice();
  });
 }
@@ -33,7 +34,7 @@ const fields=['shop','kind','asOf','from','through','rows'];
 function normalizeSnapshot(s,part=false){
  if(!keys(s,part?[...fields,'type','version','snapshot','part','parts']:fields)||!(s.kind?.startsWith('ym')?ymShops:s.kind?.startsWith('wb')?wbShops:shops).has(s.shop)||!Object.hasOwn(kindStages,s.kind)||!timestamp(s.asOf)||!validDate(s.from)||!validDate(s.through)||s.from>s.through)fail();
  const rows=normalizeRows(s.rows,s.kind);
- if((['orders','finance','wbOrders','wbDaily','ymOrders','ymDaily'].includes(s.kind))&&rows.some(r=>r[0]<s.from||r[0]>s.through))fail();
+ if((['orders','finance','wbOrders','wbDaily','ymOrders','ymDaily','ymFinance'].includes(s.kind))&&rows.some(r=>r[0]<s.from||r[0]>s.through))fail();
  return {shop:s.shop,kind:s.kind,asOf:s.asOf,from:s.from,through:s.through,rows};
 }
 function normalizeBatch(input){

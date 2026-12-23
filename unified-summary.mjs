@@ -1,7 +1,7 @@
-import {ymIds,summarizeYM} from './ym-movement.mjs?v=1';
-import {summarizeSalesProcess} from './sales-process.mjs?v=20261223-unified-3';
+import {ymIds,summarizeYM,paintYMFinance} from './ym-movement.mjs?v=2';
+import {summarizeSalesProcess} from './sales-process.mjs?v=20261223-unified-4';
 import {summarizeWB} from './wb-finance.mjs?v=20261223-wb-4';
-import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=3';
+import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=4';
 const msk=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 let seq=0, cache;
 function resolveShop(org){
@@ -43,7 +43,7 @@ window.renderCrossSummary=async ({year,month,org,market,scheme,range})=>{
  const wb=summarizeWB(details,d.from,d.through,wbIds[shop]);
  const ym=summarizeYM(details,d.from,d.through,ymIds[shop]);
  const cap=document.createElement('p');cap.className='sp-intro';cap.textContent='Период: '+d.from+' — '+d.through+(year==='ALL'&&!range?' · последние 90 дней':'')+' · '+(shop==='ALL'?'Все 3 юрлица':'Выбранное юрлицо');
- h.replaceChildren(cap);let host=document.createElement('div');h.append(host);renderCrossTable(host,oz,wb,market,{finance:true,ym});
+ h.replaceChildren(cap);let host=document.createElement('div');h.append(host);renderCrossTable(host,oz,wb,market,{finance:true,ym});if(market==='ALL'||market==='YM'){const panel=document.createElement('div');h.append(panel);paintYMFinance(panel,ym.finance,ym.ids);}
  }catch(e){if(id===seq)msg('Не удалось получить подтверждённые данные. Обновите сводку.');}
 };
 document.addEventListener('skos-sales-details-updated',()=>{if(window.db?.tab==='dash')window.render?.();});
