@@ -15,6 +15,20 @@ function resolveShop(org){
  if(/ооо.*скос|ооо.*skos/i.test(name))return '3382282';
  return null;
 }
+
+const summaryChoices=[['DOT:ALL','Все 3 магазина'],['DOT:3382282','ООО «СКОС»'],['DOT:189791','MSKOS'],['DOT:721932','KEMOFF']];
+// Filter presentation only: the underlying legal entity directory and account data stay untouched.
+function simplifySummaryShops(){
+ const select=document.getElementById('f-org');if(!select)return;
+ const current=select.value, oldLabel=select.selectedOptions[0]?.textContent||'';
+ const shop=resolveShop(current)||resolveShop(oldLabel)||'ALL';
+ const selected='DOT:'+shop;
+ if(select.options.length!==summaryChoices.length||summaryChoices.some(([value,label],i)=>select.options[i]?.value!==value||select.options[i]?.textContent!==label)){
+   select.replaceChildren(...summaryChoices.map(([value,label])=>new Option(label,value)));
+ }
+ select.value=selected;
+}
+
 function dates({year,month,range}){
  const today=msk();if(range?.from&&range?.through)return {from:range.from,through:range.through};
  if(year==='ALL'){return {from:new Date(Date.parse(today)-89*86400000).toISOString().slice(0,10),through:today};}
@@ -51,13 +65,19 @@ window.renderCrossSummary=async ({year,month,org,market,scheme,range})=>{
 document.addEventListener('skos-sales-details-updated',()=>{if(window.db?.tab==='dash')window.render?.();});
 if(window.db?.tab==='dash')window.render?.();
 // Narrow, presentation-only routing: never rewrite the accounting core or its state.
+const originalFill=window.fillAllSelects;
+if(typeof originalFill==='function'){
+ window.fillAllSelects=function(section,...args){
+  const result=originalFill.call(this,section,...args);
+  if((section||window.db?.tab)==='dash')simplifySummaryShops();
+  return result;
+ };
+}
 const originalDash=window.renderDashTab;
 if(typeof originalDash==='function'){
  window.renderDashTab=function(...args){
   const filter=id=>document.getElementById(id)?.value||'ALL';
-  const selector=document.getElementById('f-org');
-  for(const g of selector?.querySelectorAll('optgroup')||[])if(g.label==='Ozon · магазины DOT')g.label='Магазины DOT · юрлица';
-  const all=selector?.querySelector('option[value="DOT:ALL"]');if(all)all.textContent='Все 3 юрлица (DOT)';
+  simplifySummaryShops();
   const keys=window.marketplaceFinanceScope,period=window.skosSummaryPeriod;
   const market=window.skosSummaryMarketplace?.normalizeMarketplace(filter('f-mp'))||'ALL';
   if(market!=='OZON'&&period&&keys&&window.renderCrossSummary){
