@@ -1583,6 +1583,7 @@
       pendingSave = needsConflictReview = false;
       showCloudPanel();
       window.skosDotReportStore = undefined;
+      window.skosRefreshControl = undefined;
       window.skosDotSummary?.source.reset();
       if (window.db.tab === 'dot-reports') window.renderDotReports?.();
       ownerLatest = null;
@@ -1627,6 +1628,7 @@
               return Boolean(schema?.accountPayload(payload));
             }
           });
+          window.skosRefreshControl=window.makeSkosRefreshControl?.(databaseSdk,database,{currentRole:()=>active===session?role:null});
           if (window.db.tab === 'dot-reports') window.renderDotReports?.();
           changePassword.hidden = !account.email;
           if (role==='owner') {
@@ -1663,3 +1665,4 @@
   }
   setup().catch(() => { tell('Не удалось подключиться к Firebase.'); showLogin(); });
 })();
+

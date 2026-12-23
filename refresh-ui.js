@@ -1,0 +1,74 @@
+(() => {
+'use strict';
+const fmt=time=>new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'}).format(time)+' МСК';
+const statusLabels={queued:'Запрос в очереди',running:'Обновление выполняется',complete:'Обновление подтверждено',partial:'Обновлено частично',expired:'Запрос требует проверки'};
+const partLabels={running:'в работе',success:'проверено',partial:'частично',failed:'ошибка'};
+let activeStore=null, timer, busy=false, data=null,lastRead=0;
+function mount(){
+  const existing=document.getElementById('skos-refresh-all');
+  if(existing)return existing;
+  const target=document.getElementById('skos-account-actions');
+  if(!target)return null;
+  const root=document.createElement('div');
+  root.id='skos-refresh-all';root.className='skos-refresh-all';root.hidden=true;
+  root.innerHTML='<button class="btn btn-primary" type="button" data-refresh-request><span aria-hidden="true">↻</span> Обновить всё</button><details data-refresh-details><summary><span data-refresh-compact>Статус обновления</span></summary><div class="skos-refresh-panel"><p role="status" data-refresh-message>Читаем состояние…</p><p data-refresh-last></p><p class="skos-refresh-explain">Запрос сохраняется в облаке. DOT проверяет очередь; запуск не означает, что данные уже обновились.</p><button type="button" class="btn" data-refresh-read>Проверить статус</button><details data-refresh-worker hidden><summary>Отметки DOT (владелец)</summary><p>Только после фактической загрузки и сверки.</p><select data-refresh-job aria-label="Цикл"></select><select data-refresh-market aria-label="Площадка"><option value="ozon">Ozon</option><option value="wb">Wildberries</option><option value="ym">Яндекс Маркет</option><option value="payouts">Выплаты</option></select><select data-refresh-state aria-label="Результат"><option value="running">В работе</option><option value="success">Загружено и сверено</option><option value="partial">Частично</option><option value="failed">Ошибка</option></select><button type="button" class="btn" data-refresh-save>Сохранить отметку</button><button type="button" class="btn" data-refresh-scheduled>Зарегистрировать плановый цикл</button></details></div></details>';
+  target.insertBefore(root,target.firstChild);
+  root.querySelector('[data-refresh-request]').onclick=()=>act(store=>store.request(),'Запрос зарегистрирован.');
+  root.querySelector('[data-refresh-read]').onclick=()=>refresh(true);
+  root.querySelector('[data-refresh-scheduled]').onclick=()=>act(store=>store.scheduled(),'Плановый цикл зарегистрирован.');
+  root.querySelector('[data-refresh-save]').onclick=()=>act(store=>store.progress(root.querySelector('[data-refresh-job]').value,root.querySelector('[data-refresh-market]').value,root.querySelector('[data-refresh-state]').value),'Отметка сохранена.');
+  root.querySelector('[data-refresh-details]').addEventListener('toggle',()=>{if(root.querySelector('[data-refresh-details]').open)void refresh(true);});
+  return root;
+}
+function paint(root,store){
+  const q=s=>root.querySelector(s), model=window.skosRefreshModel;
+  const last=data?.pending||data?.latest;
+  q('[data-refresh-compact]').textContent=data?.pending?'Запрос в очереди / выполняется':data?.lastSuccess?'Обновлено: '+fmt(data.lastSuccess.completedAt):'Нет полного подтверждения';
+  q('[data-refresh-last]').textContent=data?.lastSuccess?'Последнее полное подтверждение: '+fmt(data.lastSuccess.completedAt):'В проверенных последних циклах полное обновление не подтверждено.';
+  let label=last?statusLabels[last.status]+' · '+fmt(last.request):'Нет зарегистрированных запросов.';
+  if(last)label+=' · '+model.markets.map(m=>model.titles[m]+': '+(partLabels[last.parts[m]?.state]||'ожидает')).join('; ');
+  q('[data-refresh-message]').textContent=label;
+  q('[data-refresh-request]').hidden=!store.canManage();
+  q('[data-refresh-request]').disabled=busy||!!data?.pending;
+  q('[data-refresh-worker]').hidden=!store.canManage();
+  const selector=q('[data-refresh-job]'),selected=selector.value;
+  selector.replaceChildren(...(data?.list||[]).filter(j=>!j.complete).slice(0,8).map(j=>{
+    const option=document.createElement('option');option.value=j.id;option.textContent=fmt(j.request)+(j.mode==='manual'?' · вручную':' · плановый');return option;
+  }));
+  if([...selector.options].some(o=>o.value===selected))selector.value=selected;
+  else if(data?.pending&&[...selector.options].some(o=>o.value===data.pending.id))selector.value=data.pending.id;
+  q('[data-refresh-save]').disabled=!selector.value||busy;
+}
+async function refresh(force=false){
+  const root=mount(),store=window.skosRefreshControl;
+  if(!root)return;
+  root.hidden=!store;
+  if(!store){data=null;activeStore=null;return;}
+  if(store!==activeStore){data=null;activeStore=store;force=true;}
+  if(!force&&Date.now()-lastRead<300000)return;
+  if(busy)return;
+  try{
+    lastRead=Date.now();const next=await store.read();
+    if(window.skosRefreshControl!==store)return;
+    data=next;paint(root,store);
+  }catch(e){
+    if(window.skosRefreshControl!==store)return;
+    root.querySelector('[data-refresh-message]').textContent='Статус недоступен. Запрос не подтверждён.';
+  }
+}
+async function act(action,message){
+  const root=mount(),store=window.skosRefreshControl;if(busy||!store?.canManage())return;
+  busy=true;root.querySelector('[data-refresh-details]').open=true;paint(root,store);
+  try{
+    await action(store);
+    if(window.skosRefreshControl!==store)return;
+    data=await store.read();paint(root,store);
+  }catch(e){
+    if(window.skosRefreshControl===store)root.querySelector('[data-refresh-message]').textContent='Не удалось подтвердить действие: '+String(e.message||e);
+  }finally{busy=false;if(window.skosRefreshControl===store){root.querySelector('[data-refresh-request]').disabled=!!data?.pending;root.querySelector('[data-refresh-save]').disabled=!root.querySelector('[data-refresh-job]').value;}}
+}
+function tick(){if(document.hidden)return;void refresh();}
+document.addEventListener('visibilitychange',tick);
+timer=setInterval(tick,15000);
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',tick);else tick();
+})();
