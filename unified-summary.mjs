@@ -1,6 +1,7 @@
-import {summarizeSalesProcess} from './sales-process.mjs?v=20261223-unified-1';
+import {ymIds,summarizeYM} from './ym-movement.mjs?v=1';
+import {summarizeSalesProcess} from './sales-process.mjs?v=20261223-unified-2';
 import {summarizeWB} from './wb-finance.mjs?v=20261223-wb-3';
-import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=1';
+import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=2';
 const msk=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 let seq=0, cache;
 function resolveShop(org){
@@ -31,7 +32,7 @@ window.renderCrossSummary=async ({year,month,org,market,scheme,range})=>{
  if(d.from>d.through){msg('Нет данных за будущий период.');return;}
  const span=(Date.parse(d.through)-Date.parse(d.from))/86400000+1;
  if(span>366){msg('Выберите период не более 366 дней для точного сопоставления.');return;}
- if(market==='YM'){msg('Яндекс Маркет: финансовые отчёты ещё не загружены.');return;}
+
  const store=window.skosDotReportStore;if(!store?.listDetails){msg('Войдите в SKOS Finance для просмотра.');return;}
  const key=JSON.stringify([d,market,shop]);h.innerHTML='<div class="sp-muted">Загружаем отчёты площадок…</div>';
  try{
@@ -40,8 +41,9 @@ window.renderCrossSummary=async ({year,month,org,market,scheme,range})=>{
  if(id!==seq||window.db?.tab!=='dash')return;
  const oz=market==='ALL'?summarizeSalesProcess(rows,{...d,shop}):null;
  const wb=summarizeWB(details,d.from,d.through,wbIds[shop]);
+ const ym=summarizeYM(details,d.from,d.through,ymIds[shop]);
  const cap=document.createElement('p');cap.className='sp-intro';cap.textContent='Период: '+d.from+' — '+d.through+(year==='ALL'&&!range?' · последние 90 дней':'')+' · '+(shop==='ALL'?'Все 3 юрлица':'Выбранное юрлицо');
- h.replaceChildren(cap);let host=document.createElement('div');h.append(host);renderCrossTable(host,oz,wb,market,{finance:true});
+ h.replaceChildren(cap);let host=document.createElement('div');h.append(host);renderCrossTable(host,oz,wb,market,{finance:true,ym});
  }catch(e){if(id===seq)msg('Не удалось получить подтверждённые данные. Обновите сводку.');}
 };
 document.addEventListener('skos-sales-details-updated',()=>{if(window.db?.tab==='dash')window.render?.();});
