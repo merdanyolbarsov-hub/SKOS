@@ -1,0 +1,65 @@
+import {summarizeSalesProcess} from './sales-process.mjs?v=20261223-unified-1';
+import {summarizeWB} from './wb-finance.mjs?v=20261223-wb-3';
+import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=1';
+const msk=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+let seq=0, cache;
+function resolveShop(org){
+ if(org==='ALL'||org==='DOT:ALL')return 'ALL';
+ if(org.startsWith('DOT:'))return Object.hasOwn(wbIds,org.slice(4))?org.slice(4):null;
+ const name=(window.db?.orgs||[]).find(x=>x.id===org)?.name||org;
+ if(/джуманиязова|mskos|melskos/i.test(name))return '189791';
+ if(/тыррыков|kemoff/i.test(name))return '721932';
+ if(/ооо.*скос|ооо.*skos/i.test(name))return '3382282';
+ return null;
+}
+function dates({year,month,range}){
+ const today=msk();if(range?.from&&range?.through)return {from:range.from,through:range.through};
+ if(year==='ALL'){return {from:new Date(Date.parse(today)-89*86400000).toISOString().slice(0,10),through:today};}
+ const m=month==='ALL'?'01':month;
+ const from=year+'-'+m+'-01';
+ const last=new Date(Date.UTC(+year,month==='ALL'?12:+month,0)).toISOString().slice(0,10);
+ return {from,through:last<today?last:today};
+}
+window.hideCrossSummary=()=>{seq++;let h=document.getElementById('cross-summary');h?.classList.add('hidden');document.getElementById('tab-dash')?.classList.remove('cross-summary-active');};
+window.renderCrossSummary=async ({year,month,org,market,scheme,range})=>{
+ const t=document.getElementById('tab-dash'),h=document.getElementById('cross-summary');if(!h)return;
+ t.classList.add('cross-summary-active');h.classList.remove('hidden');
+ const id=++seq,shop=resolveShop(org),d=dates({year,month,range});
+ const msg=s=>h.innerHTML='<p class="sp-alert sp-warning">'+s+'</p>';
+ if(!shop){msg('Для выбранного юридического лица магазин DOT не сопоставлен.');return;}
+ if(scheme!=='ALL'){msg('Финансовые отчёты WB не делятся достоверно по FBO/FBS. Выберите «Все схемы».');return;}
+ if(d.from>d.through){msg('Нет данных за будущий период.');return;}
+ const span=(Date.parse(d.through)-Date.parse(d.from))/86400000+1;
+ if(span>366){msg('Выберите период не более 366 дней для точного сопоставления.');return;}
+ if(market==='YM'){msg('Яндекс Маркет: финансовые отчёты ещё не загружены.');return;}
+ const store=window.skosDotReportStore;if(!store?.listDetails){msg('Войдите в SKOS Finance для просмотра.');return;}
+ const key=JSON.stringify([d,market,shop]);h.innerHTML='<div class="sp-muted">Загружаем отчёты площадок…</div>';
+ try{
+ const today=msk(),since=new Date(Date.parse(today)-90*86400000).toISOString().slice(0,10);
+ const [rows,details]=await Promise.all([market==='ALL'?store.listRange(d.from,d.through):Promise.resolve([]),store.listDetails(since,today)]);
+ if(id!==seq||window.db?.tab!=='dash')return;
+ const oz=market==='ALL'?summarizeSalesProcess(rows,{...d,shop}):null;
+ const wb=summarizeWB(details,d.from,d.through,wbIds[shop]);
+ const cap=document.createElement('p');cap.className='sp-intro';cap.textContent='Период: '+d.from+' — '+d.through+(year==='ALL'&&!range?' · последние 90 дней':'')+' · '+(shop==='ALL'?'Все 3 юрлица':'Выбранное юрлицо');
+ h.replaceChildren(cap);let host=document.createElement('div');h.append(host);renderCrossTable(host,oz,wb,market,{finance:true});
+ }catch(e){if(id===seq)msg('Не удалось получить подтверждённые данные. Обновите сводку.');}
+};
+document.addEventListener('skos-sales-details-updated',()=>{if(window.db?.tab==='dash')window.render?.();});
+if(window.db?.tab==='dash')window.render?.();
+// Narrow, presentation-only routing: never rewrite the accounting core or its state.
+const originalDash=window.renderDashTab;
+if(typeof originalDash==='function'){
+ window.renderDashTab=function(...args){
+  const filter=id=>document.getElementById(id)?.value||'ALL';
+  const selector=document.getElementById('f-org');
+  for(const g of selector?.querySelectorAll('optgroup')||[])if(g.label==='Ozon · магазины DOT')g.label='Магазины DOT · юрлица';
+  const all=selector?.querySelector('option[value="DOT:ALL"]');if(all)all.textContent='Все 3 юрлица (DOT)';
+  const keys=window.marketplaceFinanceScope,period=window.skosSummaryPeriod;
+  const market=window.skosSummaryMarketplace?.normalizeMarketplace(filter('f-mp'))||'ALL';
+  if(market!=='OZON'&&period&&keys&&window.renderCrossSummary){
+   return window.renderCrossSummary({year:filter('f-yr'),month:keys.month(filter('f-mo'))||'ALL',org:filter('f-org'),market,scheme:keys.fulfillment(filter('market-scheme'))||'ALL',range:keys.range(period.view.range)});
+  }
+  window.hideCrossSummary?.();return originalDash.apply(this,args);
+ };
+ if(window.db?.tab==='dash')window.render?.();
+}
