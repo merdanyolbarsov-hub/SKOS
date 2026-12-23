@@ -1,5 +1,8 @@
 (()=>{'use strict';
 const kindStages={
+ ymOrders:['assembly','transit','pickup','purchased','cancelled','refusedReceived','refusedTransit','refusedPickup','refusedAccepted','returnedReceived','returnedPickup','returnedAccepted','returnedTransit'],
+ ymDaily:['orderCount','cohortServices','cohortLogistics','cohortPromotion','cohortPlacement'],
+ ymStock:['ownAvailable','ownReserved'],
  wbOrders:['active','purchased','refused','returned'],
  wbDaily:['orderCount','ordered','sold','sale','loyaltyComp','transferGoods','logistics','storage','processing','other','penalty','feeAdjustment','loyaltyFee','loyaltyPoints','payoutTiming','payout','advertising'],
  wbStock:['stock','itemOrder','itemBuyout'],
@@ -9,6 +12,7 @@ const kindStages={
  returns:['retWarehouse','retToWarehouse','retAwait','retReceived','retToSeller','retPickup','retSearch','retWrittenOff','retDisposalWait','retDisposed','retOther']
 };
 const shops=new Set(['3382282','189791','721932']);
+const ymShops=new Set(['82853934','70864889','191896135']);
 const wbShops=new Set(['250037737','208229','1138201']);
 const validDate=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&new Date(d+'T00:00:00Z').toJSON()?.slice(0,10)===d;
 const timestamp=t=>typeof t==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(t)&&Number.isFinite(Date.parse(t));
@@ -20,15 +24,15 @@ const integer=x=>Number.isSafeInteger(x)&&x>=0;
 function normalizeRows(input,kind){
  if(!Array.isArray(input)||input.length>50000)fail();
  return input.map(r=>{
-  if(!Array.isArray(r)||r.length!==9||!validDate(r[0])||!kindStages[kind]?.includes(r[1])||!/^\d{1,20}$/.test(r[2])||!bounded(r[3],100)||!bounded(r[4],120)||!((kind==='wbStock'&&r[1]==='itemBuyout'||kind==='wbDaily'&&r[1]==='sold')?Number.isSafeInteger(r[5]):integer(r[5]))||(kind==='wbDaily'||kind==='wbStock'?(r[6]!==null&&!Number.isSafeInteger(r[6])):kind==='finance'?(r[5]!==0||!Number.isSafeInteger(r[6])):(r[5]===0||(r[6]!==null&&!integer(r[6]))))||!bounded(r[7],100)||!bounded(r[8],180))fail();
+  if(!Array.isArray(r)||r.length!==9||!validDate(r[0])||!kindStages[kind]?.includes(r[1])||!/^\d{1,20}$/.test(r[2])||!bounded(r[3],100)||!bounded(r[4],120)||!((kind==='wbStock'&&r[1]==='itemBuyout'||kind==='wbDaily'&&r[1]==='sold')?Number.isSafeInteger(r[5]):integer(r[5]))||(kind==='wbDaily'||kind==='wbStock'||kind==='ymDaily'||kind==='ymStock'?(r[6]!==null&&!Number.isSafeInteger(r[6])):kind==='finance'?(r[5]!==0||!Number.isSafeInteger(r[6])):(r[5]===0||(r[6]!==null&&!integer(r[6]))))||!bounded(r[7],100)||!bounded(r[8],180))fail();
   return r.slice();
  });
 }
 const fields=['shop','kind','asOf','from','through','rows'];
 function normalizeSnapshot(s,part=false){
- if(!keys(s,part?[...fields,'type','version','snapshot','part','parts']:fields)||!(s.kind?.startsWith('wb')?wbShops:shops).has(s.shop)||!Object.hasOwn(kindStages,s.kind)||!timestamp(s.asOf)||!validDate(s.from)||!validDate(s.through)||s.from>s.through)fail();
+ if(!keys(s,part?[...fields,'type','version','snapshot','part','parts']:fields)||!(s.kind?.startsWith('ym')?ymShops:s.kind?.startsWith('wb')?wbShops:shops).has(s.shop)||!Object.hasOwn(kindStages,s.kind)||!timestamp(s.asOf)||!validDate(s.from)||!validDate(s.through)||s.from>s.through)fail();
  const rows=normalizeRows(s.rows,s.kind);
- if((['orders','finance','wbOrders','wbDaily'].includes(s.kind))&&rows.some(r=>r[0]<s.from||r[0]>s.through))fail();
+ if((['orders','finance','wbOrders','wbDaily','ymOrders','ymDaily'].includes(s.kind))&&rows.some(r=>r[0]<s.from||r[0]>s.through))fail();
  return {shop:s.shop,kind:s.kind,asOf:s.asOf,from:s.from,through:s.through,rows};
 }
 function normalizeBatch(input){
