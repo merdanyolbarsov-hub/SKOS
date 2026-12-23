@@ -1,12 +1,14 @@
 (() => {
   const root = document.documentElement;
-  const themes = new Set(['slate', 'day', 'winter', 'spring', 'summer', 'autumn', 'auto']);
+  const themes = new Set(['slate', 'day', 'winter', 'spring', 'summer', 'autumn', 'auto', 'executive']);
   const seasonal = {winter:'#bfdbfe', spring:'#f8a8c2', summer:'#facc78', autumn:'#e69467'};
   const season = () => ['winter','winter','spring','spring','spring','summer','summer','summer','autumn','autumn','autumn','winter'][new Date().getMonth()];
   const read = (key, fallback) => { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } };
   const write = (key, value) => { try { localStorage.setItem(key, value); } catch {} };
   const themeKey = 'skos_theme', motionKey = 'skos_theme_motion';
-  const saved = read(themeKey, 'slate');
+  let saved = read(themeKey, 'executive');
+  // Default graphite users get the new branded choice once; other preferences stay unchanged.
+  if (read('skos_executive_theme_intro','no')!=='yes') { if(saved==='slate'){saved='executive';write(themeKey,saved);} write('skos_executive_theme_intro','yes'); }
   root.dataset.theme = themes.has(saved) ? (saved === 'auto' ? season() : saved) : 'slate';
 
   document.addEventListener('DOMContentLoaded', () => {
@@ -80,3 +82,4 @@
     apply();
   });
 })();
+

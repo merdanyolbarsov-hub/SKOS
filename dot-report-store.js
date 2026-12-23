@@ -15,6 +15,7 @@
     .map(entry=>({id:entry.id,...entry.data()}))
     .sort((a,b)=>b.date.localeCompare(a.date) || b.slot-a.slot || (b.receivedAt?.toMillis?.() || b.receivedAt?.toDate?.().valueOf() || 0)-(a.receivedAt?.toMillis?.() || a.receivedAt?.toDate?.().valueOf() || 0) || b.id.localeCompare(a.id));
   const detailPart=body=>window.skosSalesDetailSchema?.decodePart(body);
+  const hiddenBody=body=>detailPart(body)||window.skosRefreshMarker?.(body);
   function readReport({id,date,slot,body,receivedAt}) {
     const payload = window.skosDotMarketplaceSchema?.decode(body);
     return {id,date,slot,body,receivedAt:receivedAt?.toDate().toISOString() ?? null,...(payload && {payload})};
@@ -179,12 +180,12 @@
         if(latest){
           const first=(await sdk.getDocsFromServer(sdk.query(reports,sdk.orderBy('date','desc'),sdk.limit(1)))).docs[0];
           if(!first)return [];
-          if(!detailPart(first.data().body))latestDate=first.data().date;
+          if(!hiddenBody(first.data().body))latestDate=first.data().date;
           else {
             let cursor;const pageSize=100;
             for(;;){
               const batch=await sdk.getDocsFromServer(sdk.query(reports,sdk.orderBy('date','desc'),sdk.limit(pageSize),...(cursor?[sdk.startAfter(cursor)]:[])));
-              const found=batch.docs.find(r=>!detailPart(r.data().body));
+              const found=batch.docs.find(r=>!hiddenBody(r.data().body));
               if(found){latestDate=found.data().date;break;}
               if(batch.size<pageSize)break;
               cursor=batch.docs.at(-1);
@@ -193,7 +194,7 @@
         }
         if (!latestDate) return [];
         const snapshot = await sdk.getDocsFromServer(sdk.query(reports,sdk.where('date','==',latestDate)));
-        const rows = orderedReports(snapshot).filter(r=>!detailPart(r.body));
+        const rows = orderedReports(snapshot).filter(r=>!hiddenBody(r.body));
         return (latest ? rows.slice(0,1) : rows).map(readReport);
       },
 
@@ -260,3 +261,4 @@
     };
   };
 })();
+

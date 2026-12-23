@@ -1,9 +1,10 @@
 import {paintPayoutOverview} from './payout-overview.mjs?v=20261223-1';
-import {paintExecutiveCross,setMarketplaceIcon} from './summary-executive-cross.mjs?v=20261223-1';
+import {paintExecutiveCross,setMarketplaceIcon} from './summary-executive-cross.mjs?v=20261224-review';
+import {addReviewData} from './summary-order-review.mjs?v=20261224-1';
 import {ymIds,summarizeYM,paintYMFinance} from './ym-movement.mjs?v=2';
 import {summarizeSalesProcess} from './sales-process.mjs?v=20261224-schemes-1';
 import {summarizeWB} from './wb-finance.mjs?v=20261223-wb-4';
-import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=4';
+import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=20261224-review';
 const shopNames={'3382282':'ООО «СКОС»','189791':'MSKOS FASHION','721932':'KEMOFF',ALL:'Все 3 юрлица'};
 const msk=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 let seq=0, cache,payoutSeq=0;
@@ -62,7 +63,7 @@ window.renderCrossSummary=async ({year,month,org,market,scheme,range})=>{
  if(id!==seq||window.db?.tab!=='dash')return;
  const oz=market==='ALL'?summarizeSalesProcess(rows,{...d,shop}):null;
  const wb=summarizeWB(details,d.from,d.through,wbIds[shop]);
- const ym=summarizeYM(details,d.from,d.through,ymIds[shop]);
+ const ym=summarizeYM(details,d.from,d.through,ymIds[shop]);addReviewData(details,d,wb,ym);
  const cap=document.createElement('p');cap.className='sp-intro';cap.textContent='Период: '+d.from+' — '+d.through+(year==='ALL'&&!range?' · последние 90 дней':'')+' · '+shopNames[shop];
  const payout=payoutHost();if(payout)paintPayoutOverview(payout,details,shop,market);
  h.replaceChildren(cap);const overview=document.createElement('div');h.append(overview);paintExecutiveCross(overview,oz,wb,ym,market);const detail=document.createElement('details');detail.className='xc-detail';const label=document.createElement('summary');label.textContent='Все финансовые строки · подробная таблица';detail.append(label);const host=document.createElement('div');detail.append(host);h.append(detail);renderCrossTable(host,oz,wb,market,{finance:true,ym});if(market==='ALL'||market==='YM'){const panel=document.createElement('details');panel.className='xc-detail';const title=document.createElement('summary');title.textContent='Яндекс Маркет · рубли, баллы, выплаты и отчёты по дням';panel.append(title);const content=document.createElement('div');panel.append(content);h.append(panel);paintYMFinance(content,ym.finance,ym.ids);}
@@ -93,4 +94,5 @@ if(typeof originalDash==='function'){
  };
  if(window.db?.tab==='dash')window.render?.();
 }
+
 

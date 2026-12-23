@@ -1,0 +1,11 @@
+.xc-flow-review{margin:16px 0}
+.xc-flow-review .xc-market-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
+.xc-flow-review .xc-market header{display:block;margin-bottom:12px}
+.xc-flow-review h3{font-size:18px;margin:0 0 6px}
+.xc-status-row{display:grid;grid-template-columns:minmax(0,1fr) max-content 60px;gap:10px;padding:10px 0;border-bottom:1px solid var(--border,rgba(127,127,127,.28));align-items:center}
+.xc-status-row b,.xc-status-row small{text-align:right;white-space:nowrap}
+.xc-status-row.good b{color:var(--green,#70dbad)}
+.xc-status-row.bad b{color:var(--red,#ff8496)}
+.xc-status-row.warn b{color:var(--amber,#ffd082)}
+.xc-flow-total{display:flex;justify-content:space-between;gap:12px;margin:14px 0 0;font-weight:700}
+@media(max-width:460px){.xc-status-row{font-size:12px;gap:6px;grid-template-columns:minmax(0,1fr) max-content 50px}}

@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {addReviewData,flowTable} from '../summary-order-review.mjs';
+import {overviewData,paintExecutiveCross} from '../summary-executive-cross.mjs';
+const from='2026-12-01',r={from,through:from};
+const snap=(shop,kind,rows)=>({shop,kind,from,through:from,rows});
+const row=(kind,q,v)=>[from,kind,'0','','',q,v,'',''];
+const details=[snap('250037737','wbBuyer',[row('orderedBuyer',2,1000)]),snap('250037737','wbOrders',[]),snap('82853934','ymBuyer',[row('orderedBuyer',5,2000)]),snap('82853934','ymOrders',[]),snap('82853934','ymCashAccrual',[row('settled',0,1000),row('pending',0,-200)])];
+const wb={ids:['250037737'],order:{qty:5,cents:10000},coverage:1,expected:1,stat:{purchased:{qty:1},refused:{qty:1},returned:{qty:1}},raw:[row('purchased',1,0),row('refused',1,0),row('returned',1,0),row('pickup',1,0),row('active',1,0)]};
+const ym={ids:['82853934'],order:{qty:5,cents:15000},coverage:1,expected:1,stat:{purchased:{qty:1},cancelled:{qty:1},pickup:{qty:1},transit:{qty:1},assembly:{qty:1}},refusals:{qty:0},returns:{qty:0}};
+addReviewData(details,r,wb,ym);assert.equal(wb.buyer.total,null);assert.equal(wb.buyer.amount,1000);assert.equal(ym.buyer.total,2000);assert.equal(ym.cashAccrual.total,800);
+assert.equal(overviewData(null,wb,ym).YM.cashAccrued,8);
+const html=flowTable(wb,ym,['WB','YM']);assert.ok(html.includes('Сошлось: 5 шт.'));assert.ok(html.includes('В ПВЗ'));assert.ok(!html.includes('Не сопоставлено'));
+let h={innerHTML:'',querySelectorAll:()=>[]};paintExecutiveCross(h,null,wb,ym,'WB');assert.ok(h.innerHTML.includes('подтверждено 2 из 5'));assert.ok(h.innerHTML.includes('Сошлось: 5 шт.'));
+paintExecutiveCross(h,null,wb,ym,'YM');assert.ok(h.innerHTML.includes('Начислено к перечислению · Яндекс'));
+console.log('Summary review tests passed');
