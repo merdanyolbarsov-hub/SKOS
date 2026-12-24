@@ -42,6 +42,16 @@ const tone=(k)=>k==='rev'||k==='bought'||k==='accrued'||k==='payout'||k==='resul
 const scopeNote=x=>x.partial?(x.included.length?'Только '+x.included.map(m=>names[m]).join(' + '):'Нет подтверждённых данных'):'';
 const kpi=(key,label,value,sub,badge='')=>'<article class="xc-kpi '+tone(key)+'"><div class="xc-label">'+label+(badge?'<span class="xc-pill">'+badge+'</span>':'')+'</div><strong>'+value+'</strong><p>'+sub+'</p></article>';
 const metric=(label,amount,den,key)=>'<div class="xc-line '+tone(key)+'"><span>'+label+'</span><b>'+rub(amount)+'</b><small>'+percent(amount,den)+'</small></div>';
+// Visual comparison only: all values come from the already-normalized overview data.
+export function realizationComparison(data,selected){
+ const rows=selected.map(m=>({m,value:data[m]?.rev,coverage:data[m]?.finCoverage??data[m]?.coverage,expected:data[m]?.expected}));
+ const widthBase=Math.max(0,...rows.filter(r=>finite(r.value)).map(r=>Math.abs(r.value)));
+ return rows.map(r=>({...r,known:finite(r.value),width:widthBase>0&&finite(r.value)?Math.abs(r.value)/widthBase*100:0,partial:r.coverage!==r.expected}));
+}
+function realizationChart(data,selected){
+ const rows=realizationComparison(data,selected);
+ return '<section class="xc-realization-chart"><header><div><span class="xc-kicker">ФИНАНСЫ / СРАВНЕНИЕ</span><h3>Реализация по площадкам</h3></div><small>За выбранный период</small></header>'+rows.map(r=>'<div class="xc-realization-row"><span>'+logo(r.m)+names[r.m]+(r.partial?' <small>неполный период</small>':'')+'</span><strong>'+rub(r.known?r.value:null)+'</strong><div class="xc-realization-track" aria-hidden="true"><i'+(r.value<0?' class="negative"':'')+' style="width:'+safeWidth(r.width)+'%;--series:var(--xc-'+r.m.toLowerCase()+')"></i></div></div>').join('')+'<p>По финансовым отчётам; отсутствующие данные обозначены «—». Это не прибыль и не банковские поступления.</p></section>';
+}
 export function paintExecutiveCross(host,oz,wb,ym,market='ALL'){
  const selected=market==='ALL'?all:[market],data=overviewData(oz,wb,ym),a=k=>aggregate(data,selected,k);
  const rate=(n,d)=>rateFor(data,selected,n,d);
@@ -60,7 +70,7 @@ export function paintExecutiveCross(host,oz,wb,ym,market='ALL'){
  kpi('bought','Подтверждённый выкуп',num(bought.value)+' шт.',note(bought,'От исходных заказанных товаров'),rateText('bought','flowUnits'))+
  kpi('cancel','Отказы и отмены',num(cancel.value)+' шт.',note(cancel,'По исходным заказам'),rateText('cancel','flowUnits'))+
  kpi('returned','Возврат после выкупа',num(returned.value)+' шт.',note(returned,'Доля от заказанных товаров'),rateText('returned','flowUnits'))+
- kpi('refund','Денежные возвраты',rub(refund.value),note(refund,'Доля от продаж до возвратов'),rateText('refund','gross'))+'</div>'+flowTable(wb,ym,selected);
+ kpi('refund','Денежные возвраты',rub(refund.value),note(refund,'Доля от продаж до возвратов'),rateText('refund','gross'))+'</div>'+realizationChart(data,selected)+flowTable(wb,ym,selected);
  html+='<h3 class="xc-section-title">02 · Финансовый результат и расходы</h3><div class="xc-grid">'+
  kpi('rev','Реализация по отчётам',rub(rev.value),note(rev,market==='ALL'?'Сумма показателей трёх площадок; не налоговая выручка':data[market].revNote))+
  kpi('logistics','Логистика и обработка',rub(log.value),note(log,'Доля от реализации'),rateText('logistics'))+
