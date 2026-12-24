@@ -83,9 +83,10 @@ window.makeSkosRefreshControl=function(sdk,db,{currentRole}){
     return write(id,market,status);
   }
   async function scheduled(now=Date.now()){
-    const shifted=mskDate(now),day=shifted.toISOString().slice(0,10),minute=shifted.getUTCHours()*60+shifted.getUTCMinutes();
-    const cycle=minute>=750?'12:30':'00:05';
-    const id=String(Date.parse(day+'T'+cycle+':00+03:00'));
+    const shifted=mskDate(now),minute=shifted.getUTCHours()*60+shifted.getUTCMinutes();
+    // Single daily cycle: before 00:05 MSK the most recent scheduled run is yesterday.
+    const day=mskDate(now-(minute<5?86400000:0)).toISOString().slice(0,10);
+    const id=String(Date.parse(day+'T00:05:00+03:00'));
     await write(id,'request','scheduled');return id;
   }
   return {read,request,progress,scheduled,canManage:owner};
