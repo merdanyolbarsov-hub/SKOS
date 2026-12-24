@@ -23,9 +23,9 @@ function mount(){
 function paint(root,store){
   const q=s=>root.querySelector(s), model=window.skosRefreshModel;
   const last=data?.pending||data?.latest;
-  q('[data-refresh-compact]').textContent=data?.pending?'Запрос в очереди / выполняется':data?.lastSuccess?'Обновлено: '+fmt(data.lastSuccess.completedAt):'Нет полного подтверждения';
+  q('[data-refresh-compact]').textContent=data?.pending?'Запрос в очереди / выполняется':last?.status==='running'?'Плановое обновление выполняется':last?.status==='partial'?'Последнее обновление: частично':data?.lastSuccess?'Обновлено: '+fmt(data.lastSuccess.completedAt):last?.status==='expired'?'Запрос требует проверки':'Нет подтверждённого полного обновления';
   q('[data-refresh-last]').textContent=data?.lastSuccess?'Последнее полное подтверждение: '+fmt(data.lastSuccess.completedAt):'В проверенных последних циклах полное обновление не подтверждено.';
-  let label=last?statusLabels[last.status]+' · '+fmt(last.request):'Нет зарегистрированных запросов.';
+  let label=last?statusLabels[last.status]+' · '+fmt(last.request):data?'Нет зарегистрированных запросов.':'Читаем состояние очереди…';
   if(last)label+=' · '+model.markets.map(m=>model.titles[m]+': '+(partLabels[last.parts[m]?.state]||'ожидает')).join('; ');
   q('[data-refresh-message]').textContent=label;
   q('[data-refresh-request]').hidden=!store.canManage();
@@ -65,12 +65,14 @@ async function refresh(force=false){
 async function act(action,message){
   const root=mount(),store=window.skosRefreshControl;if(busy||!store?.canManage())return;
   busy=true;++readEpoch;root.querySelector('[data-refresh-details]').open=true;paint(root,store);
+  root.querySelector('[data-refresh-message]').textContent='Сохраняем запрос или отметку в облаке…';
+  root.querySelector('[data-refresh-compact]').textContent='Подтверждаем действие…';
   try{
     await action(store);
     if(window.skosRefreshControl!==store)return;
     data=await store.read();lastRead=Date.now();paint(root,store);
   }catch(e){
-    if(window.skosRefreshControl===store)root.querySelector('[data-refresh-message]').textContent='Не удалось подтвердить действие: '+String(e.message||e);
+    if(window.skosRefreshControl===store){root.querySelector('[data-refresh-message]').textContent='Не удалось подтвердить действие: '+String(e.message||e);root.querySelector('[data-refresh-compact]').textContent='Действие не подтверждено';}
   }finally{busy=false;if(window.skosRefreshControl===store){root.querySelector('[data-refresh-request]').disabled=!!data?.pending;root.querySelector('[data-refresh-save]').disabled=!root.querySelector('[data-refresh-job]').value;}}
 }
 function tick(){if(document.hidden)return;void refresh();}
