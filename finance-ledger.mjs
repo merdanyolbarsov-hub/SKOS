@@ -30,13 +30,13 @@ export function computeLedger(details,accounts,range,cost){
    if(!dateRange(range.from,range.through).every(d=>covered.has(d))){entry.reason='Доступны только полные периоды финансовых отчётов WB';result.push(entry);continue;}
    eligible=eligible.filter(r=>r[7]>=range.from);
   }
-  const g=new Map();
+  const g=new Map();entry.sourceRows=[];
   for(const r of eligible){const [d,k,code,art,title,q,v,,size]=r;if(!kinds.includes(k))continue;
-   rowInto(entry,r,cost);
+   entry.sourceRows.push(r);rowInto(entry,r,cost);
    if(!art){entry.unassigned+=v;continue;}
    const key=[a.mp,a.id,norm(art),norm(size)].join('|');
-   if(!g.has(key))g.set(key,{...blank(),key,mp:a.mp,id:a.id,name:a.name,platform:a.platform,art,code,title,size});
-   rowInto(g.get(key),r,cost);
+   if(!g.has(key))g.set(key,{...blank(),key,mp:a.mp,id:a.id,name:a.name,platform:a.platform,art,code,title,size,sourceRows:[]});
+   g.get(key).sourceRows.push(r);rowInto(g.get(key),r,cost);
   }
   entry.available=true;entry.reason='';finish(entry);entry.gap=Number.isFinite(a.result)?entry.accrued-a.result:null;result.push(entry);
   for(const x of g.values())items.push(finish(x));
@@ -61,3 +61,4 @@ export function renderLedger(data,search='',page=0){
  '<div class="ue-tools"><label>Артикул<input id="ledger-search" class="input" value="'+esc(search)+'" placeholder="Артикул, размер, кабинет"></label><button id="ledger-find" class="btn">Найти</button><button class="btn" id="ledger-prev" '+(page===0?'disabled':'')+'>← Назад</button><button class="btn" id="ledger-next" '+(page+1>=pages?'disabled':'')+'>Далее →</button></div><p class="ue-note">'+n(sorted.length)+' позиций · страница '+(page+1)+' / '+pages+'</p>'+
  t(['Класс','Кабинет','Артикул / размер','Продано / возврат','Реализация','Комиссия / эквайринг','Лог. / обратно','Реклама в отчёте','Прочие и корректировки','Себест.','Вклад по связанным строкам','Маржа','На фин. шт.'],sorted.slice(page*100,(page+1)*100).map(x=>{const f=x.amounts;return[classes.get(x.key)||(x.contribution==null?'—':x.contribution<0?'Минус':'C'),label(x),esc(x.art)+' <small>'+esc(x.size)+'</small>',n(x.sold)+' / '+n(x.returned),money(x.revenue),money(-f.commission)+' / '+money(-f.acquiring),money(-f.logistics)+' / '+money(-f.reverse),x.mp==='WB'?'—':money(-f.advertising),money(f.adjustment+f.storage+f.penalty+f.other),money(x.cost)+(x.costMissing?' <small>частично</small>':''),money(x.contribution),pc(x.contribution,x.revenue),x.netQty>0&&x.contribution!=null?money(x.contribution/x.netQty):'—'];}))+'</section>';
 }
+
