@@ -1,6 +1,6 @@
 (() => {
   const root = document.documentElement;
-  const themes = new Set(['slate', 'day', 'winter', 'spring', 'summer', 'autumn', 'auto', 'executive']);
+  const themes = new Set(['slate', 'day', 'winter', 'spring', 'summer', 'autumn', 'auto', 'executive', 'studio']);
   const seasonal = {winter:'#bfdbfe', spring:'#f8a8c2', summer:'#facc78', autumn:'#e69467'};
   const season = () => ['winter','winter','spring','spring','spring','summer','summer','summer','autumn','autumn','autumn','winter'][new Date().getMonth()];
   const read = (key, fallback) => { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } };
