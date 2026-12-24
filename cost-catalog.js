@@ -71,7 +71,7 @@
     '<div class="card cost-kpis" data-cost-kpis></div>'+
     '<div class="card cost-tools"><label>Учётный месяц<input class="input" type="month" data-cost-month></label><label>Поиск модели<input class="input" type="search" placeholder="Название, артикул" data-cost-search></label><label>Статус<select class="select" data-cost-filter><option value="active">Активные</option><option value="all">Все модели</option><option value="missing">Без цены</option><option value="archive">Архив</option></select></label><label>Сортировка<select class="select" data-cost-sort><option value="name">По названию</option><option value="desc">Цена ↓</option><option value="asc">Цена ↑</option></select></label></div>'+
     '<p class="section-hint" data-cost-status role="status"></p><div class="cost-grid" data-cost-grid></div><button class="btn" type="button" data-cost-more>Показать ещё</button>'+
-    '<div class="card"><h3>Уточнения по артикулам и размерам</h3><p class="section-hint">Эти точные исключения имеют приоритет над общей ценой модели. Действуют только в записанном месяце.</p><div data-cost-exceptions></div><button class="btn" data-cost-add-exception type="button">+ Добавить уточнение</button></div>';
+    '<div class="card"><h3>Уточнения себестоимости из отчётов</h3><p class="section-hint">Здесь все действующие уточнения, в том числе исторические артикулы, которых нет среди активных моделей. Точная цена артикула и размера имеет приоритет.</p><div data-cost-exceptions></div><button class="btn" data-cost-add-exception type="button">+ Добавить уточнение</button></div>';
     tab.append(host);
     const get=s=>host.querySelector(s);
     get('[data-cost-legacy]').onclick=()=>{state.legacy=true;W.renderSkuTab();};
@@ -150,16 +150,25 @@
     recalc();D.body.append(dialog);dialog.showModal();
   }
   function drawExceptions(host,m){
-    const all=W.ensureStore().unitCostOverrides||[],entries=all.filter(o=>o.month===m&&o.scope==='article-size');
-    const root=host.querySelector('[data-cost-exceptions]'),can=W.directoryCanChange(m);
-    root.innerHTML=entries.length?'<div style="overflow-x:auto"><table><thead><tr><th>Артикул и размер</th><th>₽/шт.</th><th>Действия</th></tr></thead><tbody>'+entries.map((o,i)=>'<tr><td>'+esc(o.article)+'</td><td>'+money(o.rub)+'</td><td>'+(can?'<button type="button" class="btn" data-exception="'+i+'">Редактировать</button>':'—')+'</td></tr>').join('')+'</tbody></table></div>':'<p>Точных уточнений на выбранный месяц нет.</p>';
-    for(const b of root.querySelectorAll('[data-exception]'))b.onclick=()=>openException(entries[Number(b.dataset.exception)]);
+    const all=W.ensureStore().unitCostOverrides||[],ongoing=new Map();
+    for(const o of all.filter(o=>o.scope==='model-from'&&o.month<=m).sort((a,b)=>a.month.localeCompare(b.month)))ongoing.set(norm(o.article),o);
+    const entries=[...all.filter(o=>o.month===m&&o.scope!=='model-from'),...ongoing.values()];
+    const models=W.directoryModels(m).filter(r=>!r.arch&&W.canonicalDirectoryModel(r.art)===r.art);
+    const root=host.querySelector('[data-cost-exceptions]'),can=W.directoryCanChange(m),labels={'article-size':'Артикул / размер','model':'Модель · только месяц','model-from':'Модель · с месяца'};
+    root.innerHTML=entries.length?'<div style="overflow-x:auto"><table><thead><tr><th>Артикул</th><th>Область цены</th><th>Период</th><th>₽/шт.</th><th>Действия</th></tr></thead><tbody>'+entries.map((o,i)=>'<tr><td>'+esc(o.article)+'</td><td>'+esc(labels[o.scope]||o.scope)+'</td><td>'+esc(o.month)+'</td><td>'+money(o.rub)+'</td><td>'+(can?'<button type="button" class="btn" data-exception="'+i+'">Редактировать</button>':'—')+'</td></tr>').join('')+'</tbody></table></div>':'<p>Действующих уточнений на выбранный месяц нет.</p>';
+    for(const b of root.querySelectorAll('[data-exception]'))b.onclick=()=>{
+      const o=entries[Number(b.dataset.exception)];
+      const row=o.scope!=='article-size'&&models.find(r=>[r.art,r.articleCode].some(v=>norm(v)===norm(o.article)));
+      if(row){const card=getRows(m).find(r=>r.art===row.art);if(card)openCard(card,m);}
+      else openException(o);
+    };
     host.querySelector('[data-cost-add-exception]').hidden=!can;
   }
   async function openException(existing){
     const m=state.month,store=W.ensureStore();if(!W.directoryCanChange(m))return;
+    const scope=existing?.scope||'article-size',replaceExisting=existing?.month===m;
     const dialog=D.createElement('dialog');dialog.className='card report-column-dialog cost-card-dialog';
-    dialog.innerHTML='<form><h2>Уточнение артикула и размера</h2><p>'+esc(m)+' · точное совпадение в отчёте</p><label>Артикул и размер<input class="input" name="article" required value="'+esc(existing?.article||'')+'"></label><label>Себестоимость ₽/шт.<input class="input" name="rub" type="number" min="0.01" max="100000000" step="0.01" required value="'+esc(existing?.rub||'')+'"></label><p role="status"></p><div class="row-actions"><button class="btn btn-primary" type="submit">Сохранить</button>'+(existing?'<button type="button" class="btn" data-delete>Снять уточнение</button>':'')+'<button type="button" class="btn" data-close>Закрыть</button></div></form>';
+    dialog.innerHTML='<form><h2>Уточнение себестоимости</h2><p>'+esc(m)+' · '+esc(scope==='article-size'?'точный артикул и размер':scope==='model-from'?'цена модели с выбранного месяца':'цена модели на месяц')+'</p><label>Артикул / размер<input class="input" name="article" required value="'+esc(existing?.article||'')+'"></label><label>Себестоимость ₽/шт.<input class="input" name="rub" type="number" min="0.01" max="100000000" step="0.01" required value="'+esc(existing?.rub||'')+'"></label><p role="status"></p><div class="row-actions"><button class="btn btn-primary" type="submit">Сохранить</button>'+(replaceExisting?'<button type="button" class="btn" data-delete>Снять уточнение</button>':'')+'<button type="button" class="btn" data-close>Закрыть</button></div></form>';
     const f=dialog.querySelector('form'),status=f.querySelector('[role=status]');
     const save=remove=>{
       try{
@@ -168,9 +177,10 @@
         if(existing&&!old.includes(existing))throw Error('Данные изменились. Откройте форму снова.');
         const article=norm(f.elements.article.value),rub=f.elements.rub.valueAsNumber;
         if(!remove&&(!article||article.includes(';')||!positive(rub)))throw Error('Проверьте артикул и сумму.');
-        const next=old.filter(o=>o!==existing);
-        if(!remove&&next.some(o=>o.month===m&&o.scope==='article-size'&&norm(o.article)===article))throw Error('Такое уточнение уже есть.');
-        const after=remove?null:{month:m,scope:'article-size',article,rub:Math.round(rub*100)/100};
+        if(scope==='model-from'&&Object.keys(W.db.locked||{}).some(k=>k>=m&&W.db.locked[k]))throw Error('Есть закрытый последующий месяц.');
+        const next=old.filter(o=>!replaceExisting||o!==existing);
+        if(!remove&&next.some(o=>o.month===m&&o.scope===scope&&norm(o.article)===article))throw Error('Такое уточнение уже есть.');
+        const after=remove?null:{month:m,scope,article,rub:Math.round(rub*100)/100};
         if(after)next.push(after);
         store.unitCostOverrides=next;
         store.modelCostExceptionAudit=[...(store.modelCostExceptionAudit||[]),{at:new Date().toISOString(),before:existing||null,after}];
@@ -179,7 +189,7 @@
     };
     f.onsubmit=e=>{e.preventDefault();save(false);};
     f.querySelector('[data-close]').onclick=()=>dialog.close();
-    if(existing)f.querySelector('[data-delete]').onclick=()=>{if(confirm('Снять уточнение? Будет применяться стоимость модели.'))save(true);};
+    if(replaceExisting)f.querySelector('[data-delete]').onclick=()=>{if(confirm('Снять уточнение? Будет применяться стоимость модели.'))save(true);};
     dialog.onclose=()=>dialog.remove();D.body.append(dialog);dialog.showModal();
   }
   W.renderSkuTab=function(){
