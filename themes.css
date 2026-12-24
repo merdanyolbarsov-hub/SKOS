@@ -94,13 +94,13 @@ tbody tr:hover > td { background-color: var(--hover); }
 #tab-abc .abc-ring-total strong { color: var(--ink); }
 #tab-abc .abc-ring svg > circle { stroke: var(--hover); }
 #tab-abc .abc-cost-warning { color: var(--amber-ink); }
-:root:not([data-theme="day"]) :is(.content,dialog,.modal-box) :is([style*="background:#fff"],[style*="background-color:#fff"],[style*="background:#f8fafc"],[style*="background:#f1f5f9"],[style*="background:#f8faff"]) {
+:root:not([data-theme="day"]):not([data-theme="studio"]) :is(.content,dialog,.modal-box) :is([style*="background:#fff"],[style*="background-color:#fff"],[style*="background:#f8fafc"],[style*="background:#f1f5f9"],[style*="background:#f8faff"]) {
   background-color: var(--inside) !important;
 }
-:root:not([data-theme="day"]) :is(.content,dialog,.modal-box) :is([style*="color:#64748b"],[style*="color:#475569"],[style*="color:#53657d"]) {
+:root:not([data-theme="day"]):not([data-theme="studio"]) :is(.content,dialog,.modal-box) :is([style*="color:#64748b"],[style*="color:#475569"],[style*="color:#53657d"]) {
   color: var(--muted) !important;
 }
-:root:not([data-theme="day"]) :is(.content,dialog,.modal-box) :is([style*="color:#0f172a"],[style*="color:#334155"],[style*="color:#1d4ed8"]) {
+:root:not([data-theme="day"]):not([data-theme="studio"]) :is(.content,dialog,.modal-box) :is([style*="color:#0f172a"],[style*="color:#334155"],[style*="color:#1d4ed8"]) {
   color: var(--ink) !important;
 }
 #skos-themes { position: relative; }

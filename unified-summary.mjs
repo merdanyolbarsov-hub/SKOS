@@ -1,6 +1,6 @@
 import {paintDataCoverage,coverageMessage} from './data-coverage.mjs?v=20261224-1';
 import {paintPayoutOverview} from './payout-overview.mjs?v=20261223-1';
-import {paintExecutiveCross,setMarketplaceIcon} from './summary-executive-cross.mjs?v=20261224-wbwithheld';
+import {paintExecutiveCross,setMarketplaceIcon} from './summary-executive-cross.mjs?v=20261224-brand-themes';
 import {addReviewData} from './summary-order-review.mjs?v=20261224-wbwithheld';
 import {ymIds,summarizeYM,paintYMFinance} from './ym-movement.mjs?v=2';
 import {summarizeSalesProcess} from './sales-process.mjs?v=20261224-wbwithheld';
