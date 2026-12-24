@@ -113,4 +113,9 @@
     W.save(true);return true;
   }
   W.SkosCostV2={fields,units,rate,included,lineAmount,evaluate,getPrices,record,read,write,setRate,resetLegacy};
+  // Existing product matching is preserved; only the reported price is restricted to new confirmed costs.
+  for(const name of ['resolveMarketplaceMeta','resolveMetaFast']){
+    const source=W[name];if(typeof source!=='function')continue;
+    W[name]=function(...args){const row=source.apply(this,args);if(!row)return row;const month=name==='resolveMarketplaceMeta'?(args[6]||args[0]?.period):(args[4]||args[0]?.period);const rub=read(row.art,month);return {...row,rub:positive(rub)?rub:undefined,usd:positive(rub)?rub/Number(W.getAccountingRate?.(month)):0};};
+  }
 })();
