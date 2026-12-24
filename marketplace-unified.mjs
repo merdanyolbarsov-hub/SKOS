@@ -21,6 +21,7 @@ export function crossMarketMetrics(oz,wb){
  ['Логистика — финансовые расходы',known(oz,o.log),known(wb,w.logistics!=null?w.logistics/100:null),'rub'],
  ['Комиссия Ozon / разница продажи и перечисления WB',known(oz,o.com),known(wb,w.fee!=null?w.fee/100:null),'rub',false],
  ['Реклама: начисления Ozon / статистика WB',known(oz,o.adv),known(wb,w.advertising!=null?w.advertising/100:null),'rub',false],
+ ['Реклама WB: удержано по финотчёту (часть прочих удержаний)',null,known(wb,w.adWithheld!=null?w.adWithheld/100:null),'rub',false],
  ['Хранение',known(oz,o.storage),known(wb,w.storage!=null?w.storage/100:null),'rub'],
  ['Штрафы',known(oz,o.penalties),known(wb,w.penalty!=null?w.penalty/100:null),'rub'],
  ['Начислено к выплате',known(oz,o.pay),known(wb,w.payout!=null?w.payout/100:null),'rub'],
