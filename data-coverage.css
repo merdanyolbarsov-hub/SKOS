@@ -1,6 +1,6 @@
 /* Header coverage: independent from analytical filters, dark and light themes. */
 #tab-dash .summary-overview-heading{position:relative;flex-wrap:wrap;gap:12px}
-.dc-panel{margin-left:auto;align-self:flex-start;min-width:0;max-width:100%;color:var(--text,#e6edf5)}
+.dc-panel{margin-left:auto;align-self:flex-start;min-width:0;max-width:100%;color:var(--ink,#e6edf5)}
 .dc-summary{list-style:none;display:flex;align-items:center;gap:9px;padding:10px 13px;border:1px solid rgba(148,163,184,.35);border-radius:12px;background:rgba(148,163,184,.07);font-size:12px;font-weight:700;cursor:pointer;white-space:normal;line-height:1.35}
 .dc-summary::-webkit-details-marker{display:none}
 .dc-summary:hover,.dc-summary:focus-visible{outline:1px solid #d5b572;outline-offset:2px}
@@ -24,3 +24,6 @@
 .dc-ok{color:inherit}.dc-lag{font-weight:700;color:#e7a93c}
 .dc-table tr:last-child td,.dc-table tr:last-child th{border:0}
 @media(max-width:680px){.dc-panel{flex-basis:100%;margin:0}.dc-summary{font-size:12px;padding:10px 12px}.dc-body{padding:10px}.dc-header strong{font-size:14px}}
+
+#skos-data-coverage > summary.dc-summary{color:var(--ink,#e6edf5)}
+#skos-data-coverage .dc-title{color:inherit;font-size:13px;font-weight:800}
