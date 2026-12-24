@@ -1285,6 +1285,7 @@ window.renderMarketplaceStock = () => {
   const period = date.slice(0,7);
   renderStockJournal(stockRoot.querySelector('[data-fbo-panel="returns"]'),waiting,findProduct,period);
   renderStockJournal(stockRoot.querySelector('[data-fbo-panel="moves"]'),movements,findProduct,period);
+  if(!isDemo()) window.mountVerifiedStock?.(stockRoot,'fbo');
 };
 
 function sampleData() {
