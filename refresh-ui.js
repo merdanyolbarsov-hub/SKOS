@@ -3,7 +3,7 @@
 const fmt=time=>new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'}).format(time)+' МСК';
 const statusLabels={queued:'Запрос в очереди',running:'Обновление выполняется',complete:'Обновление подтверждено',partial:'Обновлено частично',expired:'Запрос требует проверки'};
 const partLabels={running:'в работе',success:'проверено',partial:'частично',failed:'ошибка'};
-let activeStore=null, timer, busy=false, data=null,lastRead=0;
+let activeStore=null, timer, busy=false, data=null,lastRead=0, readingStore=null,readEpoch=0;
 function mount(){
   const existing=document.getElementById('skos-refresh-all');
   if(existing)return existing;
@@ -44,25 +44,31 @@ async function refresh(force=false){
   if(!root)return;
   root.hidden=!store;
   if(!store){data=null;activeStore=null;return;}
-  if(store!==activeStore){data=null;activeStore=store;force=true;}
+  if(store!==activeStore){data=null;activeStore=store;lastRead=0;force=true;}
+  // A single initial read establishes the badge. A closed, idle panel does
+  // not query historical markers every five minutes in each visible tab.
+  // Explicit refresh/open and known pending manual requests still work.
+  if(!force&&!root.querySelector('[data-refresh-details]').open&&!data?.pending)return;
   if(!force&&Date.now()-lastRead<300000)return;
-  if(busy)return;
+  if(busy||readingStore===store)return;
+  readingStore=store;const epoch=++readEpoch;
   try{
     lastRead=Date.now();const next=await store.read();
-    if(window.skosRefreshControl!==store)return;
+    if(window.skosRefreshControl!==store||epoch!==readEpoch)return;
     data=next;paint(root,store);
   }catch(e){
-    if(window.skosRefreshControl!==store)return;
+    if(window.skosRefreshControl!==store||epoch!==readEpoch)return;
     root.querySelector('[data-refresh-message]').textContent='Статус недоступен. Запрос не подтверждён.';
-  }
+    root.querySelector('[data-refresh-compact]').textContent='Статус недоступен';
+  }finally{if(readingStore===store)readingStore=null;}
 }
 async function act(action,message){
   const root=mount(),store=window.skosRefreshControl;if(busy||!store?.canManage())return;
-  busy=true;root.querySelector('[data-refresh-details]').open=true;paint(root,store);
+  busy=true;++readEpoch;root.querySelector('[data-refresh-details]').open=true;paint(root,store);
   try{
     await action(store);
     if(window.skosRefreshControl!==store)return;
-    data=await store.read();paint(root,store);
+    data=await store.read();lastRead=Date.now();paint(root,store);
   }catch(e){
     if(window.skosRefreshControl===store)root.querySelector('[data-refresh-message]').textContent='Не удалось подтвердить действие: '+String(e.message||e);
   }finally{busy=false;if(window.skosRefreshControl===store){root.querySelector('[data-refresh-request]').disabled=!!data?.pending;root.querySelector('[data-refresh-save]').disabled=!root.querySelector('[data-refresh-job]').value;}}
