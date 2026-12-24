@@ -848,5 +848,6 @@
       download([['Остаток на','Артикул','Модель','Цвет','Размер',...columns,'Итого'],...rows],'SKOS-остатки-'+date);
     };
     show();
+    if(date===today) window.mountVerifiedStock?.(root,'own');
   };
 })();
