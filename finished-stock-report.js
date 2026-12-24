@@ -4,8 +4,8 @@
   const {esc, num} = window;
   const places = ['ru','tm','way'];
   const columns = ['РФ','Фабрика','В пути'];
-  const displayPlaces = [1,2,0];
-  const displayNames = ['Фабрика','В пути','Склад РФ'];
+  const displayPlaces = [1,0]; // physical warehouses; transit stays in the accounting ledger
+  const displayNames = ['На фабрике','Склад РФ'];
   const number = new Intl.NumberFormat('ru-RU');
   const fmt = value => value == null ? '—' : number.format(value);
   const ordered = (a,b) => a.localeCompare(b,'ru',{numeric:true});
@@ -16,7 +16,12 @@
   const fresh = value => places.map(()=>value);
   const add = (a,b) => a.map((qty,i)=>qty+b[i]);
   const total = qty => qty.some(value=>value==null) ? null : qty.reduce((sum,value)=>sum+value,0);
-  const qtyCells = qty => [...displayPlaces.map(index=>qty[index]),total(qty)].map(value=>`<td class="stock-qty">${fmt(value)}</td>`).join('');
+  const physicalTotal = qty => displayPlaces.some(index=>qty[index]==null) ? null : displayPlaces.reduce((sum,index)=>sum+qty[index],0);
+  const qtyCells = qty => [...displayPlaces.map(index=>qty[index]),physicalTotal(qty)].map(value=>`<td class="stock-qty">${fmt(value)}</td>`).join('');
+  const photoKey = value => String(value||'').trim().toUpperCase().replace(/Ё/g,'Е').replace(/[–—]/g,'-').replace(/\s+/g,' ').replace(/^SKOS[ _-]+/,'SKOS-');
+  const modelPhoto = (model) => stockPhotos[photoKey(model.articleCode||model.art)];
+  const stockPhotos = {"SKOS-B":"https://mow-basket-cdn-40.geobasket.ru/vol1610/part161073/161073758/images/big/1.webp?picsUpdate=2","SKOS-FK":"https://ir-20.ozone.ru/s3/multimedia-1-a/wc50/22008154582.jpg","SKOS-FKPY":"https://ir-20.ozone.ru/s3/multimedia-1-j/wc50/20327728807.jpg","SKOS-FKY":"https://ir-20.ozone.ru/s3/multimedia-1-7/wc50/20351233951.jpg","SKOS-FKZD":"https://ir-20.ozone.ru/s3/multimedia-1-q/wc50/20733427898.jpg","SKOS-FKZJ":"https://ir-20.ozone.ru/s3/multimedia-1-e/wc50/15324849698.jpg","SKOS-GK":"https://ir-20.ozone.ru/s3/multimedia-1-0/wc50/12351436200.jpg","SKOS-KDYK":"https://ir-20.ozone.ru/s3/multimedia-1-1/wc50/20172908809.jpg","SKOS-KK":"https://ir-20.ozone.ru/s3/multimedia-1-1/wc50/12313040833.jpg","SKOS-MR":"https://ir-20.ozone.ru/s3/multimedia-1-3/wc50/12450908739.jpg","SKOS-RK":"https://ir-20.ozone.ru/s3/multimedia-1-h/wc50/8593311797.jpg","SKOS-RYK":"https://ir-20.ozone.ru/s3/multimedia-1-l/wc50/20176288689.jpg","SKOS-S":"https://ir-20.ozone.ru/s3/multimedia-1-i/wc50/8018265582.jpg","SKOS-SK":"https://ir-20.ozone.ru/s3/multimedia-1-z/wc50/12311944307.jpg","SKOS-SR":"https://ir-20.ozone.ru/s3/multimedia-1-v/wc50/8171802067.jpg","SKOS-TN":"https://basket-26.wbbasket.ru/vol4713/part471365/471365654/images/big/1.webp?picsUpdate=0","SKOS-TR":"https://ir-20.ozone.ru/s3/multimedia-1-e/wc50/10965281738.jpg","SKOS-YN":"https://mow-basket-cdn-15.geobasket.ru/vol4713/part471365/471365653/images/big/1.webp?picsUpdate=0","SKOS-YR":"https://ir-20.ozone.ru/s3/multimedia-1-p/wc50/11683774393.jpg","YR":"https://ir-20.ozone.ru/s3/multimedia-1-p/wc50/11681256553.jpg","SKOS-BR":"https://mow-basket-cdn-18.geobasket.ru/vol3763/part376386/376386136/images/big/1.webp?picsUpdate=0","SKOS-FKJ":"https://mow-basket-cdn-08.geobasket.ru/vol16830/part1683077/1683077226/images/big/1.webp?picsUpdate=0","SKOS-FKK":"https://mow-basket-cdn-12.geobasket.ru/vol5512/part551261/551261830/images/big/1.webp?picsUpdate=0","SKOS-FKZ":"https://mow-basket-cdn-22.geobasket.ru/vol5515/part551563/551563520/images/big/1.webp?picsUpdate=0","SKOS-FKZK":"https://mow-basket-cdn-08.geobasket.ru/vol5515/part551560/551560866/images/big/1.webp?picsUpdate=1","SKOS-KSYR":"https://mow-basket-cdn-54.geobasket.ru/vol12754/part1275445/1275445612/images/big/1.webp?picsUpdate=0","SKOS-KYR":"https://mow-basket-cdn-50.geobasket.ru/vol12780/part1278000/1278000228/images/big/1.webp?picsUpdate=0","SKOS-LB":"https://mow-basket-cdn-26.geobasket.ru/vol4713/part471306/471306564/images/big/1.webp?picsUpdate=0","SKOS-R":"https://mow-basket-cdn-55.geobasket.ru/vol1117/part111761/111761033/images/big/1.webp?picsUpdate=0","SKOS-SH":"https://mow-basket-cdn-26.geobasket.ru/vol5376/part537682/537682344/images/big/1.webp?picsUpdate=0"};
+  const stockImage = model => { const src=modelPhoto(model); return src?`<img class="fs-model-photo" src="${esc(src)}" alt="Фото модели ${esc(model.articleCode||model.art)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`:'<span class="fs-model-photo fs-model-placeholder" aria-label="Фото модели не найдено">SKOS</span>'; };
   const key = window.marketplaceArticleKey;
   const variantKey = (color,size) => JSON.stringify([
     window.normalizeMarketVariant(color,'color'),window.normalizeMarketVariant(size,'size')
@@ -597,7 +602,7 @@
     const colors = new Map(window.directoryRows('dictColors',date).map(row=>[row.name,row.dirLabel]));
     const sizes = new Map(window.directoryRows('dictSizes',date).map(row=>[row.name,row.dirLabel]));
     const units = rows.reduce((sum,row)=>sum+row.qty,0);
-    host.innerHTML=`<summary><strong>Партии в пути</strong><span class="badge badge-blue">${fmt(units)} шт.</span></summary>
+    host.innerHTML=`<summary><strong>Ожидают приёмки на склад РФ</strong><span class="badge badge-blue">${fmt(units)} шт.</span></summary>
       <div data-stock-pages></div><div class="director-table director-scroll"><table><thead><tr>
       <th>Модель</th><th>Цвет</th><th>Размер</th><th class="num">Кол-во</th><th>Дата отправки</th><th>Срок</th>${editable ? '<th>Действие</th>' : ''}
       </tr></thead><tbody></tbody></table></div>`;
@@ -623,12 +628,13 @@
       const current=buildReport(today).models;
       const fresh=transitRows(store,today,current).find(candidate=>row.id ? candidate.id===row.id :
         !candidate.id && candidate.model===row.model && variantKey(candidate.color,candidate.size)===variantKey(row.color,row.size));
-      if (!fresh || fresh.qty!==row.qty) {window.renderFinishedStockReport();return;}
+      if (!fresh || fresh.qty!==row.qty) {host.closest('dialog')?.close();window.renderFinishedStockReport();return;}
       button.disabled=true;
       const source=current.find(model=>model.art===row.model)?.qty[2] || 0;
       const error=window.recordFinishedStockMove(store,{date:today,model:row.model,from:'way',to:'ru',color:row.color,size:row.size,
         qty:row.qty,exactQty:row.color && row.size ? row.qty : 0},row.id ? row : null,source);
       if (error) {alert(error);button.disabled=false;return;}
+      host.closest('dialog')?.close();
       window.renderFinishedStockReport();
     };
     return true;
@@ -657,27 +663,29 @@
     const canCount = !window.__skosReadOnly && !window.stockClosingLock(date);
     const canMove = canCount && date===today;
     const openModels = new Set([...root.querySelectorAll('[data-stock-model][open]')].map(row=>row.dataset.stockModel));
-    const transitOpen = root.querySelector('[data-stock-transit]')?.open;
     const issuesOpen = root.querySelector('[data-stock-issues]')?.open;
     const showOptions = [['','Все модели'],['positive','С остатком'],['zero','Нулевой остаток'],['unknown','Есть неизвестный остаток']];
     if (!showOptions.some(([value])=>value===state.availability)) state.availability = '';
-    root.innerHTML = `<div class="card finished-stock">
+    if (!['','tm','ru'].includes(state.warehouse)) state.warehouse='';
+    root.innerHTML = `<div class="card finished-stock fs-visual">
       <div class="card-header finished-header">
-        <div><h1>Остатки готовых товаров</h1><p class="section-hint">На ${dateLabel(date)}${state.date ? ' · '+esc(dates.get(date)) : ''}${date===today && monthEnd>today ? ' · конец месяца '+dateLabel(monthEnd) : ''}</p></div>
+        <div><div class="fs-eyebrow">SKOS FINANCE / СКЛАДСКОЙ УЧЁТ</div><h1>Остатки готовых товаров</h1><p class="section-hint">На ${dateLabel(date)}${state.date ? ' · '+esc(dates.get(date)) : ''}${date===today && monthEnd>today ? ' · конец месяца '+dateLabel(monthEnd) : ''}</p></div>
         <div class="row-actions finished-commands">
           ${canCount ? '<button type="button" class="btn btn-primary" data-count>Внести остаток</button>' : ''}
           ${canMove ? '<button type="button" class="btn" data-move="send">Отправить в РФ</button><button type="button" class="btn" data-move="market">Отгрузить на МП</button>' : ''}
           <details class="finished-tools"><summary>Ещё</summary><div class="finished-tool-list">
-            <button type="button" class="btn" data-export>Скачать CSV</button>
+            <button type="button" class="btn" data-export-summary>Скачать остатки по складам</button>
+            <button type="button" class="btn" data-export>Скачать полный учётный CSV</button>
+            <button type="button" class="btn" data-receive>Приёмка на склад РФ</button>
             ${canCount ? '<button type="button" class="btn" data-import>Загрузить CSV</button>' : ''}
             ${canMove ? '<button type="button" class="btn btn-danger" data-reset-stock>Очистить ручные остатки</button>' : ''}
           </div></details>
         </div>
       </div>
-      <div class="finished-totals" aria-live="polite"></div>
-      <details class="finished-panel finished-transit" data-stock-transit hidden ${transitOpen ? 'open' : ''}></details>
+      <div class="finished-totals fs-warehouse-totals" aria-live="polite"></div>
+      <p class="fs-scope-note">Итоги физических остатков: фабрика + склад РФ. Остатки маркетплейсов учитываются отдельно.</p>
       <details class="finished-panel finished-issues" data-stock-issues hidden ${issuesOpen ? 'open' : ''}></details>
-      <div class="finished-list-heading"><h2>По моделям</h2><span class="section-hint" data-stock-count aria-live="polite"></span></div>
+      <div class="finished-list-heading"><h2>Ассортимент</h2><span class="section-hint" data-stock-count aria-live="polite"></span></div>
       <div class="form-grid finished-filters" data-view-filters>
         <label>Поиск товара<input type="search" class="input" data-field="query" placeholder="Артикул или название" value="${esc(state.query || '')}"></label>
         <label>Дата остатка<select class="select" data-field="date"><option value="">Сегодня · ${dateLabel(today)}</option>
@@ -687,13 +695,15 @@
         <label>Модель / артикул<select class="select" data-field="model"></select></label>
         <label>Цвет<select class="select" data-field="color"></select></label>
         <label>Размер<select class="select" data-field="size"></select></label>
+        <label>Наличие на складе<select class="select" data-field="warehouse"><option value="">Все склады</option><option value="tm">На фабрике</option><option value="ru">Склад РФ</option></select></label>
         <label>Наличие<select class="select" data-field="availability">${showOptions.map(([value,label])=>
           `<option value="${value}" ${value===state.availability ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
       </div>
       <div class="finished-list-tools"><p class="section-hint">Прочерк означает, что остаток неизвестен. «Без разбивки» — количество без указания цвета и размера.</p>
         <button type="button" class="btn" data-clear-filters hidden>Сбросить фильтры</button></div>
       <div data-model-pages></div>
-      <div data-stock-models></div>
+      <div data-stock-models class="fs-model-grid"></div>
+      <section class="fs-cost-footer" aria-label="Себестоимость остатков"><div><h2>Себестоимость остатков</h2><p>Рассчитаем после ввода и сверки новых себестоимостей.</p></div><div><strong>— ₽</strong><small>Расчёт пока не подключён</small></div></section>
     </div>`;
     const field = id => root.querySelector(`[data-field="${id}"]`);
     const setOptions = (id,label,options) => {
@@ -704,33 +714,18 @@
     };
     field('date').value = state.date;
     const report = buildReport(date);
-    const prices = new Map();
-    let index;
-    const valueOf = (qty,model) => {
-      if (qty==null || qty===0) return qty;
-      if (!prices.has(model.art)) {
-        let price = window.directoryModelRubCost(model.art,period);
-        if (price==null) {
-          index ||= window.buildSkuIndex(period);
-          const meta = window.resolveMarketplaceMeta(index,'',model.art,model.dirLabel,'','',period,model.art);
-          if (meta.usd>0) price = window.reportCents(meta.usd*window.getAccountingRate(period))/100;
-        }
-        prices.set(model.art,price);
-      }
-      const price = prices.get(model.art);
-      return price==null ? null : window.reportCents(qty*price);
-    };
-    const money = value => value==null ? '—' : window.fmtReportRub(value/100);
-    const moneyCell = (qty,model)=>`<td class="stock-qty">${money(valueOf(total(qty),model))}</td>`;
-    drawTransit(root.querySelector('[data-stock-transit]'),store,date,report.models);
+    field('warehouse').value=state.warehouse;
     setOptions('model','Все модели',report.models.map(model=>[model.art,model.caption]));
     let visible = [];
     const modelsHost = root.querySelector('[data-stock-models]');
     const clear = root.querySelector('[data-clear-filters]');
-    const filterFields = ['query','model','color','size','availability'];
+    const filterFields = ['query','model','color','size','warehouse','availability'];
     const selected = () => ({...state,model:state.model || (visible.length===1 ? visible[0].art : '')});
-    const matchesAvailability = qty => state.availability==='positive' ? qty.some(value=>value>0) :
-      state.availability==='zero' ? total(qty)===0 : state.availability==='unknown' ? qty.some(value=>value==null) : true;
+    const matchesAvailability = qty => {
+      if(state.warehouse && !(qty[places.indexOf(state.warehouse)]>0)) return false;
+      return state.availability==='positive' ? displayPlaces.some(index=>qty[index]>0) :
+        state.availability==='zero' ? physicalTotal(qty)===0 : state.availability==='unknown' ? displayPlaces.some(index=>qty[index]==null) : true;
+    };
     const modelSearch = new Map(report.models.map(model=>[model.art,key([model.art,model.articleCode,model.dirLabel].join(' ')).replace(/ё/g,'е')]));
     function show() {
       const query = key(state.query).replace(/ё/g,'е').split(' ').filter(Boolean);
@@ -754,24 +749,28 @@
       root.querySelector('[data-stock-count]').textContent = `${fmt(visible.length)} из ${fmt(report.models.length)}`;
       const totals = sumKnown(visible);
       root.querySelector('.finished-totals').innerHTML = [...displayNames,'Итого по складам'].map((title,i)=> {
-        const place=displayPlaces[i], qty=place==null ? total(totals) : totals[place];
-        const values=visible.map(model=>valueOf(place==null ? total(model.qty) : model.qty[place],model));
-        const known=values.filter(value=>value!=null);
-        const partialValue = known.length!==values.length;
-        const value=known.length && (!partialValue || known.some(Boolean)) ? known.reduce((sum,value)=>sum+value,0) : null;
-        const partialQty = qty!=null && visible.some(model=>place==null ? model.qty.some(value=>value==null) : model.qty[place]==null);
-        return `<div><span>${title}</span><strong>${qty==null ? '—' : fmt(qty)+' шт.'}</strong>
-          <small>${value==null ? 'Себестоимость —' : money(value)+(partialValue ? ' · частичная оценка' : '')}</small>
-          ${partialQty ? '<small>Количество по известным остаткам</small>' : ''}</div>`;
+        const place=displayPlaces[i], qty=place==null ? physicalTotal(totals) : totals[place];
+        const partialQty = qty!=null && visible.some(model=>place==null ? physicalTotal(model.qty)==null : model.qty[place]==null);
+        const sub = ['Физический склад производства','Физический склад РФ','Фабрика + склад РФ'][i];
+        const icons=['🏭','📦','▦'];
+        return `<div class="fs-warehouse-card fs-warehouse-${i}"><span class="fs-warehouse-label"><i aria-hidden="true">${icons[i]}</i>${title}</span><strong>${qty==null ? '—' : fmt(qty)+' <small>шт.</small>'}</strong>
+          <small>${qty==null ? 'Нет подтверждённого количества' : partialQty ? 'Количество по известным остаткам' : sub}</small></div>`;
       }).join('');
       window.paginateRows(root.querySelector('[data-model-pages]'),visible,page=>{
-        modelsHost.innerHTML = page.map(model=>`<details class="finished-model" data-stock-model="${esc(model.art)}" ${openModels.has(model.art) ? 'open' : ''}>
-        <summary><span class="finished-model-name"><strong>${esc(model.articleCode || model.dirLabel)}</strong>
-          ${model.articleCode && model.articleCode!==model.dirLabel ? `<small>${esc(model.dirLabel)}</small>` : ''}
-          ${model.review ? '<span class="badge badge-amber">На сверку</span>' : ''}</span><span class="finished-model-meta">
-          ${displayPlaces.map((index,i)=>`<span><small>${displayNames[i]}</small>${fmt(model.qty[index])}</span>`).join('')}
-          <span><small>Итого, шт.</small>${fmt(total(model.qty))}</span><span><small>Себестоимость</small>${money(valueOf(total(model.qty),model))}</span></span></summary>
-        </details>`).join('') || '<p class="section-hint">По выбранным фильтрам товаров нет.</p>';
+        modelsHost.innerHTML = page.map(model=>{
+          const sizes=[...new Set(model.rows.map(row=>row.size).filter(Boolean))].sort(window.compareSkosSizes);
+          const colors=[...new Set(model.rows.map(row=>row.color).filter(Boolean))];
+          return `<details class="finished-model fs-model-card" data-stock-model="${esc(model.art)}" ${openModels.has(model.art) ? 'open' : ''}>
+          <summary><span class="fs-model-head">${stockImage(model)}<span class="finished-model-name"><strong>${esc(model.articleCode || model.art)}</strong>
+            ${model.dirLabel && model.dirLabel!==(model.articleCode||model.art) ? `<small>${esc(model.dirLabel)}</small>` : ''}
+            ${model.review ? '<span class="badge badge-amber">На сверку</span>' : ''}</span></span>
+          <span class="fs-model-stats">${displayPlaces.map((index,i)=>`<span class="fs-model-place fs-place-${i}"><small>${displayNames[i]}</small><strong>${fmt(model.qty[index])}${model.qty[index]==null?'':' шт.'}</strong></span>`).join('')}
+            <span class="fs-model-place fs-model-total"><small>Итого</small><strong>${fmt(physicalTotal(model.qty))}${physicalTotal(model.qty)==null?'':' шт.'}</strong></span></span>
+          <span class="fs-size-chips" aria-label="Размеры справочника">${sizes.slice(0,8).map(size=>`<small>${esc(size)}</small>`).join('')}${sizes.length>8?`<small>+${sizes.length-8}</small>`:''}${!sizes.length?'<small>Размеры не указаны</small>':''}</span>
+          <span class="fs-model-more">Цвета и размеры <small>${fmt(colors.length)} цветов · ${fmt(sizes.length)} размеров</small></span></summary>
+          </details>`;
+        }).join('') || '<p class="section-hint">По выбранным фильтрам товаров нет.</p>';
+        modelsHost.querySelectorAll('.fs-model-photo[src]').forEach(img=>img.addEventListener('error',()=>{const placeholder=document.createElement('span');placeholder.className='fs-model-photo fs-model-placeholder';placeholder.textContent='SKOS';img.replaceWith(placeholder);},{once:true}));
         for (const [i,panel] of [...modelsHost.querySelectorAll('[data-stock-model]')].entries()) {
           const model = page[i];
           const mount = () => {
@@ -782,8 +781,8 @@
               ${model.factDate ? `<p class="section-hint">Последний учтённый факт · ${dateLabel(model.factDate)}</p>` : ''}
               ${canCount && !model.arch ? '<button type="button" class="btn" data-model-count>Внести остаток по модели</button>' : ''}
               ${model.rows.length ? `<div data-stock-pages></div><div class="director-table"><table>
-              <thead><tr><th>Цвет</th><th>Размер</th>${[...displayNames,'Итого'].map(title=>`<th class="stock-qty">${title} (шт.)</th>`).join('')}<th class="stock-qty">Себестоимость (₽)</th></tr></thead>
-              <tbody></tbody><tfoot><tr><th colspan="2">Итого по модели</th>${qtyCells(model.qty)}${moneyCell(model.qty,model)}</tr></tfoot></table></div>` :
+              <thead><tr><th>Цвет</th><th>Размер</th>${[...displayNames,'Итого'].map(title=>`<th class="stock-qty">${title} (шт.)</th>`).join('')}</tr></thead>
+              <tbody></tbody><tfoot><tr><th colspan="2">Итого по модели</th>${qtyCells(model.qty)}</tr></tfoot></table></div>` :
               '<p class="section-hint">Остатки по модели пока не внесены.</p>'}`;
             panel.append(body);
             body.querySelector('[data-model-count]')?.addEventListener('click',()=>openCountDialog({...state,model:model.art},false));
@@ -791,7 +790,7 @@
             const table = body.querySelector('tbody');
             window.paginateRows(body.querySelector('[data-stock-pages]'),model.rows,rows=>{
               table.innerHTML = rows.map(row=>`<tr><td>${esc(row.color || (row.size?'—':'Без разбивки'))}</td>
-              <td>${esc(row.size || '—')}</td>${qtyCells(row.qty)}${moneyCell(row.qty,model)}</tr>`).join('');
+              <td>${esc(row.size || '—')}</td>${qtyCells(row.qty)}</tr>`).join('');
             },pageSize);
           };
           if (panel.open) mount();
@@ -828,6 +827,20 @@
       button.onclick=()=>openStockMovement(store,button.dataset.move,selected());
     }
     root.querySelector('[data-reset-stock]')?.addEventListener('click',()=>resetManualStock(store));
+    root.querySelector('[data-receive]').onclick = () => {
+      const dialog=document.createElement('dialog');
+      dialog.className='card report-column-dialog fs-receive-dialog';
+      dialog.innerHTML='<h2>Приёмка на склад РФ</h2><p class="section-hint">Служебная операция по ранее отправленным партиям; остаток склада изменяется только после фактического приёма.</p><details class="finished-panel finished-transit" open></details><p data-no-receive class="section-hint" hidden>Нет зарегистрированных партий для приёмки.</p><button type="button" class="btn" data-close>Закрыть</button>';
+      document.body.append(dialog);
+      if(!drawTransit(dialog.querySelector('details'),store,date,report.models)) dialog.querySelector('[data-no-receive]').hidden=false;
+      dialog.querySelector('[data-close]').onclick=()=>dialog.close();
+      dialog.onclose=()=>dialog.remove();
+      dialog.showModal();
+    };
+    root.querySelector('[data-export-summary]').onclick = () => {
+      const rows=visible.flatMap(model=>(model.rows.length?model.rows:[{color:'',size:'',qty:model.qty}]).map(row=>[date,model.articleCode||model.art,model.dirLabel,row.color,row.size,...displayPlaces.map(index=>row.qty[index]),physicalTotal(row.qty)]));
+      download([['Остаток на','Артикул','Модель','Цвет','Размер','Фабрика','Склад РФ','Итого по складам'],...rows],'SKOS-физические-склады-'+date);
+    };
     root.querySelector('[data-export]').onclick = () => {
       const date = field('date').value || today;
       const rows = visible.flatMap(model=>(model.rows.length ? model.rows : [{color:'',size:'',qty:model.qty}])
