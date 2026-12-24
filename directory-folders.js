@@ -355,104 +355,16 @@
       return cache.get(period).get(window.canonicalDirectoryModel(art));
     };
   };
-  function legacyModelCost(article,date) {
-    const models = window.db.erp?.directoryModels;
-    if (!models || !Object.hasOwn(models,article)) return undefined;
-    const view = window.directoryRecordView(models[article],date);
-    return view.dirExists && view.unitUsd > 0 ? view.unitUsd : undefined;
-  }
-
-  const modelPrices = (article) => {
-    const rows = window.db.erp?.modelRubCosts;
-    return rows && Object.hasOwn(rows,article) && Array.isArray(rows[article]) ? rows[article] : [];
+  // All original imported costs were rejected by the owner. Only newly entered, confirmed recipes are active.
+  const modelPrices=article=>window.SkosCostV2?.getPrices(article)||[];
+  window.initializeProductionModelCosts=()=>{};
+  window.directoryModelRubCost=(article,date)=>window.SkosCostV2?.read(article,window.directoryMonth(date));
+  window.directoryModelCost=(article,date)=>{
+    const month=window.directoryMonth(date),rub=window.directoryModelRubCost(article,month);
+    return rub>0?rub/window.getAccountingRate(month):undefined;
   };
-  const firstModelMonth = '2026-01';
-  const initialModelRate = 82;
-  const recipeModelPrices = new WeakMap();
-  const firstModelRub = usd => window.reportCents(Number(usd) * initialModelRate) / 100;
-
-  function recipeModelCosts(store,day,models) {
-    const recipes = window.inventoryModelCostTotals(store,day);
-    const keys = new Set(models.map(row=>row.art));
-    const byName = new Map();
-    for (const {name,art} of models) byName.set(name,byName.has(name) ? null : art);
-    return new Map(models.map(({art,name})=>[art,recipes.get(art) ??
-      (!keys.has(name) && byName.get(name)===art ? recipes.get(name) : undefined)]));
-  }
-
-  window.initializeProductionModelCosts = (refresh = false) => {
-    if (!window.inventoryModelCostTotals) return;
-    const store = window.ensureStore();
-    if (!refresh && recipeModelPrices.has(store)) return;
-    const day = window.today();
-    const costs = recipeModelCosts(store,day,window.directoryModels(day));
-    const cached = recipeModelPrices.get(store) || new Map();
-    for (const [art,usd] of costs) {
-      if (cached.has(art) || modelPrices(art).some(row=>!row.monthOnly)) continue;
-      const rub = firstModelRub(usd);
-      if (!Number.isFinite(rub) || rub<=0) continue;
-      cached.set(art,rub);
-    }
-    recipeModelPrices.set(store,cached);
-    if (window.__skosReadOnly) return;
-    const added = [...cached].filter(([art])=>!modelPrices(art).some(row=>!row.monthOnly));
-    if (added.length) store.modelRubCosts = {...store.modelRubCosts,...Object.fromEntries(added.map(([art,rub])=>
-      [art,[...modelPrices(art),{from:firstModelMonth,rub,monthOnly:false}]]))};
-  };
-
-  window.directoryModelRubCost = (article,date) => {
-    const period = window.directoryMonth(date);
-    const prices = modelPrices(article);
-    const active = prices.find(row=>row.from===period && row.monthOnly) ||
-      prices.filter(row=>!row.monthOnly && row.from<=period).sort((a,b)=>b.from.localeCompare(a.from))[0];
-    return active?.rub ?? (period>=firstModelMonth && !prices.some(row=>!row.monthOnly)
-      ? recipeModelPrices.get(window.db.erp)?.get(article) : undefined);
-  };
-  window.directoryModelCost = (article,date) => {
-    const rub = window.directoryModelRubCost(article,date);
-    return rub > 0 ? rub / window.getAccountingRate(window.directoryMonth(date)) : legacyModelCost(article,date);
-  };
-
-  function saveModelPrice(store, article, from, rub, monthOnly) {
-    const old = modelPrices(article).filter(row=>row.from!==from || !!row.monthOnly!==monthOnly);
-    store.modelRubCosts = {...store.modelRubCosts, [article]:[...old,{from,rub,monthOnly}]};
-  }
-
-  // The dedicated private cost catalog uses the existing model price register.
-  window.saveSkosCatalogCost = function(article, month, rub, scope, components, note, previousRub) {
-    if (!window.directoryCanChange(month) || !['month','from'].includes(scope) ||
-        !Number.isFinite(rub) || rub<=0 || rub>1e8 || !components || typeof components!=='object') throw Error('Проверьте сумму, период и доступ.');
-    const store=window.ensureStore();
-    const model=window.directoryModels(month).find(row=>row.art===article && !row.arch && window.canonicalDirectoryModel(row.art)===row.art);
-    if (!model) throw Error('Модель не найдена или в архиве.');
-    const allowed=['fabric','accessories','sewing','pack','delivery','customs','other'];
-    if (Object.keys(components).some(k=>!allowed.includes(k)) ||
-        Object.values(components).some(v=>v!==null&&(!Number.isFinite(v)||v<0||v>1e8))) throw Error('Проверьте расходы.');
-    rub=Math.round(rub*100)/100;
-    const monthOnly=scope==='month';
-    // A forward change may not silently modify a closed month in its effective interval.
-    if (!monthOnly && Object.keys(window.db.locked||{}).some(m=>m>=month && window.db.locked[m])) throw Error('В будущем периоде есть закрытый месяц. Используйте уточнение открытого месяца.');
-    const normalized = value => String(value||'').trim().toUpperCase().replace(/Ё/g,'Е').replace(/[–—]/g,'-').replace(/\s+/g,' ').replace(/^SKOS[ _-]+/,'SKOS-');
-    const code=normalized(model.articleCode||model.art);
-    const overrides=Array.isArray(store.unitCostOverrides)?store.unitCostOverrides:[];
-    const matching=o=>normalized(o.article)===code && o.month===month && (o.scope==='model'||!monthOnly&&o.scope==='model-from');
-    const replaced=overrides.filter(matching);
-    const next=overrides.filter(o=>!matching(o));
-    // Preserve exact variant exceptions; they are editable separately in the catalog.
-    if (!monthOnly) next.push({month,scope:'model-from',article:code,rub});
-    if (monthOnly || replaced.some(o=>o.scope==='model')) next.push({month,scope:'model',article:code,rub});
-    // Ensure the current month-only directory row cannot mask the new forward price.
-    if (!monthOnly && modelPrices(article).some(p=>p.from===month&&p.monthOnly)) saveModelPrice(store,article,month,rub,true);
-    const previous=Number.isFinite(previousRub)&&previousRub>0?previousRub:window.directoryModelRubCost(article,month)??null;
-    saveModelPrice(store,article,month,rub,monthOnly);
-    store.unitCostOverrides=next;
-    const history=Array.isArray(store.modelCostAudit)?store.modelCostAudit:[];
-    store.modelCostAudit=[...history,{id:crypto.randomUUID(),article,month,scope,rub,previous,components:{...components},note:String(note||'').slice(0,300),at:new Date().toISOString(),replaced}];
-    window.recalculateMarketplaceModelCost(article,month,undefined,monthOnly?month:'');
-    window.save(true);
-    return true;
-  };
-
+  // Legacy model and production cards may display metadata but may not repopulate reset prices.
+  function saveModelPrice(){throw Error('Введите новую стоимость в разделе «Себестоимость товаров».');}
   window.setDirectoryModelArchived = (model,period,arch) => {
     if (!window.directoryCanChange(period) || !model || window.canonicalDirectoryModel(model.art)!==model.art) return false;
     const store = window.ensureStore();
@@ -467,35 +379,7 @@
     return month===12 ? (year+1)+'-01' : year+'-'+String(month+1).padStart(2,'0');
   }
 
-  window.migrateSkosModelCosts = () => {
-    const day = window.today(), period = day.slice(0,7);
-    if (!window.directoryCanChange(period)) return;
-    window.initializeProductionModelCosts(true);
-    const store = window.ensureStore();
-    const costs = new Map();
-    for (const sku of window.db.skus || []) {
-      if (!sku.art || !(Number(sku.usd)>0)) continue;
-      if (!costs.has(sku.art)) costs.set(sku.art,new Set());
-      costs.get(sku.art).add(Number(sku.usd));
-    }
-    const plans = [];
-    let conflicts = 0;
-    const models = window.directoryModels(period);
-    for (const {art} of models) {
-      if (modelPrices(art).some(row=>!row.monthOnly)) continue;
-      const modelUsd = legacyModelCost(art,period);
-      const variants = costs.get(art);
-      if (modelUsd == null && variants?.size>1) { conflicts++; continue; }
-      const rub = firstModelRub(modelUsd ?? variants?.values().next().value);
-      if (Number.isFinite(rub) && rub>0) plans.push([art,rub]);
-    }
-    if (!plans.length) return window.showToastProgress(conflicts ? 'У моделей разные цены. Укажите единую цену в карточке.' : 'Новых цен для переноса нет.', 4000);
-    if (!confirm(`Зафиксировать ${plans.length} цен в рублях по курсу ${initialModelRate} ₽ за 1 $ с 01.01.2026?${conflicts ? ` Моделей с разными ценами: ${conflicts}.` : ''}`)) return;
-    for (const [art,rub] of plans) saveModelPrice(store,art,firstModelMonth,rub,false);
-    window.save(true);
-    window.render();
-    window.showToastProgress(`Перенесено моделей: ${plans.length}.`,4000);
-  };
+  window.migrateSkosModelCosts=()=>window.showToastProgress('Старые цены отключены. Заполните новый каталог.',4000);
   const articleLinkBase = {model:''};
   const articleLink = (record,period) => stateAt(record,articleLinkBase,period,'articleLinkHistory').model;
   window.marketplaceArticleKey = value => norm(value).replace(/[–—]/g,'-').replace(/\s+/g,' ');
@@ -999,11 +883,10 @@
     const canEdit = window.directoryCanChange(period) && !row.arch;
     const currentMonth = window.today().slice(0,7);
     const futureMonth = nextMonth(currentMonth);
-    const showCost = window.db.tab!=='dict' || Boolean(recipeEditor);
+    const showCost = false; // only new cost catalog may edit active prices
     const canPrice = showCost && !row.arch && (canEdit || window.directoryCanChange(futureMonth));
     const enteredCost = newModel ? undefined : window.directoryModelRubCost(article,period);
-    const effectiveCost = newModel ? 0 : enteredCost ?? window.resolveMarketplaceMeta(window.buildSkuIndex(),'',
-      article,'','','',period,article).usd * window.getAccountingRate(period);
+    const effectiveCost = newModel ? 0 : enteredCost;
     const scheduledCost = newModel ? undefined : window.directoryModelRubCost(article,futureMonth);
     const articleKey = window.marketplaceArticleKey(row.articleCode);
     const aliases = newModel ? [] : [...window.directoryArticleLinks(period)]
