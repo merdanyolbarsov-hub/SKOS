@@ -1,6 +1,11 @@
 (() => {
   'use strict';
 
+  // A deliberate refresh button bypasses the short shared read cache.
+  window.document?.addEventListener('click',event=>{
+    const button=event.target?.closest?.('button');
+    if(button?.textContent?.trim()==='Обновить')window.skosDotReportStore?.invalidateCache?.();
+  },true);
   const slots = new Set([0,3,6,9,12,15,18,21]);
   const roleAllowsRead = role => role==='owner' || role==='viewer';
   const error = (message,status,code) => Object.assign(new Error(message),{status,code});
@@ -56,6 +61,32 @@
       return sdk.query(reports,sdk.where('date','>=',from),sdk.where('date','<=',through),sdk.orderBy('date','desc'));
     };
 
+    // In-memory only, per authenticated store. Multiple dashboard widgets use
+    // the same 90-day interval: one server query, shared by all of them.
+    // Do not cache failures or serve a former user's session.
+    const rangeReads = new Map();
+    const RANGE_TTL = 90000;
+    let cacheGeneration = 0;
+    function invalidateCache(){cacheGeneration++;rangeReads.clear();}
+    function cachedRange(from,through) {
+      const role=currentRole();
+      if(!roleAllowsRead(role))throw noAccess();
+      const query=rangeQuery(from,through),key=role+'|'+from+'|'+through;
+      const now=Date.now(),old=rangeReads.get(key);
+      if(old && old.until>now)return old.promise;
+      if(old)rangeReads.delete(key);
+      const generation=cacheGeneration;
+      const entry={until:Infinity,promise:null};
+      entry.promise=Promise.resolve().then(()=>sdk.getDocsFromServer(query)).then(result=>{
+        if(currentRole()!==role)throw noAccess();
+        if(cacheGeneration===generation&&rangeReads.get(key)===entry)entry.until=Date.now()+RANGE_TTL;
+        return result;
+      }).catch(failure=>{if(rangeReads.get(key)===entry)rangeReads.delete(key);throw failure;});
+      rangeReads.set(key,entry);
+      while(rangeReads.size>8)rangeReads.delete(rangeReads.keys().next().value);
+      return entry.promise;
+    }
+
     function prepare({date,slot,body,payload}) {
       if (!validDate(date) || !slots.has(slot)) throw error('Проверьте дату и время отчёта.',400,'dot-report-slot');
       const structured = payload!==undefined;
@@ -99,6 +130,7 @@
         transaction.set(ref,{...report,receivedAt:sdk.serverTimestamp()});
         return {id,duplicate:false};
       });
+      invalidateCache();
       return {...result,...report,...(payload && {payload})};
     }
 
@@ -118,9 +150,10 @@
     }
 
     return {
+      invalidateCache,
       async listDetails(from,through) {
         if (!roleAllowsRead(currentRole())) throw noAccess();
-        const result=await sdk.getDocsFromServer(rangeQuery(from,through));
+        const result=await cachedRange(from,through);
         return window.skosSalesDetailSchema?.assemble(orderedReports(result).map(r=>detailPart(r.body))) || [];
       },
       async submitDetails({payload,onProgress}={}) {
@@ -129,7 +162,8 @@
         const schema=window.skosSalesDetailSchema;
         if(!schema)throw error('Детализация недоступна.',503,'sales-detail');
         const records=await schema.split(payload);let saved=0,duplicate=0;
-        for(let i=0;i<records.length;i+=4){
+        invalidateCache();
+        try { for(let i=0;i<records.length;i+=4){
           await Promise.all(records.slice(i,i+4).map(async record=>{
             if(currentRole()!==role)throw noAccess();
             const msk=new Date(Date.parse(record.asOf)+3*3600000),date=msk.toISOString().slice(0,10),slot=Math.floor(msk.getUTCHours()/3)*3;
@@ -148,6 +182,7 @@
           onProgress?.({completed:saved+duplicate,total:records.length});
         }
         return {total:records.length,saved,duplicate};
+        } finally { invalidateCache(); }
       },
       async exportStructured() {
         const role = currentRole();
@@ -200,7 +235,7 @@
 
       async listRange(from,through) {
         if (!roleAllowsRead(currentRole())) throw noAccess();
-        return latestStructured(await sdk.getDocsFromServer(rangeQuery(from,through)),acceptPayload);
+        return latestStructured(await cachedRange(from,through),acceptPayload);
       },
 
       watchRange(from,through,onChange,onError) {
@@ -208,6 +243,7 @@
         if (!roleAllowsRead(role)) throw noAccess();
         return sdk.onSnapshot(rangeQuery(from,through),{includeMetadataChanges:true},snapshot=>{
           if (currentRole()===role && !snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites) {
+            invalidateCache();
             onChange(latestStructured(snapshot,acceptPayload));
           }
         },failure=>{
