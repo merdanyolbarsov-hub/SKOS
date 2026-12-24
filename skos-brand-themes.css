@@ -10,7 +10,8 @@
   --amber-ink:#f4cd83; --amber-fill:#443622;
   --surface-shadow:0 6px 20px #0003;
 }
-:root[data-theme="studio"] {
+:root[data-theme="studio"],
+:root[data-theme="studio"] #tab-dash {
   color-scheme:light;
   --canvas:#f7f5f0; --surface:#fffdf9; --inside:#f1eee8; --hover:#eae6de;
   --ink:#17202e; --muted:#526070; --line:#dedbd4; --accent:#4949a6;
@@ -90,6 +91,13 @@
 :root[data-theme="studio"] #cross-summary .xc-kpi strong{color:var(--tone)}
 /* Native Ozon cards use the original accounting components. Keep the existing
    metric classes and color roles; no metric content is duplicated. */
+/* The legacy summary sets its own dark palette on #tab-dash. Override
+   that scope and the original native metric dialogs for full light contrast. */
+:root[data-theme="studio"] :is(#summary-kpis,#summary-range-report,.summary-overview-heading,.summary-period-dialog,.summary-metric-dialog,#tab-dash .summary-filters) {
+  --summary-accent:#4949a6;--summary-lead-start:#e9e9f8;--summary-lead-end:#f5f1eb;
+  --summary-data-head:#e9e9f8;--summary-expense:#a52639;--summary-income:#126940;
+  --summary-tone-fill:var(--blue-fill);--summary-sheet-shadow:0 15px 45px #35382e33;
+}
 :root[data-theme="studio"] #tab-dash .summary-kpi-card {background:var(--surface);border-color:var(--line)}
 :root[data-theme="studio"] #tab-dash .summary-kpi-card[data-tone="gain"] {background:var(--profit-fill);--summary-income:var(--profit)}
 :root[data-theme="studio"] #tab-dash .summary-kpi-card:is([data-tone="expense"],[data-tone="loss"]){background:var(--loss-fill);--summary-expense:var(--loss)}
