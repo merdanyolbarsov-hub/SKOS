@@ -1,11 +1,11 @@
 import {paintDataCoverage,coverageMessage} from './data-coverage.mjs?v=20261224-1';
 import {paintPayoutOverview} from './payout-overview.mjs?v=20261223-1';
-import {paintExecutiveCross,setMarketplaceIcon} from './summary-executive-cross.mjs?v=20261224-review';
-import {addReviewData} from './summary-order-review.mjs?v=20261224-1';
+import {paintExecutiveCross,setMarketplaceIcon} from './summary-executive-cross.mjs?v=20261224-wbprice';
+import {addReviewData} from './summary-order-review.mjs?v=20261224-wbprice';
 import {ymIds,summarizeYM,paintYMFinance} from './ym-movement.mjs?v=2';
-import {summarizeSalesProcess} from './sales-process.mjs?v=20261224-schemes-1';
-import {summarizeWB} from './wb-finance.mjs?v=20261223-wb-4';
-import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=20261224-review';
+import {summarizeSalesProcess} from './sales-process.mjs?v=20261224-wbprice';
+import {summarizeWB} from './wb-finance.mjs?v=20261224-wbprice';
+import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=20261224-wbprice';
 const shopNames={'3382282':'ООО «СКОС»','189791':'MSKOS FASHION','721932':'KEMOFF',ALL:'Все 3 юрлица'};
 const msk=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 let seq=0, cache,payoutSeq=0;

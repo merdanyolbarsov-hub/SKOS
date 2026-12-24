@@ -18,7 +18,7 @@ function cashAccrual(details,ids,range){
  return {total:val('settled')+val('pending'),settled:val('settled'),pending:val('pending')};
 }
 export function addReviewData(details,range,wb,ym){
- if(wb){wb.buyer=buyer(details,'wbBuyer',wb.ids,range,wb.order?.qty);wb.flowFull=wb.ids.every(id=>details.some(s=>s.shop===id&&s.kind==='wbOrders'&&!s.stale&&s.from<=range.from&&s.through>=range.through));}
+ if(wb){wb.flowFull=wb.ids.every(id=>details.some(s=>s.shop===id&&s.kind==='wbOrders'&&!s.stale&&s.from<=range.from&&s.through>=range.through));wb.buyer=buyer(details,'wbBuyer',wb.ids,range,wb.flowFull?wb.cohort?.qty:wb.order?.qty);wb.buyer.source='лента заказов';wb.buyer.summaryUnits=wb.order?.qty;if(!wb.flowFull){wb.buyer.full=false;wb.buyer.total=null;}}
  if(ym){ym.buyer=buyer(details,'ymBuyer',ym.ids,range,ym.order?.qty);ym.cashAccrual=cashAccrual(details,ym.ids,range);ym.flowFull=ym.ids.every(id=>details.some(s=>s.shop===id&&s.kind==='ymOrders'&&!s.stale&&s.from<=range.from&&s.through>=range.through));}
  return {wb,ym};
 }
@@ -40,7 +40,7 @@ export function flowTable(wb,ym,selected){
  if(!models.length)return '';
  return '<section class="sp-board-section xc-flow-review"><header><h2>Куда делись заказанные товары</h2><p>Взаимоисключающие статусы на момент выгрузки; все товары, включая находящиеся в процессе.</p></header><div class="xc-market-grid">'+models.map(m=>{
   const total=m.rows.reduce((s,r)=>s+r[1],0),gap=m.total-total;
-  const rows=[...m.rows,...(gap>0?[['Не сопоставлено с лентой',gap,'warn']]:[])];
-  return '<article class="xc-market"><header><h3>'+m.name+'</h3><p>Заказано <b>'+n(m.total)+' шт.</b> · '+(gap===0?'Сошлось: '+n(total)+' шт.':gap>0?'Статус отсутствует для '+n(gap)+' шт.':'Лента больше сводки на '+n(-gap)+' шт.; проверьте даты')+'</p></header>'+rows.map(([label,qty,tone])=>'<div class="xc-status-row '+tone+'"><span>'+label+'</span><b>'+n(qty)+' шт.</b><small>'+pct(qty,m.total)+'</small></div>').join('')+'<div class="xc-flow-total">Итого по статусам <b>'+n(gap>0?total+gap:total)+' шт.</b></div></article>';
+  const rows=m.rows;
+  return '<article class="xc-market"><header><h3>'+m.name+'</h3><p>По ленте <b>'+n(total)+' шт.</b> · дневная сводка '+n(m.total)+' шт. · '+(gap===0?'Сошлось':gap>0?'В сводке на '+n(gap)+' шт. больше':'В ленте на '+n(-gap)+' шт. больше')+'</p></header>'+rows.map(([label,qty,tone])=>'<div class="xc-status-row '+tone+'"><span>'+label+'</span><b>'+n(qty)+' шт.</b><small>'+pct(qty,total)+'</small></div>').join('')+'<div class="xc-flow-total">Итого по статусам <b>'+n(total)+' шт.</b></div></article>';
  }).join('')+'</div></section>';
 }

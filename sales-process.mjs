@@ -1,8 +1,9 @@
+import {addReviewData} from './summary-order-review.mjs?v=20261224-wbprice';
 import {renderSchemeMovement} from './scheme-movement.mjs?v=20261224-1';
 import {renderMovementOverview} from './movement-overview.mjs?v=20261223-1';
 import {renderSalesProcessBoard} from './sales-process-board.mjs?v=20261223-1';
-import {summarizeWB,paintWB} from './wb-finance.mjs?v=20261223-wb-4';
-import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=4';
+import {summarizeWB,paintWB} from './wb-finance.mjs?v=20261224-wbprice';
+import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=20261224-wbprice';
 import {ymIds,summarizeYM,paintYM} from './ym-movement.mjs?v=2';
 export const shops = Object.freeze({'3382282':'ООО «СКОС»','189791':'MSKOS FASHION','721932':'KEMOFF'});
 export const stages = Object.freeze([['assembly','Ожидает сборки'],['dispatch','Ожидает отгрузки'],['transit','Доставляется'],['pickup','Ожидает в ПВЗ'],['delivered','Доставлено'],['cancelled','Отменено'],['other','Другой статус']]);
@@ -123,7 +124,7 @@ async function load(force=false,refreshDetails=false){
     if(token!==request||current!==window.skosDotReportStore)return;
     if(range.scheme!=='ALL'){renderSchemeMovement(out,details,range);status.textContent=detailsError?'Не удалось загрузить детализацию.':'';return;}
     const wb=summarizeWB(details,range.from,range.through,wbIds[range.shop]);
-    const ym=summarizeYM(details,range.from,range.through,ymIds[range.shop]);
+    const ym=summarizeYM(details,range.from,range.through,ymIds[range.shop]);addReviewData(details,range,wb,ym);
     const overview=document.createElement('div');out.append(overview);
     renderMovementOverview(overview,r,wb,ym,range.market);
     if(range.market==='ALL'){
