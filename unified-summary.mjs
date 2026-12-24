@@ -1,3 +1,4 @@
+import {paintDataCoverage,coverageMessage} from './data-coverage.mjs?v=20261224-1';
 import {paintPayoutOverview} from './payout-overview.mjs?v=20261223-1';
 import {paintExecutiveCross,setMarketplaceIcon} from './summary-executive-cross.mjs?v=20261224-review';
 import {addReviewData} from './summary-order-review.mjs?v=20261224-1';
@@ -10,7 +11,7 @@ const msk=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'nu
 let seq=0, cache,payoutSeq=0;
 const payoutHost=()=>document.getElementById('payout-overview');
 const payMessage=t=>{const h=payoutHost();if(h)h.textContent=t;};
-async function loadOzonPayout(shop,market){const key=++payoutSeq;const h=payoutHost(),store=window.skosDotReportStore;if(!h)return;payMessage('Загружаем календарь выплат…');if(!shop||!store?.listDetails){payMessage('Не удалось загрузить календарь выплат.');return;}try{const today=msk(),since=new Date(Date.parse(today)-90*86400000).toISOString().slice(0,10);const d=await store.listDetails(since,today);if(key===payoutSeq&&window.db?.tab==='dash')paintPayoutOverview(h,d,shop,market);}catch{if(key===payoutSeq)payMessage('Не удалось загрузить календарь выплат.');}}
+async function loadOzonPayout(shop,market){const key=++payoutSeq;const h=payoutHost(),store=window.skosDotReportStore;if(!h)return;payMessage('Загружаем календарь выплат…');coverageMessage();if(!shop||!store?.listDetails){payMessage('Не удалось загрузить календарь выплат.');coverageMessage('Данные: войдите в SKOS Finance');return;}try{const today=msk(),since=new Date(Date.parse(today)-90*86400000).toISOString().slice(0,10);const [d,reports]=await Promise.all([store.listDetails(since,today),store.listRange(since,today)]);if(key===payoutSeq&&window.db?.tab==='dash'){paintDataCoverage(reports,d,{from:since,today});paintPayoutOverview(h,d,shop,market);}}catch{if(key===payoutSeq){payMessage('Не удалось загрузить календарь выплат.');coverageMessage('Данные: не удалось проверить');}}}
 
 function resolveShop(org){
  if(org==='ALL'||org==='DOT:ALL')return 'ALL';
@@ -46,20 +47,23 @@ function dates({year,month,range}){
 window.hideCrossSummary=()=>{seq++;let h=document.getElementById('cross-summary');h?.classList.add('hidden');document.getElementById('tab-dash')?.classList.remove('cross-summary-active');};
 window.renderCrossSummary=async ({year,month,org,market,scheme,range})=>{
  const t=document.getElementById('tab-dash'),h=document.getElementById('cross-summary');if(!h)return;
- t.classList.add('cross-summary-active');h.classList.remove('hidden');setMarketplaceIcon(market);++payoutSeq;payMessage('Загружаем календарь выплат…');
+ t.classList.add('cross-summary-active');h.classList.remove('hidden');setMarketplaceIcon(market);++payoutSeq;payMessage('Загружаем календарь выплат…');coverageMessage();
  const id=++seq,shop=resolveShop(org),d=dates({year,month,range});
  const msg=s=>h.innerHTML='<p class="sp-alert sp-warning">'+s+'</p>';
- if(!shop){msg('Для выбранного юридического лица магазин DOT не сопоставлен.');return;}
+ if(!shop){msg('Для выбранного юридического лица магазин DOT не сопоставлен.');void loadOzonPayout('ALL',market);return;}
  if(scheme!=='ALL'){msg('Финансовые отчёты WB не делятся достоверно по FBO/FBS. Выберите «Все схемы».');void loadOzonPayout(shop,market);return;}
- if(d.from>d.through){msg('Нет данных за будущий период.');return;}
+ if(d.from>d.through){msg('Нет данных за будущий период.');void loadOzonPayout(shop,market);return;}
  const span=(Date.parse(d.through)-Date.parse(d.from))/86400000+1;
- if(span>366){msg('Выберите период не более 366 дней для точного сопоставления.');return;}
+ if(span>366){msg('Выберите период не более 366 дней для точного сопоставления.');void loadOzonPayout(shop,market);return;}
 
- const store=window.skosDotReportStore;if(!store?.listDetails){msg('Войдите в SKOS Finance для просмотра.');return;}
+ const store=window.skosDotReportStore;if(!store?.listDetails){msg('Войдите в SKOS Finance для просмотра.');coverageMessage('Данные: войдите в SKOS Finance');return;}
  const key=JSON.stringify([d,market,shop]);h.innerHTML='<div class="sp-muted">Загружаем отчёты площадок…</div>';
  try{
  const today=msk(),since=new Date(Date.parse(today)-90*86400000).toISOString().slice(0,10);
- const [rows,details]=await Promise.all([market==='ALL'?store.listRange(d.from,d.through):Promise.resolve([]),store.listDetails(since,today)]);
+ const [globalRows,details]=await Promise.all([store.listRange(since,today),store.listDetails(since,today)]);
+ if(id!==seq||window.db?.tab!=='dash')return;
+ paintDataCoverage(globalRows,details,{from:since,today});
+ const rows=market==='ALL'?(d.from>=since&&d.through<=today?globalRows:await store.listRange(d.from,d.through)):[];
  if(id!==seq||window.db?.tab!=='dash')return;
  const oz=market==='ALL'?summarizeSalesProcess(rows,{...d,shop}):null;
  const wb=summarizeWB(details,d.from,d.through,wbIds[shop]);
@@ -67,7 +71,7 @@ window.renderCrossSummary=async ({year,month,org,market,scheme,range})=>{
  const cap=document.createElement('p');cap.className='sp-intro';cap.textContent='Период: '+d.from+' — '+d.through+(year==='ALL'&&!range?' · последние 90 дней':'')+' · '+shopNames[shop];
  const payout=payoutHost();if(payout)paintPayoutOverview(payout,details,shop,market);
  h.replaceChildren(cap);const overview=document.createElement('div');h.append(overview);paintExecutiveCross(overview,oz,wb,ym,market);const detail=document.createElement('details');detail.className='xc-detail';const label=document.createElement('summary');label.textContent='Все финансовые строки · подробная таблица';detail.append(label);const host=document.createElement('div');detail.append(host);h.append(detail);renderCrossTable(host,oz,wb,market,{finance:true,ym});if(market==='ALL'||market==='YM'){const panel=document.createElement('details');panel.className='xc-detail';const title=document.createElement('summary');title.textContent='Яндекс Маркет · рубли, баллы, выплаты и отчёты по дням';panel.append(title);const content=document.createElement('div');panel.append(content);h.append(panel);paintYMFinance(content,ym.finance,ym.ids);}
- }catch(e){if(id===seq){msg('Не удалось получить подтверждённые данные. Обновите сводку.');payMessage('Не удалось загрузить календарь выплат.');}}
+ }catch(e){if(id===seq){msg('Не удалось получить подтверждённые данные. Обновите сводку.');payMessage('Не удалось загрузить календарь выплат.');coverageMessage('Данные: не удалось проверить');}}
 };
 document.addEventListener('skos-sales-details-updated',()=>{if(window.db?.tab==='dash')window.render?.();});
 if(window.db?.tab==='dash')window.render?.();
