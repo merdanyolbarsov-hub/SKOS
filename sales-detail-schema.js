@@ -13,6 +13,7 @@ const kindStages={
  ymFinance:["saleCash","salePoints","refundCash","refundPoints","compensation","commissionCash","commissionPoints","logisticsCash","logisticsPoints","reverseCash","reversePoints","adCash","adPoints","paymentFees","otherCash","otherPoints","payoutSent","cashWithheld","cashRebate","pointsWithheld","pointsRebate"],
  ymDaily:['orderCount','cohortServices','cohortLogistics','cohortPromotion','cohortPlacement'],
  ymStock:['ownAvailable','ownReserved'],
+ ozCatalogStock:['fbsAvailable','fbsReserved','realFbsAvailable','fboAvailable','fboReserved'],
  wbOrders:['active','pickup','purchased','refused','returned'],
  wbReturns:['returnTransit','returnPickup','returnReceived','returnExpired'],
  wbDaily:['orderCount','ordered','sold','sale','loyaltyComp','transferGoods','logistics','storage','processing','other','penalty','feeAdjustment','loyaltyFee','loyaltyPoints','payoutTiming','payout','advertising'],
@@ -35,7 +36,7 @@ const integer=x=>Number.isSafeInteger(x)&&x>=0;
 function normalizeRows(input,kind){
  if(!Array.isArray(input)||input.length>50000)fail();
  return input.map(r=>{
-  if(!Array.isArray(r)||r.length!==9||!validDate(r[0])||!kindStages[kind]?.includes(r[1])||!/^\d{1,20}$/.test(r[2])||!bounded(r[3],100)||!bounded(r[4],120)||!((isLedger(kind)||kind==='wbStock'&&r[1]==='itemBuyout'||kind==='wbDaily'&&r[1]==='sold')?Number.isSafeInteger(r[5]):integer(r[5]))||(isLedger(kind)?!Number.isSafeInteger(r[6]):kind==='wbBuyer'||kind==='ymBuyer'||kind==='ymCashAccrual'||kind==='wbDaily'||kind==='wbStock'||kind==='ymDaily'||kind==='ymStock'||kind==='ymFinance'?(r[6]!==null&&!Number.isSafeInteger(r[6])):kind==='finance'?(r[5]!==0||!Number.isSafeInteger(r[6])):(r[5]===0||(r[6]!==null&&!integer(r[6]))))||!bounded(r[7],100)||!bounded(r[8],180))fail();
+  if(!Array.isArray(r)||r.length!==9||!validDate(r[0])||!kindStages[kind]?.includes(r[1])||!/^\d{1,20}$/.test(r[2])||!bounded(r[3],100)||!bounded(r[4],120)||!((isLedger(kind)||kind==='wbStock'&&r[1]==='itemBuyout'||kind==='wbDaily'&&r[1]==='sold')?Number.isSafeInteger(r[5]):integer(r[5]))||(isLedger(kind)?!Number.isSafeInteger(r[6]):kind==='wbBuyer'||kind==='ymBuyer'||kind==='ymCashAccrual'||kind==='wbDaily'||kind==='wbStock'||kind==='ymDaily'||kind==='ymStock'||kind==='ozCatalogStock'||kind==='ymFinance'?(r[6]!==null&&!Number.isSafeInteger(r[6])):kind==='finance'?(r[5]!==0||!Number.isSafeInteger(r[6])):(r[5]===0||(r[6]!==null&&!integer(r[6]))))||!bounded(r[7],100)||!bounded(r[8],180))fail();
   if(isLedger(kind)&&(!validDate(r[7])||r[7]>r[0]||(!['sale','return'].includes(r[1])&&r[5]!==0)||(r[1]==='coverage'&&(kind!=='wbLedger'||r[6]!==0||r[3]!==''))))fail();
   if((kind==='ozSchemeOrders'||kind==='wbSchemeOrders')&&!(['FBS','FBO','UNKNOWN'].includes(r[7])))fail();
   return r.slice();
