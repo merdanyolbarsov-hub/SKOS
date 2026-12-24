@@ -418,6 +418,41 @@
     store.modelRubCosts = {...store.modelRubCosts, [article]:[...old,{from,rub,monthOnly}]};
   }
 
+  // The dedicated private cost catalog uses the existing model price register.
+  window.saveSkosCatalogCost = function(article, month, rub, scope, components, note, previousRub) {
+    if (!window.directoryCanChange(month) || !['month','from'].includes(scope) ||
+        !Number.isFinite(rub) || rub<=0 || rub>1e8 || !components || typeof components!=='object') throw Error('Проверьте сумму, период и доступ.');
+    const store=window.ensureStore();
+    const model=window.directoryModels(month).find(row=>row.art===article && !row.arch && window.canonicalDirectoryModel(row.art)===row.art);
+    if (!model) throw Error('Модель не найдена или в архиве.');
+    const allowed=['fabric','accessories','sewing','pack','delivery','customs','other'];
+    if (Object.keys(components).some(k=>!allowed.includes(k)) ||
+        Object.values(components).some(v=>v!==null&&(!Number.isFinite(v)||v<0||v>1e8))) throw Error('Проверьте расходы.');
+    rub=Math.round(rub*100)/100;
+    const monthOnly=scope==='month';
+    // A forward change may not silently modify a closed month in its effective interval.
+    if (!monthOnly && Object.keys(window.db.locked||{}).some(m=>m>=month && window.db.locked[m])) throw Error('В будущем периоде есть закрытый месяц. Используйте уточнение открытого месяца.');
+    const normalized = value => String(value||'').trim().toUpperCase().replace(/Ё/g,'Е').replace(/[–—]/g,'-').replace(/\s+/g,' ').replace(/^SKOS[ _-]+/,'SKOS-');
+    const code=normalized(model.articleCode||model.art);
+    const overrides=Array.isArray(store.unitCostOverrides)?store.unitCostOverrides:[];
+    const matching=o=>normalized(o.article)===code && o.month===month && (o.scope==='model'||!monthOnly&&o.scope==='model-from');
+    const replaced=overrides.filter(matching);
+    const next=overrides.filter(o=>!matching(o));
+    // Preserve exact variant exceptions; they are editable separately in the catalog.
+    if (!monthOnly) next.push({month,scope:'model-from',article:code,rub});
+    if (monthOnly || replaced.some(o=>o.scope==='model')) next.push({month,scope:'model',article:code,rub});
+    // Ensure the current month-only directory row cannot mask the new forward price.
+    if (!monthOnly && modelPrices(article).some(p=>p.from===month&&p.monthOnly)) saveModelPrice(store,article,month,rub,true);
+    const previous=Number.isFinite(previousRub)&&previousRub>0?previousRub:window.directoryModelRubCost(article,month)??null;
+    saveModelPrice(store,article,month,rub,monthOnly);
+    store.unitCostOverrides=next;
+    const history=Array.isArray(store.modelCostAudit)?store.modelCostAudit:[];
+    store.modelCostAudit=[...history,{id:crypto.randomUUID(),article,month,scope,rub,previous,components:{...components},note:String(note||'').slice(0,300),at:new Date().toISOString(),replaced}];
+    window.recalculateMarketplaceModelCost(article,month,undefined,monthOnly?month:'');
+    window.save(true);
+    return true;
+  };
+
   window.setDirectoryModelArchived = (model,period,arch) => {
     if (!window.directoryCanChange(period) || !model || window.canonicalDirectoryModel(model.art)!==model.art) return false;
     const store = window.ensureStore();
@@ -593,7 +628,6 @@
   function sections(store, period) {
     const settings = store.dictFolderSettings || {};
     return [
-      {id:'sku', label:'Товары, ШК и себестоимость',count:(window.db.skus || []).length},
       {id:'skos-models',label:'Модели товаров',accountFolder:'model',
         count:window.directoryModels(period).filter(row=>!row.arch).length},
       {id:'skos-legal-entities', key:'orgs', label:'Юрлица', accountFolder:'legal',
@@ -965,7 +999,8 @@
     const canEdit = window.directoryCanChange(period) && !row.arch;
     const currentMonth = window.today().slice(0,7);
     const futureMonth = nextMonth(currentMonth);
-    const canPrice = !row.arch && (canEdit || window.directoryCanChange(futureMonth));
+    const showCost = window.db.tab!=='dict' || Boolean(recipeEditor);
+    const canPrice = showCost && !row.arch && (canEdit || window.directoryCanChange(futureMonth));
     const enteredCost = newModel ? undefined : window.directoryModelRubCost(article,period);
     const effectiveCost = newModel ? 0 : enteredCost ?? window.resolveMarketplaceMeta(window.buildSkuIndex(),'',
       article,'','','',period,article).usd * window.getAccountingRate(period);
@@ -998,15 +1033,15 @@
       <label>Артикул товара<input class="input" name="article" value="${esc(row.articleCode)}"
         placeholder="Например, SKOS-B" ${newModel || row.articleCode ? 'required' : ''} ${canEdit?'':'readonly'}></label>
       <label>Название модели<input class="input" name="title" value="${esc(row.dirLabel)}" required ${canEdit?'':'readonly'}></label>
-      <label>Себестоимость за штуку, ₽<input class="input" name="cost" type="number" min="0.01"
+      ${showCost ? `<label>Себестоимость за штуку, ₽<input class="input" name="cost" type="number" min="0.01"
         step="0.01" value="${esc(enteredCost ?? '')}" placeholder="${esc(effectiveCost ? (Math.round(effectiveCost*100)/100) : 'Не задана')}"
-        ${canPrice ? '' : 'readonly'}></label>
+        ${canPrice ? '' : 'readonly'}></label>` : ''}
       ${canPrice ? `<label>Применить цену<select class="select" name="costScope">
         <option value="future">Со следующего месяца · ${futureMonth}</option>
         ${canEdit ? `<option value="month">Пересчитать только ${esc(period)}</option>` : ''}
       </select></label>` : ''}
       </div>
-      ${scheduledCost!=null && scheduledCost!==enteredCost ? '<p class="section-hint">С ' + futureMonth + ' · ' + esc(window.fmtReportRub(scheduledCost)) + '</p>' : ''}
+      ${showCost && scheduledCost!=null && scheduledCost!==enteredCost ? '<p class="section-hint">С ' + futureMonth + ' · ' + esc(window.fmtReportRub(scheduledCost)) + '</p>' : ''}
       ${aliases.length ? '<p>Дополнительные артикулы для импорта: ' + aliases.map(esc).join(', ') + '</p>' : ''}
       ${canEdit && recipeEditor ? recipeEditor.html : ''}
       ${newModel ? '' : `<details><summary>Варианты (${variants.size})</summary>
@@ -1023,8 +1058,8 @@
       if ((!canEdit && !canPrice) || window.__skosReadOnly || store!==window.ensureStore()) return;
       const title = form.elements.title.value.trim();
       const articleCode = form.elements.article.value.trim();
-      const rub = form.elements.cost.valueAsNumber;
-      if (!title || (form.elements.cost.value && (!Number.isFinite(rub) || rub<=0))) return;
+      const rub = form.elements.cost?.valueAsNumber;
+      if (!title || (form.elements.cost?.value && (!Number.isFinite(rub) || rub<=0))) return;
       const status = form.querySelector('[role=status]');
       const codeChanged = articleCode!==row.articleCode;
       if ((newModel || codeChanged) && !/[\p{L}\p{N}]/u.test(articleCode)) {
@@ -1037,10 +1072,10 @@
       }
       const key = newModel ? articleCode : article;
       const base = Object.hasOwn(store.directoryModels || {},key) ? store.directoryModels[key] : {name:row.name || title};
-      const monthOnly = form.elements.costScope.value==='month';
+      const monthOnly = form.elements.costScope?.value==='month';
       const from = monthOnly ? period : futureMonth;
       const previousRub = monthOnly ? enteredCost : scheduledCost;
-      const costChanged = (!recipeEditor || rub!==enteredCost || monthOnly) && Number.isFinite(rub) && (rub!==previousRub || (monthOnly && !modelPrices(key).some(price=>price.from===period && price.monthOnly)));
+      const costChanged = showCost && (!recipeEditor || rub!==enteredCost || monthOnly) && Number.isFinite(rub) && (rub!==previousRub || (monthOnly && !modelPrices(key).some(price=>price.from===period && price.monthOnly)));
       const changes = {
         ...(title!==row.dirLabel && {label:title}),
         ...(codeChanged && {articleCode})
@@ -1081,10 +1116,7 @@
   function renderModelFolder(target, folder, period) {
     const esc = window.esc;
     const store = window.ensureStore();
-    const catalog = window.buildSkuIndex();
-    const rows = window.directoryModels(period).sort((a,b)=>a.dirLabel.localeCompare(b.dirLabel,'ru',{numeric:true}))
-      .map(row=>({...row,cost:window.directoryModelRubCost(row.art,period) ??
-        window.resolveMarketplaceMeta(catalog,'',row.art,'','','',period,row.art).usd * window.getAccountingRate(period)}));
+    const rows = window.directoryModels(period).sort((a,b)=>a.dirLabel.localeCompare(b.dirLabel,'ru',{numeric:true}));
     const canEdit = window.directoryCanChange(period);
     const editable = (row,index,field,value) => canEdit && !row.arch
       ? `<button type="button" class="btn" data-model-card="${index}" data-model-field="${field}">${esc(value)}</button>`
@@ -1093,15 +1125,14 @@
       <section class="card"><div class="card-header"><h2 class="card-title">${esc(folder.label)}</h2>
       ${canEdit ? '<button type="button" class="btn btn-primary" data-model-add>Добавить модель</button>' : ''}</div>
       <p><label>Поиск модели <input type="search" class="input" data-model-search value="${esc(modelQuery)}" placeholder="Артикул или название"></label></p>
-      <div style="overflow-x:auto"><table><thead><tr><th>Артикул товара</th><th>Название модели</th><th>Себест. за шт.</th><th>Статус</th><th>Действия</th></tr></thead>
+      <div style="overflow-x:auto"><table><thead><tr><th>Артикул товара</th><th>Название модели</th><th>Статус</th><th>Действия</th></tr></thead>
       <tbody>${rows.map((row,index)=>`<tr>
       <td>${editable(row,index,'article',row.articleCode || (canEdit && !row.arch ? 'Указать артикул' : '—'))}</td>
       <td>${editable(row,index,'title',row.dirLabel)}</td>
-      <td>${editable(row,index,'cost',row.cost>0 ? window.fmtReportRub(row.cost) : (canEdit && !row.arch ? 'Указать стоимость' : '—'))}</td>
       <td>${row.arch?'В архиве':'Активно'}</td>
       <td><button class="btn" data-view-action data-model-card="${index}">${canEdit && !row.arch ? 'Редактировать' : 'Карточка'}</button>
       ${canEdit ? `<button class="btn" data-model-toggle="${index}">${row.arch?'Восстановить':'В архив'}</button>` : ''}</td></tr>`).join('')}
-      <tr data-no-models hidden><td colspan="5">Модели не найдены.</td></tr></tbody></table></div></section>`;
+      <tr data-no-models hidden><td colspan="4">Модели не найдены.</td></tr></tbody></table></div></section>`;
     target.querySelector('[data-account-back]').onclick = () => {openFolderId = ''; window.renderDictTab();};
     for (const button of target.querySelectorAll('[data-model-card]')) {
       button.onclick = () => window.openDirectoryModelCard(rows[Number(button.dataset.modelCard)].art,period,button.dataset.modelField);
