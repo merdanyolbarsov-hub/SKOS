@@ -65,6 +65,7 @@
           <button type="button" class="nav-btn active" id="nav-dash" aria-current="page" onclick="tab('dash')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-overview"/></svg><span>Сводка</span></button>
           <button type="button" class="nav-btn" id="nav-abc" onclick="tab('abc')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-abc"/></svg><span>ABC-XYZ анализ</span></button>
           <button type="button" class="nav-btn" id="nav-unit" onclick="tab('unit')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-calculator"/></svg><span>Юнит-экономика</span></button>
+          <button type="button" class="nav-btn" id="nav-sku" onclick="tab('sku')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-calculator"/></svg><span>Себестоимость товаров</span></button>
           <button type="button" class="nav-btn" hidden id="nav-wb-finance" onclick="tab('wb-finance')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-trade"/></svg><span>Wildberries · движение</span></button>
           <button type="button" class="nav-btn" id="nav-sales-process" onclick="tab('sales-process')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-trade"/></svg><span>Процесс продажи</span></button>
           <button type="button" class="nav-btn" id="nav-sold" onclick="tab('sold')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-sold"/></svg><span>Проданные товары</span></button>
@@ -82,7 +83,6 @@
           <button type="button" class="nav-btn" id="nav-sup" onclick="tab('sup')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-supplier"/></svg><span>Поставщики и ОС</span></button>
           <button type="button" class="nav-btn" id="nav-trade" onclick="tab('trade')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-trade"/></svg><span>Купля-продажа</span></button>
           <button type="button" class="nav-btn" id="nav-dict" onclick="tab('dict')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-catalog"/></svg><span>Справочники</span></button>
-          <button type="button" class="nav-btn" id="nav-sku" onclick="tab('sku')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-catalog"/></svg><span>Товары, ШК и себестоимость</span></button>
         </div>
       </nav>
     </div>
@@ -715,7 +715,7 @@
   <script type="module" src="unit-economics.mjs?v=20261224-executive"></script>
   <script type="module" src="marketplace-workspace.mjs?v=dot-review-2"></script>
   <script src="unit.js?v=20261220-linked-ledgers"></script>
-  <script src="directory-folders.js?v=20261215-size-order"></script>
+  <script src="directory-folders.js?v=20261224-cost-catalog"></script>
   <script src="production-batches.js?v=20261209-stock-flow"></script>
   <script src="production-lots.js?v=20261214-finished-stock"></script>
   <script src="inventory-workbook.js?v=20261209-production"></script>
@@ -729,6 +729,7 @@
   <script src="bank-import.js?v=20261204-accounting-checks"></script>
   <script src="internal-trade.js?v=20261209-stock-flow"></script>
   <script src="sheets-transfer-2026.js?v=20261217-exact-finance"></script>
+  <script src="cost-catalog.js?v=20261224-1"></script>
   <template id="skos-month-picker-template">
     <dialog class="card month-picker" id="skos-month-picker" aria-labelledby="month-picker-title">
       <h2 id="month-picker-title">Выберите месяц</h2>
