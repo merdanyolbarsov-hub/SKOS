@@ -6,7 +6,7 @@ import {buildExecutiveSummary} from './summary-executive-data.mjs?v=20261220-ope
 import {buildSummaryStockData} from './summary-stock-data.mjs?v=20261217-summary-layout';
 import {buildSummaryReconciliation} from './summary-reconciliation-data.mjs?v=20261218-funnel-labels';
 import {renderSummaryReconciliation} from './summary-reconciliation.mjs?v=20261218-order-filters';
-import {createSummaryPeriodView} from './summary-period.mjs?v=20261223-director-1';
+import {createSummaryPeriodView} from './summary-period.mjs?v=20261225-fresh';
 import {buildDotSummary,buildDotFallback,dotBusinessDate} from './dot-summary-finance.mjs?v=20261223-director-1';
 import {createDotSummarySource} from './dot-summary-source.mjs?v=dot-three-accounts-1';
 import {summaryOverlappingMonths,summaryLast90Days,summaryFinancials,summaryOperatingFinance,combineSummaryFinancials,
