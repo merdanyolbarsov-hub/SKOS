@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildDataCoverage,ranges} from '../data-coverage.mjs';
+import {buildDataCoverage,ranges,coverageScope} from '../data-coverage.mjs';
 const days=Array.from({length:24},(_,i)=>'2026-12-'+String(i+1).padStart(2,'0'));
 const cfg={from:'2026-09-25',today:'2026-12-24'},asOf='2026-12-24T00:00:00Z';
 const oz=['3382282','189791','721932'],wb=['250037737','208229','1138201'],ym=['82853934','70864889','191896135'];
@@ -23,3 +23,6 @@ test('no finance, no complete claim',()=>{const {reports,detail}=scenario();cons
 test('partial newer snapshot keeps last accepted date but flags incomplete',()=>{const {reports,detail}=scenario();detail.find(x=>x.kind==='orders').stale=true;const m=buildDataCoverage(reports,detail,cfg);assert.equal(m.prefix,days[22]);assert.equal(m.fresh,false);assert.equal(m.missing,1);});
 test('financial date marker range not inferred from transaction qty',()=>{const {reports,detail}=scenario();const w=detail.find(x=>x.kind==='wbLedger');w.rows=[entry(days[5],'coverage',0,0,days[1]),entry(days[22],'coverage',0,0,days[7]),entry(days[6],'sale',1,100,days[6])];const m=buildDataCoverage(reports,detail,cfg);assert.equal(m.first,days[1]);assert.equal(m.prefix,days[5]);assert(!m.rows[3].finance.has(days[6]));});
 test('empty access or malformed day never displays completed',()=>{const m=buildDataCoverage([],[],cfg);assert.equal(m.prefix,null);assert.equal(m.fresh,false);assert.equal(m.missing,9);assert.throws(()=>buildDataCoverage([],[],{from:'2026-99-99',today:cfg.today}));});
+
+test('market dates reflect selected shop rather than global lag',()=>{const {reports,detail}=scenario();for(const x of detail){if(x.shop===ym[0]&&x.kind!=='ymOrders'){x.through=days[21];x.rows=x.rows.filter(r=>r[0]<=days[21]);}}const m=buildDataCoverage(reports,detail,cfg);assert.equal(coverageScope(m,'ALL').through,days[21]);assert.equal(coverageScope(m,'OZON').through,days[22]);assert.equal(coverageScope(m,'YM','3382282').through,days[21]);assert.equal(coverageScope(m,'YM','189791').through,days[22]);assert.equal(coverageScope(m,'ALL','189791').rows.length,3);assert.equal(coverageScope(m,'OZON').lastSnapshotAt,asOf);});
+test('latest accessible day does not masquerade as full date',()=>{const {reports,detail}=scenario(24);for(const x of detail){if(wb.includes(x.shop)&&x.kind==='wbLedger'){x.through=days[21];x.rows=[entry(days[21],'coverage',0,0,days[0])];}}const s=coverageScope(buildDataCoverage(reports,detail,cfg),'WB');assert.equal(s.through,days[21]);assert.equal(s.latestAvailable,days[23]);assert.equal(s.orderThrough,days[23]);assert.equal(s.financeThrough,days[21]);assert.equal(s.fresh,false);});
