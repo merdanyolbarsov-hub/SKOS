@@ -449,14 +449,17 @@
   const summaryFilterKey = 'skos_summary_filters';
   const summaryMarketplaceValue = value=>window.skosSummaryMarketplace.normalizeMarketplace(value) || 'ALL';
   function restoreSummaryFilters() {
-    let saved = {};
-    try { saved = JSON.parse(localStorage.getItem(summaryFilterKey) || '{}') || {}; } catch {}
+    // Each new page opens on the current Moscow month and all stores/marketplaces.
+    // Manual filters remain active for the lifetime of the page.
+    const mskDate = new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+    const saved = {'f-yr':mskDate.slice(0,4),'f-mo':mskDate.slice(5,7),'f-cmp':'MOM','f-org':'ALL','f-mp':'ALL'};
     for (const id of summaryFilterIds) {
       if (id === 'f-org') window.fillAllSelects('dash');
       const select = document.getElementById(id);
-      const stored = saved[id] ?? (id === 'f-mo' ? 'ALL' : select?.value);
+      const stored = saved[id] ?? select?.value;
       const value = id==='f-mp' ? summaryMarketplaceValue(stored) : stored;
       if (select && Array.from(select.options).some(option => option.value === value)) select.value = value;
+      else if (id==='f-org' && Array.from(select?.options||[]).some(option=>option.value==='DOT:ALL')) select.value='DOT:ALL';
       select?.addEventListener('change', () => {
         if (id==='f-mp') select.value = summaryMarketplaceValue(select.value);
         try {

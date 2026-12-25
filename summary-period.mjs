@@ -277,8 +277,8 @@ export function createSummaryPeriodView() {
   const historyNote = element('summary-order-history-note');
   const historyLoad = element('summary-order-history-load');
   const historyControls = historyLoad.parentElement;
-  const saved = window.loadViewFilter(key,null);
-  let range = saved?.days===90 ? saved : summaryDateRange(saved,window.today());
+  // Do not restore yesterday's custom dates when reopening the site.
+  let range = null;
   const selectedDates = ()=>range?.days===90 ? summaryLast90Days(window.today()) : range;
   let cards = [], heading = '', financialHeading = '', previousHeading = '', changes = new Map();
   let activeMetric = '', monthlyCards, readMonths, historyScope, monthShortcut, reportedSales;

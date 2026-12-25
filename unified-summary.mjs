@@ -1,4 +1,4 @@
-import {paintDataCoverage,coverageMessage} from './data-coverage.mjs?v=20261224-1';
+import {paintDataCoverage,coverageMessage,coverageScope} from './data-coverage.mjs?v=20261225-fresh';
 import {paintPayoutOverview} from './payout-overview.mjs?v=20261223-1';
 import {paintExecutiveCross,setMarketplaceIcon} from './summary-executive-cross.mjs?v=20261224-brand-themes';
 import {addReviewData} from './summary-order-review.mjs?v=20261224-wbwithheld';
@@ -11,7 +11,7 @@ const msk=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'nu
 let seq=0, cache,payoutSeq=0;
 const payoutHost=()=>document.getElementById('payout-overview');
 const payMessage=t=>{const h=payoutHost();if(h)h.textContent=t;};
-async function loadOzonPayout(shop,market){const key=++payoutSeq;const h=payoutHost(),store=window.skosDotReportStore;if(!h)return;payMessage('Загружаем календарь выплат…');coverageMessage();if(!shop||!store?.listDetails){payMessage('Не удалось загрузить календарь выплат.');coverageMessage('Данные: войдите в SKOS Finance');return;}try{const today=msk(),since=new Date(Date.parse(today)-90*86400000).toISOString().slice(0,10);const [d,reports]=await Promise.all([store.listDetails(since,today),store.listRange(since,today)]);if(key===payoutSeq&&window.db?.tab==='dash'){paintDataCoverage(reports,d,{from:since,today});paintPayoutOverview(h,d,shop,market);}}catch{if(key===payoutSeq){payMessage('Не удалось загрузить календарь выплат.');coverageMessage('Данные: не удалось проверить');}}}
+async function loadOzonPayout(shop,market){const key=++payoutSeq;const h=payoutHost(),store=window.skosDotReportStore;if(!h)return;payMessage('Загружаем календарь выплат…');coverageMessage();if(!shop||!store?.listDetails){payMessage('Не удалось загрузить календарь выплат.');coverageMessage('Данные: войдите в SKOS Finance');return;}try{const today=msk(),since=new Date(Date.parse(today)-90*86400000).toISOString().slice(0,10);const [d,reports]=await Promise.all([store.listDetails(since,today),store.listRange(since,today)]);if(key===payoutSeq&&window.db?.tab==='dash'){paintDataCoverage(reports,d,{from:since,today,market,shop});paintPayoutOverview(h,d,shop,market);}}catch{if(key===payoutSeq){payMessage('Не удалось загрузить календарь выплат.');coverageMessage('Данные: не удалось проверить');}}}
 
 function resolveShop(org){
  if(org==='ALL'||org==='DOT:ALL')return 'ALL';
@@ -62,7 +62,11 @@ window.renderCrossSummary=async ({year,month,org,market,scheme,range})=>{
  const today=msk(),since=new Date(Date.parse(today)-90*86400000).toISOString().slice(0,10);
  const [globalRows,details]=await Promise.all([store.listRange(since,today),store.listDetails(since,today)]);
  if(id!==seq||window.db?.tab!=='dash')return;
- paintDataCoverage(globalRows,details,{from:since,today});
+ const coverage=paintDataCoverage(globalRows,details,{from:since,today,market,shop});
+ // Default current-month range follows the latest available date. Historical
+ // custom ranges must never be rewritten; partial account coverage remains visible.
+ const selected=coverage&&coverageScope(coverage,market,shop);
+ if(!range&&year===today.slice(0,4)&&month===today.slice(5,7)&&selected?.latestAvailable>=d.from&&selected.latestAvailable<d.through)d.through=selected.latestAvailable;
  const rows=market==='ALL'?(d.from>=since&&d.through<=today?globalRows:await store.listRange(d.from,d.through)):[];
  if(id!==seq||window.db?.tab!=='dash')return;
  const oz=market==='ALL'?summarizeSalesProcess(rows,{...d,shop}):null;
@@ -74,6 +78,20 @@ window.renderCrossSummary=async ({year,month,org,market,scheme,range})=>{
  }catch(e){if(id===seq){msg('Не удалось получить подтверждённые данные. Обновите сводку.');payMessage('Не удалось загрузить календарь выплат.');coverageMessage('Данные: не удалось проверить');}}
 };
 document.addEventListener('skos-sales-details-updated',()=>{if(window.db?.tab==='dash')window.render?.();});
+// The report store already reads from the server on new page loads. Recheck on
+// return to a long-idle page without re-running the marketplace ingestion.
+let backgroundAt=null, lastForegroundRead=0;
+function revalidateSummary(){
+ const store=window.skosDotReportStore;
+ if(!store||window.db?.tab!=='dash'||Date.now()-lastForegroundRead<90000)return;
+ lastForegroundRead=Date.now();store.invalidateCache?.();window.render?.();
+}
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden){backgroundAt=Date.now();return;}
+ if(backgroundAt!==null&&Date.now()-backgroundAt>=90000)revalidateSummary();
+ backgroundAt=null;
+});
+window.addEventListener('pageshow',event=>{if(event.persisted&&!document.hidden)revalidateSummary();});
 if(window.db?.tab==='dash')window.render?.();
 // Narrow, presentation-only routing: never rewrite the accounting core or its state.
 const originalFill=window.fillAllSelects;
