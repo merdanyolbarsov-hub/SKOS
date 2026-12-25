@@ -50,11 +50,19 @@
     W.ensureStore().marketVariantsCatalogV2={checkedAt:String(data.checkedAt||W.today()).slice(0,30),records:next,coverage:String(data.coverage||'').slice(0,350)};
     W.save(true);return {models:Object.keys(grouped).length,pairs:count};
   }
-  function getRows(month) {
+  // One canonical model catalog for cost cards and the unit expense reserve editor.
+  function catalogModels(month,details) {
     const rows=W.directoryModels(month).filter(r=>W.canonicalDirectoryModel(r.art)===r.art);
     const present=new Set(rows.flatMap(r=>[norm(r.art),norm(r.articleCode)]));
-    const extra=new Map(state.marketModels);for(const code of Object.keys(W.db?.erp?.marketVariantsCatalogV2?.records||{}))if(!extra.has(code)&&!['YR','SKOS-RK','SKOS-RYK'].includes(code))extra.set(code,code);
-    for(const [code,title] of extra){if(!present.has(code))rows.push({art:code,articleCode:code,name:title||code,dirLabel:title||code,arch:false,marketOnly:true});}
+    const extra=new Map(state.marketModels);
+    if(Array.isArray(details))for(const [code,title] of availableVariants(details,rows).extra)extra.set(code,title);
+    for(const code of Object.keys(W.db?.erp?.marketVariantsCatalogV2?.records||{}))if(!extra.has(code)&&!['YR','SKOS-RK','SKOS-RYK'].includes(code))extra.set(code,code);
+    for(const [code,title] of extra){if(!present.has(code)){rows.push({art:code,articleCode:code,name:title||code,dirLabel:title||code,arch:false,marketOnly:true});present.add(code);}}
+    return rows;
+  }
+  W.skosCostCatalogModels=catalogModels;
+  function getRows(month) {
+    const rows=catalogModels(month);
     const counts=new Map(),variants=new Map();
     for(const s of W.db.skus||[]){
       if(s.marketplaceSince&&s.marketplaceSince>month)continue;
@@ -267,3 +275,4 @@
   W.skosCostCatalogTest={choosePhoto,actualBatches,availableVariants,mergeVariants,importCatalog};
   navFix();
 })();
+
