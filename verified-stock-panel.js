@@ -77,7 +77,25 @@ function collect(snapshots,mode,aliases){
  }
  return {rows:records,byShop,conflicts,unresolved};
 }
-W.skosVerifiedStockTest={variant,collect};
+// Read-only presentation projection; never writes inferred inventory to the accounting ledger.
+function projectOwnCards(models,rows,{modelKey,variantKey,canonical}) {
+ const list=models.map(m=>({...m,qty:[null,m.qty[1],m.qty[2]],variants:new Map([...m.variants].map(([k,v])=>[k,{...v,qty:[null,v.qty[1],v.qty[2]]}]))}));
+ const ids=new Map(list.map(m=>[modelKey(m.art),m]));
+ for(const r of rows){
+  if(!Number.isSafeInteger(r.qty)||r.qty<0)continue;
+  const art=canonical(r.model)||r.model, k=modelKey(art);
+  let m=ids.get(k);
+  if(!m){m={art,articleCode:art,dirLabel:r.title||art,caption:art,qty:[null,null,null],variants:new Map(),factDate:""};ids.set(k,m);list.push(m);}
+  const vk=variantKey(r.color,r.size);
+  let v=m.variants.get(vk);
+  if(!v){v={color:r.color,size:r.size,qty:[null,null,null]};m.variants.set(vk,v);}
+  v.qty[0]=(v.qty[0]??0)+r.qty;
+  m.qty[0]=(m.qty[0]??0)+r.qty;
+ }
+ return list;
+}
+W.skosVerifiedStockTest={variant,collect,projectOwnCards};
+W.projectOwnStockCards=projectOwnCards;
 if(typeof document==="undefined")return;
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const qty=x=>x==null?"—":new Intl.NumberFormat("ru-RU").format(x);
@@ -90,7 +108,7 @@ function load(store,day,force=false){
  return cache.promise;
 }
 function exportCsv(rows,mode){const data=[["Источник","Магазин","Модель","Цвет","Размер","Артикул","SKU","Склад","Количество","Дата среза"],...rows.map(r=>[r.market,r.shopName,r.model,r.color,r.size,r.article,r.sku,r.location,r.qty,stamp(r.asOf)])];const quote=v=>'"'+String(v??"").replace(/"/g,'""')+'"';const blob=new Blob(["\uFEFF"+data.map(r=>r.map(quote).join(";")).join("\r\n")],{type:"text/csv;charset=utf-8"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="SKOS-"+mode+"-"+mskToday()+".csv";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-W.mountVerifiedStock=(root,mode)=>{
+W.mountVerifiedStock=(root,mode,onResult)=>{
  if(!root||root.querySelector("[data-verified-stock]"))return;
  const panel=document.createElement("section");panel.className="card fs-visual";panel.dataset.verifiedStock=mode;panel.style.marginBottom="18px";
  const t=mode==="own"?"Наш склад РФ · единый остаток":"Склады маркетплейсов · проверенные остатки";
@@ -105,6 +123,7 @@ W.mountVerifiedStock=(root,mode)=>{
    let aliases;try{aliases=W.directoryArticleLinks?.(mskToday().slice(0,7));}catch{}
    const result=collect(details,mode,aliases);
    const rows=result.rows;
+   if(mode==='own'&&typeof onResult==='function')onResult(result);
    const coverage=[...result.byShop].sort((a,b)=>preference.indexOf(a[0])-preference.indexOf(b[0]));
    const total=rows.length?rows.reduce((p,r)=>p+r.qty,0):null;
    const dates=coverage.map(([,v])=>stamp(v.s.asOf));
@@ -114,7 +133,7 @@ W.mountVerifiedStock=(root,mode)=>{
     '<details class="finished-panel"><summary>По площадкам и кабинетам · дата среза</summary><div class="market-table-scroll"><table><thead><tr><th>Площадка</th><th>Магазин</th><th>Данные на (МСК)</th><th>Остаток, шт.</th></tr></thead><tbody>'+Object.entries(ids).map(([id,[market,shop]])=>{const x=result.byShop.get(id);return '<tr><td>'+esc(market)+'</td><td>'+esc(shop)+'</td><td>'+esc(stamp(x?.s?.asOf))+'</td><td>'+qty(x?.reported)+'</td></tr>';}).join("")+'</tbody></table></div></details>'+
     (mode==="own"&&result.unresolved.length?'<p class="section-hint">Нужна сверка артикулов: '+qty(result.unresolved.length)+' дополнительных позиций не включены в общий итог без точного совпадения модели и варианта.</p>':"")+
     (mode==="own"&&result.conflicts.length?'<p class="section-hint">Различающиеся повторные записи: '+qty(result.conflicts.length)+'; сохранён приоритет основного источника.</p>':"")+
-    '<div class="form-grid" style="margin:12px 0"><label>Модель<select class="select" data-model><option value="">Все модели</option></select></label><label>Цвет<select class="select" data-color><option value="">Все цвета</option></select></label><label>Размер<select class="select" data-size><option value="">Все размеры</option></select></label><label>Площадка<select class="select" data-market><option value="">Все площадки</option><option>Ozon</option><option>Wildberries</option><option>Яндекс Маркет</option></select></label><label>Магазин<select class="select" data-shop><option value="">Все магазины</option><option>M-SKOS</option><option>O-SKOS</option><option>KEMOFF</option></select></label><label>Поиск<input class="input" data-find placeholder="Артикул или название"></label><button class="btn" data-export>Скачать CSV</button></div><p data-matches class="section-hint"></p><div data-pagination></div><div class="market-table-scroll"><table><thead><tr><th>Модель / артикул</th><th>Цвет</th><th>Размер</th><th>Источник</th><th>Количество, шт.</th></tr></thead><tbody data-stock-rows></tbody></table></div>';
+    (mode==='own'?'<details class="finished-panel"><summary>Подробная выгрузка по артикулам, цветам и размерам</summary>':'')+'<div class="form-grid" style="margin:12px 0"><label>Модель<select class="select" data-model><option value="">Все модели</option></select></label><label>Цвет<select class="select" data-color><option value="">Все цвета</option></select></label><label>Размер<select class="select" data-size><option value="">Все размеры</option></select></label><label>Площадка<select class="select" data-market><option value="">Все площадки</option><option>Ozon</option><option>Wildberries</option><option>Яндекс Маркет</option></select></label><label>Магазин<select class="select" data-shop><option value="">Все магазины</option><option>M-SKOS</option><option>O-SKOS</option><option>KEMOFF</option></select></label><label>Поиск<input class="input" data-find placeholder="Артикул или название"></label><button class="btn" data-export>Скачать CSV</button></div><p data-matches class="section-hint"></p><div data-pagination></div><div class="market-table-scroll"><table><thead><tr><th>Модель / артикул</th><th>Цвет</th><th>Размер</th><th>Источник</th><th>Количество, шт.</th></tr></thead><tbody data-stock-rows></tbody></table></div>'+(mode==='own'?'</details>':'');
    const get=x=>content.querySelector("[data-"+x+"]"), options=(key,values)=>{const node=get(key);for(const value of values)if(value)node.add(new Option(value,value));};
    const uniq=(key)=>[...new Set(rows.map(r=>r[key]))].sort((a,b)=>a.localeCompare(b,"ru",{numeric:true}));
    options("model",uniq("model"));options("color",uniq("color"));options("size",uniq("size"));

@@ -662,6 +662,8 @@
     const period = date.slice(0,7);
     const canCount = !window.__skosReadOnly && !window.stockClosingLock(date);
     const canMove = canCount && date===today;
+    const operational=date===today && state.stockSource!=='physical';
+    const viewNames=operational?['На фабрике','Склад РФ · доступно FBS']:displayNames;
     const openModels = new Set([...root.querySelectorAll('[data-stock-model][open]')].map(row=>row.dataset.stockModel));
     const issuesOpen = root.querySelector('[data-stock-issues]')?.open;
     const showOptions = [['','Все модели'],['positive','С остатком'],['zero','Нулевой остаток'],['unknown','Есть неизвестный остаток']];
@@ -675,15 +677,15 @@
           ${canMove ? '<button type="button" class="btn" data-move="send">Отправить в РФ</button><button type="button" class="btn" data-move="market">Отгрузить на МП</button>' : ''}
           <details class="finished-tools"><summary>Ещё</summary><div class="finished-tool-list">
             <button type="button" class="btn" data-export-summary>Скачать остатки по складам</button>
-            <button type="button" class="btn" data-export>Скачать полный учётный CSV</button>
+            ${!operational?'<button type="button" class="btn" data-export>Скачать полный учётный CSV</button>':''}
             <button type="button" class="btn" data-receive>Приёмка на склад РФ</button>
             ${canCount ? '<button type="button" class="btn" data-import>Загрузить CSV</button>' : ''}
             ${canMove ? '<button type="button" class="btn btn-danger" data-reset-stock>Очистить ручные остатки</button>' : ''}
           </div></details>
         </div>
       </div>
-      <div class="finished-totals fs-warehouse-totals" aria-live="polite"></div>
-      <p class="fs-scope-note">Итоги физических остатков: фабрика + склад РФ. Остатки маркетплейсов учитываются отдельно.</p>
+      <div class="row-actions" style="margin:10px 0">${date===today?`<button type="button" class="btn ${operational?'btn-primary':''}" data-stock-source="available">Доступно к продаже (РФ)</button><button type="button" class="btn ${!operational?'btn-primary':''}" data-stock-source="physical">Физическая инвентаризация</button>`:''}</div><div class="finished-totals fs-warehouse-totals" aria-live="polite"></div>
+      <p class="fs-scope-note">${operational?'Склад РФ: единый доступный FBS из отчётов площадок, без дублей и резервов. Фабрика — ручной факт. Это не инвентаризация.':'Итоги физических остатков: фабрика + склад РФ. Остатки маркетплейсов учитываются отдельно.'}</p><p class="section-hint" data-cards-status>${operational?'Загружаем остатки FBS в карточки…':''}</p>
       <details class="finished-panel finished-issues" data-stock-issues hidden ${issuesOpen ? 'open' : ''}></details>
       <div class="finished-list-heading"><h2>Ассортимент</h2><span class="section-hint" data-stock-count aria-live="polite"></span></div>
       <div class="form-grid finished-filters" data-view-filters>
@@ -713,7 +715,9 @@
       else state[id] = '';
     };
     field('date').value = state.date;
-    const report = buildReport(date);
+    const physicalReport = buildReport(date);
+    let report=physicalReport;
+    if(operational)report={...physicalReport,models:physicalReport.models.map(m=>({...m,qty:[null,m.qty[1],m.qty[2]],variants:new Map([...m.variants].map(([k,v])=>[k,{...v,qty:[null,v.qty[1],v.qty[2]]}]))}))};
     field('warehouse').value=state.warehouse;
     setOptions('model','Все модели',report.models.map(model=>[model.art,model.caption]));
     let visible = [];
@@ -726,7 +730,7 @@
       return state.availability==='positive' ? displayPlaces.some(index=>qty[index]>0) :
         state.availability==='zero' ? physicalTotal(qty)===0 : state.availability==='unknown' ? displayPlaces.some(index=>qty[index]==null) : true;
     };
-    const modelSearch = new Map(report.models.map(model=>[model.art,key([model.art,model.articleCode,model.dirLabel].join(' ')).replace(/ё/g,'е')]));
+    let modelSearch = new Map(report.models.map(model=>[model.art,key([model.art,model.articleCode,model.dirLabel].join(' ')).replace(/ё/g,'е')]));
     function show() {
       const query = key(state.query).replace(/ё/g,'е').split(' ').filter(Boolean);
       const models = report.models.filter(model=>(!state.model || state.model===model.art) &&
@@ -748,10 +752,10 @@
       clear.hidden = !constrained;
       root.querySelector('[data-stock-count]').textContent = `${fmt(visible.length)} из ${fmt(report.models.length)}`;
       const totals = sumKnown(visible);
-      root.querySelector('.finished-totals').innerHTML = [...displayNames,'Итого по складам'].map((title,i)=> {
+      root.querySelector('.finished-stock .finished-totals').innerHTML = [...viewNames,operational?'Итого по известным складам':'Итого по складам'].map((title,i)=> {
         const place=displayPlaces[i], qty=place==null ? physicalTotal(totals) : totals[place];
         const partialQty = qty!=null && visible.some(model=>place==null ? physicalTotal(model.qty)==null : model.qty[place]==null);
-        const sub = ['Физический склад производства','Физический склад РФ','Фабрика + склад РФ'][i];
+        const sub = ['Физический склад производства',operational?'Доступное количество из Ozon / WB / Яндекс':'Физический склад РФ',operational?'Фабрика + доступно на складе РФ (если оба известны)':'Фабрика + склад РФ'][i];
         const icons=['🏭','📦','▦'];
         return `<div class="fs-warehouse-card fs-warehouse-${i}"><span class="fs-warehouse-label"><i aria-hidden="true">${icons[i]}</i>${title}</span><strong>${qty==null ? '—' : fmt(qty)+' <small>шт.</small>'}</strong>
           <small>${qty==null ? 'Нет подтверждённого количества' : partialQty ? 'Количество по известным остаткам' : sub}</small></div>`;
@@ -764,7 +768,7 @@
           <summary><span class="fs-model-head">${stockImage(model)}<span class="finished-model-name"><strong>${esc(model.articleCode || model.art)}</strong>
             ${model.dirLabel && model.dirLabel!==(model.articleCode||model.art) ? `<small>${esc(model.dirLabel)}</small>` : ''}
             ${model.review ? '<span class="badge badge-amber">На сверку</span>' : ''}</span></span>
-          <span class="fs-model-stats">${displayPlaces.map((index,i)=>`<span class="fs-model-place fs-place-${i}"><small>${displayNames[i]}</small><strong>${fmt(model.qty[index])}${model.qty[index]==null?'':' шт.'}</strong></span>`).join('')}
+          <span class="fs-model-stats">${displayPlaces.map((index,i)=>`<span class="fs-model-place fs-place-${i}"><small>${viewNames[i]}</small><strong>${fmt(model.qty[index])}${model.qty[index]==null?'':' шт.'}</strong></span>`).join('')}
             <span class="fs-model-place fs-model-total"><small>Итого</small><strong>${fmt(physicalTotal(model.qty))}${physicalTotal(model.qty)==null?'':' шт.'}</strong></span></span>
           <span class="fs-size-chips" aria-label="Размеры справочника">${sizes.slice(0,8).map(size=>`<small>${esc(size)}</small>`).join('')}${sizes.length>8?`<small>+${sizes.length-8}</small>`:''}${!sizes.length?'<small>Размеры не указаны</small>':''}</span>
           <span class="fs-model-more">Цвета и размеры <small>${fmt(colors.length)} цветов · ${fmt(sizes.length)} размеров</small></span></summary>
@@ -779,9 +783,9 @@
             body.className = 'finished-model-body';
             body.innerHTML = `${model.review ? '<p class="section-hint">Перемещения или списания требуют сверки разбивки по вариантам.</p>' : ''}
               ${model.factDate ? `<p class="section-hint">Последний учтённый факт · ${dateLabel(model.factDate)}</p>` : ''}
-              ${canCount && !model.arch ? '<button type="button" class="btn" data-model-count>Внести остаток по модели</button>' : ''}
+              ${canCount && !operational && !model.arch ? '<button type="button" class="btn" data-model-count>Внести остаток по модели</button>' : ''}
               ${model.rows.length ? `<div data-stock-pages></div><div class="director-table"><table>
-              <thead><tr><th>Цвет</th><th>Размер</th>${[...displayNames,'Итого'].map(title=>`<th class="stock-qty">${title} (шт.)</th>`).join('')}</tr></thead>
+              <thead><tr><th>Цвет</th><th>Размер</th>${[...viewNames,'Итого'].map(title=>`<th class="stock-qty">${title} (шт.)</th>`).join('')}</tr></thead>
               <tbody></tbody><tfoot><tr><th colspan="2">Итого по модели</th>${qtyCells(model.qty)}</tr></tfoot></table></div>` :
               '<p class="section-hint">Остатки по модели пока не внесены.</p>'}`;
             panel.append(body);
@@ -839,15 +843,24 @@
     };
     root.querySelector('[data-export-summary]').onclick = () => {
       const rows=visible.flatMap(model=>(model.rows.length?model.rows:[{color:'',size:'',qty:model.qty}]).map(row=>[date,model.articleCode||model.art,model.dirLabel,row.color,row.size,...displayPlaces.map(index=>row.qty[index]),physicalTotal(row.qty)]));
-      download([['Остаток на','Артикул','Модель','Цвет','Размер','Фабрика','Склад РФ','Итого по складам'],...rows],'SKOS-физические-склады-'+date);
+      download([['Остаток на','Артикул','Модель','Цвет','Размер','Фабрика',operational?'Склад РФ доступно FBS':'Склад РФ','Итого по складам'],...rows],(operational?'SKOS-доступно-РФ-':'SKOS-физические-склады-')+date);
     };
-    root.querySelector('[data-export]').onclick = () => {
+    if(!operational)root.querySelector('.finished-stock [data-export]').onclick = () => {
       const date = field('date').value || today;
       const rows = visible.flatMap(model=>(model.rows.length ? model.rows : [{color:'',size:'',qty:model.qty}])
         .map(row=>[date,model.articleCode || model.art,model.dirLabel,row.color,row.size,...row.qty,total(row.qty)]));
       download([['Остаток на','Артикул','Модель','Цвет','Размер',...columns,'Итого'],...rows],'SKOS-остатки-'+date);
     };
+    for(const button of root.querySelectorAll('[data-stock-source]'))button.onclick=()=>{state.stockSource=button.dataset.stockSource;window.saveViewFilter('finished-stock',state);window.renderFinishedStockReport();};
     show();
-    if(date===today) window.mountVerifiedStock?.(root,'own');
+    if(date===today) window.mountVerifiedStock?.(root,'own', operational?result=>{
+      if(!modelsHost.isConnected||!window.projectOwnStockCards)return;
+      report={...physicalReport,models:window.projectOwnStockCards(physicalReport.models,result.rows,{modelKey:key,variantKey,canonical:window.canonicalDirectoryModel})};
+      report.models.sort((a,b)=>ordered(a.caption||a.art,b.caption||b.art));
+      modelSearch=new Map(report.models.map(model=>[model.art,key([model.art,model.articleCode,model.dirLabel].join(' ')).replace(/ё/g,'е')]));
+      setOptions('model','Все модели',report.models.map(model=>[model.art,model.caption||model.art]));
+      root.querySelector('[data-cards-status]').textContent=result.rows.length?'Карточки используют проверенный доступный FBS. Источник и дата среза — в таблице выше.':'Нет подтверждённых FBS-данных; прочерк не означает ноль.';
+      show();
+    }:undefined);
   };
 })();

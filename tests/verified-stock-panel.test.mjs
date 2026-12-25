@@ -24,3 +24,15 @@ test('checked trousers names and Cyrillic sizes normalize correctly',()=>{
 test('zero-only FBS cabinet not treated as shared source',()=>{
  const d=[snap('721932','ozCatalogStock',[oz('SKOS-FK серый L',0)]),snap('208229','wbStock',[wb('SKOS-FK серый',7,'L')])];assert.equal(collect(d,'own').rows[0].qty,7);
 });
+test('verified card projection preserves sum and physical inventory separately',()=>{
+ const {projectOwnCards}=globalThis.skosVerifiedStockTest;
+ const mk=s=>String(s||'').toLowerCase(),vk=(c,s)=>JSON.stringify([mk(c),mk(s)]);
+ const p=[{art:'SKOS-FK',qty:[77,12,null],variants:new Map([[vk('серый','L'),{color:'серый',size:'L',qty:[77,12,null]}]])}];
+ const rows=[{model:'SKOS-FK',color:'серый',size:'L',qty:10},{model:'SKOS-FK',color:'черный',size:'M',qty:0},{model:'SKOS-B',color:'черный',size:'32',qty:7}];
+ const view=projectOwnCards(p,rows,{modelKey:mk,variantKey:vk,canonical:s=>s});
+ assert.equal(view.reduce((n,m)=>n+(m.qty[0]??0),0),17);
+ assert.deepEqual(view[0].qty,[10,12,null]);assert.deepEqual(p[0].qty,[77,12,null]);
+ assert.equal(view[0].variants.get(vk('черный','M')).qty[0],0);
+ assert.equal(view[0].variants.get(vk('серый','L')).qty[1],12);
+ assert.equal(view[1].qty[1],null);
+});
