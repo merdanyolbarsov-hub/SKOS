@@ -1,3 +1,4 @@
+import {NIGHTLY_TYPE,NIGHTLY_LIMIT,normalizeNightly,submitNightly} from './dot-nightly-batch.mjs';
 const hours = [0,3,6,9,12,15,18,21];
 const timeZone = 'Europe/Moscow';
 const markets = {WB:'Wildberries',OZON:'Ozon',YM:'Яндекс Маркет'};
@@ -168,6 +169,7 @@ function buildView(root) {
           <option value="interval">Один интервал</option>
           <option value="history">История за 90 дней</option>
           <option value="details">Детализация движения товаров</option>
+          <option value="nightly">Общее обновление · все площадки</option>
         </select></label>
         <label data-dot-interval>Дата отчёта<input class="input" type="date" name="date" required></label>
         <label data-dot-interval>Интервал, МСК<select class="select" name="slot">${options}</select></label>
@@ -221,6 +223,7 @@ function buildView(root) {
   const intervalHelp = get('#dot-json-help').textContent;
   const isHistory = ()=>mode.value==='history';
   const isDetails = ()=>mode.value==='details';
+  const isNightly = ()=>mode.value==='nightly';
   let store, access, readId=0, sending=false, managing=false, checking=false;
   const active = session=>session===store && session===window.skosDotReportStore;
 
@@ -240,12 +243,12 @@ function buildView(root) {
   };
 
   function paintMode() {
-    const history = isHistory(), details=isDetails(), today = moscowDay();
+    const history = isHistory(), details=isDetails(), nightly=isNightly(), today = moscowDay();
     const through = previousDays(today,1);
-    for (const field of form.querySelectorAll('[data-dot-interval]')) field.classList.toggle('hidden',history||details);
-    form.elements.date.disabled = form.elements.slot.disabled = history||details;
-    submit.textContent = details ? 'Отправить детализацию' : history ? 'Отправить историю DOT' : 'Отправить отчёт DOT';
-    get('#dot-json-help').textContent = details ? 'Выберите JSON детализации из проверенных выгрузок. Данные сохраняются отдельно от финансов; прежние отчёты не меняются.' : history ?
+    for (const field of form.querySelectorAll('[data-dot-interval]')) field.classList.toggle('hidden',history||details||nightly);
+    form.elements.date.disabled = form.elements.slot.disabled = history||details||nightly;
+    submit.textContent = nightly ? 'Загрузить общий пакет' : details ? 'Отправить детализацию' : history ? 'Отправить историю DOT' : 'Отправить отчёт DOT';
+    get('#dot-json-help').textContent = nightly ? 'Один общий файл до 50 МБ: проверенные детали всех площадок и дневная история Ozon. Загружается последовательно, без задвоения. При неполном отчёте указываем фактический охват.' : details ? 'Выберите JSON детализации из проверенных выгрузок. Данные сохраняются отдельно от финансов; прежние отчёты не меняются.' : history ?
       'Вставьте доступные дневные итоги отдельных кабинетов Ozon с '+displayDay(previousDays(today,90))+' по '+displayDay(through)+
         ' включительно по Москве. Один итог на дату.' : intervalHelp;
     const model = history ? {version:1,reports:[{date:through,rows:example.rows}]} : example;
@@ -424,21 +427,57 @@ function buildView(root) {
     const file = jsonFile.files?.[0], session=store;
     jsonFile.value='';
     if(!file || !access?.canSubmit || sending)return;
-    if(file.size>10*1024*1024){show(submitStatus,'Выберите JSON-файл не более 10 МБ.');return;}
+    if(file.size>NIGHTLY_LIMIT){show(submitStatus,'Выберите JSON-файл не более 50 МБ.');return;}
     try {
       const body=await file.text();
       if(!active(session) || !access?.canSubmit || sending)return;
       const parsed=parseJson(body);
-      if(parsed?.type==='skos-sales-detail-batch'){mode.value='details';paintMode();}
+      if(parsed?.type!==NIGHTLY_TYPE && file.size>10*1024*1024){show(submitStatus,'Обычный JSON-файл должен быть не более 10 МБ.');return;}
+      if(parsed?.type===NIGHTLY_TYPE){mode.value='nightly';paintMode();}
+      else if(parsed?.type==='skos-sales-detail-batch'){mode.value='details';paintMode();}
       else if(Array.isArray(parsed?.reports)){mode.value='history';paintMode();}
       else {mode.value='interval';paintMode();}
       form.elements.body.value=body;
-      show(submitStatus,'Файл прочитан. Проверьте режим и нажмите «Отправить отчёт DOT».');
+      show(submitStatus,parsed?.type===NIGHTLY_TYPE ? 'Общий файл прочитан. Проверьте режим и нажмите «Загрузить общий пакет».' : 'Файл прочитан. Проверьте режим и нажмите «Отправить отчёт DOT».');
     }catch(error){show(submitStatus,error.message||'Не удалось прочитать JSON-файл.');}
   };
   form.onsubmit = async event=>{
     event.preventDefault();
     if (!store || !access?.canSubmit || sending) return;
+    if(isNightly()){
+      if(!access?.canManage||typeof store.submitDetails!=='function'||typeof store.submitHistory!=='function'){
+        show(submitStatus,'Общее обновление может отправить только владелец.');return;
+      }
+      const body=form.elements.body.value,session=store,today=moscowDay();
+      try{
+        const parsed=parseJson(body);
+        const payload=normalizeNightly(parsed,{
+          today,
+          normalizeDetails:batch=>window.skosSalesDetailSchema?.normalizeBatch(batch),
+          normalizeHistory:(history,day)=>historyPayload(JSON.stringify(history),day)
+        });
+        const correct=form.elements.correct.checked;
+        if(payload.history && !correct){
+          show(submitStatus,'Для обновления дневной истории отметьте «исправить существующий отчёт». Исходная версия сохранится.');return;
+        }
+        sending=true;updateControls();clearHistoryReceipts();
+        show(submitStatus,'Общий пакет проверен. Начинаем загрузку…');
+        const result=await submitNightly({session,payload,today,correct,active:()=>active(session),onProgress:step=>{
+          if(!active(session))return;
+          show(submitStatus,step.phase==='details' ?
+            'Детализация '+step.batch+' из '+step.batches+' · '+step.completed+' из '+step.total+' частей' :
+            'Дневная история · '+step.completed+' из '+step.total+' дат');
+        }});
+        if(!active(session))return;
+        const summary='Принято '+result.batches+' из '+payload.detailBatches.length+' пакетов детализации ('+result.parts+' частей), '+result.dates+' из '+result.totalDates+' дат истории.';
+        if(result.complete){if(form.elements.body.value===body){form.elements.body.value='';form.elements.correct.checked=false;}show(submitStatus,summary+' Загрузка завершена.');}
+        else show(submitStatus,summary+' Обновление частичное. '+(result.error||'Не все даты приняты.')+' Можно повторить тот же файл без дублей.');
+        document.dispatchEvent(new CustomEvent('skos-sales-details-updated'));
+        if(result.dates)document.dispatchEvent(new CustomEvent('skos-dot-reports-updated'));
+      }catch(error){if(active(session))show(submitStatus,error?.message||'Не удалось проверить общий пакет.');}
+      finally{if(active(session)){sending=false;updateControls();}}
+      return;
+    }
     if(isDetails()){
       if(!access?.canManage||typeof store.submitDetails!=='function'){show(submitStatus,'Детализацию может отправить только владелец.');return;}
       const body=form.elements.body.value,session=store;
