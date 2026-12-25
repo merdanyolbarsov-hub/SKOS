@@ -27,3 +27,11 @@
 
 #skos-data-coverage > summary.dc-summary{color:var(--ink,#e6edf5)}
 #skos-data-coverage .dc-title{color:inherit;font-size:13px;font-weight:800}
+
+/* Compact dates visible when the details panel is collapsed. */
+.dc-market-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;order:3;flex-basis:100%;width:100%}
+.dc-market{padding:9px 12px;border:1px solid rgba(148,163,184,.25);border-left:3px solid #e7a93c;border-radius:9px;background:rgba(148,163,184,.06);min-width:0;line-height:1.4}
+.dc-market[data-tone=good]{border-left-color:#16a34a}
+.dc-market strong,.dc-market span,.dc-market small{display:block;overflow-wrap:anywhere}
+.dc-market strong{font-size:12px}.dc-market span{font-weight:700;font-size:13px}.dc-market small{font-size:11px;opacity:.85;margin-top:3px}
+@media(max-width:680px){.dc-market-strip{grid-template-columns:1fr}.dc-market{padding:8px 10px}}
