@@ -88,6 +88,14 @@
     s.modelCostAuditV2=[...(s.modelCostAuditV2||[]),{article,month,scope,previous:previous??null,rub:result.known?result.rub:null,at:out.at,note:out.note}];
     W.save(true);return result;
   }
+  // Single RUB amount applies to every variant of the model. Empty stays unknown.
+  function writeSingle(article,month,value){
+    const amount=value===null||value===''?null:Number(value);
+    if(amount!==null&&(!positive(amount)||amount>1e8))throw Error('Введите положительную себестоимость в рублях.');
+    const lockedLater=Object.keys(W.db.locked||{}).some(m=>m>=month&&W.db.locked[m]);
+    const scope=lockedLater?'month':'from';
+    return write(article,month,{mode:'production',items:{},manual:amount===null?null:{amount,currency:'RUB'},confirmed:amount!==null,note:''},scope);
+  }
   function setRate(month,x){
     if(!validMonth(month)||!W.directoryCanChange(month)||!positive(x)||x>1e6)throw Error('Введите положительный курс открытого месяца.');
     const s=store();s.costRatesV2={...s.costRatesV2,[month]:x};W.save(true);
@@ -112,10 +120,10 @@
     s.costLegacyClearedV2={at:new Date().toISOString()};
     W.save(true);return true;
   }
-  W.SkosCostV2={fields,units,rate,included,lineAmount,evaluate,getPrices,record,read,write,setRate,resetLegacy};
+  W.SkosCostV2={fields,units,rate,included,lineAmount,evaluate,getPrices,record,read,write,writeSingle,setRate,resetLegacy};
   // Existing product matching is preserved; only the reported price is restricted to new confirmed costs.
   for(const name of ['resolveMarketplaceMeta','resolveMetaFast']){
     const source=W[name];if(typeof source!=='function')continue;
-    W[name]=function(...args){const row=source.apply(this,args);if(!row)return row;const month=name==='resolveMarketplaceMeta'?(args[6]||args[0]?.period):(args[4]||args[0]?.period);const rub=read(row.art,month);return {...row,rub:positive(rub)?rub:undefined,usd:positive(rub)?rub/Number(W.getAccountingRate?.(month)):0};};
+    W[name]=function(...args){const row=source.apply(this,args);if(!row)return row;const month=name==='resolveMarketplaceMeta'?(args[6]||args[0]?.period):(args[4]||args[0]?.period);const rub=read(row.art,month);return {...row,rub:positive(rub)?rub:undefined,usd:positive(rub)&&positive(rate(month))?rub/rate(month):0};};
   }
 })();
