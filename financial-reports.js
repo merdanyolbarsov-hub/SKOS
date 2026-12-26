@@ -213,6 +213,14 @@
           ' Схема FBO / FBS в банковских платежах не указана.' : bankReceipts==null ? ' За этот период в ДДС нет отмеченных банковских поступлений от выбранных площадок.' : ''}${
           accruedPartial && Number.isFinite(accrued) ? ' * Начисление рассчитано по доступным данным.' : ''}</p></section>`;
     target.insertAdjacentHTML('beforeend',manualMarketplaceReference({year,month,org,market,scheme}));
+    const overviewHost=document.createElement('div');overviewHost.id='opiu-360';overviewHost.setAttribute('aria-live','polite');
+    const legacyWrap=document.createElement('details');legacyWrap.className='card op360-legacy';
+    const summary=document.createElement('summary');summary.textContent='Подробные отчёты, динамика, выплаты и прежняя сверка';legacyWrap.append(summary);
+    const originalSections=[...target.children];for(const section of originalSections)legacyWrap.append(section);
+    target.append(overviewHost,legacyWrap);
+    const orgLabel=selections[2]?.selectedOptions?.[0]?.textContent||org;
+    window.mountOpiu360?.(overviewHost,{year,month,org,orgLabel,market,scheme});
+
     const filters = target.querySelector('[data-opiu-filters]');
     const addFilter = (title, options, value, onChange) => {
       const label = document.createElement('label');
