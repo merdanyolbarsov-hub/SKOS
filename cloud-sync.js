@@ -909,6 +909,82 @@
     }));
   };
 
+  // Price changes are merged into the newest published snapshot, never into an old copy of all reports.
+  window.publishSkosCostRegister = async ({recoverMonth,month} = {}) => {
+    if (role !== 'owner' || !ownerCloudReady || window.__skosReadOnly || !ownerLatest?.snapshot)
+      throw Error('Для сохранения цен требуется действующий вход владельца.');
+    if (publishing || updating) throw Error('Облако занято. Повторите сохранение цен через несколько секунд.');
+    if (openedArchive) throw Error('Открыта архивная база. Сначала откройте актуальную версию, затем восстановите только цены.');
+    const active=session, revision=workingRevision, base=ownerLatest, local=window.skosClone(capture());
+    const helper=window.SkosCostCloud;
+    if (!helper) throw Error('Обновите версию сайта после сохранения локального черновика.');
+    const allowed=new Set(window.directoryModels(recoverMonth || month || new Date().toISOString().slice(0,7)).filter(r=>!r.arch).map(r=>r.art));
+    // A cost saved in another open accounting month must also be recognized.
+    for (const rows of Object.values(local.data.erp?.modelRubCostsV2||{})) for (const r of rows||[]) {
+      if (/^\d{4}-(0[1-9]|1[0-2])$/.test(r.from||'')) for (const model of window.directoryModels(r.from)) if(!model.arch)allowed.add(model.art);
+    }
+    publishing=true; clearTimeout(saveTimer); cloud.disabled=true; cloudPresentation('saving'); cloud.setAttribute('aria-busy','true');
+    tell('Сверяем себестоимость с актуальной облачной базой…');
+    let verified=null, applied=false;
+    try {
+      const latest=await fetchOwnerLatest();
+      if(active!==session||!latest?.snapshot)throw Error('Не удалось получить актуальную облачную базу.');
+      if(revision!==workingRevision)throw Error('Появились новые локальные изменения. Повторите сохранение.');
+      let planned;
+      if(recoverMonth){
+        const localKeys=(await draftStore('keys')).filter(k=>typeof k==='string'&&k.startsWith(user.uid+':'));
+        let best=null;
+        function consider(data,date){
+          const p=helper.recover(latest.snapshot.data,data,recoverMonth,allowed,true);
+          if(p.changes.length&&(!best||Date.parse(date)>Date.parse(best.date)))best={data,date,changes:p.changes.length};
+        }
+        consider(local.data,new Date().toISOString());
+        for(const k of localKeys){
+          const row=await draftStore(null,k).catch(()=>null);
+          if(row?.snapshot?.data)consider(row.snapshot.data,row.date);
+          if(active!==session)throw Error('Сеанс изменился.');
+        }
+        try{
+          const raw=JSON.parse(localStorage.getItem(window._CFG.KEY));
+          if(raw)consider(raw,'1970-01-01T00:00:00.000Z');
+        }catch{}
+        if(!best) return {count:0,rates:0,message:'В этом браузере не найдено новых сохранённых цен для пустых моделей. Откройте эту кнопку на компьютере, где вводили цены.'};
+        planned=helper.recover(latest.snapshot.data,best.data,recoverMonth,allowed);
+        const preview=planned.values.map(([a,v])=>a+': '+v.toLocaleString('ru-RU')+' ₽').join('\n');
+        if(!confirm('Восстановить только '+planned.changes.length+' новых цен из черновика этого браузера за '+recoverMonth+'? Существующие облачные цены и все другие данные останутся без изменений.\n\n'+preview))return {count:0,rates:0,message:'Восстановление отменено. Черновики не изменены.'};
+      }else{
+        planned=helper.plan(latest.snapshot.data,base.snapshot.data,local.data,allowed);
+      }
+      if(!planned.changes.length&&!planned.rates)return {count:0,rates:0,message:'Новых цен для отправки нет. Облачная версия уже проверена. Если цены остались в старом черновике, нажмите «Найти цены этого устройства».'};
+      if(active!==session||revision!==workingRevision)throw Error('Появились новые локальные изменения. Повторите сохранение.');
+      const snapshot={...latest.snapshot,data:planned.data};
+      const result=await request('/publish',{snapshot,expected:latest.id});
+      const reread=await request('/version/'+encodeURIComponent(result.title||result.id));
+      if(active!==session||reread.id!==result.id||await signature(reread.snapshot)!==await signature(snapshot))
+        throw Error('Облако не подтвердило точное содержимое новой версии. Не удаляйте черновик.');
+      verified={...result,...reread};
+      // Only discard the old working copy if its non-cost data are unchanged.
+      // Otherwise leave the user's other local edits untouched and protected by the version guard.
+      const without=p=>({...p,data:helper.withoutRegister(p.data)});
+      if(revision===workingRevision&&await signature(without(local))===await signature(without(base.snapshot))){
+        await openOwnerLatest(verified,null,active);
+        applied=ownerLatest?.id===verified.id;
+      }
+      if(!applied){
+        needsConflictReview=true;
+        pendingSave=true;
+        tell('Цены подтверждены облаком. Другие локальные изменения сохранены в этом браузере; не публикуйте старую базу целиком.');
+      }
+      return {count:planned.changes.length,rates:planned.rates,message:'✓ Облако подтвердило: '+planned.changes.length+' моделей, '+planned.rates+' курсов. Цены доступны на всех устройствах.'+(applied?'':' Другие локальные изменения не затронуты.')};
+    } finally {
+      publishing=false; cloud.removeAttribute('aria-busy'); cloud.disabled=role!=='owner'||window.__skosReadOnly;
+      if(active===session){
+        cloudPresentation(verified&&applied?'saved':pendingSave||needsConflictReview?'draft':'saved');
+        showCloudPanel();
+      }
+    }
+  };
+
   window.syncCloud = async (options = {}) => {
     const autosave = options.autosave === true;
     const apiPatch = options.marketplaceApi;
@@ -1116,6 +1192,24 @@
           if (active === session) {
             needsConflictReview = true;
             saveError = 'Есть новая версия облака. Черновик сохранён локально; сравните версии.';
+            // Do not hide freshly published prices merely because another local
+            // section has edits. Only unmodified cost records are updated.
+            if(latest?.snapshot&&ownerLatest?.snapshot&&window.SkosCostCloud){
+              const incoming=window.SkosCostCloud.mergeIncoming(latest.snapshot.data,ownerLatest.snapshot.data,draft.data);
+              if(incoming.changed){
+                applyingOwner=true;
+                try{
+                  const erp=window.ensureStore();
+                  erp.modelRubCostsV2=incoming.register;
+                  erp.costRatesV2=incoming.rates;
+                  window.onPerChange();
+                  window.tab(window.db.tab||'dash');
+                  if(!protectLocal)localSave();
+                  persistWorkingDraft(window.skosClone(capture()));
+                } finally {applyingOwner=false;}
+                saveError='Новые цены из облака загружены. Остальные локальные изменения сохранены; сравните версии.';
+              }
+            }
             tell(saveError);
           }
           return;

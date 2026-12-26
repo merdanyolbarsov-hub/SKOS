@@ -142,7 +142,7 @@
     host=D.createElement('div');host.id='cost-catalog-root';host.className='cost-root';
     host.innerHTML='<style>#cost-catalog-root{--cc-line:var(--border,#65758b55);--cc-muted:var(--muted,#899bb0);display:grid;gap:14px}#cost-catalog-root.hidden{display:none} .cost-header{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap}.cost-header h1{font-size:clamp(26px,4vw,36px);margin:5px 0 8px}.cost-header p{margin:0;max-width:58rem}.cost-kpis,.cost-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px}.cost-kpi{border:1px solid var(--cc-line);border-radius:12px;padding:14px;border-top:3px solid #34b399}.cost-kpi strong{font-size:clamp(23px,3vw,30px);display:block;margin:6px 0}.cost-kpi.warn{border-top-color:#e5a94d}.cost-tools{display:flex;gap:10px;align-items:end;flex-wrap:wrap}.cost-tools label{flex:1 1 125px}.cost-item{min-width:0;border:1px solid var(--cc-line);border-radius:12px;padding:14px;display:grid;gap:10px}.cost-item h3{font-size:15px;margin:0;overflow-wrap:anywhere}.cost-item small{opacity:.8;line-height:1.4}.cost-item strong{font-size:24px;line-height:1.1}.cost-item input[data-cost-value]{width:100%;font-size:22px;font-weight:700;min-height:44px}.cost-item label{display:grid;gap:6px}.cost-item-head{display:flex;align-items:center;gap:10px;min-width:0}.cost-photo{width:58px;height:72px;object-fit:cover;border-radius:8px;flex:none;background:#8394aa22}.cost-empty{display:grid;place-items:center;font-size:23px}.cost-card-dialog{width:min(1000px,95vw);max-height:90vh;overflow:auto;margin:auto}.cost-card-dialog h2{margin-top:0}.cost-card-dialog .cost-parts{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px}.cost-card-dialog .input{max-width:100%}.cost-card-dialog details{margin:12px 0}.cost-card-dialog td{overflow-wrap:anywhere}.cost-grid .btn{width:100%}.cost-subtle{font-size:12px;opacity:.78}.cost-chip{font-size:12px;padding:4px 7px;border-radius:7px;background:#7d8ba326;display:inline-block;width:fit-content}.cost-card-dialog .cost-photo{width:68px;height:84px}.cost-legacy-switch{margin:0 0 10px} .cost-card-dialog fieldset{border:1px solid #8291a455;padding:12px;border-radius:10px}.cost-detail-table{min-width:660px}.cost-detail-table td{vertical-align:middle}.cost-detail-table .input,.cost-detail-table .select{width:100%;min-width:70px}.cost-detail-table .cost-line-excluded{opacity:.6}.cost-detail-table th:first-child{min-width:150px}.cost-rate-editor{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.cost-rate-editor input{max-width:110px}</style>'+
     '<header class="card cost-header"><div><small>SKOS FINANCE / ЭКОНОМИКА ТОВАРА</small><h1>🏷️ Себестоимость товаров</h1><p>Одна себестоимость в рублях на модель для всех цветов, размеров и площадок. Долларовый эквивалент рассчитывается автоматически по курсу выбранного месяца.</p></div><div class="row-actions"><button class="btn" type="button" data-cost-legacy>Каталог ШК</button><label class="btn" data-variant-import-label>Загрузить размеры из каталога<input type="file" data-variant-import accept=".json,application/json" hidden></label><button class="btn" type="button" data-reset-legacy>Очистить старые цены</button></div></header>'+
-    '<section class="card" data-cost-cloud><div class="row-actions"><button class="btn btn-success" type="button" data-cost-publish>☁ Сохранить все цены и базу в облако</button></div><p class="section-hint" data-cost-cloud-status role="status">Цена, сохранённая в карточке, остаётся в черновике до публикации базы. Данные увидят все устройства после подтверждения облака.</p></section>'+
+    '<section class="card" data-cost-cloud><div class="row-actions"><button class="btn btn-success" type="button" data-cost-publish>☁ Сохранить цены в облако</button><button class="btn" type="button" data-cost-recover>Найти цены этого устройства</button></div><p class="section-hint" data-cost-cloud-status role="status">Цены отправляются отдельно от отчётов и появляются на всех устройствах после подтверждения облака.</p></section>'+
     '<div class="card cost-kpis" data-cost-kpis></div>'+
     '<div class="card cost-tools"><label>Учётный месяц<input class="input" type="month" data-cost-month></label><label>Поиск модели<input class="input" type="search" placeholder="Название, артикул" data-cost-search></label><label>Статус<select class="select" data-cost-filter><option value="active">В работе</option><option value="all">Все модели</option><option value="missing">Без цены</option><option value="archive">Архив</option></select></label><label>Сортировка<select class="select" data-cost-sort><option value="name">По названию</option><option value="desc">Цена ↓</option><option value="asc">Цена ↑</option></select></label></div>'+
     '<p class="section-hint" data-cost-status role="status"></p><p class="section-hint" data-variant-coverage></p><div class="cost-grid" data-cost-grid></div><button class="btn" type="button" data-cost-more>Показать ещё</button>';
@@ -157,6 +157,7 @@
     get('[data-cost-sort]').onchange=e=>{state.sort=e.target.value;state.limit=24;drawList();};
     get('[data-cost-more]').onclick=()=>{state.limit+=24;drawList();};
     get('[data-cost-publish]').onclick=()=>publishCosts(host);
+    get('[data-cost-recover]').onclick=()=>recoverCosts(host);
     return host;
   }
   function drawList(){
@@ -193,7 +194,7 @@
         if(input.value===''&&!positive(row.rub))return;
         if(row.marketOnly&&!W.directoryModels(m).some(x=>x.art===row.art)){if(!W.createDirectoryModel(row.art,row.dirLabel||row.art,m))throw Error('Артикул уже связан с другой моделью.');}
         const result=V.writeSingle(row.art,m,input.value===''?null:input.valueAsNumber);
-        delete state.costDraft[key];drawList();W.showToastProgress?.(result.known?'Цена в черновике. Сохраните все цены и базу в облако.':'Цена очищена в черновике. Сохраните базу в облако.',4500);
+        delete state.costDraft[key];drawList();W.showToastProgress?.(result.known?'Цена в черновике. Нажмите «Сохранить цены в облако».':'Цена очищена в черновике. Сохраните цены в облако.',4500);
       }catch(e){status.textContent=e.message;}
     };
     for(const img of host.querySelectorAll('img.cost-photo'))img.onerror=()=>{img.replaceWith(Object.assign(D.createElement('span'),{className:'cost-photo cost-empty',textContent:'👕'}));};
@@ -233,17 +234,23 @@
         delete state.costDraft[key];
       }
       drawList();
-      status.textContent='Сохраняем цены и текущую базу в облако… Не закрывайте страницу.';
-      let error='';
-      const published=await W.syncCloud({skipHistory:true,reportFailure:f=>{error=f.message;}});
-      if(cloud.dataset.state==='saved'&&!error){
-        status.textContent='✓ Облако подтвердило сохранение. Цены доступны на других устройствах.';
-      }else{
-        status.textContent=(error|| (published?'Есть дополнительные изменения.':'Облако не подтвердило сохранение.'))+' Черновик сохранён в этом браузере; не перезагружайте страницу, проверьте облако.';
-      }
-      drawList();
+      status.textContent='Сохраняем только цены в актуальную облачную базу…';
+      const result=await W.publishSkosCostRegister({month:state.month||monthNow()});
+      drawList();status.textContent=result.message;
     }catch(e){status.textContent=e.message+' Неотправленные значения остаются в черновике.';}
     finally{button.disabled=false;}
+  }
+  async function recoverCosts(host){
+    const b=host.querySelector('[data-cost-recover]'),status=host.querySelector('[data-cost-cloud-status]');
+    if(b.disabled)return;
+    if(Object.keys(state.costDraft).length){status.textContent='Сначала сохраните введённые сейчас цены общей зелёной кнопкой.';return;}
+    b.disabled=true;
+    try{
+      status.textContent='Ищем сохранённые цены в черновиках этого устройства…';
+      const result=await W.publishSkosCostRegister({recoverMonth:state.month||monthNow()});
+      drawList();status.textContent=result.message;
+    }catch(e){status.textContent=e.message+' Черновики не удалены.';}
+    finally{b.disabled=false;}
   }
   function actualBatches(row){
     const exact=new Set([row.art,row.articleCode].filter(Boolean).map(norm));
