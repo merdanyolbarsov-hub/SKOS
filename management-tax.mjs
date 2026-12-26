@@ -2,7 +2,7 @@
 export function validRate(v){return typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=100;}
 export function taxEstimate(revenue,profit,rates){
  const turnover=Number.isFinite(revenue)&&validRate(rates?.turnover)?Math.round(Math.max(0,revenue)*rates.turnover/100):null;
- const profitTax=Number.isFinite(profit)&&validRate(rates?.profit)?Math.round(Math.max(0,profit)*rates.profit/100):null;
+ const profitTax=rates?.profit===0?0:Number.isFinite(profit)&&validRate(rates?.profit)?Math.round(Math.max(0,profit)*rates.profit/100):null;
  const total=turnover===null||profitTax===null?null:turnover+profitTax;
  return {turnover,profitTax,total,afterTax:total===null||!Number.isFinite(profit)?null:profit-total};
 }

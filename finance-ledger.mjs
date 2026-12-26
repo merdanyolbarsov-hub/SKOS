@@ -38,7 +38,11 @@ export function computeLedger(details,accounts,range,cost){
    if(!g.has(key))g.set(key,{...blank(),key,mp:a.mp,id:a.id,org:a.org,name:a.name,platform:a.platform,art,code,title,size,sourceRows:[]});
    g.get(key).sourceRows.push(r);rowInto(g.get(key),r,cost);
   }
-  entry.available=true;entry.reason='';finish(entry);entry.gap=Number.isFinite(a.result)?entry.accrued-a.result:null;result.push(entry);
+  entry.available=true;entry.reason='';finish(entry);
+  const omitted=[...g.values()].filter(x=>x.costMissing).map(x=>finish(x));
+  const mappedMissing=omitted.reduce((n,x)=>n+x.costMissing,0);
+  if(mappedMissing===entry.costMissing){const removed=omitted.reduce((n,x)=>n+x.accrued,0),removedCost=omitted.reduce((n,x)=>n+x.cost,0);entry.knownProjection={contribution:entry.accrued-removed-(entry.cost-removedCost),cost:entry.cost-removedCost,excludedRevenue:omitted.reduce((n,x)=>n+x.revenue,0),excludedAccrual:removed,excluded:omitted.map(x=>({art:x.art,size:x.size,code:x.code,missing:x.costMissing,revenue:x.revenue,accrued:x.accrued}))};}
+  entry.gap=Number.isFinite(a.result)?entry.accrued-a.result:null;result.push(entry);
   for(const x of g.values())items.push(finish(x));
  }
  return {accounts:result,items};
