@@ -1,8 +1,8 @@
 
-import {computeLedger} from './finance-ledger.mjs?v=20261226-orgtax';
+import {computeLedger} from './finance-ledger.mjs?v=20261226-provisional';
 import {makeCostResolver} from './unit-costs.mjs?v=20261226-orgtax';
 import {reserveStore,calculateReserve} from './unit-reserve.mjs?v=20261226-reserve';
-import {taxEstimate,taxTotals,validRate} from './management-tax.mjs?v=20261226-orgtax';
+import {taxEstimate,taxTotals,validRate} from './management-tax.mjs?v=20261226-provisional';
 const ORGS=[['3382282','ООО «СКОС»','250037737','82853934'],['189791','MSKOS','208229','70864889'],['721932','KEMOFF','1138201','191896135']];
 const MARKETS=[['OZON','Ozon','ozLedger'],['WB','Wildberries','wbLedger'],['YM','Яндекс Маркет','ymLedger']];
 const good=Number.isFinite, cents=x=>good(x)?Math.round(x*100):null;
@@ -48,6 +48,8 @@ export function aggregateOPIU(details,accounts,range,cost,reserve,charges={}){
  const accrual=valid.length?valid.reduce((s,x)=>s+x.accrued,0):null;
  // Financial ledger adjustment rows are preserved separately. The calculation must reconcile to accrual.
  const contribution=subtract(accrual,cogs);
+ // A one-movement exception is shown only as a separate known-only estimate. No missing cost is set to zero.
+ const projection=valid.length===accounts.length&&valid.length&&costMissing<=1&&valid.every(a=>a.knownProjection)?{contribution:valid.reduce((n,a)=>n+a.knownProjection.contribution,0),cost:valid.reduce((n,a)=>n+a.knownProjection.cost,0),excludedRevenue:valid.reduce((n,a)=>n+a.knownProjection.excludedRevenue,0),excludedAccrual:valid.reduce((n,a)=>n+a.knownProjection.excludedAccrual,0),excluded:valid.flatMap(a=>a.knownProjection.excluded.map(e=>({...e,name:a.name,platform:a.platform,id:a.id})))}:null;
  const company=good(charges.company)?charges.company:null,tax=good(charges.tax)?charges.tax:null;
  const beforeTax=subtract(contribution,company),afterBooked=subtract(beforeTax,tax);
  const wbUnconfirmed=accounts.some(x=>x.mp==='WB')&&!charges.wbAdvertisingConfirmed;
@@ -58,7 +60,7 @@ export function aggregateOPIU(details,accounts,range,cost,reserve,charges={}){
  const reserveValue=full?reserveCalc.total:null;
  const afterReserve=subtract(net,reserveValue);
  return {entries,full,available:valid.length,total:accounts.length,confirmedDays:valid.reduce((s,x)=>s+x.days,0),expectedDays:accounts.length*countDays(range.from,range.through),
-  sales,returns,rev,cogs,costMissing,costKnown,gross,fees,feeTotal,adjust,accrual,contribution,company,tax,beforeTax,afterBooked,net,reserve:reserveValue,afterReserve,reserveReason:reserveCalc.reason,wbUnconfirmed,unclassifiedAdjust,chargesConfirmed:charges.confirmed===true};
+  sales,returns,rev,cogs,costMissing,costKnown,gross,fees,feeTotal,adjust,accrual,contribution,projection,company,tax,beforeTax,afterBooked,net,reserve:reserveValue,afterReserve,reserveReason:reserveCalc.reason,wbUnconfirmed,unclassifiedAdjust,chargesConfirmed:charges.confirmed===true};
 }
 function manualCharges(scope,range){
  const W=window,db=W.db||{},allScope=scope.market==='ALL'&&scope.scheme==='ALL';
@@ -102,8 +104,8 @@ function taxRows(details,range,scope,cost,reserve){
  if(scope.market!=='ALL')return [];
  return ORGS.filter(([org])=>scope.shop==='ALL'||scope.shop===org).map(([org,name])=>{
    const accounts=scopedAccounts(org,'ALL'),charges=manualCharges({...scope,shop:org,org},range),x=aggregateOPIU(details,accounts,range,cost,reserve,charges);
-   const rates=settings[m+'|'+org]||{},base=good(x.beforeTax)?x.beforeTax:charges.groupConfigured&&good(x.contribution)&&!charges.hasIndividual?x.contribution:null;
-   return {org,name,rates,revenue:x.rev,base,full:x.full,missing:x.costMissing,company:x.company,groupConfigured:charges.groupConfigured,...taxEstimate(x.rev,base,rates)};
+   const rates=settings[m+'|'+org]||{},base=good(x.beforeTax)?x.beforeTax:charges.groupConfigured&&good(x.contribution)&&!charges.hasIndividual?x.contribution:rates.profit===0&&x.projection&&charges.groupConfigured&&!charges.hasIndividual?x.projection.contribution:null;
+   return {org,name,rates,revenue:x.rev,base,full:x.full,missing:x.costMissing,company:x.company,groupConfigured:charges.groupConfigured,excluded:x.projection?.excluded||[],...taxEstimate(x.rev,base,rates)};
  });
 }
 function taxPanel(range,ctx){
@@ -111,7 +113,21 @@ function taxPanel(range,ctx){
  if(ctx.market!=='ALL')return '<section class="card op360-panel"><h3>Расчётные налоги</h3><p>Выберите все площадки: налог рассчитывается по юрлицу, а не отдельно по маркетплейсу.</p></section>';
  const total=taxTotals(rows),editable=!window.__skosReadOnly&&!window.db?.locked?.[m]&&window.directoryCanChange?.(m);
  const input=(org,key,v)=>'<input class="input" type="number" min="0" max="100" step="0.01" style="max-width:110px" inputmode="decimal" data-tax-org="'+org+'" data-tax-kind="'+key+'" value="'+esc(validRate(v)?v:'')+'" placeholder="—" aria-label="'+esc(key==='profit'?'Ставка с прибыли':'Ставка с реализации')+'" '+(!editable?'readonly':'')+'>';
- return '<section class="card op360-panel"><header><b>04</b><h3>Расчётные налоги по юрлицам</h3><span>'+esc(m)+'</span></header><p class="op360-note">Управленческая оценка: процент с реализации после возвратов до услуг площадок + процент с положительной прибыли до налогов. Общие нераспределённые расходы не уменьшают налоговую базу. Не налоговая декларация. Ставки вводятся отдельно для каждого месяца; 0% означает отсутствие этой статьи, пустое поле — ставка неизвестна.</p><div class="finance-scroll"><table><thead><tr><th>Магазин</th><th>Реализация</th><th>% с реализации</th><th>Налог с реализации</th><th>Прибыль до налогов</th><th>% с прибыли</th><th>Налог с прибыли</th><th>Всего налогов*</th><th>После расчётных налогов*</th></tr></thead><tbody>'+rows.map(r=>'<tr><td><b>'+esc(r.name)+'</b><br><small>'+esc(!r.full?'Неполные отчёты':r.missing?r.missing+' движений без цены':r.company==null?(r.groupConfigured?'Оценка до общих расходов':'Не заполнены расходы компании'):'Предварительно')+'</small></td><td>'+moneyValue(r.revenue,!r.full)+'</td><td>'+input(r.org,'turnover',r.rates.turnover)+'</td><td>'+moneyValue(r.turnover,true)+'</td><td>'+moneyValue(r.base,true)+'</td><td>'+input(r.org,'profit',r.rates.profit)+'</td><td>'+moneyValue(r.profitTax,true)+'</td><td>'+moneyValue(r.total,true)+'</td><td>'+moneyValue(r.afterTax,true)+'</td></tr>').join('')+'<tr><th>Итого</th><td></td><td></td><td>'+moneyValue(total.turnover,true)+'</td><td></td><td></td><td>'+moneyValue(total.profitTax,true)+'</td><td>'+moneyValue(total.total,true)+'</td><td>'+moneyValue(total.afterTax,true)+'</td></tr></tbody></table></div><p class="op360-note">* Предварительно, только по доступной реализации, подтверждённой себестоимости и внесённым расходам. При отсутствии распределения общих расходов налоговая прибыль предварительно оценивается до этих расходов, если себестоимость известна. Налоги из журнала учитываются отдельно; не складывайте их с расчётными.</p>'+(editable?'<button class="btn btn-primary" type="button" data-tax-save>Сохранить ставки в облако</button>':'')+'<p role="status" data-tax-status></p></section>';
+ return '<section class="card op360-panel"><header><b>04</b><h3>Расчётные налоги по юрлицам</h3><span>'+esc(m)+'</span></header><p class="op360-note">Управленческая оценка: процент с реализации после возвратов до услуг площадок + процент с положительной прибыли до налогов. Общие нераспределённые расходы не уменьшают налоговую базу. Не налоговая декларация. Ставки вводятся отдельно для каждого месяца; 0% означает отсутствие этой статьи, пустое поле — ставка неизвестна.</p><div class="finance-scroll"><table><thead><tr><th>Магазин</th><th>Реализация</th><th>% с реализации</th><th>Налог с реализации</th><th>Прибыль до налогов</th><th>% с прибыли</th><th>Налог с прибыли</th><th>Всего налогов*</th><th>После расчётных налогов*</th></tr></thead><tbody>'+rows.map(r=>'<tr><td><b>'+esc(r.name)+'</b><br><small>'+esc(r.missing?r.missing+' движений без цены · исключено из оценки прибыли':!r.full?'Неполные отчёты':r.company==null?(r.groupConfigured?'Оценка до общих расходов':'Не заполнены расходы компании'):'Предварительно')+'</small></td><td>'+moneyValue(r.revenue,!r.full)+'</td><td>'+input(r.org,'turnover',r.rates.turnover)+'</td><td>'+moneyValue(r.turnover,true)+'</td><td>'+moneyValue(r.base,true)+'</td><td>'+input(r.org,'profit',r.rates.profit)+'</td><td>'+moneyValue(r.profitTax,true)+'</td><td>'+moneyValue(r.total,true)+'</td><td>'+moneyValue(r.afterTax,true)+'</td></tr>').join('')+'<tr><th>Итого</th><td></td><td></td><td>'+moneyValue(total.turnover,true)+'</td><td></td><td></td><td>'+moneyValue(total.profitTax,true)+'</td><td>'+moneyValue(total.total,true)+'</td><td>'+moneyValue(total.afterTax,true)+'</td></tr></tbody></table></div><p class="op360-note">* Предварительно, только по доступной реализации, подтверждённой себестоимости и внесённым расходам. При отсутствии распределения общих расходов налоговая прибыль предварительно оценивается до этих расходов, если себестоимость известна. Налоги из журнала учитываются отдельно; не складывайте их с расчётными.</p>'+(editable?'<button class="btn btn-primary" type="button" data-tax-save>Сохранить ставки в облако</button>':'')+'<p role="status" data-tax-status></p></section>';
+}
+function projectedResult(x,ctx,charges){
+ const p=x.projection,t=taxTotals(ctx.taxRows||[]);
+ if(!p||!good(t.total)||ctx.market!=='ALL')return '';
+ const overhead=good(x.company)?x.company:ctx.shop!=='ALL'&&charges.groupConfigured&&!charges.hasIndividual?0:null;
+ if(!good(overhead))return '';
+ const result=p.contribution-overhead-t.total;
+ const explanation=p.excluded.length?p.excluded.map(e=>e.platform+' · '+e.name+' · '+e.art+' '+e.size+' · реализация '+money(e.revenue)+'; начислено '+money(e.accrued)).join('; '):'Все связанные финансовые движения имеют себестоимость.';
+ return '<section class="card op360-panel"><header><b>05</b><h3>Предварительный управленческий результат</h3></header><div class="op360-flow">'+[
+ stage('Вклад после МП по известной себестоимости',p.contribution,x.rev,'Без операций с неизвестной себестоимостью','positive',true),
+ stage('Расходы компании',overhead,x.rev,ctx.shop==='ALL'?'Общие расходы включены один раз':'Общие расходы не распределены','blue',true),
+ stage('Расчётные налоги',t.total,x.rev,'Реализация всех товаров, включая исключённые','gold',true),
+ stage('Результат после расходов и расчётных налогов',result,x.rev,'Не подтверждённая чистая прибыль','positive',true)
+ ].join('')+'</div><p class="op360-note">'+esc(explanation)+' '+(p.excluded.length?'Не включаем связанные начисления и себестоимость этой позиции в оценку прибыли. Реализация и налог с неё сохранены. ':'')+'Реклама WB вне отчётов и корректировки требуют проверки; месяц не закрыт. Официальные налоги и чистая прибыль остаются отдельными.</p></section>';
 }
 function render(host,x,range,prior,ctx,charges){
  const options=(values,selected)=>values.map(([v,l])=>'<option value="'+esc(v)+'"'+(v===selected?' selected':'')+'>'+esc(l)+'</option>').join('');
@@ -141,7 +157,7 @@ function render(host,x,range,prior,ctx,charges){
  '</section><section class="card op360-panel"><header><b>03</b><h3>Что надо заполнить</h3></header><div class="op360-links">'+
  [['rep','Данные маркетплейсов',coverageText(x),partial?'gold':'positive'],['sku','Себестоимость моделей',x.costMissing+' движений без цены','blue'],['exp','Расходы компании и налоги','Внести и сверить суммы по юрлицам','gold'],['unit','Резерв на неучтённые расходы','Юнит-экономика → Резерв','gold']].map(([tab,name,hint,col])=>'<button class="op360-link" type="button" data-op360-tab="'+tab+'"><i class="'+col+'">●</i><span><b>'+esc(name)+'</b><small>'+esc(hint)+'</small></span><span>›</span></button>').join('')+
  '</div><p class="op360-note">Неуказанные расходы не считаются нулём. Общие расходы нельзя автоматически распределять по отдельным МП. Движение платежей — в ДДС.</p>'+(ctx.reviewable?'<button class="btn" type="button" data-op360-review>'+(ctx.reviewed?'Снять подтверждение полноты':'Подтвердить полноту расходов и налогов')+'</button>':'<p class="op360-note">Подтверждение полноты доступно после окончания календарного месяца, полной загрузки финотчётов и заполнения себестоимости, расходов и налогов.</p>')+'<details class="op360-audit"><summary>Охват каждого кабинета</summary><div class="finance-scroll"><table><thead><tr><th>Кабинет</th><th>Даты</th><th>Выручка</th><th>Начислено</th><th>Статус</th></tr></thead><tbody>'+rows+'</tbody></table></div></details></section></div>';
- host.insertAdjacentHTML('beforeend',taxPanel(range,ctx));
+ host.insertAdjacentHTML('beforeend',taxPanel(range,ctx)+projectedResult(x,ctx,charges));
  const apply=()=>{const p=host.querySelector('[data-op360-month]').value,shop=host.querySelector('[data-op360-shop]').value,market=host.querySelector('[data-op360-market]').value; if(!/^\d{4}-\d{2}$/.test(p))return;mountOpiu360(host,{year:p.slice(0,4),month:p.slice(5),org:shop,orgLabel:shop,market,scheme:'ALL'});};host.querySelectorAll('[data-op360-month],[data-op360-shop],[data-op360-market]').forEach(e=>e.onchange=apply);
  host.querySelectorAll('[data-op360-tab]').forEach(b=>b.onclick=()=>window.tab(b.dataset.op360Tab==='rep'?'dot-reports':b.dataset.op360Tab));
  const saveTax=host.querySelector('[data-tax-save]');if(saveTax)saveTax.onclick=async()=>{
