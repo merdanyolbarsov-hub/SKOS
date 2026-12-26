@@ -6,7 +6,6 @@ import {ymIds,summarizeYM,paintYMFinance} from './ym-movement.mjs?v=2';
 import {summarizeSalesProcess} from './sales-process.mjs?v=20261224-wbwithheld';
 import {summarizeWB} from './wb-finance.mjs?v=20261224-wbwithheld';
 import {wbIds,renderCrossTable} from './marketplace-unified.mjs?v=20261224-wbwithheld';
-import {paintLinkedOpiuSummary} from './opiu-360.mjs?v=20261226-summary-tax';
 const shopNames={'3382282':'ООО «СКОС»','189791':'MSKOS FASHION','721932':'KEMOFF',ALL:'Все 3 юрлица'};
 const msk=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 let seq=0, cache,payoutSeq=0;
@@ -48,7 +47,6 @@ function dates({year,month,range}){
 window.hideCrossSummary=()=>{seq++;let h=document.getElementById('cross-summary');h?.classList.add('hidden');document.getElementById('tab-dash')?.classList.remove('cross-summary-active');};
 window.renderCrossSummary=async ({year,month,org,market,scheme,range})=>{
  const t=document.getElementById('tab-dash'),h=document.getElementById('cross-summary');if(!h)return;
- const single=document.getElementById('summary-opiu-single');if(single)single.hidden=true;
  t.classList.add('cross-summary-active');h.classList.remove('hidden');setMarketplaceIcon(market);++payoutSeq;payMessage('Загружаем календарь выплат…');coverageMessage();
  const id=++seq,shop=resolveShop(org),d=dates({year,month,range});
  const msg=s=>h.innerHTML='<p class="sp-alert sp-warning">'+s+'</p>';
@@ -76,7 +74,7 @@ window.renderCrossSummary=async ({year,month,org,market,scheme,range})=>{
  const ym=summarizeYM(details,d.from,d.through,ymIds[shop]);addReviewData(details,d,wb,ym);
  const cap=document.createElement('p');cap.className='sp-intro';cap.textContent='Период: '+d.from+' — '+d.through+(year==='ALL'&&!range?' · последние 90 дней':'')+' · '+shopNames[shop];
  const payout=payoutHost();if(payout)paintPayoutOverview(payout,details,shop,market);
- h.replaceChildren(cap);const financeLink=document.createElement('div');h.append(financeLink);try{paintLinkedOpiuSummary(financeLink,details,{range:d,shop,market,scheme});}catch{financeLink.textContent='Не удалось рассчитать ОПиУ для этого периода. Откройте ОПиУ отдельно.';}const overview=document.createElement('div');h.append(overview);paintExecutiveCross(overview,oz,wb,ym,market);const detail=document.createElement('details');detail.className='xc-detail';const label=document.createElement('summary');label.textContent='Все финансовые строки · подробная таблица';detail.append(label);const host=document.createElement('div');detail.append(host);h.append(detail);renderCrossTable(host,oz,wb,market,{finance:true,ym});if(market==='ALL'||market==='YM'){const panel=document.createElement('details');panel.className='xc-detail';const title=document.createElement('summary');title.textContent='Яндекс Маркет · рубли, баллы, выплаты и отчёты по дням';panel.append(title);const content=document.createElement('div');panel.append(content);h.append(panel);paintYMFinance(content,ym.finance,ym.ids);}
+ h.replaceChildren(cap);const overview=document.createElement('div');h.append(overview);paintExecutiveCross(overview,oz,wb,ym,market);const detail=document.createElement('details');detail.className='xc-detail';const label=document.createElement('summary');label.textContent='Все финансовые строки · подробная таблица';detail.append(label);const host=document.createElement('div');detail.append(host);h.append(detail);renderCrossTable(host,oz,wb,market,{finance:true,ym});if(market==='ALL'||market==='YM'){const panel=document.createElement('details');panel.className='xc-detail';const title=document.createElement('summary');title.textContent='Яндекс Маркет · рубли, баллы, выплаты и отчёты по дням';panel.append(title);const content=document.createElement('div');panel.append(content);h.append(panel);paintYMFinance(content,ym.finance,ym.ids);}
  }catch(e){if(id===seq){msg('Не удалось получить подтверждённые данные. Обновите сводку.');payMessage('Не удалось загрузить календарь выплат.');coverageMessage('Данные: не удалось проверить');}}
 };
 document.addEventListener('skos-sales-details-updated',()=>{if(window.db?.tab==='dash')window.render?.();});
@@ -114,7 +112,7 @@ if(typeof originalDash==='function'){
   if(market!=='OZON'&&period&&keys&&window.renderCrossSummary){
    return window.renderCrossSummary({year:filter('f-yr'),month:keys.month(filter('f-mo'))||'ALL',org:filter('f-org'),market,scheme:keys.fulfillment(filter('market-scheme'))||'ALL',range:keys.range(period.view.range)});
   }
-  window.hideCrossSummary?.();const result=originalDash.apply(this,args);setMarketplaceIcon(market);const single=document.getElementById('summary-opiu-single');if(single){single.hidden=market!=='OZON';if(!single.hidden)paintLinkedOpiuSummary(single,[],{market,scheme:'ALL'});}void loadOzonPayout(resolveShop(filter('f-org')),market);return result;
+  window.hideCrossSummary?.();const result=originalDash.apply(this,args);setMarketplaceIcon(market);void loadOzonPayout(resolveShop(filter('f-org')),market);return result;
  };
  if(window.db?.tab==='dash')window.render?.();
 }
