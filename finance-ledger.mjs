@@ -12,7 +12,7 @@ function rowInto(x,r,cost){
  if(k==='sale'||k==='return'){
   if(k==='sale')x.sold+=q;else x.returned+=q;
   x.netQty+=(k==='sale'?q:-q);
-  if(q){const c=cost?.({art,code,title,size,mp:x.mp},d);if(c?.rub>0){x.cost+=Math.round(c.rub*100)*q*(k==='sale'?1:-1);x.costKnown+=Math.abs(q);}else x.costMissing+=Math.abs(q);}
+  if(q){const c=cost?.({art,code,title,size,mp:x.mp,org:x.org,id:x.id},d);if(c?.rub>0){x.cost+=Math.round(c.rub*100)*q*(k==='sale'?1:-1);x.costKnown+=Math.abs(q);}else x.costMissing+=Math.abs(q);}
  }
 }
 function finish(x){x.revenue=x.amounts.sale+x.amounts.return;x.accrued=Object.values(x.amounts).reduce((s,v)=>s+v,0);x.contribution=x.costMissing?null:x.accrued-x.cost;return x;}
@@ -21,7 +21,7 @@ export function computeLedger(details,accounts,range,cost){
  for(const a of accounts){
   const k=a.mp==='OZON'?'ozLedger':a.mp==='WB'?'wbLedger':'ymLedger';
   const snap=details.find(s=>s.shop===a.id&&s.kind===k&&!s.stale&&s.from<=range.from&&s.through>=range.through);
-  const entry={...blank(),id:a.id,mp:a.mp,platform:a.platform,name:a.name,available:false,reason:'Детализация финансов не загружена',oldResult:a.result};
+  const entry={...blank(),id:a.id,org:a.org,mp:a.mp,platform:a.platform,name:a.name,available:false,reason:'Детализация финансов не загружена',oldResult:a.result};
   if(!snap){result.push(entry);continue;}
   let eligible=snap.rows.filter(r=>r[0]>=range.from&&r[0]<=range.through);
   if(a.mp==='WB'){
@@ -35,7 +35,7 @@ export function computeLedger(details,accounts,range,cost){
    entry.sourceRows.push(r);rowInto(entry,r,cost);
    if(!art){entry.unassigned+=v;continue;}
    const key=[a.mp,a.id,norm(art),norm(size)].join('|');
-   if(!g.has(key))g.set(key,{...blank(),key,mp:a.mp,id:a.id,name:a.name,platform:a.platform,art,code,title,size,sourceRows:[]});
+   if(!g.has(key))g.set(key,{...blank(),key,mp:a.mp,id:a.id,org:a.org,name:a.name,platform:a.platform,art,code,title,size,sourceRows:[]});
    g.get(key).sourceRows.push(r);rowInto(g.get(key),r,cost);
   }
   entry.available=true;entry.reason='';finish(entry);entry.gap=Number.isFinite(a.result)?entry.accrued-a.result:null;result.push(entry);

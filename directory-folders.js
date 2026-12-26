@@ -358,7 +358,7 @@
   // All original imported costs were rejected by the owner. Only newly entered, confirmed recipes are active.
   const modelPrices=article=>window.SkosCostV2?.getPrices(article)||[];
   window.initializeProductionModelCosts=()=>{};
-  window.directoryModelRubCost=(article,date)=>window.SkosCostV2?.read(article,window.directoryMonth(date));
+  window.directoryModelRubCost=(article,date,org)=>window.SkosCostV2?.read(article,window.directoryMonth(date),org);
   window.directoryModelCost=(article,date)=>{
     const month=window.directoryMonth(date),rub=window.directoryModelRubCost(article,month);
     return rub>0?rub/window.getAccountingRate(month):undefined;

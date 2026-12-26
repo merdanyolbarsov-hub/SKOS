@@ -1,0 +1,36 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+import {taxEstimate,taxTotals} from './management-tax.mjs';
+import {computeLedger} from './finance-ledger.mjs';
+test('taxes independent by company, unknown is not zero',()=>{
+ assert.deepEqual(taxEstimate(100000,20000,{turnover:5,profit:15}),{turnover:5000,profitTax:3000,total:8000,afterTax:12000});
+ assert.equal(taxEstimate(100000,-20000,{turnover:5,profit:15}).profitTax,0);
+ assert.equal(taxEstimate(100000,null,{turnover:5,profit:15}).total,null);
+ assert.equal(taxEstimate(100000,20000,{turnover:0,profit:0}).total,0);
+ assert.equal(taxTotals([taxEstimate(100000,20000,{turnover:5,profit:15}),taxEstimate(100000,-20000,{turnover:5,profit:15})]).total,13000);
+});
+test('three company costs preserve shared confirmed value and sync without touching reports',()=>{
+ const base={erp:{modelRubCostsV2:{A:[{from:'2026-12',monthOnly:false,mode:'production',items:{},manual:{amount:100,currency:'RUB'},confirmed:true}]}},locked:{},reports:[{id:'unchanged'}]};
+ const W={db:structuredClone(base),ensureStore(){return this.db.erp},getAccountingRate:()=>80,directoryCanChange:()=>true,directoryModels:()=>[{art:'A'}],canonicalDirectoryModel:x=>x,save:()=>{}};
+ const ctx=vm.createContext({window:W});
+ for(const file of ['cost-model-v2.js','cost-cloud-register.js'])vm.runInContext(readFileSync(new URL(file,import.meta.url),'utf8'),ctx);
+ const v=W.SkosCostV2;
+ assert.equal(v.read('A','2026-12','189791'),100);
+ v.writeCompany('A','2026-12','189791',123);
+ assert.equal(v.read('A','2026-12','3382282'),100);
+ assert.equal(v.read('A','2026-12','189791'),123);
+ v.writeCompany('A','2026-12','721932',null);
+ assert.equal(v.read('A','2026-12','721932'),undefined);
+ W.db.erp.managementTaxRatesV1={'2026-12|189791':{turnover:5,profit:15}};
+ const p=W.SkosCostCloud.plan(base,base,W.db,new Set(['A']));
+ assert.equal(p.changes.length,2);assert.equal(p.taxRates,1);assert.equal(p.data.erp.modelRubCostsV2.A[0].manual.amount,100);
+ assert.equal(p.data.reports[0].id,'unchanged');
+ const incoming=W.SkosCostCloud.mergeIncoming(p.data,base,base);
+ assert.equal(incoming.register['A|org:189791'][0].manual.amount,123);
+ assert.equal(incoming.tax['2026-12|189791'].profit,15);
+ const r=computeLedger([{shop:'208229',kind:'wbLedger',from:'2026-12-01',through:'2026-12-01',rows:[['2026-12-01','coverage',null,null,null,0,0,'2026-12-01'],['2026-12-01','sale','1','A','A',2,10000,'2026-12-01','S']]}],[{id:'208229',org:'189791',mp:'WB'}],{from:'2026-12-01',through:'2026-12-01'},(x,d)=>({rub:v.read(x.art,d.slice(0,7),x.org)}));
+ assert.equal(r.accounts[0].cost,24600);assert.equal(r.items[0].cost,24600);
+ assert.throws(()=>W.SkosCostCloud.plan({...base,locked:{'2026-12':true}},base,W.db,new Set(['A'])),/Закрытый/);
+});

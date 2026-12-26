@@ -52,7 +52,7 @@ export function makeCostResolver(api,overrides=[]){
    key=alias?map.get(alias):null;
   }
   if(!key)return null;
-  const rub=api.cost?.(key,month);
+  const rub=api.cost?.(key,month,x.org||x.id);
   return positive(rub)?{rub,source:'Справочник'}:null;
  };
 }
