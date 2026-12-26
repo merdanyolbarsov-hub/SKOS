@@ -955,7 +955,7 @@
       }else{
         planned=helper.plan(latest.snapshot.data,base.snapshot.data,local.data,allowed);
       }
-      if(!planned.changes.length&&!planned.rates&&!planned.taxRates)return {count:0,rates:0,message:'Новых цен для отправки нет. Облачная версия уже проверена. Если цены остались в старом черновике, нажмите «Найти цены этого устройства».'};
+      if(!planned.changes.length&&!planned.rates&&!planned.taxRates&&!planned.groupExpenses)return {count:0,rates:0,message:'Новых цен для отправки нет. Облачная версия уже проверена. Если цены остались в старом черновике, нажмите «Найти цены этого устройства».'};
       if(active!==session||revision!==workingRevision)throw Error('Появились новые локальные изменения. Повторите сохранение.');
       const snapshot={...latest.snapshot,data:planned.data};
       const result=await request('/publish',{snapshot,expected:latest.id});
@@ -975,7 +975,7 @@
         pendingSave=true;
         tell('Цены подтверждены облаком. Другие локальные изменения сохранены в этом браузере; не публикуйте старую базу целиком.');
       }
-      return {count:planned.changes.length,rates:planned.rates,message:'✓ Облако подтвердило: '+planned.changes.length+' моделей, '+planned.rates+' курсов, '+(planned.taxRates||0)+' настроек налогов. Данные доступны на всех устройствах.'+(applied?'':' Другие локальные изменения не затронуты.')};
+      return {count:planned.changes.length,rates:planned.rates,message:'✓ Облако подтвердило: '+planned.changes.length+' моделей, '+planned.rates+' курсов, '+(planned.taxRates||0)+' настроек налогов, '+(planned.groupExpenses||0)+' общих расходов. Данные доступны на всех устройствах.'+(applied?'':' Другие локальные изменения не затронуты.')};
     } finally {
       publishing=false; cloud.removeAttribute('aria-busy'); cloud.disabled=role!=='owner'||window.__skosReadOnly;
       if(active===session){
@@ -1203,6 +1203,7 @@
                   erp.modelRubCostsV2=incoming.register;
                   erp.costRatesV2=incoming.rates;
                   erp.managementTaxRatesV1=incoming.tax;
+                  erp.groupExpenseTotalsV1=incoming.group;
                   window.onPerChange();
                   window.tab(window.db.tab||'dash');
                   if(!protectLocal)localSave();

@@ -62,7 +62,15 @@
       if(rest.length||!validMonth(m)||!['3382282','189791','721932'].includes(org)||latest.locked?.[m]||!v||!validRate(v.profit)||!validRate(v.turnover))throw Error('Некорректные налоговые ставки: '+k);
       (e.managementTaxRatesV1||={})[k]=clone(v);taxRates++;
     }
-    return {data:next,changes,rates,taxRates};
+    let groupExpenses=0;
+    const baseGroup=obj(base?.erp?.groupExpenseTotalsV1),localGroup=obj(local?.erp?.groupExpenseTotalsV1),remoteGroup=obj(latest?.erp?.groupExpenseTotalsV1);
+    for(const [m,v] of Object.entries(localGroup)){
+      if(v===baseGroup[m]||v===remoteGroup[m])continue;
+      if(remoteGroup[m]!==baseGroup[m])throw Error('Общие расходы уже изменены на другом устройстве: '+m);
+      if(!validMonth(m)||latest.locked?.[m]||typeof v!=='number'||!Number.isFinite(v)||v<0||v>1e12||Math.abs(v*100-Math.round(v*100))>=.001)throw Error('Некорректная сумма общих расходов: '+m);
+      (e.groupExpenseTotalsV1||={})[m]=v;groupExpenses++;
+    }
+    return {data:next,changes,rates,taxRates,groupExpenses};
   }
   function recover(latest,source,month,allowed,scan=false){
     const next=scan?null:clone(latest),changes=[],values=[];
@@ -82,7 +90,7 @@
     }
     return {data:next,changes,values,rates:0};
   }
-  const withoutRegister=d=>{const x={...d,erp:{...d.erp}};for(const k of ['modelRubCostsV2','costRatesV2','modelCostAuditV2','managementTaxRatesV1'])delete x.erp[k];if(Array.isArray(x.erp.unitCostOverridesV2)&&!x.erp.unitCostOverridesV2.length)delete x.erp.unitCostOverridesV2;return x;};
+  const withoutRegister=d=>{const x={...d,erp:{...d.erp}};for(const k of ['modelRubCostsV2','costRatesV2','modelCostAuditV2','managementTaxRatesV1','groupExpenseTotalsV1'])delete x.erp[k];if(Array.isArray(x.erp.unitCostOverridesV2)&&!x.erp.unitCostOverridesV2.length)delete x.erp.unitCostOverridesV2;return x;};
   // Read the latest prices into a dirty browser without replacing its local edits
   // or changing the publication base for the rest of the accounting data.
   function mergeIncoming(latest,base,local){
@@ -105,7 +113,13 @@
       if(own(newTax,k))tax[k]=clone(newTax[k]);else delete tax[k];
       changed++;
     }
-    return {changed,register:reg,rates,tax};
+    const group={...obj(local.erp?.groupExpenseTotalsV1)},oldGroup=obj(base.erp?.groupExpenseTotalsV1),newGroup=obj(latest.erp?.groupExpenseTotalsV1);
+    for(const m of new Set([...Object.keys(oldGroup),...Object.keys(newGroup)])){
+      if(group[m]!==oldGroup[m]||group[m]===newGroup[m])continue;
+      if(own(newGroup,m))group[m]=newGroup[m];else delete group[m];
+      changed++;
+    }
+    return {changed,register:reg,rates,tax,group};
   }
   W.SkosCostCloud={plan,recover,withoutRegister,mergeIncoming};
 })();
