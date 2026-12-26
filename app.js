@@ -786,6 +786,12 @@
       hasOperatingExpenses = true;
       expRub += window.num(expense.amt) * (expense.cur === 'USD' ? window.getAccountingRate(period) : 1);
     }
+    if(org==='ALL'){
+      for(const [period,value] of Object.entries(window.db.erp?.groupExpenseTotalsV1||{})){
+        if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)||!Number.isFinite(value)||value<0||(yr!=='ALL'&&period.slice(0,4)!==String(yr))||(mo!=='ALL'&&period.slice(-2)!==mo))continue;
+        expRub+=value;hasOperatingExpenses=true;
+      }
+    }
     return {taxMonth:taxCents/100,expRub,hasTaxAccruals,hasOperatingExpenses};
   }
 
