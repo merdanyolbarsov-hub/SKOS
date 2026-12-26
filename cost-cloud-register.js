@@ -14,7 +14,7 @@
     return rows.find(r=>r.from===month&&r.monthOnly)||rows.filter(r=>!r.monthOnly&&r.from<=month).sort((a,b)=>b.from.localeCompare(a.from))[0];
   }
   function assertWritable(data,article,r,allowed){
-    if(!allowed.has(article)||!validMonth(r.from)||typeof r.monthOnly!=='boolean'||(!scalar(r)&&!clear(r)))throw Error('Некорректная цена: '+article);
+    if(!(allowed.has(article)||/\|org:(3382282|189791|721932)$/.test(article)&&allowed.has(article.replace(/\|org:\d+$/,'')))||!validMonth(r.from)||typeof r.monthOnly!=='boolean'||(!scalar(r)&&!clear(r)))throw Error('Некорректная цена: '+article);
     if(Object.entries(data.locked||{}).some(([m,locked])=>locked&&(m===r.from||(!r.monthOnly&&m>=r.from))))throw Error('Закрытый учётный период: '+article+' · '+r.from);
   }
   function plan(latest,base,local,allowed){
@@ -52,7 +52,17 @@
         e.unitCostOverridesV2=(latest.erp?.unitCostOverridesV2||[]).filter(x=>!removed.some(y=>equal(x,y)&&changes.some(a=>norm(a)===norm(y.article))));
       }
     }
-    return {data:next,changes,rates};
+    let taxRates=0;
+    const baseTax=obj(base?.erp?.managementTaxRatesV1),localTax=obj(local?.erp?.managementTaxRatesV1),remoteTax=obj(latest?.erp?.managementTaxRatesV1);
+    for(const [k,v] of Object.entries(localTax)){
+      if(equal(v,baseTax[k])||equal(v,remoteTax[k]))continue;
+      if(!equal(remoteTax[k],baseTax[k]))throw Error('Налоговые ставки уже изменены на другом устройстве: '+k);
+      const [m,org,...rest]=k.split('|');
+      const validRate=n=>n===null||typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=100;
+      if(rest.length||!validMonth(m)||!['3382282','189791','721932'].includes(org)||latest.locked?.[m]||!v||!validRate(v.profit)||!validRate(v.turnover))throw Error('Некорректные налоговые ставки: '+k);
+      (e.managementTaxRatesV1||={})[k]=clone(v);taxRates++;
+    }
+    return {data:next,changes,rates,taxRates};
   }
   function recover(latest,source,month,allowed,scan=false){
     const next=scan?null:clone(latest),changes=[],values=[];
@@ -60,7 +70,7 @@
     const reset=Date.parse(latest.erp?.costLegacyClearedV2?.at||'');
     if(!Number.isFinite(reset))return {data:next,changes,values,rates:0};
     for(const a of Object.keys(obj(source?.erp?.modelRubCostsV2))){
-      if(!allowed.has(a)||effective(list(latest,a),month))continue;
+      if(!(allowed.has(a)||/\|org:(3382282|189791|721932)$/.test(a)&&allowed.has(a.replace(/\|org:\d+$/,'')))||effective(list(latest,a),month))continue;
       const r=effective(list(source,a),month);
       if(!scalar(r)||r.from!==month||!Number.isFinite(Date.parse(r.at))||Date.parse(r.at)<reset)continue;
       const record=clone(r);
@@ -72,7 +82,7 @@
     }
     return {data:next,changes,values,rates:0};
   }
-  const withoutRegister=d=>{const x={...d,erp:{...d.erp}};for(const k of ['modelRubCostsV2','costRatesV2','modelCostAuditV2'])delete x.erp[k];if(Array.isArray(x.erp.unitCostOverridesV2)&&!x.erp.unitCostOverridesV2.length)delete x.erp.unitCostOverridesV2;return x;};
+  const withoutRegister=d=>{const x={...d,erp:{...d.erp}};for(const k of ['modelRubCostsV2','costRatesV2','modelCostAuditV2','managementTaxRatesV1'])delete x.erp[k];if(Array.isArray(x.erp.unitCostOverridesV2)&&!x.erp.unitCostOverridesV2.length)delete x.erp.unitCostOverridesV2;return x;};
   // Read the latest prices into a dirty browser without replacing its local edits
   // or changing the publication base for the rest of the accounting data.
   function mergeIncoming(latest,base,local){
@@ -89,7 +99,13 @@
       if(own(newRates,m))rates[m]=newRates[m];else delete rates[m];
       changed++;
     }
-    return {changed,register:reg,rates};
+    const tax={...obj(local.erp?.managementTaxRatesV1)},oldTax=obj(base.erp?.managementTaxRatesV1),newTax=obj(latest.erp?.managementTaxRatesV1);
+    for(const k of new Set([...Object.keys(oldTax),...Object.keys(newTax)])){
+      if(!equal(tax[k],oldTax[k])||equal(tax[k],newTax[k]))continue;
+      if(own(newTax,k))tax[k]=clone(newTax[k]);else delete tax[k];
+      changed++;
+    }
+    return {changed,register:reg,rates,tax};
   }
   W.SkosCostCloud={plan,recover,withoutRegister,mergeIncoming};
 })();

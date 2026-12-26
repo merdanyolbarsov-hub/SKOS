@@ -61,7 +61,10 @@
     const list=getPrices(article,s);
     return list.find(x=>x.from===month&&x.monthOnly)||list.filter(x=>!x.monthOnly&&x.from<=month).sort((a,b)=>b.from.localeCompare(a.from))[0];
   }
-  function read(article,month){const r=record(article,month);const v=evaluate(r,rate(month));return v.known?v.rub:undefined;}
+  const organizations=['3382282','189791','721932'];
+  const orgKey=(article,org)=>organizations.includes(String(org))?article+'|org:'+org:article;
+  function companyRecord(article,month,org){return record(orgKey(article,org),month);}
+  function read(article,month,org){const r=org&&companyRecord(article,month,org)||record(article,month);const v=evaluate(r,rate(month));return v.known?v.rub:undefined;}
   function cleanItems(items){
     const out={};for(const [k,v] of Object.entries(items||{})){if(!keys.has(k)||!v||v.qty==null&&v.price==null)continue;
       const qty=v.qty==null?null:Number(v.qty),price=v.price==null?null:Number(v.price);
@@ -96,6 +99,18 @@
     const scope=lockedLater?'month':'from';
     return write(article,month,{mode:'production',items:{},manual:amount===null?null:{amount,currency:'RUB'},confirmed:amount!==null,note:''},scope);
   }
+  function writeCompany(article,month,org,value){
+    if(!organizations.includes(String(org))||!validMonth(month)||!W.directoryCanChange(month))throw Error('Недоступный магазин или закрытый месяц.');
+    if(!W.directoryModels(month).some(r=>r.art===article&&!r.arch&&W.canonicalDirectoryModel(r.art)===r.art))throw Error('Модель не найдена или в архиве.');
+    const amount=value===null||value===''?null:Number(value);
+    if(amount!==null&&(!positive(amount)||amount>1e8||Math.abs(amount*100-Math.round(amount*100))>1e-5))throw Error('Введите положительную сумму в рублях.');
+    const s=store(),k=orgKey(article,org),monthOnly=Object.keys(W.db.locked||{}).some(m=>m>=month&&W.db.locked[m]);
+    const out={from:month,monthOnly,mode:'production',items:{},manual:amount===null?null:{amount,currency:'RUB'},confirmed:amount!==null,note:'',at:new Date().toISOString()};
+    const previous=read(article,month,org);
+    s.modelRubCostsV2={...s.modelRubCostsV2,[k]:[...getPrices(k,s).filter(r=>r.from!==month||monthOnly&&!r.monthOnly),out]};
+    s.modelCostAuditV2=[...(s.modelCostAuditV2||[]),{article:k,month,scope:monthOnly?'month':'from',previous:previous??null,rub:amount,at:out.at,note:'Себестоимость магазина'}];
+    W.save(true);return evaluate(out,rate(month));
+  }
   function setRate(month,x){
     if(!validMonth(month)||!W.directoryCanChange(month)||!positive(x)||x>1e6)throw Error('Введите положительный курс открытого месяца.');
     const s=store();s.costRatesV2={...s.costRatesV2,[month]:x};W.save(true);
@@ -120,7 +135,7 @@
     s.costLegacyClearedV2={at:new Date().toISOString()};
     W.save(true);return true;
   }
-  W.SkosCostV2={fields,units,rate,included,lineAmount,evaluate,getPrices,record,read,write,writeSingle,setRate,resetLegacy};
+  W.SkosCostV2={fields,units,rate,included,lineAmount,evaluate,getPrices,record,read,companyRecord,orgKey,organizations,write,writeSingle,writeCompany,setRate,resetLegacy};
   // Existing product matching is preserved; only the reported price is restricted to new confirmed costs.
   for(const name of ['resolveMarketplaceMeta','resolveMetaFast']){
     const source=W[name];if(typeof source!=='function')continue;

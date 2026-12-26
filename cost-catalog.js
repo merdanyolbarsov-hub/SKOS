@@ -6,6 +6,9 @@
   const norm=s=>String(s||'').trim().toUpperCase().replace(/Ё/g,'Е').replace(/[–—]/g,'-').replace(/\s+/g,' ').replace(/^SKOS[ _-]+/,'SKOS-');
   const positive=x=>typeof x==='number'&&Number.isFinite(x)&&x>0;
   const V=W.SkosCostV2;
+  const companies=[['3382282','ООО «СКОС»'],['189791','MSKOS'],['721932','KEMOFF']];
+  const companyCost=(r,m,org)=>V.read(r.art,m,org);
+  const completeCost=(r,m)=>companies.every(([org])=>positive(companyCost(r,m,org)));
   const PUBLIC_MODEL_PHOTOS={"SKOS-B":"https://mow-basket-cdn-40.geobasket.ru/vol1610/part161073/161073758/images/big/1.webp?picsUpdate=2","SKOS-FK":"https://ir-20.ozone.ru/s3/multimedia-1-a/wc50/22008154582.jpg","SKOS-FKPY":"https://ir-20.ozone.ru/s3/multimedia-1-j/wc50/20327728807.jpg","SKOS-FKY":"https://ir-20.ozone.ru/s3/multimedia-1-7/wc50/20351233951.jpg","SKOS-FKZD":"https://ir-20.ozone.ru/s3/multimedia-1-q/wc50/20733427898.jpg","SKOS-FKZJ":"https://ir-20.ozone.ru/s3/multimedia-1-e/wc50/15324849698.jpg","SKOS-GK":"https://ir-20.ozone.ru/s3/multimedia-1-0/wc50/12351436200.jpg","SKOS-KDYK":"https://ir-20.ozone.ru/s3/multimedia-1-1/wc50/20172908809.jpg","SKOS-KK":"https://ir-20.ozone.ru/s3/multimedia-1-1/wc50/12313040833.jpg","SKOS-MR":"https://ir-20.ozone.ru/s3/multimedia-1-3/wc50/12450908739.jpg","SKOS-RK":"https://ir-20.ozone.ru/s3/multimedia-1-h/wc50/8593311797.jpg","SKOS-RYK":"https://ir-20.ozone.ru/s3/multimedia-1-l/wc50/20176288689.jpg","SKOS-S":"https://ir-20.ozone.ru/s3/multimedia-1-i/wc50/8018265582.jpg","SKOS-SK":"https://ir-20.ozone.ru/s3/multimedia-1-z/wc50/12311944307.jpg","SKOS-SR":"https://ir-20.ozone.ru/s3/multimedia-1-v/wc50/8171802067.jpg","SKOS-TN":"https://basket-26.wbbasket.ru/vol4713/part471365/471365654/images/big/1.webp?picsUpdate=0","SKOS-TR":"https://ir-20.ozone.ru/s3/multimedia-1-e/wc50/10965281738.jpg","SKOS-YN":"https://mow-basket-cdn-15.geobasket.ru/vol4713/part471365/471365653/images/big/1.webp?picsUpdate=0","SKOS-YR":"https://ir-20.ozone.ru/s3/multimedia-1-p/wc50/11683774393.jpg","YR":"https://ir-20.ozone.ru/s3/multimedia-1-p/wc50/11681256553.jpg","SKOS-BR":"https://mow-basket-cdn-18.geobasket.ru/vol3763/part376386/376386136/images/big/1.webp?picsUpdate=0","SKOS-FKJ":"https://mow-basket-cdn-08.geobasket.ru/vol16830/part1683077/1683077226/images/big/1.webp?picsUpdate=0","SKOS-FKK":"https://mow-basket-cdn-12.geobasket.ru/vol5512/part551261/551261830/images/big/1.webp?picsUpdate=0","SKOS-FKZ":"https://mow-basket-cdn-22.geobasket.ru/vol5515/part551563/551563520/images/big/1.webp?picsUpdate=0","SKOS-FKZK":"https://mow-basket-cdn-08.geobasket.ru/vol5515/part551560/551560866/images/big/1.webp?picsUpdate=1","SKOS-KSYR":"https://mow-basket-cdn-54.geobasket.ru/vol12754/part1275445/1275445612/images/big/1.webp?picsUpdate=0","SKOS-KYR":"https://mow-basket-cdn-50.geobasket.ru/vol12780/part1278000/1278000228/images/big/1.webp?picsUpdate=0","SKOS-LB":"https://mow-basket-cdn-26.geobasket.ru/vol4713/part471306/471306564/images/big/1.webp?picsUpdate=0","SKOS-R":"https://mow-basket-cdn-55.geobasket.ru/vol1117/part111761/111761033/images/big/1.webp?picsUpdate=0","SKOS-SH":"https://mow-basket-cdn-26.geobasket.ru/vol5376/part537682/537682344/images/big/1.webp?picsUpdate=0"};
   const state={rateDraft:{},costDraft:{},month:'',query:'',filter:'active',sort:'name',limit:24,legacy:false,photos:new Map(),marketVariants:new Map(),marketModels:new Map(),photoPending:false,photoStore:null};
   const oldRender=W.renderSkuTab,oldTab=W.tab;
@@ -162,39 +165,40 @@
   }
   function drawList(){
     const host=createHost();if(!host||!W.db)return;
-    state.month||=monthNow();const m=state.month, rows=getRows(m),active=rows.filter(r=>!r.arch),known=active.filter(r=>positive(r.rub)),rate=rateFor(m);
+    state.month||=monthNow();const m=state.month, rows=getRows(m),active=rows.filter(r=>!r.arch),known=active.filter(r=>completeCost(r,m)),rate=rateFor(m);
     const get=s=>host.querySelector(s);
     get('[data-cost-month]').value=m;get('[data-cost-search]').value=state.query;get('[data-cost-filter]').value=state.filter;get('[data-cost-sort]').value=state.sort;
     get('[data-variant-coverage]').textContent=W.db.erp?.marketVariantsCatalogV2?.coverage||'Каталоги ещё не загружены полностью: показаны варианты из доступных отчётов и справочника.';
-    get('[data-cost-kpis]').innerHTML=[['Модели в работе',active.length,'Каталог и найденные артикулы'],['Цена указана',known.length,'Подтверждённые новые цены'],['Без цены',active.length-known.length,'Заполнить вручную']].map(([label,v,caption],i)=>'<div class="cost-kpi '+(i===2?'warn':'')+'"><small>'+label+'</small><strong>'+esc(v)+'</strong><small>'+caption+'</small></div>').join('')+'<div class="cost-kpi"><small>Курс месяца · ₽ за USD</small><strong>'+money(rate)+'</strong><div class="cost-rate-editor"><input type="number" min="0.0001" step="0.0001" class="input" aria-label="Курс месяца для себестоимости" data-cost-rate value="'+esc(state.rateDraft[m]??rate??'')+'" '+(!W.directoryCanChange(m)?'readonly':'')+'><button class="btn" type="button" data-save-rate '+(!W.directoryCanChange(m)?'disabled':'')+'>Сохранить</button></div><small>Только для расчёта себестоимости выбранного месяца.</small></div>';
+    get('[data-cost-kpis]').innerHTML=[['Модели в работе',active.length,'Каталог и найденные артикулы'],['Все 3 магазина',known.length,'Цена есть для всех трёх магазинов'],['Без цены',active.length-known.length,'Заполнить вручную']].map(([label,v,caption],i)=>'<div class="cost-kpi '+(i===2?'warn':'')+'"><small>'+label+'</small><strong>'+esc(v)+'</strong><small>'+caption+'</small></div>').join('')+'<div class="cost-kpi"><small>Курс месяца · ₽ за USD</small><strong>'+money(rate)+'</strong><div class="cost-rate-editor"><input type="number" min="0.0001" step="0.0001" class="input" aria-label="Курс месяца для себестоимости" data-cost-rate value="'+esc(state.rateDraft[m]??rate??'')+'" '+(!W.directoryCanChange(m)?'readonly':'')+'><button class="btn" type="button" data-save-rate '+(!W.directoryCanChange(m)?'disabled':'')+'>Сохранить</button></div><small>Только для расчёта себестоимости выбранного месяца.</small></div>';
     get('[data-cost-rate]').oninput=e=>{state.rateDraft[m]=e.target.value;};
     get('[data-save-rate]').onclick=()=>{try{V.setRate(m,get('[data-cost-rate]').valueAsNumber);delete state.rateDraft[m];drawList();}catch(e){get('[data-cost-status]').textContent=e.message;}};
     get('[data-reset-legacy]').hidden=W.__skosReadOnly||Boolean(W.db.erp?.costLegacyClearedV2);
     get('[data-variant-import-label]').hidden=W.__skosReadOnly;
     get('[data-cost-cloud]').hidden=W.__skosReadOnly;
-    const q=norm(state.query),list=rows.filter(r=>(state.filter==='all'||state.filter==='archive'&&r.arch||state.filter==='active'&&!r.arch||state.filter==='missing'&&!r.arch&&!positive(r.rub))&&(!q||[r.art,r.articleCode,r.name,r.dirLabel].some(s=>norm(s).includes(q))));
+    const q=norm(state.query),list=rows.filter(r=>(state.filter==='all'||state.filter==='archive'&&r.arch||state.filter==='active'&&!r.arch||state.filter==='missing'&&!r.arch&&!completeCost(r,m))&&(!q||[r.art,r.articleCode,r.name,r.dirLabel].some(s=>norm(s).includes(q))));
     list.sort((a,b)=>state.sort==='name'?String(a.dirLabel).localeCompare(b.dirLabel,'ru',{numeric:true}):state.sort==='desc'?(b.rub??-1)-(a.rub??-1):(a.rub??Infinity)-(b.rub??Infinity));
     get('[data-cost-status]').textContent='Месяц '+m+' · '+list.length+' моделей. Старые цены аннулированы. '+(W.db.erp?.marketVariantsCatalogV2?.checkedAt?'Варианты из каталогов: '+W.db.erp.marketVariantsCatalogV2.checkedAt+'. ':'')+(W.directoryCanChange(m)?'Введите суммы в ₽. Сохраните их в облако общей кнопкой, чтобы обновить все устройства. Закрытые периоды защищены.':'Только просмотр: месяц закрыт или нет прав редактирования.');
     get('[data-cost-grid]').innerHTML=list.slice(0,state.limit).map((r,i)=>{
-      const can=W.directoryCanChange(m)&&!r.arch,key=m+'|'+r.art,raw=state.costDraft[key]??r.rub??'',value=Number(raw);
-      return '<article class="card cost-item"><div class="cost-item-head">'+formatPhoto(r)+'<div><h3>'+esc(r.dirLabel||r.name||r.art)+'</h3><small>'+esc(r.articleCode||r.art)+' · '+r.count+' ШК</small></div></div><span class="cost-chip">'+esc(r.arch?'Архив':r.source)+'</span><label>Себестоимость, ₽/шт.<input class="input" type="number" min="0.01" max="100000000" step="0.01" inputmode="decimal" data-cost-value="'+i+'" value="'+esc(raw)+'" placeholder="Введите сумму" '+(!can?'readonly':'')+'></label><small>В долларах за шт.</small><strong data-cost-usd="'+i+'">'+usd(positive(value)&&positive(rate)?value/rate:null)+'</strong><small>Единая для '+r.variants.length+' вариантов</small>'+(can?'<button class="btn btn-primary" type="button" data-cost-save="'+i+'">Сохранить цену</button>':'')+'<button class="btn" type="button" data-cost-open="'+i+'">Цвета и размеры</button><small role="status" data-cost-item-status="'+i+'"></small></article>';
+      const can=W.directoryCanChange(m)&&!r.arch;
+      const fields=companies.map(([org,name])=>{
+        const id=i+'-'+org,key=m+'|'+V.orgKey(r.art,org),effective=companyCost(r,m,org),raw=state.costDraft[key]??effective??'',value=Number(raw),direct=V.companyRecord(r.art,m,org);
+        return '<label style="border-top:1px solid var(--line,#666);padding-top:8px">'+esc(name)+' · ₽/шт.<input class="input" type="number" min="0.01" max="100000000" step="0.01" inputmode="decimal" data-cost-value="'+id+'" value="'+esc(raw)+'" placeholder="Введите сумму" '+(!can?'readonly':'')+'></label><small>'+esc(direct?(positive(effective)?'Цена магазина':'Не заполнена'):positive(effective)?'Общая ранее подтверждённая цена':'Не заполнена')+'</small><strong data-cost-usd="'+id+'" style="font-size:16px">'+usd(positive(value)&&positive(rate)?value/rate:null)+'</strong>';
+      }).join('');
+      return '<article class="card cost-item"><div class="cost-item-head">'+formatPhoto(r)+'<div><h3>'+esc(r.dirLabel||r.name||r.art)+'</h3><small>'+esc(r.articleCode||r.art)+' · '+r.count+' ШК</small></div></div>'+fields+'<small>Для всех '+r.variants.length+' вариантов модели</small>'+(can?'<button class="btn btn-primary" type="button" data-cost-save="'+i+'">Сохранить цены модели</button>':'')+'<button class="btn" type="button" data-cost-open="'+i+'">Цвета и размеры</button><small role="status" data-cost-item-status="'+i+'"></small></article>';
     }).join('')||'<div class="card">Модели не найдены.</div>';
     for(const b of host.querySelectorAll('[data-cost-open]'))b.onclick=()=>openCard(list[Number(b.dataset.costOpen)],m);
     for(const input of host.querySelectorAll('[data-cost-value]')){
-      const i=Number(input.dataset.costValue),row=list[i],key=m+'|'+row.art;
-      input.oninput=()=>{state.costDraft[key]=input.value;const v=input.valueAsNumber;host.querySelector('[data-cost-usd="'+i+'"]').textContent=usd(positive(v)&&positive(rateFor(m))?v/rateFor(m):null);};
+      const [i,org]=input.dataset.costValue.split('-'),row=list[Number(i)],key=m+'|'+V.orgKey(row.art,org);
+      input.oninput=()=>{state.costDraft[key]=input.value;const v=input.valueAsNumber;host.querySelector('[data-cost-usd="'+input.dataset.costValue+'"]').textContent=usd(positive(v)&&positive(rateFor(m))?v/rateFor(m):null);};
       input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();host.querySelector('[data-cost-save="'+i+'"]')?.click();}};
     }
     for(const b of host.querySelectorAll('[data-cost-save]'))b.onclick=()=>{
-      const i=Number(b.dataset.costSave),row=list[i],key=m+'|'+row.art,input=host.querySelector('[data-cost-value="'+i+'"]'),status=host.querySelector('[data-cost-item-status="'+i+'"]');
+      const i=Number(b.dataset.costSave),row=list[i],status=host.querySelector('[data-cost-item-status="'+i+'"]');
       try{
-        if(!W.directoryCanChange(m)||row.arch)throw Error('Месяц закрыт или нет прав.');
-        if(input.value!==''&&!input.checkValidity())throw Error('Введите положительную сумму в рублях.');
-        if(input.value===''&&positive(row.rub)&&!confirm('Очистить себестоимость модели? Она станет неизвестной.'))return;
-        if(input.value===''&&!positive(row.rub))return;
-        if(row.marketOnly&&!W.directoryModels(m).some(x=>x.art===row.art)){if(!W.createDirectoryModel(row.art,row.dirLabel||row.art,m))throw Error('Артикул уже связан с другой моделью.');}
-        const result=V.writeSingle(row.art,m,input.value===''?null:input.valueAsNumber);
-        delete state.costDraft[key];drawList();W.showToastProgress?.(result.known?'Цена в черновике. Нажмите «Сохранить цены в облако».':'Цена очищена в черновике. Сохраните цены в облако.',4500);
+        const edits=pendingPriceEdits(Object.fromEntries(Object.entries(state.costDraft).filter(([k])=>companies.some(([org])=>k===m+'|'+V.orgKey(row.art,org)))),(month,article)=>month===m&&article===row.art?row:null,W.directoryCanChange);
+        if(edits.some(x=>x.value===null)&&!confirm('Очистить выбранные цены магазинов?'))return;
+        for(const e of edits)applyPrice(e);
+        drawList();W.showToastProgress?.('Цены в черновике. Нажмите «Сохранить цены в облако».',4500);
       }catch(e){status.textContent=e.message;}
     };
     for(const img of host.querySelectorAll('img.cost-photo'))img.onerror=()=>{img.replaceWith(Object.assign(D.createElement('span'),{className:'cost-photo cost-empty',textContent:'👕'}));};
@@ -206,15 +210,21 @@
   function pendingPriceEdits(draft,findRow,canChange){
     const edits=[];
     for(const [key,raw] of Object.entries(draft)){
-      const split=key.indexOf('|'),month=key.slice(0,split),article=key.slice(split+1);
+      const split=key.indexOf('|'),month=key.slice(0,split),rawArticle=key.slice(split+1),org=rawArticle.match(/\|org:(3382282|189791|721932)$/)?.[1],article=org?rawArticle.replace(/\|org:\d+$/,''):rawArticle;
       const row=findRow(month,article);
       if(!row||row.arch||!canChange(month))throw Error('Недоступна модель '+article+' за '+month+'. Проверьте месяц.');
       const value=raw===''?null:Number(raw);
       if(value!==null&&(!positive(value)||value<0.01||value>1e8||Math.abs(value*100-Math.round(value*100))>1e-5))throw Error('Проверьте цену модели '+article+' за '+month+': положительная сумма, не более двух знаков после запятой.');
-      if(value===null&&!positive(row.rub)||value===row.rub)continue;
-      edits.push({key,row,month,value});
+      const before=org?companyCost(row,month,org):row.rub;
+      if(value===null&&!positive(before)||value===before)continue;
+      edits.push({key,row,month,value,...(org?{org}:{})});
     }
     return edits;
+  }
+  function applyPrice({key,row,month,value,org}){
+    if(row.marketOnly&&!W.directoryModels(month).some(x=>x.art===row.art)&&!W.createDirectoryModel(row.art,row.dirLabel||row.art,month))throw Error('Артикул '+row.art+' уже связан с другой моделью.');
+    if(org)V.writeCompany(row.art,month,org,value);else V.writeSingle(row.art,month,value);
+    delete state.costDraft[key];
   }
   async function publishCosts(host){
     const button=host.querySelector('[data-cost-publish]'),status=host.querySelector('[data-cost-cloud-status]'),cloud=D.getElementById('skos-cloud-button');
@@ -228,11 +238,7 @@
         return monthRows.get(month).find(r=>r.art===article);
       },W.directoryCanChange);
       if(edits.some(x=>x.value===null)&&!confirm('Очистить ранее подтверждённые цены выделенных моделей? Остальные цены не изменятся.'))return;
-      for(const {key,row,month,value} of edits){
-        if(row.marketOnly&&!W.directoryModels(month).some(x=>x.art===row.art)&&!W.createDirectoryModel(row.art,row.dirLabel||row.art,month))throw Error('Артикул '+row.art+' уже связан с другой моделью.');
-        V.writeSingle(row.art,month,value);
-        delete state.costDraft[key];
-      }
+      for(const e of edits)applyPrice(e);
       drawList();
       status.textContent='Сохраняем только цены в актуальную облачную базу…';
       const result=await W.publishSkosCostRegister({month:state.month||monthNow()});
@@ -266,7 +272,7 @@
     if(!row)return;const store=W.ensureStore(),writable=W.directoryCanChange(m)&&!row.arch,rate=rateFor(m);
     const dialog=D.createElement('dialog');dialog.className='card report-column-dialog cost-card-dialog';
     dialog.innerHTML='<form><div class="cost-item-head">'+formatPhoto(row)+'<div><h2>'+esc(row.dirLabel||row.art)+'</h2><p>'+esc(row.articleCode||row.art)+' · '+esc(m)+' · '+row.count+' ШК</p></div></div>'+
-      '<p>Себестоимость модели: <strong>'+money(row.rub)+'</strong> · '+usd(positive(row.rub)&&positive(rate)?row.rub/rate:null)+' за шт. Редактируется в основной карточке.</p>'+
+      '<p>Себестоимость: '+companies.map(([id,name])=>esc(name)+': <b>'+money(companyCost(row,m,id))+'</b>').join(' · ')+' за шт. Редактируется в основной карточке.</p>'+
       '<details open><summary>Цвета и размеры <span data-variant-count>('+row.variants.length+')</span></summary><div data-variant-list></div>'+(writable?'<div class="cost-parts"><label>Цвет<input class="input" data-manual-color list="cost-known-colors" placeholder="Например, графит" maxlength="100"></label><label>Размер<input class="input" data-manual-size placeholder="XL или S, M, L, XL" maxlength="200"></label><datalist id="cost-known-colors"></datalist></div><div class="row-actions"><button type="button" class="btn" data-add-color>+ Добавить цвет</button><button type="button" class="btn btn-primary" data-add-size>+ Добавить размер</button><button type="button" class="btn" data-cancel-variant hidden>Отмена редактирования</button></div><p class="section-hint">Цвет можно добавить без размера, размер — для выбранного цвета. Ручные строки не меняют карточки WB и Ozon.</p><p role="status" data-variant-status></p>':'')+'</details><div class="row-actions"><button class="btn" type="button" data-close>Закрыть</button></div></form>';
     const form=dialog.querySelector('form');
     let editingVariant=null;

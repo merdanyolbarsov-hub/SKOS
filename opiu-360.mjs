@@ -1,7 +1,8 @@
 
-import {computeLedger} from './finance-ledger.mjs?v=20261224-cost-reset';
-import {makeCostResolver} from './unit-costs.mjs?v=20261224-3';
+import {computeLedger} from './finance-ledger.mjs?v=20261226-orgtax';
+import {makeCostResolver} from './unit-costs.mjs?v=20261226-orgtax';
 import {reserveStore,calculateReserve} from './unit-reserve.mjs?v=20261226-reserve';
+import {taxEstimate,taxTotals,validRate} from './management-tax.mjs?v=20261226-orgtax';
 const ORGS=[['3382282','ООО «СКОС»','250037737','82853934'],['189791','MSKOS','208229','70864889'],['721932','KEMOFF','1138201','191896135']];
 const MARKETS=[['OZON','Ozon','ozLedger'],['WB','Wildberries','wbLedger'],['YM','Яндекс Маркет','ymLedger']];
 const good=Number.isFinite, cents=x=>good(x)?Math.round(x*100):null;
@@ -91,6 +92,22 @@ function detail(label,v,base,source,rows=[],kind='negative'){
  return '<details class="op360-exp"><summary><span>'+esc(label)+'</span><strong class="'+kind+'">'+moneyValue(v)+'</strong><small>'+esc(ratio(v,base))+'</small><span aria-hidden="true">›</span></summary><div class="op360-exp-body"><p>'+esc(source)+'</p>'+rows.map(([name,value])=>'<div><span>'+esc(name)+'</span><b>'+moneyValue(value)+'</b></div>').join('')+'</div></details>';
 }
 function coverageText(x){return x.available+' / '+x.total+' кабинетов · '+x.confirmedDays+' / '+x.expectedDays+' кабинет-дней';}
+function taxRows(details,range,scope,cost,reserve){
+ const m=range.from.slice(0,7),settings=window.db?.erp?.managementTaxRatesV1||{};
+ if(scope.market!=='ALL')return [];
+ return ORGS.filter(([org])=>scope.shop==='ALL'||scope.shop===org).map(([org,name])=>{
+   const accounts=scopedAccounts(org,'ALL'),charges=manualCharges({...scope,shop:org,org},range),x=aggregateOPIU(details,accounts,range,cost,reserve,charges);
+   const rates=settings[m+'|'+org]||{},base=good(x.beforeTax)?x.beforeTax:null;
+   return {org,name,rates,revenue:x.rev,base,full:x.full,missing:x.costMissing,company:x.company,...taxEstimate(x.rev,base,rates)};
+ });
+}
+function taxPanel(range,ctx){
+ const rows=ctx.taxRows||[],m=range.from.slice(0,7);
+ if(ctx.market!=='ALL')return '<section class="card op360-panel"><h3>Расчётные налоги</h3><p>Выберите все площадки: налог рассчитывается по юрлицу, а не отдельно по маркетплейсу.</p></section>';
+ const total=taxTotals(rows),editable=!window.__skosReadOnly&&!window.db?.locked?.[m]&&window.directoryCanChange?.(m);
+ const input=(org,key,v)=>'<input class="input" type="number" min="0" max="100" step="0.01" style="max-width:110px" inputmode="decimal" data-tax-org="'+org+'" data-tax-kind="'+key+'" value="'+esc(validRate(v)?v:'')+'" placeholder="—" aria-label="'+esc(key==='profit'?'Ставка с прибыли':'Ставка с реализации')+'" '+(!editable?'readonly':'')+'>';
+ return '<section class="card op360-panel"><header><b>04</b><h3>Расчётные налоги по юрлицам</h3><span>'+esc(m)+'</span></header><p class="op360-note">Управленческая оценка: процент с реализации после возвратов до услуг площадок + процент с положительной прибыли до налогов. Не налоговая декларация. Ставки вводятся отдельно для каждого месяца; 0% означает отсутствие этой статьи, пустое поле — ставка неизвестна.</p><div class="finance-scroll"><table><thead><tr><th>Магазин</th><th>Реализация</th><th>% с реализации</th><th>Налог с реализации</th><th>Прибыль до налогов</th><th>% с прибыли</th><th>Налог с прибыли</th><th>Всего налогов*</th><th>После расчётных налогов*</th></tr></thead><tbody>'+rows.map(r=>'<tr><td><b>'+esc(r.name)+'</b><br><small>'+esc(!r.full?'Неполные отчёты':r.missing?r.missing+' движений без цены':r.company==null?'Не заполнены расходы компании':'Предварительно')+'</small></td><td>'+moneyValue(r.revenue,!r.full)+'</td><td>'+input(r.org,'turnover',r.rates.turnover)+'</td><td>'+moneyValue(r.turnover,true)+'</td><td>'+moneyValue(r.base,true)+'</td><td>'+input(r.org,'profit',r.rates.profit)+'</td><td>'+moneyValue(r.profitTax,true)+'</td><td>'+moneyValue(r.total,true)+'</td><td>'+moneyValue(r.afterTax,true)+'</td></tr>').join('')+'<tr><th>Итого</th><td></td><td></td><td>'+moneyValue(total.turnover,true)+'</td><td></td><td></td><td>'+moneyValue(total.profitTax,true)+'</td><td>'+moneyValue(total.total,true)+'</td><td>'+moneyValue(total.afterTax,true)+'</td></tr></tbody></table></div><p class="op360-note">* Предварительно, только по доступной реализации, подтверждённой себестоимости и внесённым расходам. Без полного набора данных прибыль и налог с прибыли не подставляются. Налоги из журнала учитываются отдельно; не складывайте их с расчётными.</p>'+(editable?'<button class="btn btn-primary" type="button" data-tax-save>Сохранить ставки в облако</button>':'')+'<p role="status" data-tax-status></p></section>';
+}
 function render(host,x,range,prior,ctx,charges){
  const options=(values,selected)=>values.map(([v,l])=>'<option value="'+esc(v)+'"'+(v===selected?' selected':'')+'>'+esc(l)+'</option>').join('');
  const filterHtml='<div class="op360-filters"><label>Месяц<input type="month" class="input" data-op360-month value="'+esc(ctx.year+'-'+ctx.month)+'"></label><label>Магазин<select class="select" data-op360-shop>'+options([['ALL','Все 3 магазина'],...ORGS.map(x=>[x[0],x[1]])],ctx.shop)+'</select></label><label>Площадка<select class="select" data-op360-market>'+options([['ALL','Все площадки'],...MARKETS.map(x=>[x[0],x[1]])],ctx.market)+'</select></label><span>Сравнение: прошлый месяц · тот же период</span></div>';
@@ -119,8 +136,24 @@ function render(host,x,range,prior,ctx,charges){
  '</section><section class="card op360-panel"><header><b>03</b><h3>Что надо заполнить</h3></header><div class="op360-links">'+
  [['rep','Данные маркетплейсов',coverageText(x),partial?'gold':'positive'],['sku','Себестоимость моделей',x.costMissing+' движений без цены','blue'],['exp','Расходы компании и налоги','Внести и сверить суммы по юрлицам','gold'],['unit','Резерв на неучтённые расходы','Юнит-экономика → Резерв','gold']].map(([tab,name,hint,col])=>'<button class="op360-link" type="button" data-op360-tab="'+tab+'"><i class="'+col+'">●</i><span><b>'+esc(name)+'</b><small>'+esc(hint)+'</small></span><span>›</span></button>').join('')+
  '</div><p class="op360-note">Неуказанные расходы не считаются нулём. Общие расходы нельзя автоматически распределять по отдельным МП. Движение платежей — в ДДС.</p>'+(ctx.reviewable?'<button class="btn" type="button" data-op360-review>'+(ctx.reviewed?'Снять подтверждение полноты':'Подтвердить полноту расходов и налогов')+'</button>':'<p class="op360-note">Подтверждение полноты доступно после окончания календарного месяца, полной загрузки финотчётов и заполнения себестоимости, расходов и налогов.</p>')+'<details class="op360-audit"><summary>Охват каждого кабинета</summary><div class="finance-scroll"><table><thead><tr><th>Кабинет</th><th>Даты</th><th>Выручка</th><th>Начислено</th><th>Статус</th></tr></thead><tbody>'+rows+'</tbody></table></div></details></section></div>';
+ host.insertAdjacentHTML('beforeend',taxPanel(range,ctx));
  const apply=()=>{const p=host.querySelector('[data-op360-month]').value,shop=host.querySelector('[data-op360-shop]').value,market=host.querySelector('[data-op360-market]').value; if(!/^\d{4}-\d{2}$/.test(p))return;mountOpiu360(host,{year:p.slice(0,4),month:p.slice(5),org:shop,orgLabel:shop,market,scheme:'ALL'});};host.querySelectorAll('[data-op360-month],[data-op360-shop],[data-op360-market]').forEach(e=>e.onchange=apply);
  host.querySelectorAll('[data-op360-tab]').forEach(b=>b.onclick=()=>window.tab(b.dataset.op360Tab==='rep'?'dot-reports':b.dataset.op360Tab));
+ const saveTax=host.querySelector('[data-tax-save]');if(saveTax)saveTax.onclick=async()=>{
+   const W=window,status=host.querySelector('[data-tax-status]'),m=range.from.slice(0,7);saveTax.disabled=true;
+   try{
+     if(!W.directoryCanChange?.(m)||!W.isSkosCloudOwner?.()||!W.publishSkosCostRegister)throw Error('Требуется открытый месяц и доступ владельца к облаку.');
+     const updates={};for(const i of host.querySelectorAll('[data-tax-org]')){
+       const v=i.value===''?null:i.valueAsNumber;if(v!==null&&(!validRate(v)||!i.checkValidity()))throw Error('Введите ставку от 0 до 100% или оставьте пустой.');
+       const key=m+'|'+i.dataset.taxOrg;(updates[key]||={})[i.dataset.taxKind]=v;
+     }
+     const erp=W.ensureStore();erp.managementTaxRatesV1={...erp.managementTaxRatesV1,...updates};W.save(true);
+     status.textContent='Проверяем сохранение в облаке…';
+     const result=await W.publishSkosCostRegister({month:m});
+     if(host.isConnected){status.textContent=result.message;await mountOpiu360(host,{year:ctx.year,month:ctx.month,org:ctx.shop,orgLabel:ctx.shop,market:ctx.market,scheme:'ALL'});}
+   }catch(e){if(host.isConnected)status.textContent=e.message+' Ставки остаются в локальном черновике.';}
+   finally{saveTax.disabled=false;}
+ };
  const reviewButton=host.querySelector('[data-op360-review]');if(reviewButton)reviewButton.onclick=ctx.onReview;
  host.querySelector('[data-op360-export]').onclick=()=>{const rows=[['ОПиУ 360°',range.from,range.through,coverageText(x)],['Статья','Сумма ₽'],['Продажи до возвратов',x.sales],['Возвраты',x.returns],['Выручка',x.rev],['Себестоимость',x.cogs],['Валовая прибыль',x.gross],['Расходы МП',x.feeTotal],['Корректировки',x.adjust],['Вклад после МП',x.contribution],['Расходы компании',x.company],['Налоги',x.tax],['Чистая прибыль',x.net],['Резерв',x.reserve],['После резерва',x.afterReserve]];
  const text='\uFEFF'+rows.map((row,i)=>row.map((v,j)=>{const val=v==null?'—':i>1&&j===1&&good(v)?(v/100).toFixed(2).replace('.',','):String(v);return '"'+val.replace(/"/g,'""')+'"';}).join(';')).join('\r\n');
@@ -137,7 +170,7 @@ export async function mountOpiu360(host,originalScope){
   const today=mskDate(),key=dateShift(today,-90)+'|'+today;
   if(!cache||cache.store!==store||cache.key!==key){cache={store,key,promise:store.listDetails(dateShift(today,-90),today)};}
   const details=await cache.promise;if(!host.isConnected)return;
-  const cost=makeCostResolver({models:m=>W.skosCostCatalogModels?.(m,details)||W.directoryModels?.(m)||[],canonical:k=>W.canonicalDirectoryModel?.(k),cost:(k,m)=>W.directoryModelRubCost?.(k,m)});
+  const cost=makeCostResolver({models:m=>W.skosCostCatalogModels?.(m,details)||W.directoryModels?.(m)||[],canonical:k=>W.canonicalDirectoryModel?.(k),cost:(k,m,org)=>W.directoryModelRubCost?.(k,m,org)});
   const reserve=reserveStore({models:m=>W.skosCostCatalogModels?.(m,details)||W.directoryModels?.(m)||[],canonical:k=>W.canonicalDirectoryModel?.(k),rate:m=>W.SkosCostV2?.rate(m)??W.getAccountingRate?.(m),read:()=>W.db?.erp?.unitExpenseReservesV1,canChange:()=>false});
   const accounts=scopedAccounts(scope.shop,scope.market),charges=manualCharges(scope,range);let data=aggregateOPIU(details,accounts,range,cost,reserve,charges);
   const reviewable=scope.shop&&scope.market==='ALL'&&scope.scheme==='ALL'&&scope.month!=='ALL'&&fullClosedCalendarMonth(range,today)&&data.full&&good(data.cogs)&&good(charges.company)&&good(charges.tax),signature=reviewable?await reviewSignature(data,charges,range):null,reviewKey=range.from.slice(0,7)+'|'+scope.shop;
@@ -148,6 +181,7 @@ export async function mountOpiu360(host,originalScope){
   const prevEnd=dateShift(range.from,-1),prevFirst=prevEnd.slice(0,7)+'-01';
   const prevThrough=[prevEnd,dateShift(prevFirst,countDays(range.from,range.through)-1)].sort()[0];
   const prior=scope.month==='ALL'?null:aggregateOPIU(details,accounts,{from:prevFirst,through:prevThrough},cost,reserve,{});
+  scope.taxRows=taxRows(details,range,scope,cost,reserve);
   render(host,data,range,prior,scope,charges);
  }catch(e){cache=null;if(host.isConnected)host.innerHTML='<section class="card"><h2>Финансы 360°</h2><p>Не удалось загрузить финансовые данные. Откройте раздел повторно.</p></section>'}
 }
