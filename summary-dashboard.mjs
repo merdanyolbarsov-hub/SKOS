@@ -1,6 +1,5 @@
 import {renderDirectorBoard} from './summary-director.mjs?v=20261223-director-1';
 import {createDailyOrdersView} from './summary-daily-orders.mjs?v=dot-three-accounts-1';
-import {createTaxEstimateView} from './summary-tax-estimate-view.mjs?v=20261222-tax-planning';
 import {buildSummaryChartData} from './summary-chart-data.mjs?v=20261220-operating-profit';
 import {buildExecutiveSummary} from './summary-executive-data.mjs?v=20261220-operating-profit';
 import {buildSummaryStockData} from './summary-stock-data.mjs?v=20261217-summary-layout';
@@ -20,13 +19,11 @@ import {allocateSummaryDays,auditSummaryAccounting,parseSummaryMoney,summaryRubl
 window.skosSummaryCharts = {buildSummaryChartData,buildExecutiveSummary,buildSummaryStockData};
 window.skosSummaryReconciliation = {buildSummaryReconciliation,renderSummaryReconciliation};
 const summaryView = createSummaryPeriodView();
-const taxEstimateView = createTaxEstimateView();
 const dailyOrdersView = createDailyOrdersView();
 const paintSummaryPeriod = summaryView.paint;
 summaryView.paint = data=>{
   paintSummaryPeriod(data);
   renderDirectorBoard(document.getElementById('summary-director'),data.executive,data.finance);
-  taxEstimateView.paint(data.scope,dotBusinessDate());
   dailyOrdersView.paint({scope:data.scope,today:data.todayDate || window.today(),
     readDotDay:data.readDotDay,readOrders:window.marketplaceOrderReconciliation});
 };

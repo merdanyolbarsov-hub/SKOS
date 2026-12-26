@@ -180,6 +180,29 @@ function render(host,x,range,prior,ctx,charges){
  const text='\uFEFF'+rows.map((row,i)=>row.map((v,j)=>{const val=v==null?'—':i>1&&j===1&&good(v)?(v/100).toFixed(2).replace('.',','):String(v);return '"'+val.replace(/"/g,'""')+'"';}).join(';')).join('\r\n');
  const u=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=u;a.download='SKOS_OPIU_'+range.from+'_'+range.through+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
 }
+// The summary consumes the same private ledger and calculation as ОПиУ, without extra network reads.
+export function paintLinkedOpiuSummary(host,details,{range,shop,market,scheme}){
+ if(!host)return;
+ const W=window,title='Налоги и финансовый результат · ОПиУ';
+ const note=(message)=>{host.innerHTML='<section class="card op360-panel"><h3>'+title+'</h3><p class="op360-note">'+esc(message)+'</p><button type="button" class="btn" data-linked-opiu>Открыть ОПиУ</button></section>';host.querySelector('[data-linked-opiu]').onclick=()=>W.tab('opiu');};
+ if(market!=='ALL'||scheme!=='ALL'){note('Налоги и общие расходы учитываются по юрлицам целиком. Выберите все площадки и все схемы.');return;}
+ if(!range?.from||!range?.through||range.from.slice(0,7)!==range.through.slice(0,7)||!range.from.endsWith('-01')){note('Расчёт налогов и общих расходов ведётся за календарный месяц. Выберите месяц целиком.');return;}
+ const year=range.from.slice(0,4),month=range.from.slice(5,7),period=selectedRange(year,month);
+ if(!period||range.through<period.through){note('Налоговая оценка и полная сумма месячных расходов доступны за месяц с начала до последнего закрытого дня.');return;}
+ const scope={year,month,shop,org:shop,market:'ALL',scheme:'ALL'};
+ const cost=makeCostResolver({models:m=>W.skosCostCatalogModels?.(m,details)||W.directoryModels?.(m)||[],canonical:k=>W.canonicalDirectoryModel?.(k),cost:(k,m,org)=>W.directoryModelRubCost?.(k,m,org)});
+ const reserve=reserveStore({models:m=>W.skosCostCatalogModels?.(m,details)||W.directoryModels?.(m)||[],canonical:k=>W.canonicalDirectoryModel?.(k),rate:m=>W.SkosCostV2?.rate(m)??W.getAccountingRate?.(m),read:()=>W.db?.erp?.unitExpenseReservesV1,canChange:()=>false});
+ const accounts=scopedAccounts(shop,'ALL'),charges=manualCharges(scope,period),x=aggregateOPIU(details,accounts,period,cost,reserve,charges),rows=taxRows(details,period,scope,cost,reserve),t=taxTotals(rows);
+ const overhead=good(x.company)?x.company:shop!=='ALL'&&charges.groupConfigured&&!charges.hasIndividual?0:null;
+ const result=x.projection&&good(overhead)&&good(t.total)?x.projection.contribution-overhead-t.total:null;
+ host.innerHTML='<section class="card op360-panel"><header><h3>'+title+'</h3><span>'+esc(period.from+' — '+period.through)+'</span><button type="button" class="btn" data-linked-opiu>Открыть ОПиУ</button></header><div class="op360-flow">'+[
+ stage('Вклад после МП и себестоимости',x.projection?.contribution,x.rev,'По финансовым реестрам','positive',true),
+ stage('Расходы компании',overhead,x.rev,shop==='ALL'?'Общие включены один раз':'Общие не распределяются','blue',true),
+ stage('Расчётные налоги',t.total,x.rev,'Сумма по юрлицам, не начислено ФНС','gold',true),
+ stage('Предварительный результат',result,x.rev,'После расходов и расчётных налогов','positive',true)
+ ].join('')+'</div><div class="finance-scroll"><table><thead><tr><th>Магазин</th><th>Налог с реализации</th><th>Налог с прибыли</th><th>Всего</th></tr></thead><tbody>'+rows.map(r=>'<tr><td>'+esc(r.name)+'</td><td>'+moneyValue(r.turnover,true)+'</td><td>'+moneyValue(r.profitTax,true)+'</td><td>'+moneyValue(r.total,true)+'</td></tr>').join('')+'</tbody></table></div><p class="op360-note">* '+esc(coverageText(x))+'; '+(x.costMissing?'из оценки прибыли исключено движений без цены: '+x.costMissing+'; ':'')+'суммы из того же расчёта, что в ОПиУ. Реклама WB вне отчётов, корректировки и полнота финансовых реестров требуют проверки. Не окончательная чистая прибыль.</p></section>';
+ host.querySelector('[data-linked-opiu]').onclick=()=>W.tab('opiu');
+}
 let cache;
 export async function mountOpiu360(host,originalScope){
  const W=window,scope=scopeOf(originalScope),range=selectedRange(scope.year,scope.month);
