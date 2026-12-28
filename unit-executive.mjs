@@ -1,5 +1,5 @@
 import {calculateReserve} from './unit-reserve.mjs?v=20261226-reserve';
-import {parseArticle} from './abc-ozon.mjs?v=20261228-abc';
+import {parseArticle} from './abc-ozon.mjs?v=20261228-cards3';
 import {articleModel} from './unit-costs.mjs?v=20261224-3';
 const n=v=>Number.isFinite(v)?v.toLocaleString('ru-RU',{maximumFractionDigits:2}):'—';
 const m=v=>Number.isFinite(v)?(v/100).toLocaleString('ru-RU',{style:'currency',currency:'RUB'}):'—';
