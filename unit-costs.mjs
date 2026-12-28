@@ -3,6 +3,8 @@ const norm=v=>String(v||'').trim().toUpperCase().replace(/Ё/g,'Е').replace(/[�
 const normalizeModel=v=>norm(v).replace(/^SKOS[ _-]+/,'SKOS-');
 export function articleModel(v){
  const t=normalizeModel(v);
+ // Two legacy articles of the classic suit, approved as the same model across colours.
+ if(t==="ДВОЙКАСЕРЫЙ"||t==="ДВОЙКАЧЕРНЫЙ")return "SKOS-KDYK";
  return t.match(/^SKOS-[A-Z0-9]+(?:-[A-Z0-9]+)*(?=$|[^A-Z0-9-])/u)?.[0]||t.match(/^YR(?=$|[^A-Z0-9])|^TW01(?=$|[^A-Z0-9])|^ДВОЙКА(?=$|[^A-Z0-9])/u)?.[0]||t;
 }
 const aliases={'YR':'SKOS-YR','SKOS-RK':'SKOS-RK-RYK','SKOS-RYK':'SKOS-RK-RYK','TW01':'SKOS-TJ','КЛАССИКГОЛУБОЙ':'SKOS-KR','КЛАССИК ЧЕРНЫЙ':'SKOS-KR'};

@@ -1,4 +1,4 @@
-import {articleModel,makeCostResolver} from './unit-costs.mjs?v=20261226-orgtax';
+import {articleModel,makeCostResolver} from './unit-costs.mjs?v=20261228-suitcost';
 import {computeLedger} from './finance-ledger.mjs?v=20261226-orgtax';
 
 export const companies=[
@@ -23,7 +23,8 @@ const friendly={'SKOS-FK':'Флисовый костюм','SKOS-FKZD':'Флис�
 const short=s=>String(s||'').trim().slice(0,85);
 function productIdentity(art,size,parse){
  const p=parse(size?art+' '+size:art),c=articleModel(art), model=aliases[c]||aliases[p.model]||(/^SKOS-[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(c)?c:p.model);
- return {model:model||'Без артикула',color:p.color||'Не указан',size:p.size==='Не указан'&&size?size:p.size||'Не указан'};
+ const legacyColor=norm(art)==='двойкасерый'?'серый':norm(art)==='двойкачерный'?'черный':null;
+ return {model:model||'Без артикула',color:legacyColor||p.color||'Не указан',size:p.size==='Не указан'&&size?size:p.size||'Не указан'};
 }
 export function selectedAccounts(r){
  return companies.filter(a=>r.shop==='ALL'||a[0]===r.shop).flatMap(([org,name,wb,ym])=>platforms.filter(x=>r.market==='ALL'||x[0]===r.market).map(([mp,platform])=>({org,name,mp,platform,id:mp==='WB'?wb:mp==='YM'?ym:org})));
@@ -198,7 +199,7 @@ export function mountAbc(parse){
    const topSize=bySize.find(y=>y.bought>0&&y.size!=='Не указан'),topColor=byColor.find(y=>y.bought>0&&y.color!=='Не указан');
    const loss=lossBreakdown(rows);
    const weak=byVariant.filter(y=>closed(y)>=30&&rate(y)!=null).sort((a,b)=>rate(a)-rate(b))[0];
-   const fin=chosen?calendarFinance(loadedDetails,p,makeCostResolver({models:m=>window.directoryModels?.(m),canonical:k=>window.canonicalDirectoryModel?.(k),cost:(k,m,org)=>window.directoryModelRubCost?.(k,m,org)}),parse,{}):finance;
+   const fin=chosen?calendarFinance(loadedDetails,p,makeCostResolver({models:m=>window.skosCostCatalogModels?.(m,loadedDetails)||window.directoryModels?.(m)||[],canonical:k=>window.canonicalDirectoryModel?.(k),cost:(k,m,org)=>window.directoryModelRubCost?.(k,m,org)}),parse,{}):finance;
    const f=fin?.models.find(y=>y.model===model);
    view.dialog.innerHTML='<header><div class="abx-detail-head">'+photo(selected)+'<div><small class="abx-overline">ПАСПОРТ МОДЕЛИ</small><h2>'+esc(titleOf(selected))+'</h2><p>'+esc(model)+' · Фотография одного варианта</p></div></div><button class="btn" data-abx-close>Закрыть ×</button></header><main><h3>Продажи по месяцам</h3><p class="abx-note">Отдельно по дате исходного заказа. Месяц открывает все размеры, цвета и площадки. Если отчёта нет, показываем «Нет данных», а не 0.</p>'+monthTable()+'<div class="abx-detail-period"><h3>Детали: '+(chosen?esc(labelMonth(chosen)):esc(r.from+' — '+r.through))+'</h3><button class="btn" data-abx-month="">Вернуться к периоду</button></div><div class="abx-coverage '+(full?'ok':'warn')+'">'+(full?'Полный охват выбранных кабинетов':'Частичный охват · показатели только по доступным данным')+'</div>'+
    '<div class="abx-kpis">'+kpi('Заказано товаров',n(current.ordered)+' шт.',rub(current.orderPriceMissing?null:current.ordersValue)+' по нашей цене','blue')+kpi('Чистый выкуп',n(current.bought)+' шт.',rub(current.buyPriceMissing?null:current.buyoutValue)+' по нашей цене','green')+kpi('Выкуп от всех',pc(current.bought,current.ordered),n(current.bought)+' / '+n(current.ordered),'green')+kpi('Выкуп от закрытых',pc(rate(current),1),n(current.bought)+' / '+n(closed(current)),'green')+kpi('Отказы / отмены',n(current.refused)+' шт.',pc(current.refused,closed(current))+' закрытых','red')+kpi('Возвраты после выкупа',n(current.returned)+' шт.',pc(current.returned,current.returned+current.bought)+' покупок','amber')+kpi('Открыто / не подтверждено',n(outstanding(current)>=0?outstanding(current):null)+' шт.','Ещё не подтверждённый исход','blue')+kpi('Средняя цена выкупа',rub(current.bought&&!current.buyPriceMissing?current.buyoutValue/current.bought:null),'По нашей цене заказа','blue')+'</div>'+
@@ -243,7 +244,7 @@ export function mountAbc(parse){
   try{
    if(force||cache?.store!==store){const now=today(),start=new Date(Date.parse(now)-90*dayMs).toISOString().slice(0,10);cache={store,promise:Promise.all([store.listDetails(start,now),fetch(new URL('./abc-photos.json?v=20261223-1',import.meta.url)).then(x=>x.ok?x.json():{}).catch(()=>({}))])};}
    const [details,pics]=await cache.promise;if(t!==token||window.skosDotReportStore!==store)return;
-   loadedDetails=details;data=calculateOrders(details,r,parse,pics);const resolve=makeCostResolver({models:m=>window.directoryModels?.(m),canonical:k=>window.canonicalDirectoryModel?.(k),cost:(k,m,org)=>window.directoryModelRubCost?.(k,m,org)});
+   loadedDetails=details;data=calculateOrders(details,r,parse,pics);const resolve=makeCostResolver({models:m=>window.skosCostCatalogModels?.(m,loadedDetails)||window.directoryModels?.(m)||[],canonical:k=>window.canonicalDirectoryModel?.(k),cost:(k,m,org)=>window.directoryModelRubCost?.(k,m,org)});
    finance=calendarFinance(details,r,resolve,parse,pics);view.status.textContent='Период '+r.from+' — '+r.through+' (МСК). Отчёты, загруженные в SKOS Finance.';render();
   }catch(e){if(t===token){cache=null;view.status.textContent='Не удалось загрузить отчёты. Нажмите «Обновить отчёты».';view.out.replaceChildren();}}
  }

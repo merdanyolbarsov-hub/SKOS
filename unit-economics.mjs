@@ -1,8 +1,8 @@
-import {parseArticle} from './abc-ozon.mjs?v=20261228-cards3';
-import {makeCostResolver,attachCost,articleModel} from './unit-costs.mjs?v=20261226-orgtax';
+import {parseArticle} from './abc-ozon.mjs?v=20261228-suitcost';
+import {makeCostResolver,attachCost,articleModel} from './unit-costs.mjs?v=20261228-suitcost';
 import {computeLedger,renderLedger} from './finance-ledger.mjs?v=20261226-orgtax';
-import {mountUnitExecutive,buildUnitPhotos} from './unit-executive.mjs?v=20261228-cards3';
-import {reserveStore} from './unit-reserve.mjs?v=20261226-reserve';
+import {mountUnitExecutive,buildUnitPhotos} from './unit-executive.mjs?v=20261228-suitcost';
+import {reserveStore} from './unit-reserve.mjs?v=20261228-suitcost';
 const ORGS=[['3382282','ООО «СКОС»','250037737','82853934'],['189791','MSKOS','208229','70864889'],['721932','KEMOFF','1138201','191896135']];
 const MARKETS=[['OZON','Ozon'],['WB','Wildberries'],['YM','Яндекс Маркет']];
 const FIN=['realization','partners','recalc','commission','acquiring','outbound','reverse','advertising','otherFee'];
@@ -149,7 +149,7 @@ async function load(force=false){
  v.status.textContent='Загрузка финансов и товарной детализации…';v.out.replaceChildren();
  try{const ckey=r.from+'|'+r.through;if(force||cache?.store!==store||cache?.key!==ckey){cache={store,key:ckey,promise:Promise.all([store.listDetails(new Date(Date.parse(today())-90*86400000).toISOString().slice(0,10),today()),store.listRange(r.from,r.through)])};}const [details,report]=await cache.promise;if(key!==token||v!==view)return;
  const getPrice=(k,m,org)=>window.directoryModelRubCost?.(k,m,org);
- const resolve=makeCostResolver({models:m=>window.directoryModels?.(m),canonical:k=>window.canonicalDirectoryModel?.(k),cost:getPrice});
+ const resolve=makeCostResolver({models:m=>window.skosCostCatalogModels?.(m,details)||window.directoryModels?.(m)||[],canonical:k=>window.canonicalDirectoryModel?.(k),cost:getPrice});
  const data=computeUnit(details,report,r,resolve);data.range=r;const reserveModels=new Map();data.reserveApi=reserveStore({models:m=>{if(!reserveModels.has(m))reserveModels.set(m,window.skosCostCatalogModels?.(m,details)||window.directoryModels?.(m)||[]);return reserveModels.get(m);},canonical:k=>window.canonicalDirectoryModel?.(k),rate:m=>{const x=window.SkosCostV2?.rate(m)??window.getAccountingRate?.(m);return Number.isFinite(x)&&x>0?x:null;},canChange:m=>window.directoryCanChange?.(m),read:()=>window.db?.erp?.unitExpenseReservesV1,write:rows=>{const erp=window.ensureStore?.();if(!erp||typeof window.save!=='function')throw Error('Хранилище недоступно');erp.unitExpenseReservesV1=rows;window.save(true);}});data.ledger=r.scheme==='ALL'?computeLedger(details,data.accounts,r,resolve):{accounts:data.accounts.map(x=>({...x,available:false,reason:'Финансовые отчёты не разделены по схемам; выберите «Все схемы»'})),items:[]};photosPromise??=fetch(new URL('./abc-photos.json?v=20261223-1',import.meta.url)).then(r=>r.ok?r.json():{}).catch(()=>({}));data.photoLookup=buildUnitPhotos(details,await photosPromise);if(key!==token||v!==view)return;renderBoard(v.out,data,state);v.status.textContent='Период: '+r.from+' — '+r.through+' · МСК. '+(r.scheme==='ALL'?'Отсутствующие данные отмечены «—», а не нулём.':'Схема '+r.scheme+': только движение заказов Ozon/WB. Финансовая разбивка по схеме недоступна; Товары с неизвестной схемой и Яндекс без подтверждённой схемы не включены.');
  }catch(e){if(key===token){cache=undefined;v.status.textContent='Не удалось загрузить отчёты. Нажмите «Обновить».';}}
 }

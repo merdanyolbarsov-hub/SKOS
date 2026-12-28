@@ -16,3 +16,10 @@ test('cost catalog and reserve share private market-only models, aliases exclude
  let saved={};const api=reserveStore({models:m=>w.skosCostCatalogModels(m),canonical:w.canonicalDirectoryModel,rate:m=>w.SkosCostV2.rate(m),canChange:()=>true,read:()=>saved,write:x=>{saved=x}});
  api.set('2026-12','SKOS-FK','5');assert.equal(api.resolve({art:'SKOS-FK серый L'},'2026-12'),'SKOS-FK');assert.equal(api.rate('2026-12'),80);
 });
+
+test('legacy grey and black suit use one model reserve, but unconfirmed other aliases do not',()=>{
+ const api=reserveStore({models:()=>[{art:'suit',articleCode:'SKOS-KDYK'}],read:()=>({}),rate:()=>80});
+ assert.equal(api.resolve({art:'двойкасерый',mp:'WB'},'2026-12'),'suit');
+ assert.equal(api.resolve({art:'двойкачёрный',mp:'WB'},'2026-12'),'suit');
+ assert.equal(api.resolve({art:'двойкабелый',mp:'WB'},'2026-12'),null);
+});

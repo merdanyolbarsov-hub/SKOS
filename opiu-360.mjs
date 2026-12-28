@@ -1,7 +1,7 @@
 
 import {computeLedger} from './finance-ledger.mjs?v=20261226-provisional';
-import {makeCostResolver} from './unit-costs.mjs?v=20261226-orgtax';
-import {reserveStore,calculateReserve} from './unit-reserve.mjs?v=20261226-reserve';
+import {makeCostResolver} from './unit-costs.mjs?v=20261228-suitcost';
+import {reserveStore,calculateReserve} from './unit-reserve.mjs?v=20261228-suitcost';
 import {taxEstimate,taxTotals,validRate} from './management-tax.mjs?v=20261226-provisional';
 const ORGS=[['3382282','ООО «СКОС»','250037737','82853934'],['189791','MSKOS','208229','70864889'],['721932','KEMOFF','1138201','191896135']];
 const MARKETS=[['OZON','Ozon','ozLedger'],['WB','Wildberries','wbLedger'],['YM','Яндекс Маркет','ymLedger']];

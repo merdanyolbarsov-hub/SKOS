@@ -1,4 +1,4 @@
-import {articleModel} from './unit-costs.mjs?v=20261224-3';
+import {articleModel} from './unit-costs.mjs?v=20261228-suitcost';
 const monthOK=m=>/^\d{4}-(0[1-9]|1[0-2])$/.test(m);
 const norm=v=>String(v||'').trim().toUpperCase().replace(/Ё/g,'Е').replace(/[–—]/g,'-').replace(/\s+/g,' ').replace(/^SKOS[ _-]+/,'SKOS-');
 const valid=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1000000;

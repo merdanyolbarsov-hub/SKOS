@@ -20,3 +20,11 @@ assert.equal(a.bought,3);assert.equal(a.cogs,24600);assert.equal(a.knownCostUnit
 const classified=classifyUnit([{key:'a',orderCoverage:true,linkedContribution:80},{key:'b',orderCoverage:true,linkedContribution:-4},{key:'c',orderCoverage:true,linkedContribution:null}],'linkedContribution');
 assert.deepEqual(classified.map(x=>[x.key,x.abc]),[['a','A'],['b','Минус']]);
 console.log('Cost tests passed');
+
+// The legacy grey and black classic suit use the existing canonical monthly cost.
+// No hardcoded monetary value or fuzzy matching of other products.
+const suit=makeCostResolver({models:()=>[{art:'suit',articleCode:'SKOS-KDYK'}],cost:(key,month,org)=>key==='suit'&&month==='2026-12'?(org==='KEMOFF'?880:880):null});
+assert.equal(suit({art:'двойкасерый',mp:'WB',org:'MSKOS'},'2026-12-27').rub,880);
+assert.equal(suit({art:'двойкачёрный',mp:'WB',org:'KEMOFF'},'2026-12-27').rub,880);
+assert.equal(suit({art:'двойкабелый',mp:'WB',org:'MSKOS'},'2026-12-27'),null);
+assert.equal(suit({art:'двойкачерный',mp:'WB'},'2027-01-01'),null);
