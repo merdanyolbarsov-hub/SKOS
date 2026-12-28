@@ -1,7 +1,7 @@
-import {parseArticle} from './abc-ozon.mjs?v=20261223-2';
+import {parseArticle} from './abc-ozon.mjs?v=20261228-abc';
 import {makeCostResolver,attachCost,articleModel} from './unit-costs.mjs?v=20261226-orgtax';
 import {computeLedger,renderLedger} from './finance-ledger.mjs?v=20261226-orgtax';
-import {mountUnitExecutive,buildUnitPhotos} from './unit-executive.mjs?v=20261226-reserve-catalog';
+import {mountUnitExecutive,buildUnitPhotos} from './unit-executive.mjs?v=20261228-abc';
 import {reserveStore} from './unit-reserve.mjs?v=20261226-reserve';
 const ORGS=[['3382282','ООО «СКОС»','250037737','82853934'],['189791','MSKOS','208229','70864889'],['721932','KEMOFF','1138201','191896135']];
 const MARKETS=[['OZON','Ozon'],['WB','Wildberries'],['YM','Яндекс Маркет']];
@@ -158,8 +158,7 @@ if(typeof window!=='undefined'){
  legacy=window.renderUnitTab;
  window.renderUnitTab=()=>{if(!document.getElementById('ue-root'))view=null;void load();};
  for(const ev of ['skos-dot-reports-updated','skos-sales-details-updated'])document.addEventListener(ev,()=>{cache=undefined;if(window.db?.tab==='unit')void load(true);});
- function addAbc(){const host=document.getElementById('tab-abc');if(!host||host.querySelector('#ue-abc-link'))return;const box=document.createElement('div');box.id='ue-abc-link';box.className='ue-abc-link';box.innerHTML='<div><strong>ABC по всем трём площадкам</strong><small>Общий рейтинг по заказам, выкупу, отказам и возвратам, связь с юнит-экономикой. Себестоимость выкупа и связанный вклад в юнит-экономике.</small></div><button type="button" class="btn" id="ue-abc-open">Открыть общий ABC</button>';box.querySelector('button').onclick=()=>window.tab?.('unit');host.prepend(box);}
- addAbc();if(window.db?.tab==='unit')window.renderUnitTab();
+ if(window.db?.tab==='unit')window.renderUnitTab();
 }
 
 
