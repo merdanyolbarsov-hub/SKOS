@@ -20,6 +20,9 @@ test('ambiguous labels use their specific section, and unknown text is not guess
  assert.equal(explainLabel('Доля (%)','balance').id,'balance-share');
  assert.equal(explainLabel('Доля, %','abc').id,'ratio-share');
  assert.equal(explainLabel('B','dash'),null);
+ assert.equal(explainLabel('Выплачено','dds').id,'paid-dds');
+ assert.equal(explainLabel('Статья','balance').id,'balance-item');
+ assert.equal(explainLabel('Статья','exp').id,'expense-item');
  assert.equal(explainLabel('SKU 123456','abc'),null);
  assert.equal(explainLabel('Галочка неизвестного показателя','dash'),null);
 });

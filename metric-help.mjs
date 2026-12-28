@@ -1,4 +1,4 @@
-import {explainLabel, searchGlossary, glossary} from './metric-glossary.mjs?v=20261228-help';
+import {explainLabel, searchGlossary, glossary} from './metric-glossary.mjs?v=20261228-help2';
 
 const LABELS=[
  'th','dt','legend','h1','h2','h3','h4',
