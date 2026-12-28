@@ -35,3 +35,39 @@ test('calendar contribution is from separate ledger date and unknown cost is not
  const g=calendarFinance([snap('3382282','ozLedger',[[d,'sale','1','SKOS-FK черный L','костюм',2,50000,d,'']])],{...r,shop:'3382282',market:'OZON'},()=>({rub:100}),parseArticle);
  assert.equal(g.models[0].contribution,30000);
 });
+
+test('monthly model history uses independent calendar cohorts and distinguishes missing from zero',async()=>{
+ const {modelHistory}=await import('../abc-leaders.mjs');
+ const nov='2026-11-01', dec='2026-12-01';
+ const rows=[
+  [nov,'delivered','1','SKOS-FK черный L','костюм',10,100000,'',''],
+  [nov,'buyout','1','SKOS-FK черный L','костюм',5,50000,'',''],
+  [dec,'delivered','1','SKOS-FK черный L','костюм',8,80000,'',''],
+  [dec,'buyout','1','SKOS-FK черный L','костюм',4,40000,'','']
+ ];
+ const data=[{shop:'3382282',kind:'orders',from:nov,through:'2026-12-27',rows}];
+ const history=modelHistory(data,{from:dec,through:'2026-12-27',shop:'3382282',market:'OZON'},parseArticle,{},'SKOS-FK','2026-12-27');
+ assert.equal(history.length,12);
+ assert.equal(history[9].available,0);
+ assert.equal(history[10].full,1);
+ assert.equal(history[10].item.ordered,10);
+ assert.equal(history[10].item.bought,5);
+ assert.equal(history[11].item.ordered,8);
+ assert.equal(history[11].item.bought,4);
+ assert.equal(history[11].range.through,'2026-12-27');
+ const absent=modelHistory(data,{from:dec,through:'2026-12-27',shop:'3382282',market:'OZON'},parseArticle,{},'SKOS-NO','2026-12-27');
+ assert.equal(absent[10].full,1);assert.equal(absent[10].item,undefined);
+ assert.equal(absent[9].full,0);
+});
+
+test('documented loss causes reconcile to refused and returned units without inventing WB reasons',async()=>{
+ const {lossBreakdown}=await import('../abc-leaders.mjs');
+ const a=row('cancelled',3,30000);a[8]='Покупатель отказался: не подошёл';
+ const b=wb('refused',2,20000);b[8]='L / 48 | At pickup';
+ const c=wb('returned',1,10000);c[8]='L / 48 | unknown';
+ const data=calculateOrders([snap('3382282','orders',[a]),snap('250037737','wbOrders',[b,c])],r,parseArticle);
+ const notes=lossBreakdown(data.items);
+ assert.equal(notes.reduce((sum,x)=>sum+x.count,0),data.total.refused+data.total.returned);
+ assert(notes.some(x=>x.note==='Отказ в пункте выдачи'&&x.count===2));
+ assert(notes.some(x=>x.kind==='Возврат после выкупа'&&x.note==='Без подтверждённой причины'));
+});

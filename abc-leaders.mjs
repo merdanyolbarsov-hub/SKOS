@@ -43,8 +43,8 @@ function newGroup(key,x,level){
 function aggregate(list,level){
  const map=new Map();
  for(const x of list){
-  const key=level==='sku'?x.key:level==='color'?x.model+'|'+x.color:level==='size'?x.model+'|'+x.color+'|'+x.size:x.model;
-  let g=map.get(key);if(!g){g=newGroup(key,x,level);map.set(key,g);}
+  const key=level==='sku'?x.key:level==='color'?x.model+'|'+x.color:level==='size'?x.model+'|'+x.color+'|'+x.size:level==='sizeOnly'?x.model+'|'+x.size:level==='account'?x.mp+'|'+x.org:level==='platform'?x.mp:x.model;
+  let g=map.get(key);if(!g){g=newGroup(key,x,level);if(level==='sizeOnly'){g.color='Все цвета';}if(level==='account'||level==='platform'){g.label=level==='platform'?x.platform:x.platform+' · '+x.name;}map.set(key,g);}
   if(preferred(g,x))g.title=x.title||g.title;
   add(g,x);g.children.push(x);g.markets.add(x.mp);g.shops.add(x.org);
   if(x.photo&&x.bought>g.photoRank){g.photo=x.photo;g.photoRank=x.bought;}
@@ -54,7 +54,7 @@ function aggregate(list,level){
 // Order cohort only: no financial-operation rows are counted as new orders.
 export function calculateOrders(snapshots,r,parse,pics={}){
  const accounts=selectedAccounts(r),status=[],items=[],photoModels=new Map();
- for(const s of snapshots.filter(s=>s.kind==='orders'))for(const a of s.rows){
+ if(Object.keys(pics).length)for(const s of snapshots.filter(s=>s.kind==='orders'))for(const a of s.rows){
   const url=pics[a[2]];if(!photoOK(url))continue;const p=productIdentity(a[3],'',parse);
   if(p.model!=='Без артикула'&&!photoModels.has(p.model))photoModels.set(p.model,url);
  }
@@ -70,18 +70,44 @@ export function calculateOrders(snapshots,r,parse,pics={}){
    const size=mp==='WB'?String(note||'').split(' | ')[0].split(' / ')[0].trim():'';
    const p=productIdentity(art,size,parse);
    const key=[mp,a.id,mp==='YM'?norm(art):sku,mp==='WB'?size:''].join('|');
-   let x=g.get(key);if(!x){x={...blank(),...a,...p,key,code:sku,art,title,photo:mp==='OZON'&&photoOK(pics[sku])?pics[sku]:photoModels.get(p.model)||null};g.set(key,x);}
+   let x=g.get(key);if(!x){x={...blank(),...a,...p,key,code:sku,art,title,photo:mp==='OZON'&&photoOK(pics[sku])?pics[sku]:photoModels.get(p.model)||null,reasons:new Map()};g.set(key,x);}
    const buy=mp==='OZON'?k==='buyout':k==='purchased';
    const ret=mp==='OZON'?k==='refund':mp==='WB'?k==='returned':k.startsWith('returned');
    const refuse=mp==='OZON'?k==='cancelled':mp==='WB'?k==='refused':k==='cancelled'||k.startsWith('refused');
    if(mp!=='OZON'||!['buyout','refund'].includes(k)){x.ordered+=q;x.observations+=q;if(Number.isFinite(c))x.ordersValue+=c;else x.orderPriceMissing+=q;}
    if(buy){x.bought+=q;if(Number.isFinite(c))x.buyoutValue+=c;else x.buyPriceMissing+=q;}
-   if(ret)x.returned+=q;if(refuse)x.refused+=q;if(k==='delivered'||mp!=='OZON'&&(buy||ret))x.delivered+=q;
+   if(ret)x.returned+=q;if(refuse)x.refused+=q;
+   if(ret||refuse){const source=String(note||'').trim(),reason=mp==='WB'?source.split(' | ').slice(1).join(' | '):source,key=(ret?'Возврат после выкупа':'Отказ / отмена')+'|'+mp+'|'+(reason||'Без детализации');x.reasons.set(key,(x.reasons.get(key)||0)+q);}if(k==='delivered'||mp!=='OZON'&&(buy||ret))x.delivered+=q;
   }
   items.push(...g.values());
  }
  const total=blank();for(const x of items)add(total,x);
  return {items,status,total,expected:accounts.length,full:status.filter(x=>x.full).length,available:status.filter(x=>x.available).length,models:aggregate(items,'model')};
+}
+
+
+export function lossBreakdown(rows){
+ const groups=new Map(),wbNotes={'At pickup':'Отказ в пункте выдачи','Cancel':'Отмена','Returned':'Возврат','None':'Без детализации'};
+ for(const x of rows)for(const [key,count] of x.reasons||[]){
+  const [kind,mp,...rest]=key.split('|'),raw=rest.join('|'),note=mp==='WB'?(wbNotes[raw]||'Без подтверждённой причины'):raw;
+  const label=[kind,mp,note].join('|');groups.set(label,(groups.get(label)||0)+count);
+ }
+ return [...groups].map(([key,count])=>{const [kind,mp,...note]=key.split('|');return {kind,mp,note:note.join('|'),count};}).sort((a,b)=>b.count-a.count);
+}
+export function modelHistory(details,r,parse,pics,model,asOf=prev(today())){
+ const start=r.from.slice(0,4)+'-01-01',end=asOf<r.through?asOf:r.through;
+ const months=[];let day=start;
+ // Show the year through the selected month, not future months or invented historical rows.
+ while(day<=end&&months.length<24){
+  const next=new Date(day+'T00:00:00Z');next.setUTCMonth(next.getUTCMonth()+1);
+  const nextDay=next.toISOString().slice(0,10),last=prev(nextDay),through=last<asOf?last:asOf;
+  const range={...r,from:day,through};
+  const accountData=calculateOrders(details,range,parse,pics);
+  const item=accountData.models.find(x=>x.model===model);
+  months.push({month:day.slice(0,7),range,accountData,item,available:accountData.available,full:accountData.full,expected:accountData.expected, completeMonth:through===last});
+  day=nextDay;
+ }
+ return months;
 }
 export const orderMetrics={
  bought:['По выкупам','Выкуплено, шт.',x=>x.bought],
@@ -128,6 +154,9 @@ const pctBar=(a,b)=>'<div class="abx-meter"><i style="width:'+Math.max(0,Math.mi
 function orderRow(x,cls,share){
  return '<tr><td><span class="abx-class '+esc(cls)+'">'+esc(cls)+'</span><small>'+ (share==null?'—':pc(share,1))+'</small></td><td><button class="abx-product" data-abx-row="'+esc(x.key)+'">'+photo(x)+'<span>'+name(x)+'</span></button></td><td><b>'+n(x.ordered)+'</b><small>'+rub(x.orderPriceMissing?null:x.ordersValue)+'</small></td><td class="good"><b>'+n(x.bought)+'</b><small>'+rub(x.buyPriceMissing?null:x.buyoutValue)+'</small></td><td><b>'+pc(x.bought,x.ordered)+'</b>'+pctBar(x.bought,x.ordered)+'</td><td class="good"><b>'+pc(rate(x),1)+'</b><small>'+n(x.bought)+' / '+n(closed(x))+'</small></td><td class="bad"><b>'+n(x.refused)+'</b><small>'+pc(x.refused,closed(x))+' закрытых</small></td><td class="warn"><b>'+n(x.returned)+'</b><small>'+pc(x.returned,x.returned+x.bought)+' покупок</small></td><td><b>'+n(outstanding(x)>=0?outstanding(x):null)+'</b><small>'+pc(outstanding(x)>=0?outstanding(x):null,x.ordered)+'</small></td></tr>';
 }
+function productCard(x,cls,share){
+ return '<button type="button" class="abx-model-card" data-abx-row="'+esc(x.key)+'" aria-label="'+esc(titleOf(x))+' · открыть подробный анализ"><span class="abx-card-head">'+photo(x)+'<span class="abx-card-title"><span class="abx-class '+esc(cls)+'">ABC '+esc(cls)+'</span>'+name(x)+'<span class="abx-card-buy"><strong>'+n(x.bought)+'</strong><small>Выкуплено, шт.</small></span></span></span><span class="abx-card-grid"><span class="abx-card-metric"><small>Заказано</small><strong>'+n(x.ordered)+'</strong></span><span class="abx-card-metric good"><small>Выкуп от закрытых</small><strong>'+pc(rate(x),1)+'</strong></span><span class="abx-card-metric bad"><small>Отказы / отмены</small><strong>'+n(x.refused)+'</strong></span></span><span class="abx-card-foot"><small>Выкуп по нашей цене</small><b>'+rub(x.buyPriceMissing?null:x.buyoutValue)+'</b></span><span class="abx-card-action">Подробности модели →</span></button>';
+}
 const thead='<thead><tr><th>ABC / доля</th><th>Модель / вариант</th><th>Заказано</th><th>Выкуплено</th><th>Выкуп<br>от всех</th><th>Выкуп<br>от закрытых</th><th>Отказы /<br>отмены</th><th>Возврат<br>после выкупа</th><th>Открыто /<br>без подтверждения</th></tr></thead>';
 function groups(ranked,current=""){
  const group=['A','B','C','−','—'].map(c=>({c,count:ranked.filter(x=>x.cls===c).length,share:ranked.filter(x=>x.cls===c).reduce((s,x)=>s+(x.share||0),0)}));
@@ -139,22 +168,50 @@ function saveCsv(rows){
  const url=URL.createObjectURL(new Blob(['\ufeff'+data],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='SKOS_ABC_выкупы.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 export function mountAbc(parse){
- let view,cache,token=0,state={metric:'bought',level:'model',page:0,group:'',model:'',search:'',mode:'orders'},data,finance;
+ let view,cache,token=0,loadedDetails=[],state={metric:'bought',level:'model',page:0,group:'',model:'',search:'',mode:'orders'},data,finance;
  const root=()=>document.getElementById('abc-ozon-board');
  const getRange=()=>({from:view.from.value,through:view.through.value,shop:view.shop.value,market:view.market.value});
  function init(){
   const host=root();if(!host)return null;
   const last=prev(today()),first=last.slice(0,7)+'-01';
-  host.innerHTML='<div class="abx-head"><div><span class="abx-overline">SKOS FINANCE / РУКОВОДИТЕЛЮ</span><h1 id="az-title">ABC · Что продаётся</h1><p>Реальные выкупы, спрос и качество продаж. Все три площадки в одном разделе.</p></div><span class="abx-mark">SKOS <small>ASSORTMENT</small></span></div><div class="abx-filters"><label>С даты<input type="date" id="abx-from"></label><label>По дату<input type="date" id="abx-through"></label><label>Магазин<select id="abx-shop"><option value="ALL">Все 3 магазина</option>'+companies.map(([id,label])=>'<option value="'+id+'">'+label+'</option>').join('')+'</select></label><label>Площадка<select id="abx-market"><option value="ALL">Все площадки</option>'+platforms.map(([id,label])=>'<option value="'+id+'">'+label+'</option>').join('')+'</select></label><button class="btn" id="abx-refresh">↻ Обновить отчёты</button></div><p class="abx-status" id="abx-status" role="status"></p><div id="abx-output"></div><dialog class="abx-dialog" id="abx-dialog"></dialog>';
+  host.innerHTML='<div class="abx-head"><div><span class="abx-overline">SKOS FINANCE / РУКОВОДИТЕЛЮ</span><h1 id="az-title">ABC · Витрина ассортимента</h1><p>Общие показатели и фото моделей. Нажмите на товар, чтобы открыть месяцы, размеры, цвета и финансовый результат.</p></div><span class="abx-mark">SKOS <small>ASSORTMENT</small></span></div><div class="abx-filters"><label>С даты<input type="date" id="abx-from"></label><label>По дату<input type="date" id="abx-through"></label><label>Магазин<select id="abx-shop"><option value="ALL">Все 3 магазина</option>'+companies.map(([id,label])=>'<option value="'+id+'">'+label+'</option>').join('')+'</select></label><label>Площадка<select id="abx-market"><option value="ALL">Все площадки</option>'+platforms.map(([id,label])=>'<option value="'+id+'">'+label+'</option>').join('')+'</select></label><button class="btn" id="abx-refresh">↻ Обновить отчёты</button></div><p class="abx-status" id="abx-status" role="status"></p><div id="abx-output"></div><dialog class="abx-dialog" id="abx-dialog"></dialog>';
   const q=id=>host.querySelector('#abx-'+id);let v={host,from:q('from'),through:q('through'),shop:q('shop'),market:q('market'),status:q('status'),out:q('output'),dialog:q('dialog')};
   v.from.value=first;v.through.value=last;v.through.max=today();v.from.max=today();for(const x of [v.from,v.through,v.shop,v.market])x.onchange=()=>{state.page=0;state.model='';state.group='';void load(false);};q('refresh').onclick=()=>void load(true);
   return v;
  }
  function detail(x){
-  const rows=x.children||[],byColor=aggregate(rows,'color'),bySize=aggregate(rows,'size');
-  view.dialog.innerHTML='<header><div><small class="abx-overline">КАРТОЧКА МОДЕЛИ</small><h2>'+esc(titleOf(x))+' · '+esc(x.model)+'</h2><p>'+n(x.ordered)+' заказано, '+n(x.bought)+' выкуплено</p></div><button class="btn" data-abx-close>Закрыть ×</button></header><main><div class="abx-kpis">'+kpi('Выкуп от всех',pc(x.bought,x.ordered),n(x.bought)+' / '+n(x.ordered),'green')+kpi('Выкуп от закрытых',pc(rate(x),1),n(x.bought)+' / '+n(closed(x)),'green')+kpi('Отказ / отмена',n(x.refused)+' шт.',pc(x.refused,closed(x))+' закрытых','red')+kpi('Возвраты',n(x.returned)+' шт.',pc(x.returned,x.bought+x.returned)+' покупок','amber')+'</div><h3>Цвета · по количеству выкупов</h3><div class="abx-scroll"><table>'+thead+'<tbody>'+byColor.sort((a,b)=>b.bought-a.bought).map(y=>orderRow(y,'—',null)).join('')+'</tbody></table></div><h3>Размеры и цвета · по выкупам</h3><div class="abx-scroll"><table>'+thead+'<tbody>'+bySize.sort((a,b)=>b.bought-a.bought).map(y=>orderRow(y,'—',null)).join('')+'</tbody></table></div><h3>По площадкам и магазинам</h3><div class="abx-scroll"><table><thead><tr><th>Площадка / магазин</th><th>Артикул</th><th>Размер</th><th>Заказано</th><th>Выкуплено</th><th>Отказы</th><th>Возвраты</th></tr></thead><tbody>'+rows.sort((a,b)=>b.bought-a.bought).map(y=>'<tr><td>'+esc(y.platform)+' · '+esc(y.name)+'</td><td>'+esc(y.art)+'</td><td>'+esc(y.size)+'</td><td>'+n(y.ordered)+'</td><td class="good">'+n(y.bought)+'</td><td>'+n(y.refused)+'</td><td>'+n(y.returned)+'</td></tr>').join('')+'</tbody></table></div><p class="abx-note">Фото может быть примером другой цветовой вариации модели. SKU разных кабинетов не склеиваются.</p></main>';
-  for(const img of view.dialog.querySelectorAll('img.abx-photo'))img.onerror=()=>{const p=document.createElement('span');p.className='abx-photo abx-placeholder';p.textContent='◈';img.replaceWith(p);};
-  view.dialog.querySelector('[data-abx-close]').onclick=()=>view.dialog.close();if(!view.dialog.open)view.dialog.showModal();
+  const r=getRange(), model=x.model, selected=data.models.find(y=>y.model===model)||x;
+  const history=modelHistory(loadedDetails,r,parse,{},model), labelMonth=m=>new Intl.DateTimeFormat('ru-RU',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(m+'-01T00:00:00Z'));
+  let chosen=null;
+  const tableFor=(title,list,label)=>'<h3>'+title+'</h3><div class="abx-scroll"><table class="abx-detail-table"><thead><tr><th>'+label+'</th><th>Заказано</th><th>Выкуплено</th><th>Выкуп от всех</th><th>Выкуп от закрытых</th><th>Отказы / отмены</th><th>Возвраты после выкупа</th><th>Открыто</th></tr></thead><tbody>'+list.map(y=>'<tr><td><b>'+esc(y.display||y.label||y.size)+'</b></td><td>'+n(y.ordered)+'<small>'+rub(y.orderPriceMissing?null:y.ordersValue)+'</small></td><td class="good">'+n(y.bought)+'<small>'+rub(y.buyPriceMissing?null:y.buyoutValue)+'</small></td><td>'+pc(y.bought,y.ordered)+'</td><td class="good">'+pc(rate(y),1)+'<small>'+n(y.bought)+' / '+n(closed(y))+'</small></td><td class="bad">'+n(y.refused)+'</td><td class="warn">'+n(y.returned)+'</td><td>'+n(outstanding(y)>=0?outstanding(y):null)+'</td></tr>').join('')+'</tbody></table></div>';
+  const sort=list=>list.sort((a,b)=>b.bought-a.bought||b.ordered-a.ordered);
+  const monthTable=()=>'<div class="abx-scroll"><table class="abx-detail-table"><thead><tr><th>Месяц</th><th>Заказано</th><th>Выкуплено</th><th>Выкуп от всех</th><th>Выкуп от закрытых</th><th>Сумма выкупа</th><th>Отказы / возвраты</th><th>Охват</th></tr></thead><tbody>'+history.map(m=>{
+   const y=m.item||(m.full===m.expected?blank():null), known=!!y, ok=m.full===m.expected;
+   return '<tr class="'+(chosen===m.month?'abx-selected-month':'')+'"><td><button class="abx-month-btn" data-abx-month="'+m.month+'" '+(!m.available||(!m.item&&m.full!==m.expected)?'disabled':'')+'>'+esc(labelMonth(m.month))+' →</button></td><td>'+n(known?y.ordered:null)+'</td><td class="good">'+n(known?y.bought:null)+'</td><td>'+pc(known?y.bought:null,known?y.ordered:0)+'</td><td>'+pc(known?rate(y):null,1)+'</td><td>'+rub(known&&!y.buyPriceMissing?y.buyoutValue:null)+'</td><td>'+ (known?n(y.refused)+' / '+n(y.returned):'—')+'</td><td><b class="'+(ok?'good':'warn')+'">'+(m.available?m.full+'/'+m.expected+(ok?'':' · частично'):'Нет данных')+'</b><small>'+esc(m.range.from+' — '+m.range.through)+'</small></td></tr>';
+  }).join('')+'</tbody></table></div>';
+  function renderDetail(){
+   const m=history.find(z=>z.month===chosen), current=m?.item||(m?{...blank(),model,title:selected.title,children:[]}:selected);
+
+   const rows=current.children||[], byColor=sort(aggregate(rows,'color')).map(y=>({...y,display:y.color})), bySize=sort(aggregate(rows,'sizeOnly')).map(y=>({...y,display:y.size})), byVariant=sort(aggregate(rows,'size')).map(y=>({...y,display:y.color+' · '+y.size}));
+   const byAccount=sort(aggregate(rows,'account')),byPlatform=sort(aggregate(rows,'platform'));
+   const full=m?m.full===m.expected:data.full===data.expected, p=m?.range||r;
+   const topSize=bySize.find(y=>y.bought>0&&y.size!=='Не указан'),topColor=byColor.find(y=>y.bought>0&&y.color!=='Не указан');
+   const loss=lossBreakdown(rows);
+   const weak=byVariant.filter(y=>closed(y)>=30&&rate(y)!=null).sort((a,b)=>rate(a)-rate(b))[0];
+   const fin=chosen?calendarFinance(loadedDetails,p,makeCostResolver({models:m=>window.directoryModels?.(m),canonical:k=>window.canonicalDirectoryModel?.(k),cost:(k,m,org)=>window.directoryModelRubCost?.(k,m,org)}),parse,{}):finance;
+   const f=fin?.models.find(y=>y.model===model);
+   view.dialog.innerHTML='<header><div class="abx-detail-head">'+photo(selected)+'<div><small class="abx-overline">ПАСПОРТ МОДЕЛИ</small><h2>'+esc(titleOf(selected))+'</h2><p>'+esc(model)+' · Фотография одного варианта</p></div></div><button class="btn" data-abx-close>Закрыть ×</button></header><main><h3>Продажи по месяцам</h3><p class="abx-note">Отдельно по дате исходного заказа. Месяц открывает все размеры, цвета и площадки. Если отчёта нет, показываем «Нет данных», а не 0.</p>'+monthTable()+'<div class="abx-detail-period"><h3>Детали: '+(chosen?esc(labelMonth(chosen)):esc(r.from+' — '+r.through))+'</h3><button class="btn" data-abx-month="">Вернуться к периоду</button></div><div class="abx-coverage '+(full?'ok':'warn')+'">'+(full?'Полный охват выбранных кабинетов':'Частичный охват · показатели только по доступным данным')+'</div>'+
+   '<div class="abx-kpis">'+kpi('Заказано товаров',n(current.ordered)+' шт.',rub(current.orderPriceMissing?null:current.ordersValue)+' по нашей цене','blue')+kpi('Чистый выкуп',n(current.bought)+' шт.',rub(current.buyPriceMissing?null:current.buyoutValue)+' по нашей цене','green')+kpi('Выкуп от всех',pc(current.bought,current.ordered),n(current.bought)+' / '+n(current.ordered),'green')+kpi('Выкуп от закрытых',pc(rate(current),1),n(current.bought)+' / '+n(closed(current)),'green')+kpi('Отказы / отмены',n(current.refused)+' шт.',pc(current.refused,closed(current))+' закрытых','red')+kpi('Возвраты после выкупа',n(current.returned)+' шт.',pc(current.returned,current.returned+current.bought)+' покупок','amber')+kpi('Открыто / не подтверждено',n(outstanding(current)>=0?outstanding(current):null)+' шт.','Ещё не подтверждённый исход','blue')+kpi('Средняя цена выкупа',rub(current.bought&&!current.buyPriceMissing?current.buyoutValue/current.bought:null),'По нашей цене заказа','blue')+'</div>'+
+   '<div class="abx-insights"><div><small>Самый выкупаемый размер</small><b>'+esc(topSize?.size||'Нет данных')+'</b><span>'+(topSize?n(topSize.bought)+' шт. · '+pc(rate(topSize),1)+' закрытых':'')+'</span></div><div><small>Самый выкупаемый цвет</small><b>'+esc(topColor?.color||'Нет данных')+'</b><span>'+(topColor?n(topColor.bought)+' шт. · '+pc(rate(topColor),1)+' закрытых':'')+'</span></div><div><small>На проверку: низкий выкуп</small><b>'+esc(weak?.display||'Недостаточно данных')+'</b><span>'+(weak?pc(rate(weak),1)+' · '+n(closed(weak))+' закрытых шт.':'От 30 закрытых заказанных единиц')+'</span></div></div>'+
+   (rows.length?tableFor('Размеры · суммарно по цветам',bySize,'Размер')+tableFor('Цвета · суммарно по размерам',byColor,'Цвет')+tableFor('Цвет × размер',byVariant,'Вариант')+tableFor('Сравнение площадок',byPlatform,'Площадка')+tableFor('Сравнение кабинетов',byAccount,'Кабинет'):'<p class="abx-empty">Нет детализации товара за этот период.</p>')+
+   '<h3>Почему теряем продажи</h3><p class="abx-note">Причины и статусы из исходных отчётов. Для WB и Яндекс Маркета статус не всегда означает причину отказа; не придумываем причину.</p>'+(loss.length?'<div class="abx-scroll"><table class="abx-detail-table"><thead><tr><th>Событие</th><th>Площадка</th><th>Причина / статус</th><th>Количество, шт.</th></tr></thead><tbody>'+loss.map(y=>'<tr><td>'+esc(y.kind)+'</td><td>'+esc(platforms.find(z=>z[0]===y.mp)?.[1]||y.mp)+'</td><td>'+esc(y.note)+'</td><td>'+n(y.count)+'</td></tr>').join('')+'</tbody></table></div>':'<p class="abx-empty">Нет подтверждённых сведений о причинах.</p>')+
+   '<h3>Финансовый результат модели</h3><p class="abx-note">По датам финансовых операций, не по датам заказов. До налогов и общих расходов. Охват: '+n(fin?.available)+' / '+n(fin?.expected)+' кабинетов.</p>'+(f?'<div class="abx-kpis">'+kpi('Реализация',rub(f.revenue),'После возвратов','blue')+kpi('Начислено',rub(f.accrued),'После связанных услуг','green')+kpi('Себестоимость',rub(f.costMissing?null:f.cost),f.costMissing?n(f.costMissing)+' движений без цены':'По подтверждённой цене','amber')+kpi('Финансовый вклад',rub(f.contribution),'До налогов и общих расходов','green')+'</div>':empty)+
+   '<details class="abx-sources"><summary>Все исходные артикулы / размеры</summary>'+tableFor('Артикулы из отчётов',sort([...rows]).map(y=>({...y,display:y.platform+' · '+y.name+' · '+y.art+' · '+y.size})),'Артикул / кабинет')+'</details><p class="abx-note">Фотография может показывать другую цветовую вариацию. Отказы и возвраты не смешиваются. Неподтверждённые заказы не входят в процент выкупа от закрытых.</p></main>';
+   for(const img of view.dialog.querySelectorAll('img.abx-photo'))img.onerror=()=>{const p=document.createElement('span');p.className='abx-photo abx-placeholder';p.textContent='◈';img.replaceWith(p);};
+   view.dialog.querySelector('[data-abx-close]').onclick=()=>view.dialog.close();
+   for(const b of view.dialog.querySelectorAll('[data-abx-month]')){b.setAttribute('aria-pressed',String(b.dataset.abxMonth===chosen));b.onclick=()=>{chosen=b.dataset.abxMonth||null;renderDetail();view.dialog.querySelector('.abx-detail-period')?.scrollIntoView({block:'start'});};}
+  }
+  renderDetail();if(!view.dialog.open)view.dialog.showModal();
  }
  function financeView(){
   const ranked=abcRank(finance.models,x=>x.contribution), rows=ranked.filter(x=>(!state.group||x.cls===state.group)&&(!state.search||norm(x.row.model+' '+x.row.title).includes(norm(state.search)))), page=Math.min(state.page,Math.max(0,Math.ceil(rows.length/25)-1));state.page=page;
@@ -166,14 +223,13 @@ export function mountAbc(parse){
  function render(){
   if(!view||!data)return;const r=getRange(),total=data.total, full=data.full===data.expected, no=data.available===0,rankLabel=orderMetrics[state.metric];
   const f=data.items.filter(x=>(!state.model||x.model===state.model)&&(!state.search||norm([x.model,x.title,x.art,x.size,x.color,x.code,x.platform,x.name].join(' ')).includes(norm(state.search))));
-  const arranged=aggregate(f,state.level), ranked=abcRank(arranged,rankLabel[2]), rows=ranked.filter(x=>!state.group||x.cls===state.group), page=Math.min(state.page,Math.max(0,Math.ceil(rows.length/25)-1)), m=leaders(data.models);
+  const arranged=aggregate(f,state.level), ranked=abcRank(arranged,rankLabel[2]), rows=ranked.filter(x=>!state.group||x.cls===state.group), page=Math.min(state.page,Math.max(0,Math.ceil(rows.length/25)-1));
   if(state.mode==='orders')state.page=page;
   const coverageLine='<div class="abx-coverage '+(full?'ok':'warn')+'"><b>'+ (full?'✓ Полный охват':no?'Нет данных':'⚠ Частичный охват')+'</b> · '+data.full+'/'+data.expected+' кабинетов за весь период'+(full?'':' · показаны доступные данные, пропуски не считаются нулём')+'</div>';
   const sources='<details class="abx-sources"><summary>Покрытие данных по магазинам и площадкам</summary><div class="abx-status-grid">'+data.status.map(x=>'<div><strong>'+esc(x.platform)+' · '+esc(x.name)+'</strong><span class="'+(x.full?'good':'warn')+'">'+statusText(x)+'</span><small>'+statusRange(x)+'</small></div>').join('')+'</div></details>';
   const kpis=no?empty:'<div class="abx-kpis">'+kpi('Заказано товаров',n(total.ordered)+' шт.',rub(total.orderPriceMissing?null:total.ordersValue)+' по нашей цене','blue')+kpi('Чистый выкуп',n(total.bought)+' шт.',rub(total.buyPriceMissing?null:total.buyoutValue)+' по нашей цене','green')+kpi('Выкуп от всех заказанных',pc(total.bought,total.ordered),n(total.bought)+' из '+n(total.ordered)+' шт.','green')+kpi('Выкуп от закрытых',pc(rate(total),1),n(total.bought)+' из '+n(closed(total))+' шт.','green')+kpi('Отказы / отмены',n(total.refused)+' шт.',pc(total.refused,closed(total))+' закрытых','red')+kpi('Возвраты после выкупа',n(total.returned)+' шт.',pc(total.returned,total.bought+total.returned)+' покупок','amber')+kpi('Открыто / не подтверждено',n(outstanding(total)>=0?outstanding(total):null)+' шт.','Не участвуют в выкупе от закрытых','blue')+'</div>';
-  const top=section('Какие товары брать в работу','Оценка по исходной группе заказов. 30 закрытых единиц — минимум для рейтинга процентов; это не гарантия будущих продаж.', '<div class="abx-top-grid">'+[['demand','01 · Лидеры спроса','Больше всего заказано'],['buy','02 · Лидеры выкупа','Больше всего куплено и сохранено'],['conversion','03 · Лучший процент выкупа','От закрытых, от 30 шт.'],['loss','04 · Проблемные модели','Доля отказов + возвратов среди закрытых']].map(([k,t,s])=>'<div class="abx-top '+(k==='loss'?'loss':'')+'"><h3>'+t+'</h3><p>'+s+'</p>'+(m[k].map((x,i)=>lineCard(x,i,k)).join('')||empty)+'</div>').join('')+'</div>');
-  const table=section('Точный рейтинг ассортимента','Класс A — первые 80% вклада, B — следующие 15%, C — остаток. ABC меняется при выборе показателя.', '<div class="abx-metric-tabs">'+Object.entries(orderMetrics).map(([k,v])=>'<button aria-pressed="'+(k===state.metric)+'" data-abx-metric="'+k+'">'+v[0]+'</button>').join('')+'</div>'+groups(ranked,state.group)+'<p class="abx-note">Показатель класса: '+rankLabel[1]+'. Нажмите A/B/C, чтобы отфильтровать. '+(state.group?'Выбрана группа '+esc(state.group)+'.':'')+'</p><div class="abx-tools"><label>Уровень<select id="abx-level">'+[['model','Модель'],['color','Модель × цвет'],['size','Модель × цвет × размер'],['sku','Артикул / кабинет']].map(([k,v])=>'<option value="'+k+'" '+(k===state.level?'selected':'')+'>'+v+'</option>').join('')+'</select></label><label>Модель<select id="abx-model">'+options(data.models.map(x=>x.model),state.model)+'</select></label><label>Поиск<input id="abx-search" type="search" value="'+esc(state.search)+'" placeholder="Артикул / цвет / размер"></label><button class="btn" data-abx-export>Скачать CSV</button><button class="btn" data-abx-reset>Сбросить</button></div><div class="abx-scroll"><table>'+thead+'<tbody>'+rows.slice(page*25,page*25+25).map(({row,cls,share})=>orderRow(row,cls,share)).join('')+'</tbody></table></div>'+pager(rows.length,page)+'<p class="abx-note">Сумма выкупа — по нашей цене исходного заказа, не финансовая реализация. Заказано — штуки, не уникальные номера заказов. Возвраты и отказы не смешиваются. Если статусы не сходятся, открыто и процент закрытых не рассчитываются.</p>');
-  view.out.innerHTML=coverageLine+'<nav class="abx-mode"><button data-abx-mode="orders" aria-pressed="'+(state.mode==='orders')+'">📦 Спрос и выкуп</button><button data-abx-mode="finance" aria-pressed="'+(state.mode==='finance')+'">₽ Финансовый вклад</button></nav>'+(state.mode==='orders'?kpis+top+table:financeView())+sources;
+  const table=section('Карточки товаров','Класс A — первые 80% вклада, B — следующие 15%, C — остаток. ABC меняется при выборе показателя.', '<div class="abx-metric-tabs">'+Object.entries(orderMetrics).map(([k,v])=>'<button aria-pressed="'+(k===state.metric)+'" data-abx-metric="'+k+'">'+v[0]+'</button>').join('')+'</div>'+groups(ranked,state.group)+'<p class="abx-note">Показатель класса: '+rankLabel[1]+'. Нажмите A/B/C, чтобы отфильтровать. '+(state.group?'Выбрана группа '+esc(state.group)+'.':'')+'</p><div class="abx-tools"><label>Уровень<select id="abx-level">'+[['model','Модель'],['color','Модель × цвет'],['size','Модель × цвет × размер'],['sku','Артикул / кабинет']].map(([k,v])=>'<option value="'+k+'" '+(k===state.level?'selected':'')+'>'+v+'</option>').join('')+'</select></label><label>Модель<select id="abx-model">'+options(data.models.map(x=>x.model),state.model)+'</select></label><label>Поиск<input id="abx-search" type="search" value="'+esc(state.search)+'" placeholder="Артикул / цвет / размер"></label><button class="btn" data-abx-export>Скачать CSV</button><button class="btn" data-abx-reset>Сбросить</button></div>'+(state.level==='model'?'<div class="abx-model-grid">'+rows.slice(page*25,page*25+25).map(({row,cls,share})=>productCard(row,cls,share)).join('')+'</div>':'<div class="abx-scroll"><table>'+thead+'<tbody>'+rows.slice(page*25,page*25+25).map(({row,cls,share})=>orderRow(row,cls,share)).join('')+'</tbody></table></div>')+pager(rows.length,page)+'<p class="abx-note">Сумма выкупа — по нашей цене исходного заказа, не финансовая реализация. Заказано — штуки, не уникальные номера заказов. Возвраты и отказы не смешиваются. Если статусы не сходятся, открыто и процент закрытых не рассчитываются.</p>');
+  view.out.innerHTML=coverageLine+'<nav class="abx-mode"><button data-abx-mode="orders" aria-pressed="'+(state.mode==='orders')+'">📦 Спрос и выкуп</button><button data-abx-mode="finance" aria-pressed="'+(state.mode==='finance')+'">₽ Финансовый вклад</button></nav>'+(state.mode==='orders'?kpis+table:financeView())+sources;
   for(const img of view.out.querySelectorAll('img.abx-photo'))img.onerror=()=>{const p=document.createElement('span');p.className='abx-photo abx-placeholder';p.textContent='◈';img.replaceWith(p);};
   view.out.onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;if(d.abxMode){state.mode=d.abxMode;state.page=0;state.group='';state.search='';render();}else if(d.abxMetric){state.metric=d.abxMetric;state.page=0;state.group='';render();}else if(d.abxGroup){state.group=state.group===d.abxGroup?'':d.abxGroup;state.page=0;render();}else if(d.abxPage){state.page=Math.max(0,state.page+Number(d.abxPage));render();}else if(d.abxModel){const x=data.models.find(x=>x.model===d.abxModel);if(x)detail(x);}else if(d.abxRow){const x=arranged.find(x=>x.key===d.abxRow);if(x)detail(x);}else if('abxExport'in d)saveCsv(rows);else if('abxReset'in d){state.model='';state.search='';state.group='';state.page=0;render();}};
   view.out.onchange=e=>{const k=e.target.id.replace('abx-','');if(['level','model','search'].includes(k)){state[k]=e.target.value;state.page=0;state.group='';render();}};
@@ -187,7 +243,7 @@ export function mountAbc(parse){
   try{
    if(force||cache?.store!==store){const now=today(),start=new Date(Date.parse(now)-90*dayMs).toISOString().slice(0,10);cache={store,promise:Promise.all([store.listDetails(start,now),fetch(new URL('./abc-photos.json?v=20261223-1',import.meta.url)).then(x=>x.ok?x.json():{}).catch(()=>({}))])};}
    const [details,pics]=await cache.promise;if(t!==token||window.skosDotReportStore!==store)return;
-   data=calculateOrders(details,r,parse,pics);const resolve=makeCostResolver({models:m=>window.directoryModels?.(m),canonical:k=>window.canonicalDirectoryModel?.(k),cost:(k,m,org)=>window.directoryModelRubCost?.(k,m,org)});
+   loadedDetails=details;data=calculateOrders(details,r,parse,pics);const resolve=makeCostResolver({models:m=>window.directoryModels?.(m),canonical:k=>window.canonicalDirectoryModel?.(k),cost:(k,m,org)=>window.directoryModelRubCost?.(k,m,org)});
    finance=calendarFinance(details,r,resolve,parse,pics);view.status.textContent='Период '+r.from+' — '+r.through+' (МСК). Отчёты, загруженные в SKOS Finance.';render();
   }catch(e){if(t===token){cache=null;view.status.textContent='Не удалось загрузить отчёты. Нажмите «Обновить отчёты».';view.out.replaceChildren();}}
  }

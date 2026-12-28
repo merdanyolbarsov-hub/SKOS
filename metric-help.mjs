@@ -2,7 +2,7 @@ import {explainLabel, searchGlossary, glossary} from './metric-glossary.mjs?v=20
 
 const LABELS=[
  'th','dt','legend','h1','h2','h3','h4',
- '.abx-kpi > small:first-child','.abx-group strong','.abx-metric-tabs button','.abx-mode button',
+ '.abx-kpi > small:first-child','.abx-card-metric > small','.abx-card-buy > small','.abx-card-foot > small','.abx-group strong','.abx-metric-tabs button','.abx-mode button',
  '.xc-label','.xc-line > span:first-child','.summary-kpi-label','.summary-metric-label','.summary-director-label',
  '.sp-hero-card > p:first-child','.sp-stage-label','.sp-detail > span:first-child','.sp-muted b',
  '.ux-kpi > div > small','.ue-kpi > small:first-child','.ux-flow-row > div > b:first-child','.ux-account-metrics > span','.ux-detail-grid dt',
